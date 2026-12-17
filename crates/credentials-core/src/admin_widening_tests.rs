@@ -290,7 +290,7 @@ fn every_admin_variant_matches_the_widening_table() {
 }
 
 #[test]
-fn charge_basis_only_widens_when_the_new_value_is_subscription_included() {
+fn charge_basis_without_an_allowance_only_widens_for_subscription_included() {
     let (_dir, store) = rig();
     let id = "apikey:openai:billing-test";
     for (basis, expected) in [
@@ -313,6 +313,59 @@ fn charge_basis_only_widens_when_the_new_value_is_subscription_included() {
             assert!(plan.summary.is_none() && plan.effects.is_empty());
         }
     }
+}
+
+#[test]
+fn charge_allowance_only_widens_on_add_raise_or_unit_change() {
+    use crate::{admin_approval::ApprovalContext, store::StoreOpError};
+    let (_dir, store) = rig();
+    store.create(KEY, &api_record()).unwrap();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let body = |amount: &str, unit: &str| {
+        op(
+            "set_charge_basis",
+            json!({
+                "v": 3, "credential_id": KEY, "charge_basis": "metered_api",
+                "allowance": {"amount": amount, "unit": unit},
+            }),
+        )
+    };
+    let initial = body("5.00", "usd");
+    let apply = |body, context| crate::admin_ops::apply(&store, body, "fixture", context);
+    let requires_approval = |body| {
+        assert!(matches!(
+            apply(body, ApprovalContext::Offline),
+            Err(StoreOpError::ApprovalRequiresVault)
+        ))
+    };
+    requires_approval(initial.clone());
+    apply(initial, ApprovalContext::Exempt).unwrap();
+
+    let raise = body("5.01", "usd");
+    let summary = store.plan_admin_widening(&raise, &[]).summary.unwrap();
+    assert!(
+        summary.contains("Set monthly free allowance to 5.01 USD") && summary.contains(KEY),
+        "{summary}"
+    );
+    requires_approval(raise);
+    requires_approval(body("1", "request"));
+    for (amount, unit) in [("5", "usd"), ("4.99", "usd")] {
+        let body = body(amount, unit);
+        assert!(store.plan_admin_widening(&body, &[]).effects.is_empty());
+        apply(body, ApprovalContext::Offline).unwrap();
+    }
+    let clear = op(
+        "set_charge_basis",
+        json!({"v":3, "credential_id":KEY, "charge_basis":"metered_api"}),
+    );
+    assert!(store.plan_admin_widening(&clear, &[]).effects.is_empty());
+    assert_eq!(
+        apply(clear, ApprovalContext::Offline).unwrap(),
+        json!({"charge_basis":"metered_api"})
+    );
+    requires_approval(body("4.99", "usd"));
 }
 
 #[test]

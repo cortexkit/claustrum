@@ -352,7 +352,7 @@ pub(super) mod tests {
                 rows.collect()
             };
         let before = store.with_conn(schema).unwrap();
-        EncryptedStore::migrate(&store).unwrap();
+        migrate_through_for_test(&store, SYNC_SCHEMA_VERSION).unwrap();
         let mut after = store.with_conn(schema).unwrap();
         store
             .with_conn(|conn| {

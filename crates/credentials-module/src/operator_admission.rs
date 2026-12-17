@@ -281,6 +281,10 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         return refusal(code, class);
     }
     let (code, class) = match error {
+        E::Encode(message) if message == credentials_core::admin_ops::INVALID_CHARGE_ALLOWANCE => {
+            let (_, detail) = encoded_refusal(message).expect("typed allowance refusal");
+            return json!({"error": {"code": "invalid_params", "class": "permanent", "message": detail.trim()}});
+        }
         E::Encode(message) => match encoded_refusal(message) {
             Some((code, _)) => (code, "permanent"),
             None => ("store_error", "transient"),

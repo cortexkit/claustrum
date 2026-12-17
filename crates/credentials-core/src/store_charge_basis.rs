@@ -1,18 +1,34 @@
 use super::*;
-use crate::charge_basis::{CatalogCopy, ChargeBasis, ResolvedChargeBasis};
+use crate::charge_basis::{CatalogCopy, ChargeAllowance, ChargeBasis, ResolvedChargeBasis};
+
+struct ChargeOverride {
+    incarnation: String,
+    basis: ChargeBasis,
+    allowance: Option<ChargeAllowance>,
+}
 
 #[derive(Default)]
 pub struct ChargeBasisInventory {
     pub catalog: Option<CatalogCopy>,
-    overrides: BTreeMap<String, (String, ChargeBasis)>,
+    overrides: BTreeMap<String, ChargeOverride>,
 }
 
 impl ChargeBasisInventory {
     pub fn override_for(&self, id: &str, incarnation: &str) -> Option<ChargeBasis> {
         self.overrides
             .get(id)
-            .filter(|(stored, _)| stored == incarnation)
-            .map(|(_, basis)| *basis)
+            .filter(|entry| entry.incarnation == incarnation)
+            .map(|entry| entry.basis)
+    }
+
+    pub fn allowance_for(&self, id: &str, incarnation: &str) -> Option<&ChargeAllowance> {
+        self.overrides
+            .get(id)
+            .filter(|entry| {
+                entry.incarnation == incarnation && entry.basis == ChargeBasis::MeteredApi
+            })?
+            .allowance
+            .as_ref()
     }
 
     pub fn resolve_row(
@@ -56,22 +72,73 @@ pub(super) fn charge_basis_inventory(
     if schema < CHARGE_BASIS_SCHEMA_VERSION {
         return Ok(ChargeBasisInventory::default());
     }
-    let mut stmt =
-        conn.prepare("SELECT credential_id, incarnation, basis FROM credential_charge_basis")?;
+    let mut stmt = conn.prepare(if schema < CHARGE_ALLOWANCE_SCHEMA_VERSION {
+        "SELECT credential_id, incarnation, basis, NULL, NULL FROM credential_charge_basis"
+    } else {
+        "SELECT credential_id, incarnation, basis, allowance_amount, allowance_unit FROM credential_charge_basis"
+    })?;
     let mut overrides = BTreeMap::new();
     let rows = stmt.query_map([], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get::<_, String>(2)?,
+            read_allowance(row, 3)?,
+        ))
     })?;
     for row in rows {
-        let (id, incarnation, basis) = row?;
+        let (id, incarnation, basis, allowance) = row?;
         if let Some(basis) = ChargeBasis::from_wire(&basis) {
-            overrides.insert(id, (incarnation, basis));
+            overrides.insert(
+                id,
+                ChargeOverride {
+                    incarnation,
+                    basis,
+                    allowance,
+                },
+            );
         }
     }
     Ok(ChargeBasisInventory {
         catalog: catalog_copy(conn)?,
         overrides,
     })
+}
+
+fn read_allowance(
+    row: &rusqlite::Row<'_>,
+    col: usize,
+) -> rusqlite::Result<Option<ChargeAllowance>> {
+    let Some(amount) = row.get::<_, Option<String>>(col)? else {
+        return Ok(None);
+    };
+    ChargeAllowance::new(amount, row.get(col + 1)?)
+        .map(Some)
+        .map_err(|why| {
+            rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, why.into())
+        })
+}
+
+pub(super) fn previous_allowance(
+    conn: &rusqlite::Connection,
+    id: &str,
+    expected: Option<&str>,
+) -> rusqlite::Result<Option<ChargeAllowance>> {
+    Ok(conn.query_row(
+        "SELECT b.allowance_amount, b.allowance_unit FROM credential_charge_basis b \
+         JOIN credentials c ON c.credential_id = b.credential_id AND c.incarnation = b.incarnation \
+         WHERE b.credential_id = ?1 AND (?2 IS NULL OR b.incarnation = ?2) AND b.basis = 'metered_api'",
+        rusqlite::params![id, expected], |row| read_allowance(row, 0),
+    ).optional()?.flatten())
+}
+
+fn audit_setting(basis: Option<&str>, allowance: Option<&ChargeAllowance>) -> String {
+    match (basis, allowance) {
+        (Some(basis), Some(allowance)) => {
+            format!("{basis}:{}:{}", allowance.amount(), allowance.unit())
+        }
+        (basis, _) => basis.unwrap_or_default().into(),
+    }
 }
 
 pub fn charge_basis_inventory_read_only(
@@ -220,6 +287,7 @@ impl EncryptedStore {
         id: &str,
         expected: Option<&str>,
         basis: Option<ChargeBasis>,
+        allowance: Option<&ChargeAllowance>,
         ctx: AuditCtx<'_>,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
@@ -233,21 +301,27 @@ impl EncryptedStore {
             if let Err(error) = approval.check(self, tx)? {
                 return Ok(Err(error));
             }
-            let old: Option<String> = tx.query_row(
-                "SELECT basis FROM credential_charge_basis WHERE credential_id = ?1 AND incarnation = ?2",
-                rusqlite::params![id, incarnation], |row| row.get(0),
+            let old = tx.query_row(
+                "SELECT basis, allowance_amount, allowance_unit FROM credential_charge_basis WHERE credential_id = ?1 AND incarnation = ?2",
+                rusqlite::params![id, incarnation], |row| Ok((row.get::<_, String>(0)?, read_allowance(row, 1)?)),
             ).optional()?;
+            let (old_basis, old_allowance) = old.as_ref().map_or((None, None), |(basis, allowance)| (Some(basis.as_str()), allowance.as_ref()));
             let basis = basis.map(ChargeBasis::as_str);
-            if old.as_deref() == basis {
+            if old_basis == basis && old_allowance == allowance {
                 return Ok(Ok(()));
             }
             tx.execute("DELETE FROM credential_charge_basis WHERE credential_id = ?1", [id])?;
             if let Some(basis) = basis {
-                tx.execute("INSERT INTO credential_charge_basis VALUES (?1, ?2, ?3)", rusqlite::params![id, incarnation, basis])?;
+                tx.execute(
+                    "INSERT INTO credential_charge_basis (credential_id, incarnation, basis, allowance_amount, allowance_unit) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![id, incarnation, basis, allowance.map(ChargeAllowance::amount), allowance.map(ChargeAllowance::unit)],
+                )?;
             }
+            let old = audit_setting(old_basis, old_allowance);
+            let new = audit_setting(basis, allowance);
             append_audit_tx(tx, &self.audit_key, &AuditRecord {
                 op: AuditOp::SetChargeBasis,
-                credential_id: Some(format!("charge_basis:{id}|{}|{}", old.as_deref().unwrap_or(""), basis.unwrap_or(""))),
+                credential_id: Some(format!("charge_basis:{id}|{old}|{new}")),
                 payload_hash: None,
                 actor: ctx.actor.to_owned(),
                 alarm: ctx.alarm,

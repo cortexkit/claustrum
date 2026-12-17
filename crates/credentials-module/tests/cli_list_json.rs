@@ -422,6 +422,80 @@ fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
     assert_eq!(cleared["charge_basis"], "subscription_included");
 }
 
+#[test]
+fn charge_allowance_cli_requires_both_flags_and_lists_the_exact_setting() {
+    use credentials_core::record::{CredentialKind, VaultRecord};
+    use serde_json::json;
+
+    let vault = JsonVault::new("charge-allowance-list");
+    vault.bootstrap();
+    let id = "apikey:openai:charge-allowance-cli";
+    vault
+        .store()
+        .create(
+            id,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture".to_vec(), None),
+        )
+        .unwrap();
+    let row = || {
+        vault
+            .list_json()
+            .into_iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+    };
+    let set = |options: &[&str]| {
+        let mut args = vec!["set-charge-basis", "--id", id];
+        args.extend_from_slice(options);
+        vault.run(&args)
+    };
+    let success = |options: &[&str]| {
+        let result = set(options);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let enable = [
+        "--basis",
+        "metered_api",
+        "--allowance",
+        "5.00",
+        "--unit",
+        "usd",
+    ];
+    assert!(row().get("charge_allowance").is_none());
+    success(&enable);
+    let expected = json!({"amount":"5.00", "unit":"usd"});
+    assert_eq!(row()["charge_allowance"], expected);
+    for options in [
+        &["--basis", "metered_api", "--allowance", "6"][..],
+        &["--basis", "metered_api", "--unit", "usd"],
+        &[
+            "--basis",
+            "subscription_included",
+            "--allowance",
+            "6",
+            "--unit",
+            "usd",
+        ],
+        &["--clear", "--allowance", "6", "--unit", "usd"],
+    ] {
+        let result = set(options);
+        assert!(!result.status.success(), "{options:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--allowance"));
+        assert_eq!(row()["charge_allowance"], expected);
+    }
+    success(&["--basis", "metered_api"]);
+    assert_eq!(row()["charge_basis"], "metered_api");
+    assert!(row().get("charge_allowance").is_none());
+    success(&enable);
+    success(&["--clear"]);
+    assert!(row().get("charge_allowance").is_none());
+    assert!(row().get("charge_basis").is_none());
+}
+
 /// Dropping the isolation from `cli()` would let a test that omits `--data-dir`
 /// open the developer's real vault and read its master key.
 #[test]

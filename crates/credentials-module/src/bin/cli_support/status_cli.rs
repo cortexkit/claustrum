@@ -1059,6 +1059,9 @@ fn inventory_json_rows(
                     ) {
                         row["charge_basis"] = serde_json::json!(basis.basis);
                         row["charge_basis_source"] = serde_json::json!(basis.source);
+                        if let Some(allowance) = metadata.incarnation.as_deref().and_then(|incarnation| charge_basis.allowance_for(id, incarnation)) {
+                            row["charge_allowance"] = serde_json::json!(allowance);
+                        }
                     }
                 }
                 if let Some(resource) = methods.get(id).and_then(|entry| entry.resource.as_deref()) {

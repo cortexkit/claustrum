@@ -82,7 +82,7 @@ pub(super) fn cmd_set_plan(global: &GlobalArgs, args: &[String]) -> Result<(), C
 }
 
 pub(super) fn cmd_set_charge_basis(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    use credentials_core::charge_basis::ChargeBasis;
+    use credentials_core::charge_basis::{ChargeAllowance, ChargeBasis};
     let id = required(args, "--id")?;
     let basis = optional(args, "--basis");
     let clear = args.iter().any(|arg| arg == "--clear");
@@ -105,16 +105,36 @@ pub(super) fn cmd_set_charge_basis(global: &GlobalArgs, args: &[String]) -> Resu
             })
         })
         .transpose()?;
+    let allowance = match (optional(args, "--allowance"), optional(args, "--unit")) {
+        (None, None) => None,
+        (Some(amount), Some(unit)) if charge_basis == Some(ChargeBasis::MeteredApi) => {
+            Some(serde_json::json!(
+                ChargeAllowance::new(amount, unit).map_err(|why| CliError::Usage(why.into()))?
+            ))
+        }
+        _ => {
+            return Err(CliError::Usage(
+                "--allowance and --unit must be used together with --basis metered_api".into(),
+            ))
+        }
+    };
     let reply = commit_admin(
         global,
         AdminOpBody::SetChargeBasis {
-            v: ADMIN_OP_SCHEMA_V2,
+            v: if allowance.is_some() {
+                ADMIN_OP_SCHEMA_V3
+            } else {
+                ADMIN_OP_SCHEMA_V2
+            },
             credential_id: id.clone(),
             incarnation: None,
             charge_basis,
+            allowance: allowance.clone(),
         },
     )?;
-    if reply.get("charge_basis") != Some(&serde_json::json!(charge_basis)) {
+    if reply.get("charge_basis") != Some(&serde_json::json!(charge_basis))
+        || reply.get("allowance") != allowance.as_ref()
+    {
         return Err(CliError::StatusReportInvalid(
             "set-charge-basis returned an invalid result".into(),
         ));

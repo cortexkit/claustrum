@@ -26,6 +26,85 @@ impl ChargeBasis {
     }
 }
 
+const CHARGE_ALLOWANCE_AMOUNT_MAX: usize = 20;
+const CHARGE_ALLOWANCE_USD_FRACTION_MAX: usize = 2;
+const CHARGE_ALLOWANCE_UNIT_MAX: usize = 32;
+
+/// A monthly credit exactly as entered, without rounding or changing its scale.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "AllowanceFields")]
+pub struct ChargeAllowance {
+    amount: String,
+    unit: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowanceFields {
+    amount: String,
+    unit: String,
+}
+
+impl TryFrom<AllowanceFields> for ChargeAllowance {
+    type Error = &'static str;
+
+    fn try_from(fields: AllowanceFields) -> Result<Self, Self::Error> {
+        Self::new(fields.amount, fields.unit)
+    }
+}
+
+impl ChargeAllowance {
+    pub fn new(amount: String, unit: String) -> Result<Self, &'static str> {
+        if unit.len() > CHARGE_ALLOWANCE_UNIT_MAX
+            || !unit.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !unit
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err("allowance unit must be a lowercase catalog token (up to 32 characters)");
+        }
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let (whole, fraction) = amount
+            .split_once('.')
+            .map_or((amount.as_str(), None), |(a, b)| (a, Some(b)));
+        if amount.len() > CHARGE_ALLOWANCE_AMOUNT_MAX
+            || !digits(whole)
+            || (whole.len() > 1 && whole.starts_with('0'))
+            || fraction.is_some_and(|part| {
+                unit != "usd" || part.len() > CHARGE_ALLOWANCE_USD_FRACTION_MAX || !digits(part)
+            })
+            || !amount.bytes().any(|b| matches!(b, b'1'..=b'9'))
+        {
+            return Err("allowance amount must be a positive decimal (up to 20 characters, at most two fractional digits for usd only)");
+        }
+        Ok(Self { amount, unit })
+    }
+
+    pub fn amount(&self) -> &str {
+        &self.amount
+    }
+
+    pub fn unit(&self) -> &str {
+        &self.unit
+    }
+
+    pub(crate) fn widens(&self, old: Option<&Self>) -> bool {
+        old.is_none_or(|old| self.unit != old.unit || self.hundredths() > old.hundredths())
+    }
+
+    fn hundredths(&self) -> u128 {
+        let (whole, fraction) = self.amount.split_once('.').unwrap_or((&self.amount, ""));
+        // Even a 20-digit whole number fits in u128 when scaled by 100.
+        let whole: u128 = whole.parse().expect("validated whole amount");
+        let fractional = match fraction.as_bytes() {
+            [a, b] => (a - b'0') * 10 + (b - b'0'),
+            [a] => (a - b'0') * 10,
+            _ => 0,
+        };
+        whole * 100 + u128::from(fractional)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChargeBasisSource {
@@ -198,6 +277,53 @@ pub fn resolve(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn charge_allowance_amount_and_unit_grammar_has_exact_boundaries() {
+        use super::ChargeAllowance;
+        for (amount, unit) in [
+            ("1", "a"),
+            ("99999999999999999999", "requests"),
+            ("5", "usd"),
+            ("0.1", "usd"),
+            ("0.01", "usd"),
+            ("5.00", "usd"),
+            ("12.50", "usd"),
+            ("1000", "results_2"),
+            ("1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ] {
+            let allowance = ChargeAllowance::new(amount.into(), unit.into()).unwrap();
+            assert_eq!((allowance.amount(), allowance.unit()), (amount, unit));
+        }
+        for (amount, unit) in [
+            ("", "usd"),
+            ("0", "result"),
+            ("0.00", "usd"),
+            ("01", "result"),
+            ("00.50", "usd"),
+            ("1.000", "usd"),
+            ("1.0", "token"),
+            ("1.", "usd"),
+            (".1", "usd"),
+            ("+1", "usd"),
+            ("-1", "usd"),
+            ("1e2", "usd"),
+            (" 1", "usd"),
+            ("１", "usd"),
+            ("999999999999999999999", "result"),
+            ("1", ""),
+            ("1", "USD"),
+            ("1", "_unit"),
+            ("1", "2unit"),
+            ("1", "bad-unit"),
+            ("1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ] {
+            assert!(
+                ChargeAllowance::new(amount.into(), unit.into()).is_err(),
+                "{amount} {unit}"
+            );
+        }
+    }
+
     use super::*;
     use crate::ListAuthMethod::Apikey;
 

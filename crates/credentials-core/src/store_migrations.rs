@@ -1380,6 +1380,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             PRIMARY KEY (fingerprint, stream_key, reason)
           );",
     },
+    Migration {
+        version: super::CHARGE_ALLOWANCE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credential_charge_basis ADD COLUMN allowance_amount TEXT; \
+          ALTER TABLE credential_charge_basis ADD COLUMN allowance_unit TEXT CHECK ( \
+            (allowance_amount IS NULL AND allowance_unit IS NULL) OR \
+            (basis = 'metered_api' AND allowance_amount IS NOT NULL AND allowance_unit IS NOT NULL) \
+          );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

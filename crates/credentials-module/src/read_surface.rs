@@ -361,6 +361,8 @@ pub struct ListScopedCredential {
     pub charge_basis: Option<credentials_core::charge_basis::ChargeBasis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charge_basis_source: Option<credentials_core::charge_basis::ChargeBasisSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_allowance: Option<credentials_core::charge_basis::ChargeAllowance>,
     /// Current end date for a local token the caller may read or list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_ends_at_ms: Option<i64>,
@@ -2543,6 +2545,11 @@ pub(crate) fn list_scoped_view(
                 push_string(&mut digest_input, scope);
             }
         }
+        if let Some(allowance) = &credential.charge_allowance {
+            digest_input.push(14);
+            push_string(&mut digest_input, allowance.amount());
+            push_string(&mut digest_input, allowance.unit());
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2607,6 +2614,10 @@ fn project_scoped_inventory(
         if let Some(basis) = basis {
             row.charge_basis = Some(basis.basis);
             row.charge_basis_source = Some(basis.source);
+            row.charge_allowance = snapshot
+                .charge_basis
+                .allowance_for(&row.id, &row.incarnation)
+                .cloned();
             next_expiry = next_expiry.into_iter().chain(basis.until_ms).min();
             resolved_any = true;
         }
@@ -2790,6 +2801,7 @@ fn project_list_scoped_with_providers(
                 plan_tier_source: row.plan_tier_source,
                 charge_basis: None,
                 charge_basis_source: None,
+                charge_allowance: None,
                 token_ends_at_ms: row.token_ends_at_ms,
                 auth_method: row.auth_method.map(|method| method.as_str().to_string()),
             }
@@ -6734,6 +6746,7 @@ mod list_scoped_tests {
             plan_tier_source: None,
             charge_basis: None,
             charge_basis_source: None,
+            charge_allowance: None,
             auth_method: auth_method.map(str::to_string),
         };
         let expected = |provider_ids: &[&str], auth_method: Option<&str>| {

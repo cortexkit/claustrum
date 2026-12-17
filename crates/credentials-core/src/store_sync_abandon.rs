@@ -67,14 +67,20 @@ impl EncryptedStore {
 
     /// Compare fresh verified hub observations and commit the restore decision
     /// under the same store lock as local writes and the sharing settings.
+    /// `still_current` runs once the write fence is held; returning false
+    /// decides nothing and asks for a retry. It must not access the store.
     pub fn check_sync_restore(
         &self,
         own_box: &str,
         recovery_id: Option<&str>,
         peers: &[SyncAbandonPeer<'_>],
+        still_current: impl FnOnce() -> bool,
     ) -> Result<SyncRestoreOutcome, StoreOpError> {
         let (outcome, _) = self.fenced_write_after_commit(
             |tx| {
+                if !still_current() {
+                    return Ok((SyncRestoreOutcome::Retry, Vec::new()));
+                }
                 if !super::transport::can_exchange(tx)? {
                     return Ok((SyncRestoreOutcome::Paused, Vec::new()));
                 }
@@ -626,7 +632,7 @@ mod tests {
             key: &public,
         };
         for fp in [B, C] {
-            store.record_verified_sync_target(&target(fp)).unwrap();
+            store.record_verified_sync_target(&target(fp), || true).unwrap();
         }
         let maximum = i64::MAX as u64;
         let observations = [
@@ -641,7 +647,7 @@ mod tests {
         ];
         assert!(matches!(
             store
-                .check_sync_restore(OWN, Some(&token), &observations)
+                .check_sync_restore(OWN, Some(&token), &observations, || true)
                 .unwrap(),
             SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
         ));
@@ -701,7 +707,7 @@ mod tests {
             assert!(
                 matches!(
                     store
-                        .check_sync_restore(OWN, Some(&token), &[observation])
+                        .check_sync_restore(OWN, Some(&token), &[observation], || true)
                         .unwrap(),
                     SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
                 ),
@@ -714,7 +720,7 @@ mod tests {
             let next = store.sync_recovery_token(true).unwrap().unwrap();
             assert_eq!(
                 store
-                    .check_sync_restore(OWN, Some(&next), &[peer(B, Some(&feedback))])
+                    .check_sync_restore(OWN, Some(&next), &[peer(B, Some(&feedback))], || true)
                     .unwrap(),
                 SyncRestoreOutcome::Current,
                 "{case}"
@@ -736,13 +742,13 @@ mod tests {
         let current = store.sync_recovery_token(true).unwrap().unwrap();
         assert_eq!(
             store
-                .check_sync_restore(OWN, Some(&stale_token), &[])
+                .check_sync_restore(OWN, Some(&stale_token), &[], || true)
                 .unwrap(),
             SyncRestoreOutcome::Retry
         );
         assert_eq!(
             store
-                .check_sync_restore(OWN, Some(&current), &[peer(B, Some(&stale_feedback))])
+                .check_sync_restore(OWN, Some(&current), &[peer(B, Some(&stale_feedback))], || true)
                 .unwrap(),
             SyncRestoreOutcome::Retry
         );

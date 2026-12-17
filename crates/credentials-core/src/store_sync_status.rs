@@ -74,14 +74,21 @@ impl EncryptedStore {
 
     /// Save the last complete binding view for the lease-free status reader.
     /// This observation is never used to authorize transport.
+    ///
+    /// `still_current` runs once the write fence is held and before anything is
+    /// written; returning false records nothing. It must not access the store.
     pub fn record_sync_status_bindings(
         &self,
         mut bindings: Vec<(String, String, String)>,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<(), StoreOpError> {
         bindings.sort_unstable();
         let encoded = serde_json::to_string(&bindings)
             .map_err(|_| StoreOpError::Encode("could not encode sync status bindings".into()))?;
         Ok(self.fenced_write(|tx| {
+            if !still_current() {
+                return Ok(());
+            }
             if federation_store::read_setting(tx, STATUS_BINDINGS)?.as_deref() != Some(&encoded) {
                 federation_store::write_setting_tx(tx, STATUS_BINDINGS, &encoded)?;
             }

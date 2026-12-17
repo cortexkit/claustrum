@@ -64,8 +64,7 @@ pub(super) async fn finish_removals(
                         store.record_sync_transport_condition(
                             &target.fingerprint,
                             &target.stream_key,
-                            SyncTransportCondition::RemovalTargetUnavailable,
-                        )
+                            SyncTransportCondition::RemovalTargetUnavailable, || true)
                     })
                     .unwrap_or(Ok(()))
             })
@@ -95,7 +94,7 @@ async fn finish_one(
         );
         let confirmed = store_work(move || {
             views
-                .with_current(|| store.confirm_sync_removal(&own_box, &target))
+                .with_current(|| store.confirm_sync_removal(&own_box, &target, || true))
                 .unwrap_or(Ok(false))
         })
         .await
@@ -130,7 +129,7 @@ async fn finish_one(
         );
         store_work(move || {
             views
-                .with_current(|| store.reserve_sync_removal_end(&own_box, &target, observed))
+                .with_current(|| store.reserve_sync_removal_end(&own_box, &target, observed, || true))
                 .unwrap_or(Ok(None))
         })
         .await

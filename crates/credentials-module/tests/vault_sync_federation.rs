@@ -617,7 +617,7 @@ async fn sync_basic_omitted_categories_use_receiver_defaults_but_empty_means_non
         };
         assert_eq!(
             b.store
-                .apply_current_sync_list(&context, &serde_json::to_vec(list).unwrap())
+                .apply_current_sync_list(&context, &serde_json::to_vec(list).unwrap(), || true)
                 .unwrap(),
             Some(SyncApplyOutcome::Applied)
         );
@@ -744,7 +744,7 @@ async fn sync_kind_change_and_ineligibility_retire_without_reusing_ids() {
     };
     assert_eq!(
         b.store
-            .apply_current_sync_list(&context, &serde_json::to_vec(&invalid).unwrap())
+            .apply_current_sync_list(&context, &serde_json::to_vec(&invalid).unwrap(), || true)
             .unwrap(),
         Some(SyncApplyOutcome::Rejected(SyncRejection::InvalidList))
     );

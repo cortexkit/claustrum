@@ -184,9 +184,13 @@ impl EncryptedStore {
 
     /// Only a current verified key can replace the last target, including when
     /// the same stream moves or reappears. A move preserves its counters.
+    ///
+    /// `still_current` runs once the write fence is held and before anything is
+    /// written; returning false records nothing. It must not access the store.
     pub fn record_verified_sync_target(
         &self,
         target: &SyncWriteTarget<'_>,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<(), StoreOpError> {
         let public = [
             target.key.ml_kem_768.as_slice(),
@@ -194,6 +198,9 @@ impl EncryptedStore {
         ]
         .concat();
         Ok(self.fenced_write(|tx| {
+            if !still_current() {
+                return Ok(());
+            }
             tx.execute(
                 "INSERT INTO sync_peers (fingerprint, stream_key, box, verified_target, prior_stream_at_address)
                  VALUES (?1, ?2, ?3, ?4, EXISTS(
@@ -217,30 +224,41 @@ impl EncryptedStore {
         })?)
     }
 
+    /// `still_current` runs once the write fence is held and before anything is
+    /// written; returning false records nothing. It must not access the store.
     pub fn record_sync_transport_condition(
         &self,
         fingerprint: &str,
         stream_key: &str,
         condition: SyncTransportCondition,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<(), StoreOpError> {
-        Ok(self.fenced_write(|tx| match condition {
-            SyncTransportCondition::ListRejected => {
-                apply::set_condition(tx, fingerprint, stream_key, condition.reason())
+        Ok(self.fenced_write(|tx| {
+            if !still_current() {
+                return Ok(());
             }
-            _ => set_active_once(tx, fingerprint, stream_key, condition.reason()),
+            match condition {
+                SyncTransportCondition::ListRejected => {
+                    apply::set_condition(tx, fingerprint, stream_key, condition.reason())
+                }
+                _ => set_active_once(tx, fingerprint, stream_key, condition.reason()),
+            }
         })?)
     }
 
     /// Applies only while the local sync gates still permit exchange. An off
     /// toggle that wins the store transaction cannot be followed by a late apply.
+    /// `still_current` runs once the write fence is held; returning false applies
+    /// nothing and returns `None`. It must not access the store.
     pub fn apply_current_sync_list(
         &self,
         ctx: &SyncReadContext<'_>,
         plaintext: &[u8],
+        still_current: impl FnOnce() -> bool,
     ) -> Result<Option<SyncApplyOutcome>, StoreOpError> {
         let (outcome, _) = self.fenced_write_after_commit(
             |tx| {
-                if !ready_for_items(tx, ctx.own_box)? {
+                if !still_current() || !ready_for_items(tx, ctx.own_box)? {
                     return Ok((None, Vec::new()));
                 }
                 let (outcome, credentials) = self.apply_verified_sync_list_tx(
@@ -544,7 +562,7 @@ mod tests {
             })
             .unwrap();
         let public = store.ensure_sync_key().unwrap();
-        store.record_verified_sync_target(&target(&public)).unwrap();
+        store.record_verified_sync_target(&target(&public), || true).unwrap();
         (root, store, public)
     }
 

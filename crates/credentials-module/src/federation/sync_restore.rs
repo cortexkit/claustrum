@@ -116,7 +116,7 @@ pub(super) async fn check(
                 if !matches!(connections.has_changed(), Ok(false)) {
                     return Ok(SyncRestoreOutcome::Retry);
                 }
-                store.check_sync_restore(&own_box, recovery.as_deref(), &observations)
+                store.check_sync_restore(&own_box, recovery.as_deref(), &observations, || true)
             })
             .unwrap_or(Ok(SyncRestoreOutcome::Retry))
     })

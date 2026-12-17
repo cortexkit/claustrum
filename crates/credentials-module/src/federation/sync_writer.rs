@@ -123,11 +123,6 @@ impl Views {
         self.current().then(f)
     }
 
-    #[cfg(test)]
-    fn with_store_views<T>(&self, store: impl FnOnce(&mut dyn FnMut() -> bool) -> T) -> T {
-        self.with_current(|| store(&mut || self.current())).unwrap()
-    }
-
     pub(super) fn binding_view(&self) -> Option<HubBindings> {
         self.bindings.borrow().clone()
     }
@@ -135,6 +130,38 @@ impl Views {
     pub(super) fn pairing_view(&self) -> Option<Arc<VaultSharingSnapshot>> {
         self.pairings.borrow().clone()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_STORE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Lets a test on this thread learn that a sync step is about to wait for the
+/// store writer, so it can publish a view at exactly that moment.
+fn before_store() {
+    #[cfg(test)]
+    BEFORE_STORE.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
+}
+
+/// Save the binding view that the status reader shows, unless either view moved on.
+fn record_status_bindings(
+    store: &EncryptedStore,
+    views: &Views,
+    bindings: Vec<(String, String, String)>,
+) -> Result<(), StoreOpError> {
+    views
+        .with_current(|| {
+            before_store();
+            store.record_sync_status_bindings(bindings, || true)
+        })
+        .transpose()?;
+    Ok(())
 }
 
 pub(super) struct Identity {
@@ -368,9 +395,7 @@ impl Worker {
         let views = self.views.clone();
         let (enabled, recovery) = store_work(move || {
             if let Some(binding_view) = binding_view {
-                views
-                    .with_current(|| store.record_sync_status_bindings(binding_view))
-                    .transpose()?;
+                record_status_bindings(&store, &views, binding_view)?;
             }
             Ok((
                 store.sync_transport_enabled()?,
@@ -460,7 +485,7 @@ impl Worker {
             views
                 .with_current(|| {
                     for peer in targets {
-                        store.record_verified_sync_target(&peer.target())?;
+                        store.record_verified_sync_target(&peer.target(), || true)?;
                     }
                     Ok(())
                 })
@@ -551,7 +576,7 @@ impl Worker {
                                 trusted
                                     .get(&StreamId(fp.into(), stream.into()))
                                     .is_some_and(|b| b == box_id)
-                            })?;
+                            }, || true)?;
                         }
                         Ok(())
                     })
@@ -598,8 +623,7 @@ impl Worker {
                 store.record_sync_transport_condition(
                     &fingerprint,
                     &stream_key,
-                    SyncTransportCondition::KeyUnverified,
-                )?;
+                    SyncTransportCondition::KeyUnverified, || true)?;
             }
             Ok(())
         })
@@ -641,8 +665,7 @@ impl Worker {
                 store.record_sync_transport_condition(
                     &peer.fingerprint,
                     &peer.stream_key,
-                    SyncTransportCondition::ListTooLarge,
-                )?;
+                    SyncTransportCondition::ListTooLarge, || true)?;
                 return Ok(None);
             }
             Ok(Some((Arc::new(Delivery { peer, write }), bytes)))
@@ -765,12 +788,11 @@ impl Worker {
                         store.record_sync_transport_condition(
                             &peer.fingerprint,
                             &peer.stream_key,
-                            SyncTransportCondition::ListRejected,
-                        )?;
+                            SyncTransportCondition::ListRejected, || true)?;
                         return Ok(Some(false));
                     };
                     let feedback = incoming.restore_feedback(&store)?.is_some();
-                    let outcome = incoming.apply(&store)?;
+                    let outcome = incoming.apply(&store, || true)?;
                     Ok(outcome.map(|outcome| {
                         feedback
                             && matches!(
@@ -841,53 +863,58 @@ mod tests {
     const OUTGOING: &str = "11111111111111111111111111111111.22222222222222222222222222222222";
 
     #[test]
-    fn sync_waiting_for_sqlite_does_not_block_binding_publication() {
+    fn sync_waiting_for_the_store_does_not_block_binding_publication() {
         use std::{sync::mpsc, thread, time::Duration};
 
         let dir = TestTempDir::new("sync-views-lock-order");
-        let sqlite = Arc::new(
-            open_sqlite(&StorageDescriptor {
-                module_id: MODULE_ID.into(),
-                storage_namespace: STORAGE_NAMESPACE.into(),
-                isolation: Isolation::Module,
-                backend: StorageBackend::Sqlite {
-                    path: dir.join("store.db").to_str().unwrap().into(),
-                },
-            })
-            .unwrap(),
-        );
+        let store = vault(&dir, "a", &signing_pem(1));
         let (bindings, bound) = watch::channel(None);
         let (_pairings, paired) = watch::channel(None);
         let views = Views {
             bindings: bound,
             pairings: paired,
         };
+        let writes = store.subscribe_writes();
         let budget = Duration::from_secs(5);
         let (at_store, attempting_store) = mpsc::channel();
         let (published, publication) = mpsc::channel();
 
-        // Keep SQLite until the publisher can update the binding. The sync job
-        // must not hold either view while it waits for this transaction to end.
-        let (sync, publisher, observed) = sqlite
-            .with_conn_fenced(|_| {
-                let sqlite = Arc::clone(&sqlite);
-                let sync = thread::spawn(move || {
-                    views.with_store_views(|current| {
-                        at_store.send(()).unwrap();
-                        sqlite.with_conn_fenced(|_| Ok(current())).unwrap()
-                    })
+        // Hold the store writer the way the hub paths do: they read the views
+        // from inside their transaction. While the sync step waits for this
+        // writer, it must not hold a view, or the binding publisher blocks on
+        // it and the hub paths then block behind the queued publisher.
+        let mut held = None;
+        store
+            .record_sync_status_bindings(Vec::new(), || {
+                let sync = thread::spawn({
+                    let store = Arc::clone(&store);
+                    move || {
+                        BEFORE_STORE.with_borrow_mut(|hook| {
+                            *hook = Some(Box::new(move || at_store.send(()).unwrap()));
+                        });
+                        let peer = (FP.to_owned(), "unverified".to_owned(), B.to_owned());
+                        record_status_bindings(&store, &views, vec![peer])
+                    }
                 });
-                attempting_store.recv_timeout(budget).unwrap();
+                attempting_store
+                    .recv_timeout(budget)
+                    .expect("the sync step never reached the store");
                 let publisher = thread::spawn(move || {
                     bindings.send_replace(None);
                     let _ = published.send(());
                 });
-                Ok((sync, publisher, publication.recv_timeout(budget)))
+                held = Some((sync, publisher, publication.recv_timeout(budget)));
+                false
             })
             .unwrap();
-        observed.expect("binding publication blocked behind a sync job waiting for SQLite");
-        assert!(!sync.join().unwrap(), "sync admitted a superseded binding");
+        let (sync, publisher, observed) = held.unwrap();
+        observed.expect("binding publication blocked behind a sync step waiting for the store");
+        sync.join().unwrap().unwrap();
         publisher.join().unwrap();
+        assert!(
+            !writes.has_changed().unwrap(),
+            "sync recorded status for a superseded binding"
+        );
     }
 
     fn signing_pem(seed: u8) -> String {

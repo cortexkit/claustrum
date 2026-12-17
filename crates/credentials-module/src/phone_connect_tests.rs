@@ -165,6 +165,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.3",
         "connect-flow-v1.4",
         "connect-flow-v1.5",
+        "login-providers-own-client-v1",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -1679,6 +1680,59 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
         "connect-describe.json",
         json!({"method": DESCRIBE,"cases":cases}),
     );
+}
+
+#[tokio::test]
+async fn login_providers_own_client_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let login = PROVIDER_CATALOG.logins.iter().find(|row| row.key == "google-workspace").unwrap();
+    let oauth = VaultRecord::new_oauth(
+        "fixture",
+        login.adapter_name,
+        credentials_core::oauth::OAuthCredential {
+            access_token: "synthetic-access".to_owned().into(),
+            refresh_token: "synthetic-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: Some("synthetic-client".into()),
+            client_secret: Some("synthetic-client-secret".to_owned().into()),
+            scopes: vec!["openid".into(), "email".into()],
+        },
+        b"synthetic-credential".to_vec(),
+    ).with_identity(RecordIdentity {
+        account_id: Some("synthetic-account".into()),
+        ..Default::default()
+    });
+    rig.store.create(&format!("{}:synthetic-account", login.default_id), &oauth).unwrap();
+    let params = json!({});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "login.providers", params.clone()).await;
+    let phone = rig.route(PHONE_CHANNEL, "login.providers", params.clone()).await;
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let reply = result(frame);
+        let rows = reply["providers"].as_array().unwrap();
+        for id in ["oauth:google-workspace", "oauth:slack"] {
+            let row = rows.iter().find(|row| row["id"] == id).unwrap();
+            assert_eq!(row["client"], "own");
+        }
+        for id in ["oauth:notion", "apikey:openai"] {
+            let row = rows.iter().find(|row| row["id"] == id).unwrap();
+            assert!(row.get("client").is_none());
+        }
+        for row in rows {
+            if row["id"] != "oauth:google-workspace" && row["id"] != "oauth:slack" {
+                assert!(row.get("client").is_none());
+            }
+        }
+    }
+    pin_sample("login-providers-own-client-v1", "login-providers.json", json!({
+        "method": "login.providers",
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    }));
 }
 
 #[tokio::test]

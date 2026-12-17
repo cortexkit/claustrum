@@ -6154,6 +6154,8 @@ Store Connect is the exception to the `login.start` rule and uses
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
 | `client?` | `"own"` when the sign-in uses the person's own OAuth app (today `google-workspace` and `slack`). A first sign-in to a new id needs their client ID and secret, sent as `login.start`'s `client_id` and `client_secret`. Re-consent, signing in again on an existing id with `replace: true`, omits both and reuses the saved client. Absent for every other row. Ignore values you do not know. |
 
+Recorded replies for both routes: [login-providers-own-client-v1](../crates/credentials-module/tests/fixtures/login-providers-own-client-v1/).
+
 When `media_choice` is present, offer a voice-and-media choice defaulting to off
 and send the answer as `media` in `login.start` or `key.create`, as appropriate
 for the row. The catalog is advisory: the recorded setting at commit governs

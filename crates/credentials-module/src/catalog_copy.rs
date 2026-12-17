@@ -425,8 +425,16 @@ mod tests {
         ))
         .unwrap();
         for (case, tool, arguments) in [
-            ("catalog.status — signed store release", "catalog.status", json!({"polls": 0})),
-            ("plan.prices — current charge basis", "plan.prices", json!({})),
+            (
+                "catalog.status — signed store release",
+                "catalog.status",
+                json!({"polls": 0}),
+            ),
+            (
+                "plan.prices — current charge basis",
+                "plan.prices",
+                json!({}),
+            ),
         ] {
             let call = catalog_call(tool, arguments);
             assert!(matches!(

@@ -163,6 +163,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.1",
         "connect-flow-v1.2",
         "connect-flow-v1.3",
+        "connect-flow-v1.4",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -1676,6 +1677,130 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
         "connect-describe.json",
         json!({"method": DESCRIBE,"cases":cases}),
     );
+}
+
+#[tokio::test]
+async fn connect_describe_own_client_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let login = PROVIDER_CATALOG.logins.iter().find(|row| row.key == "google-workspace").unwrap();
+    let oauth = VaultRecord::new_oauth(
+        "fixture",
+        login.adapter_name,
+        credentials_core::oauth::OAuthCredential {
+            access_token: "synthetic-access".to_owned().into(),
+            refresh_token: "synthetic-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: Some("synthetic-client".into()),
+            client_secret: Some("synthetic-client-secret".to_owned().into()),
+            scopes: vec!["openid".into(), "email".into()],
+        },
+        b"synthetic-credential".to_vec(),
+    ).with_identity(RecordIdentity {
+        account_id: Some("synthetic-account".into()),
+        ..Default::default()
+    });
+    rig.store.create(&format!("{}:synthetic-account", login.default_id), &oauth).unwrap();
+    let params = json!({"providers":["google-workspace","slack"]});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone()).await;
+    let phone = paired_phone(&rig, DESCRIBE, &params, NOW + 1).await;
+    let expected = json!({"providers":{
+        "google-workspace":{"connected":true,"display_name":"Google Workspace","mode":"browser"},
+        "slack":{"connected":false,"display_name":"Slack","mode":"browser"}
+    }});
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(result(frame), expected);
+    }
+    let catalog = crate::login_daemon::providers();
+    for id in ["google-workspace", "slack"] {
+        let row = catalog["providers"].as_array().unwrap().iter()
+            .find(|row| row["provider"] == id).unwrap();
+        assert_eq!(expected["providers"][id]["display_name"], row["display_name"]);
+    }
+    pin_sample("connect-flow-v1.4", "connect-describe.json", json!({
+        "method": DESCRIBE,
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    }));
+}
+
+async fn record_own_client_start(rig: &Rig, params: Value) -> Value {
+    let frame = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "login.start", params.clone()).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let mut sample = record_sample(&params, &frame);
+    let reply = &mut sample["body"]["result"];
+    assert_eq!(reply["mode"], "loopback");
+    let session = reply["session"].as_str().unwrap();
+    assert_eq!(session.len(), 32);
+    assert!(session.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    let mut url = reqwest::Url::parse(reply["url"].as_str().unwrap()).unwrap();
+    let expected_host = if params["provider"] == "slack" { "slack.com" } else { "accounts.google.com" };
+    assert_eq!(url.host_str(), Some(expected_host));
+    let mut query: Vec<_> = url.query_pairs().into_owned().collect();
+    for (key, value) in &mut query {
+        if ["state", "code_challenge", "redirect_uri"].contains(&key.as_str()) {
+            assert!(!value.is_empty());
+        }
+        match key.as_str() {
+            "state" => *value = "fixed-fixture-state".into(),
+            "code_challenge" => *value = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            "redirect_uri" => {
+                let redirect = reqwest::Url::parse(value).unwrap();
+                assert_eq!(redirect.scheme(), "http");
+                assert_eq!(redirect.host_str(), Some("127.0.0.1"));
+                assert!(redirect.port().is_some());
+                assert_eq!(redirect.path(), "/oauth2callback");
+                *value = "http://127.0.0.1:49152/oauth2callback".into();
+            }
+            _ => {}
+        }
+    }
+    for key in ["state", "code_challenge", "redirect_uri"] {
+        assert_eq!(query.iter().filter(|(k, _)| k == key).count(), 1);
+    }
+    url.query_pairs_mut().clear().extend_pairs(query);
+    reply["url"] = json!(url.as_str());
+    reply["session"] = json!("<session>");
+    sample
+}
+
+#[tokio::test]
+async fn connect_flow_own_client_start_samples() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let mut cases = serde_json::Map::new();
+    for (provider, id, first_scope, added_scope, account) in [
+        ("google-workspace", "oauth:google-workspace:work", "https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/calendar.events", "synthetic-google-account"),
+        ("slack", "oauth:slack:team", "search:read", "channels:read", "synthetic-team:synthetic-user"),
+    ] {
+        let client_id = format!("synthetic-{provider}-client");
+        let client_secret = format!("synthetic-{provider}-secret");
+        let first = json!({"provider":provider,"id":id,"replace":false,"client_id":client_id,"client_secret":client_secret,"scopes":[first_scope]});
+        cases.insert(format!("{provider}_first"), record_own_client_start(&rig, first).await);
+        let login = PROVIDER_CATALOG.logins.iter().find(|row| row.key == provider).unwrap();
+        let mut scopes = vec![first_scope.to_owned()];
+        if provider == "google-workspace" {
+            scopes.extend(["openid".into(), "email".into()]);
+        }
+        let oauth = VaultRecord::new_oauth("fixture", login.adapter_name,
+            credentials_core::oauth::OAuthCredential {
+                access_token: "synthetic-access".to_owned().into(),
+                refresh_token: "synthetic-refresh".to_owned().into(),
+                expires_at_ms: None,
+                token_url: String::new(),
+                client_id: Some(client_id),
+                client_secret: Some(client_secret.into()),
+                scopes,
+            }, b"synthetic-credential".to_vec())
+            .with_identity(RecordIdentity { account_id: Some(account.into()), ..Default::default() });
+        rig.store.create(id, &oauth).unwrap();
+        let replacement = json!({"provider":provider,"id":id,"replace":true,"scopes":[first_scope, added_scope]});
+        cases.insert(format!("{provider}_reconsent"), record_own_client_start(&rig, replacement).await);
+    }
+    pin_sample("connect-flow-v1.4", "login-start.json", json!({"method":"login.start","cases":cases}));
 }
 
 #[tokio::test]

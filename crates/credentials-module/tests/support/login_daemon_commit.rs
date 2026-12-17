@@ -39,6 +39,65 @@ async fn complete_key(rig: &Rig, started: &Value) -> Value {
     .await
 }
 
+#[tokio::test]
+async fn sync_change_sets_login_checks_versions_again_when_completing() {
+    use base64::Engine as _;
+    use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let item = "11111111111111111111111111111111";
+    let apply = |generation, payload| {
+        let value = json!({"kind":"list","generation":format!("{generation}"),"items":[
+            {"item_id":item,"owner":owner,"name":{"domain":"credential","id":KEY_ID},
+             "version":generation,"created_at_ms":1700000000000i64,
+             "value":{"kind":"api_key","payload":base64::engine::general_purpose::STANDARD.encode(payload),"provider_ids":[]}}
+        ],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        assert_eq!(
+            rig.store
+                .apply_verified_sync_list(
+                    &SyncReadContext {
+                        fingerprint: owner,
+                        stream_key: "fixture",
+                        writer_box: owner,
+                        own_box: "cccccccccccccccccccccccccccccccc",
+                        generation,
+                    },
+                    &serde_json::to_vec(&value).unwrap()
+                )
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+    };
+    apply(1, b"fixture-v1");
+    let params =
+        json!({"provider":KEY_PROVIDER,"replace":true,"items":[{"item_id":item,"version":1}]});
+    let started = call(&rig, "login.start", params.clone()).await;
+    assert_eq!(started["mode"], "key");
+    let mut watch = watch_waiting(&rig, id(&started), 45).await;
+    apply(2, b"fixture-v2");
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(complete_key(&rig, &started).await, json!({}));
+    let terminal = json!({"event":"failed","reason":"not_found"});
+    watch_event(&mut watch, 45, terminal.clone()).await;
+    watch_end(&mut watch, 45).await;
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert_eq!(
+        rig.store.get(KEY_ID).unwrap().payload.expose(),
+        b"fixture-v2"
+    );
+
+    let case = json!({"start":{"method":"login.start","params":params},"terminal":terminal});
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sync-change-sets-v1/login.json");
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&case).unwrap());
+    if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+        std::fs::write(path, bytes).unwrap();
+    } else {
+        assert_eq!(std::fs::read(path).unwrap(), bytes.as_bytes());
+    }
+}
+
 fn browser_tokens() -> Value {
     json!({"access_token": ACCESS, "refresh_token": REFRESH})
 }
@@ -551,6 +610,7 @@ async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
     .await;
     let remove = rig.admin.dispatch(
         AdminOpBody::Remove {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: BROWSER_ID.into(),
         },
@@ -864,6 +924,7 @@ async fn replacing_a_key_keeps_explicit_provider_ids_without_a_missing_note() {
     credentials_core::admin_ops::apply(
         &rig.store,
         AdminOpBody::SetProviders {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: KEY_ID.into(),
             mode: SetProvidersMode::Add,

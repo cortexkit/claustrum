@@ -1925,7 +1925,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_scope_and_material_replacements_clear_incarnation_state_but_equal_backing_keeps_it() {
+    fn secret_replacements_clear_grants_and_approve_requests_but_retain_delete_requests() {
         let (_root, store) = rig("sync-secret-row-effects", 65);
         let incarnation = || {
             text(
@@ -1940,7 +1940,9 @@ mod tests {
                    VALUES ('grant', 'demo', ?1, 'owner', 'head', 'ref', 'scope', 'once', 0, 0, 'hash')", [incarnation])?;
                 tx.execute("INSERT INTO secret_pending_requests (request_id, request_kind, secret_name, incarnation,
                    member_id, statement_bytes, statement_sha256, request_expires_at_ms)
-                   VALUES ('req', 'delete', 'demo', ?1, 'member', x'00', 'hash', 0)", [incarnation])?;
+                    VALUES (?1, 'delete', 'demo', ?2, 'member', x'00', 'hash', ?3),
+                          ('approve', 'approve', 'demo', ?2, 'member', x'00', 'hash', ?3)",
+                    params![format!("delete-{incarnation}"), incarnation, i64::MAX])?;
                 Ok(())
             }).unwrap();
         };
@@ -1957,7 +1959,8 @@ mod tests {
         assert_eq!(text(&store, "SELECT item_id FROM sync_name_backing"), X);
         assert_eq!(incarnation(), first);
         assert_eq!(count(&store, "secret_grants"), 1);
-        assert_eq!(count(&store, "secret_pending_requests"), 1);
+        assert_eq!(count(&store, "secret_pending_requests"), 2);
+        let mut retained = 0;
         for (generation, prefix, material) in [
             (2, "/scope", b"same".as_slice()),
             (3, "/scope", b"new".as_slice()),
@@ -1975,7 +1978,21 @@ mod tests {
             let next = incarnation();
             assert_ne!(next, prior);
             assert_eq!(count(&store, "secret_grants"), 0);
-            assert_eq!(count(&store, "secret_pending_requests"), 0);
+            retained += 1;
+            assert_eq!(count(&store, "secret_pending_requests"), retained);
+            let (kind, old_incarnation): (String, String) = store
+                .store
+                .with_read(|conn| {
+                    conn.query_row(
+                "SELECT request_kind, incarnation FROM secret_pending_requests WHERE request_id=?1",
+                [format!("delete-{prior}")], |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+                })
+                .unwrap();
+            assert_eq!(
+                (kind.as_str(), old_incarnation.as_str()),
+                ("delete", prior.as_str())
+            );
             seed_grant_and_pending(&next);
         }
         assert_eq!(
@@ -1988,7 +2005,7 @@ mod tests {
         );
         assert_eq!(count(&store, "agent_secrets"), 0);
         assert_eq!(count(&store, "secret_grants"), 0);
-        assert_eq!(count(&store, "secret_pending_requests"), 0);
+        assert_eq!(count(&store, "secret_pending_requests"), 3);
     }
 
     #[test]

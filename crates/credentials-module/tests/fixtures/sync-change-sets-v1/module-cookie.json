@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "credential.deposit_cookie",
+    "params": {
+      "consent_ref": "consent-123",
+      "cookie": "session=fixture-redeposit",
+      "id": "cookie:ollama.com:ufuk"
+    }
+  },
+  "response": {
+    "result": {
+      "id": "cookie:ollama.com:ufuk",
+      "outcome": "replaced",
+      "record_version": 3
+    }
+  }
+}

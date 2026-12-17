@@ -1261,7 +1261,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      verbs:\n\
            login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
-       remove              permanently delete a credential\n\
+        remove              delete a credential on every computer that syncs it\n\
         status              vault health, safety settings, recovery and inventory\n\
         list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
@@ -1547,8 +1547,9 @@ fn help_verb(verb: &str) -> String {
              \x20 --set                 replace the set; no ids clears it\n\
              \n\
              NOTES\n\
-             Choose exactly one mode. --add and --remove need at least one id.\n\
-             Provider ids are lowercase catalog ids, not authorization categories."
+              Choose exactly one mode. --add and --remove need at least one id.\n\
+              Updates to a synced key reach all computers. Resolve conflicts first.\n\
+              Provider ids are lowercase catalog ids, not authorization categories."
         }
         "login" => {
             "ck auth login [--provider <name>] [--id <id>] [--account <id>] [--replace]\n\
@@ -1660,7 +1661,8 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              PERMANENTLY delete a credential row and revoke its handles (audited; the audit\n\
-             chain keeps the history). For retiring an account or cleaning up a mistaken id.\n\
+              chain keeps the history). For retiring an account or cleaning up a mistaken id.\n\
+              A synced value is removed on all your computers. Resolve conflicts first.\n\
              For a temporary stop use `logout` instead."
         }
         "status" => {
@@ -1685,7 +1687,8 @@ fn help_verb(verb: &str) -> String {
              Print each credential's id + lifecycle state + version (no secrets), e.g. to\n\
              find which credential a health probe flagged needs_reauth. The human table\n\
              is not a stable format; scripts must use --json. --json prints one JSON\n\
-             document on stdout: {\"v\":1,\"credentials\":[...]} with rows sorted by id.\n\
+              document on stdout: {\"v\":1,\"credentials\":[...]} with rows sorted by id.\n\
+              A synced row includes sync.items, with IDs, versions and owners, no values.\n\
              Each row carries id, state, record_version, categories,\n\
               provider_ids, auth_method, plan_tier, plan_tier_source and creator.\n\
               Rows also carry provider (service name), incarnation and\n\
@@ -1998,6 +2001,8 @@ fn help_verb(verb: &str) -> String {
                Use ck auth login to add a provider key, with a check where available.\n\
                When replacing a key used by automations, confirm on the computer to\n\
                keep them working. Without that check, they need fresh approval.\n\
+               Replacing a synced key changes it on all your computers. Resolve different\n\
+               live values first. The CLI reads the latest set without an extra flag.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\
@@ -2106,7 +2111,7 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              Names match ^[a-z][a-z0-9-]{1,31}$. A transition appends one set_category\n\
-             audit row; a no-op is silent."
+              audit row; a no-op is silent. Updates to a synced key reach all computers."
         }
         "reclassify" => {
             "ck auth reclassify --from-registry [--force]\n\
@@ -2120,7 +2125,9 @@ fn help_verb(verb: &str) -> String {
              \x20                  grant reaches fewer credentials, or none\n\
              \n\
              NOTES\n\
-             Enumeration and all category transitions use one fenced transaction."
+              Enumeration and all category transitions use one fenced transaction.\n\
+              Prints how many synced names it would update on all your computers.\n\
+              If any of those names has different live values, nothing is changed."
         }
         "mint-handle" => {
             "ck auth mint-handle --id <id>\n\
@@ -2547,6 +2554,7 @@ fn commit_login_deposit(
             DepositError::Store(error) | DepositError::SetProviders(error) => error,
         });
     }
+    let mut warned = false;
     if let Some(conn) = &global.subc_conn {
         use admin_client::RouteCommit;
 
@@ -2557,7 +2565,17 @@ fn commit_login_deposit(
 
         // Keep both writes on the same route. Falling back after the deposit
         // would attempt to acquire the running daemon's writer lease.
-        let result = login_shared::commit_deposit(op, id, ids, |op| {
+        let result = login_shared::commit_deposit(op, id, ids, |mut op| {
+            attach_cli_sync_review(&mut op, &mut warned, |domain, id| {
+                let db = store_path(global);
+                if db.exists() {
+                    EncryptedStore::sync_items_read_only(&db, &key, domain, id)
+                        .map_err(CliError::Store)
+                } else {
+                    Ok(None)
+                }
+            })
+            .map_err(RouteDepositFailure::Other)?;
             match admin_client::commit(
                 &global.data_dir,
                 &resolver_config(global),
@@ -2582,7 +2600,7 @@ fn commit_login_deposit(
                     return Err(CliError::LocalFailure(m));
                 }
                 eprintln!("(no live module: {m}; using the offline lease path)");
-                commit_offline_login_deposit(global, key, *op, id, ids)
+                commit_offline_login_deposit(global, key, *op, id, ids, warned)
             }
             Err(DepositError::Store(RouteDepositFailure::Other(error))) => Err(error),
             Err(DepositError::SetProviders(error)) => {
@@ -2596,7 +2614,7 @@ fn commit_login_deposit(
             }
         };
     }
-    commit_offline_login_deposit(global, key, op, id, ids)
+    commit_offline_login_deposit(global, key, op, id, ids, warned)
 }
 
 fn commit_offline_login_deposit(
@@ -2605,9 +2623,13 @@ fn commit_offline_login_deposit(
     op: AdminOpBody,
     id: &str,
     ids: &[String],
+    mut warned: bool,
 ) -> Result<serde_json::Value, CliError> {
     let store = open_for_admin_with_key(global, true, Some(key))?;
-    login_shared::commit_deposit(op, id, ids, |op| {
+    login_shared::commit_deposit(op, id, ids, |mut op| {
+        attach_cli_sync_review(&mut op, &mut warned, |domain, id| {
+            store.sync_items_for(domain, id).map_err(CliError::Store)
+        })?;
         credentials_core::admin_ops::apply(
             &store,
             op,
@@ -2655,6 +2677,7 @@ fn provider_deposit_error_lines(id: &str, ids: &[String], error: &CliError) -> [
 
 fn set_providers_op(id: &str, mode: SetProvidersMode, ids: &[String]) -> AdminOpBody {
     AdminOpBody::SetProviders {
+        items: None,
         v: ADMIN_OP_SCHEMA_V2,
         credential_id: id.into(),
         mode,
@@ -2720,9 +2743,45 @@ fn provider_id_values(args: &[String]) -> Result<Vec<String>, CliError> {
 
 fn commit_admin_with_key(
     global: &GlobalArgs,
-    op: credentials_core::admin_ops::AdminOpBody,
+    mut op: credentials_core::admin_ops::AdminOpBody,
     mut preflighted_key: Option<MasterKey>,
 ) -> Result<serde_json::Value, CliError> {
+    if let AdminOpBody::Reclassify { force, .. } = &op {
+        let db = store_path(global);
+        if db.exists()
+            && EncryptedStore::sync_box_configured_read_only(&db).map_err(CliError::Store)?
+        {
+            if preflighted_key.is_none() {
+                preflighted_key = Some(resolve_store_key(global)?);
+            }
+            let count = EncryptedStore::reclassify_sync_count_read_only(
+                &db,
+                preflighted_key.as_ref().expect("resolved key"),
+                *force,
+            )
+            .map_err(CliError::Store)?;
+            eprintln!("Reclassify will update {count} synced name(s) on all your computers.");
+        }
+    }
+    attach_cli_sync_review(&mut op, &mut false, |domain, id| {
+        let db = store_path(global);
+        if db.exists()
+            && EncryptedStore::sync_box_configured_read_only(&db).map_err(CliError::Store)?
+        {
+            if preflighted_key.is_none() {
+                preflighted_key = Some(resolve_store_key(global)?);
+            }
+            EncryptedStore::sync_items_read_only(
+                &db,
+                preflighted_key.as_ref().expect("resolved key"),
+                domain,
+                id,
+            )
+            .map_err(CliError::Store)
+        } else {
+            Ok(None)
+        }
+    })?;
     if let Some(conn_path) = &global.subc_conn {
         match admin_client::commit(
             &global.data_dir,
@@ -2774,6 +2833,32 @@ fn commit_admin_with_key(
         credentials_core::admin_approval::ApprovalContext::Offline,
     )
     .map_err(CliError::offline_admin_error)
+}
+
+fn attach_cli_sync_review(
+    op: &mut AdminOpBody,
+    warned: &mut bool,
+    read: impl FnOnce(
+        &str,
+        &str,
+    )
+        -> Result<Option<Vec<credentials_core::store::SyncResolveCandidate>>, CliError>,
+) -> Result<(), CliError> {
+    let removes = matches!(
+        op,
+        AdminOpBody::Remove { .. } | AdminOpBody::SecretDelete { .. }
+    );
+    if let Some((domain, id, items)) = op.sync_change_target() {
+        if items.is_none() {
+            *items = read(domain, id)?;
+            if items.is_some() && !*warned {
+                let action = if removes { "removes" } else { "replaces" };
+                eprintln!("This change {action} the value on all your computers.");
+                *warned = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Open the vault for an admin write: resolve the master key (proof of possession)

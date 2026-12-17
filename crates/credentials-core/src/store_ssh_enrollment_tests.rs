@@ -175,6 +175,7 @@ fn generic_admin_writes_refuse_incoming_enrollment_for_every_mode_and_identity_p
         let error = apply(
             &store,
             AdminOpBody::Store {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: ID.into(),
                 record: Box::new(marked.clone()),
@@ -190,6 +191,7 @@ fn generic_admin_writes_refuse_incoming_enrollment_for_every_mode_and_identity_p
     let error = apply(
         &store,
         AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: ID.into(),
             record: Box::new(marked),
@@ -230,6 +232,7 @@ fn signing_overwrites_clear_ssh_state_even_when_the_old_envelope_is_corrupt() {
         let replacement = key();
         let op = if mode == 2 {
             AdminOpBody::StoreWithIdentityPolicy {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: ID.into(),
                 record: Box::new(replacement),
@@ -238,6 +241,7 @@ fn signing_overwrites_clear_ssh_state_even_when_the_old_envelope_is_corrupt() {
             }
         } else {
             AdminOpBody::Store {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: ID.into(),
                 record: Box::new(replacement),

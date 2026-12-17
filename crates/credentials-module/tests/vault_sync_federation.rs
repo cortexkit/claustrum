@@ -30,7 +30,7 @@ use credentials_core::{
     },
     test_support::TestTempDir,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use support::{temp_root, HomeStore, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
 
@@ -379,13 +379,16 @@ impl Vault {
             VALUES ('grant', ?1, ?2, 'owner', 'head', 'ref', 'scope', 'once', 0, 0, 'hash')", [AGENT, incarnation]).unwrap();
         self.sql.execute("INSERT INTO secret_pending_requests (request_id, request_kind, secret_name, incarnation,
             member_id, statement_bytes, statement_sha256, request_expires_at_ms)
-            VALUES ('req', 'delete', ?1, ?2, 'member', x'00', 'hash', 0)", [AGENT, incarnation]).unwrap();
+            VALUES (?3, 'delete', ?1, ?2, 'member', x'00', 'hash', ?4),
+                   ('approve', 'approve', ?1, ?2, 'member', x'00', 'hash', ?4)",
+            params![AGENT, incarnation, format!("delete-{incarnation}"), i64::MAX]).unwrap();
     }
 
-    fn secret_dependents(&self, incarnation: &str) -> (i64, i64) {
+    fn secret_dependents(&self, incarnation: &str) -> (i64, i64, i64) {
         self.sql.query_row("SELECT (SELECT count(*) FROM secret_grants WHERE secret_name=?1 AND incarnation=?2),
-            (SELECT count(*) FROM secret_pending_requests WHERE secret_name=?1 AND incarnation=?2)", [AGENT, incarnation],
-            |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+            (SELECT count(*) FROM secret_pending_requests WHERE secret_name=?1 AND incarnation=?2 AND request_kind='approve'),
+            (SELECT count(*) FROM secret_pending_requests WHERE secret_name=?1 AND incarnation=?2 AND request_kind='delete')", [AGENT, incarnation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
     }
 }
 
@@ -1073,7 +1076,7 @@ async fn sync_cookie_does_not_transfer_or_clear_deposit_creators() {
 }
 
 #[tokio::test]
-async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear_them() {
+async fn sync_secret_equal_backing_keeps_dependents_and_changed_incarnations_keep_only_deletes() {
     let mut rig = Rig::<3>::new("sync-secret-row-effects").await;
     rig.mesh(3).await;
     let [a, b, c] = &mut rig.vaults;
@@ -1086,7 +1089,7 @@ async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear
     ];
     for (vault, incarnation) in [(&*a, &originals[0]), (&*b, &originals[1])] {
         vault.add_secret_dependents(incarnation);
-        assert_eq!(vault.secret_dependents(incarnation), (1, 1));
+        assert_eq!(vault.secret_dependents(incarnation), (1, 1, 1));
     }
     c.disconnect();
     a.view(&[b.peer()]).await;
@@ -1099,7 +1102,7 @@ async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear
     .await;
     for (vault, incarnation) in [(&*a, &originals[0]), (&*b, &originals[1])] {
         assert_eq!(vault.secret_incarnation().as_ref(), Some(incarnation));
-        assert_eq!(vault.secret_dependents(incarnation), (1, 1));
+        assert_eq!(vault.secret_dependents(incarnation), (1, 1, 1));
     }
     wait_until(|| a.owned(AGENT).len() + b.owned(AGENT).len() == 1).await;
     for (prefix, material) in [("/changed", "same-material"), ("/changed", "new-material")] {
@@ -1111,10 +1114,10 @@ async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear
         a.sharing(true);
         wait_until(|| b.secret_incarnation().is_some_and(|id| id != prior)).await;
         let next = b.secret_incarnation().unwrap();
-        assert_eq!(b.secret_dependents(&prior), (0, 0));
+        assert_eq!(b.secret_dependents(&prior), (0, 0, 1));
         assert_eq!(
             b.secret_dependents(&next),
-            (0, 0),
+            (0, 0, 0),
             "grants are local, not copied"
         );
         b.add_secret_dependents(&next);
@@ -1122,7 +1125,7 @@ async fn sync_secret_equal_backing_keeps_dependents_but_changes_and_delete_clear
     let prior = b.secret_incarnation().unwrap();
     a.delete_secret();
     wait_until(|| b.secret_incarnation().is_none()).await;
-    assert_eq!(b.secret_dependents(&prior), (0, 0));
+    assert_eq!(b.secret_dependents(&prior), (0, 0, 1));
 }
 
 #[tokio::test]

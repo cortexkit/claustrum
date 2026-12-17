@@ -622,13 +622,20 @@ impl AdminSurface {
         self.desktop_confirmation.get().map(Arc::as_ref)
     }
 
-    pub(crate) async fn preflight_operator_remove(&self, id: &str) -> Result<(), StoreOpError> {
+    pub(crate) async fn preflight_operator_remove(
+        &self,
+        id: &str,
+        items: Option<Vec<credentials_core::store::SyncResolveCandidate>>,
+    ) -> Result<(), StoreOpError> {
         let store = Arc::clone(self.engine.store());
         let id = id.to_owned();
         // The confirmation wait must not hold the engine's credential lock.
-        tokio::task::spawn_blocking(move || store.preflight_remove(&id))
-            .await
-            .unwrap_or_else(|_| Err(StoreOpError::Store("remove preflight task failed".into())))
+        tokio::task::spawn_blocking(move || {
+            store.preflight_remove(&id)?;
+            store.check_credential_sync_change(&id, items.as_deref())
+        })
+        .await
+        .unwrap_or_else(|_| Err(StoreOpError::Store("remove preflight task failed".into())))
     }
 
     #[allow(dead_code)] // The daemon binary owns the GitHub picker and clone routes.
@@ -2320,7 +2327,9 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         let outcome = refused(code, class, None);
         return if matches!(
             e,
-            StoreOpError::KindMismatch { .. } | StoreOpError::OwnClientScopeNotGranted(_)
+            StoreOpError::KindMismatch { .. }
+                | StoreOpError::OwnClientScopeNotGranted(_)
+                | StoreOpError::SyncConflictUnresolved { .. }
         ) {
             outcome.with_detail(&e.to_string())
         } else {
@@ -2564,6 +2573,7 @@ mod tests {
         let oauth_id = "opencode:openai:approval-preview";
         let static_op: AdminOpBody = serde_json::from_str(&store_op_body(static_id)).unwrap();
         let oauth_op = AdminOpBody::Store {
+            items: None,
             v: 1,
             id: oauth_id.into(),
             record: Box::new(openai_record("acct", b"fixture")),
@@ -3476,6 +3486,7 @@ mod tests {
             (2, StoreMode::Create, None),
         ] {
             let op = AdminOpBody::StoreWithMediaChoice {
+                items: None,
                 v,
                 id: id.into(),
                 record: Box::new(VaultRecord::new_static(
@@ -3535,6 +3546,7 @@ mod tests {
             ..Default::default()
         });
         let op = AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:anthropic".to_string(),
             record: Box::new(record),
@@ -3566,6 +3578,7 @@ mod tests {
             .create("oauth:openai", &existing)
             .expect("seed OAuth record");
         let op = AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:openai".to_string(),
             record: Box::new(openai_record("acct-incoming", b"new-token")),
@@ -3589,6 +3602,7 @@ mod tests {
         let r = rig(15);
         r.admin.record_bind(5, Principal::Direct);
         let op = AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:openai".to_string(),
             record: Box::new(openai_record("acct-derived", b"new-token").with_identity(
@@ -3820,6 +3834,7 @@ mod tests {
 
     fn set_providers_body(credential_id: &str, provider_ids: &[&str]) -> String {
         let op = AdminOpBody::SetProviders {
+            items: None,
             v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
             credential_id: credential_id.to_string(),
             mode: credentials_core::store::SetProvidersMode::Add,

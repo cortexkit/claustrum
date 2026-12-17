@@ -134,6 +134,7 @@ impl MediaChoice {
             Self::Answered(answer) => *answer,
         };
         AdminOpBody::StoreWithMediaChoice {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             id: id.to_owned(),
             record: Box::new(record),

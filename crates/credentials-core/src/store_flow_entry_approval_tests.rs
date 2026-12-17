@@ -1733,6 +1733,7 @@ fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
             &payload_hash(original.payload.expose()),
             AuditCtx::admin(AuditOp::Overwrite),
             ApprovalGuard::EXEMPT.with_confirmed_flow_pins(Some(&confirmed)),
+            SyncChangeReview::Internal,
         )
     };
     assert!(replace()

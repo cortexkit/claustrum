@@ -211,6 +211,38 @@ pub struct SyncConflict {
     pub candidates: Vec<SyncCandidate>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SyncItem {
+    pub item_id: String,
+    pub version: u64,
+    pub owner: String,
+    pub created_at_ms: i64,
+    pub in_use: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SyncInventory {
+    pub items: Vec<SyncItem>,
+}
+
+impl SyncInventory {
+    pub fn reviewed_items(&self) -> Vec<SyncResolveCandidate> {
+        self.items
+            .iter()
+            .map(|item| SyncResolveCandidate {
+                item_id: item.item_id.clone(),
+                version: item.version,
+            })
+            .collect()
+    }
+}
+
+pub struct SyncRowInventory {
+    pub live: SyncInventory,
+    pub conflict: Option<SyncConflict>,
+    pub(in crate::store) blocks_person_change: bool,
+}
+
 pub(super) struct Candidate<'a> {
     pub(super) id: String,
     pub(super) owner: &'a str,
@@ -397,12 +429,53 @@ pub(super) fn groups<'a>(
     })
 }
 
-pub(super) fn own_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
+fn has_different_values(candidates: &[Candidate<'_>]) -> bool {
+    candidates.split_first().is_some_and(|(first, rest)| {
+        rest.iter()
+            .any(|other| !first.value.equal_group(&other.value))
+    })
+}
+
+fn refuse_person_change_on_conflict(candidates: &[Candidate<'_>]) -> bool {
+    has_different_values(candidates)
+}
+
+/// Refresh the backing references used to write replacement notes. A retained
+/// list that is no longer readable can leave obsolete entries in the cache.
+pub(in crate::store) fn rebuild_live_peer_refs<'a>(
+    tx: &Transaction<'_>,
+    name: SyncName<'_>,
+    peers: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> rusqlite::Result<()> {
+    let (domain, id) = name.parts();
+    tx.execute(
+        "DELETE FROM sync_live_peer_refs WHERE domain = ?1 AND name = ?2",
+        params![domain, id],
+    )?;
+    let mut insert = tx.prepare_cached("INSERT INTO sync_live_peer_refs (domain, name, item_id, version, owner) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    for (item_id, version, owner) in peers {
+        insert.execute(params![domain, id, item_id, sql_i64(version)?, owner])?;
+    }
+    Ok(())
+}
+
+pub(super) fn live_peers<'a>(
+    candidates: &'a [Candidate<'_>],
+) -> impl Iterator<Item = (&'a str, u64, &'a str)> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.stream.is_some())
+        .map(|candidate| (candidate.id.as_str(), candidate.version, candidate.owner))
+}
+
+pub(in crate::store) fn own_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT current_box FROM sync_state WHERE singleton = 1",
         [],
         |r| r.get(0),
     )
+    .optional()
+    .map(Option::flatten)
 }
 
 fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
@@ -419,23 +492,23 @@ fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
     rows.collect()
 }
 
-/// Project conflicts once for an inventory read. Callers attach them only to rows
-/// they already list, using the same read snapshot as those rows.
-pub(in crate::store) fn conflicts_from_snapshot(
+/// Project live candidates once for an inventory read. Callers attach them only
+/// to rows they already list, using the same read snapshot as those rows.
+pub(in crate::store) fn inventory_from_snapshot(
     conn: &Connection,
     key: &MasterKey,
     domain: Domain,
-) -> rusqlite::Result<BTreeMap<String, SyncConflict>> {
-    let mut conflicts = BTreeMap::new();
+) -> rusqlite::Result<BTreeMap<String, SyncRowInventory>> {
+    let mut inventory = BTreeMap::new();
     if !sync_schema_present(conn)? {
-        return Ok(conflicts);
+        return Ok(inventory);
     }
     let Some(own_box) = own_box(conn)? else {
-        return Ok(conflicts);
+        return Ok(inventory);
     };
     let backing = backings(conn)?;
     if !backing.keys().any(|name| name.domain == domain) {
-        return Ok(conflicts);
+        return Ok(inventory);
     }
     let retained = apply::load_retained(conn, key)?;
     let live = read_live(conn, key, &own_box, &retained)?;
@@ -446,35 +519,97 @@ pub(in crate::store) fn conflicts_from_snapshot(
         let Some(backing) = backing.get(&name) else {
             continue;
         };
-        if groups(&candidates)
-            .filter(|(candidate, winner)| candidate.id == winner.id)
-            .take(2)
-            .count()
-            < 2
-            || !candidates.iter().any(|candidate| candidate.id == *backing)
-        {
-            continue;
-        }
-        conflicts.insert(
+        let blocks_person_change = refuse_person_change_on_conflict(&candidates);
+        let conflict = (has_different_values(&candidates)
+            && candidates.iter().any(|candidate| candidate.id == *backing))
+        .then(|| SyncConflict {
+            candidates: candidates
+                .iter()
+                .map(|candidate| SyncCandidate {
+                    in_use: candidate.id == *backing,
+                    item_id: candidate.id.clone(),
+                    version: candidate.version,
+                    owner: candidate.owner.to_owned(),
+                    created_at_ms: candidate.created_at_ms,
+                })
+                .collect(),
+        });
+        let mut items: Vec<_> = candidates
+            .into_iter()
+            .map(|candidate| SyncItem {
+                in_use: candidate.id == *backing,
+                item_id: candidate.id,
+                version: candidate.version,
+                owner: candidate.owner.to_owned(),
+                created_at_ms: candidate.created_at_ms,
+            })
+            .collect();
+        items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+        inventory.insert(
             name.id,
-            SyncConflict {
-                candidates: candidates
-                    .into_iter()
-                    .map(|candidate| SyncCandidate {
-                        in_use: candidate.id == *backing,
-                        item_id: candidate.id,
-                        version: candidate.version,
-                        owner: candidate.owner.to_owned(),
-                        created_at_ms: candidate.created_at_ms,
-                    })
-                    .collect(),
+            SyncRowInventory {
+                live: SyncInventory { items },
+                conflict,
+                blocks_person_change,
             },
         );
     }
-    Ok(conflicts)
+    Ok(inventory)
 }
 
 impl EncryptedStore {
+    /// Advisory check for a login session. Completing the session repeats this
+    /// comparison under the writer, after the person has provided the key.
+    pub fn check_credential_sync_change(
+        &self,
+        id: &str,
+        items: Option<&[SyncResolveCandidate]>,
+    ) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            self.check_person_sync_change_tx(conn, SyncName::Credential(id), items)
+        })?
+    }
+
+    pub fn sync_box_configured_read_only(path: &std::path::Path) -> Result<bool, StoreOpError> {
+        let map_err = |error: rusqlite::Error| StoreError::Backend(error.to_string());
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map_err)?;
+        Ok((sync_schema_present(&conn).map_err(map_err)?)
+            && own_box(&conn).map_err(map_err)?.is_some())
+    }
+
+    pub fn sync_items_read_only(
+        path: &std::path::Path,
+        key: &MasterKey,
+        domain: &str,
+        id: &str,
+    ) -> Result<Option<Vec<SyncResolveCandidate>>, StoreOpError> {
+        let map_err = |error: rusqlite::Error| StoreError::Backend(error.to_string());
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map_err)?;
+        let tx = conn.unchecked_transaction().map_err(map_err)?;
+        Ok(
+            inventory_from_snapshot(&tx, key, Domain::from_db(domain).map_err(map_err)?)
+                .map_err(map_err)?
+                .remove(id)
+                .map(|row| row.live.reviewed_items()),
+        )
+    }
+
+    pub fn sync_items_for(
+        &self,
+        domain: &str,
+        id: &str,
+    ) -> Result<Option<Vec<SyncResolveCandidate>>, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            Ok(
+                inventory_from_snapshot(conn, &self.key, Domain::from_db(domain)?)?
+                    .remove(id)
+                    .map(|row| row.live.reviewed_items()),
+            )
+        })?)
+    }
+
     /// Before building an ordinary outgoing list for this recipient, require
     /// `Ok(true)`. `Ok(false)` records `own_item_unreadable`; an error also
     /// blocks publication. Do not gate key entries, `ended`, or empty abandon
@@ -593,8 +728,93 @@ impl EncryptedStore {
         id: &str,
     ) -> Result<Option<SyncConflict>, StoreOpError> {
         Ok(self.store.with_read(|conn| {
-            Ok(conflicts_from_snapshot(conn, &self.key, Domain::from_db(domain)?)?.remove(id))
+            Ok(
+                inventory_from_snapshot(conn, &self.key, Domain::from_db(domain)?)?
+                    .remove(id)
+                    .and_then(|row| row.conflict),
+            )
         })?)
+    }
+
+    pub(in crate::store) fn check_person_sync_change_tx(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(conn, name, expected, |_| Ok(()))
+    }
+
+    pub(in crate::store) fn prepare_person_sync_change_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(tx, name, expected, |candidates| {
+            rebuild_live_peer_refs(tx, name, live_peers(candidates))
+        })
+    }
+
+    fn review_person_sync_change(
+        &self,
+        tx: &Connection,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+        prepare: impl FnOnce(&[Candidate<'_>]) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let unsynced = || {
+            if expected.is_some() {
+                Err(StoreOpError::SyncChangeStale)
+            } else {
+                Ok(())
+            }
+        };
+        if !sync_schema_present(tx)? {
+            return Ok(unsynced());
+        }
+        let Some(own_box) = own_box(tx)? else {
+            return Ok(unsynced());
+        };
+        let (domain, id) = name.parts();
+        let item_name = ItemName {
+            domain: Domain::from_db(domain)?,
+            id: id.into(),
+        };
+        let retained = apply::load_retained(tx, &self.key)?;
+        let live = read_live(tx, &self.key, &own_box, &retained)?;
+        let Some(candidates) = live.by_name.get(&item_name) else {
+            if expected.is_none() {
+                prepare(&[])?;
+            }
+            return Ok(unsynced());
+        };
+        if matches!(
+            sync_local::row_value(tx, &self.key, name)?,
+            sync_local::RowValue::Ineligible
+        ) {
+            return Ok(unsynced());
+        }
+        if !expected.is_some_and(|items| {
+            valid_sync_items(items) && resolve::matches_live_items(candidates, items)
+        }) {
+            return Ok(Err(StoreOpError::SyncChangeStale));
+        }
+        if refuse_person_change_on_conflict(candidates) {
+            return Ok(Err(StoreOpError::SyncConflictUnresolved { count: 1 }));
+        }
+        prepare(candidates)?;
+        Ok(Ok(()))
+    }
+
+    pub(in crate::store) fn secret_sync_items_from_snapshot(
+        &self,
+        conn: &Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<Vec<SyncResolveCandidate>>> {
+        Ok(inventory_from_snapshot(conn, &self.key, Domain::Secret)?
+            .remove(name)
+            .map(|row| row.live.reviewed_items()))
     }
 
     pub(super) fn sync_materialize_tx(
@@ -1035,7 +1255,7 @@ fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> 
         )
         .optional()?;
     if let Some(incarnation) = incarnation {
-        store_agent_secrets::delete_secret_rows_tx(tx, name, &incarnation)?;
+        store_agent_secrets::delete_synced_secret_rows_tx(tx, name, &incarnation)?;
         Ok(true)
     } else {
         Ok(false)

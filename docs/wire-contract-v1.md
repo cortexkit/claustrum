@@ -3301,6 +3301,7 @@ Error, as described in § 2.
 | `credential_id_is_remote` | permanent | Accept would collide with a remote id; local/remote replacement is not implicit. |
 | `kind_mismatch` | permanent | Accept replacement or transfer-key recovery would change the stored kind. |
 | `transfer_replace_refused` | permanent | Accept cannot read the stored record or the stored record is not eligible for transfer. |
+| `not_found` | permanent | `--replace` cannot overwrite a synced target name. No items are removed and the pending transfer is unchanged. |
 | `transfer_too_large` | permanent | Body exceeds 64 KiB plaintext bound. |
 | `transfer_queue_full` | transient | Receiver's pending queue bound reached. |
 | `transfer_conflict` | permanent | Existing sender/id with a different body hash. |
@@ -3664,6 +3665,16 @@ exposes values in listings or diagnostics.
 
 #### Listing duplicates and resolving a candidate
 
+An existing eligible name is synced once the vault has a Computer Box ID and
+the name has a live sync item; before that, listings omit `sync` and changes
+remain local. A synced row on trusted Desktop `secret.list` or `connectors.list`,
+authenticated `admin.status`, or `ck auth list --json` carries
+`sync: {items: [{item_id, version, owner, created_at_ms, in_use}]}`, even when
+it has only one item. The items are sorted by item ID. `owner` is a Computer
+Box ID (32 lowercase hex digits), and `in_use` is always a boolean. Neither
+item values nor their digests appear. This member is independent of
+`sync_conflict`, which keeps its existing shape and ordering.
+
 For one name, the equality projection is kind, scope and material for a
 secret, or kind and payload for a credential. One group does not make a
 duplicate. When more than one group is live, the vault serves the earliest
@@ -3745,6 +3756,44 @@ Example request parameters and complete success response body:
 ```json
 {"result":{"status":"resolved"}}
 ```
+
+#### Changing a synced name
+
+A person replacing or removing a synced credential, deleting a synced secret,
+or changing the credential's synced metadata sends `items` at the operation's
+top level. Use the complete reviewed set from that row's `sync.items`, retaining
+only `{item_id, version}`. The validation is the same as for `sync.resolve`,
+except a change accepts **1** to 256 unique IDs in ascending order. Do not send
+an empty array or `null`. Show that the change reaches all the person's computers.
+
+This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
+`admin.set_providers`, replacement modes of `admin.store` and
+`admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
+replacement `key.create` and key-mode `login.start`. CLI changes read and send the
+set themselves. Create-only operations (`admin.secret_put`, phone secret deposit,
+`key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
+Gateway configuration is fixed at creation; label is selected at creation and
+stored expiry and resource changes ride on a record replacement. Local metadata
+not projected into sync (such as state, identity and plan) is not part of this rule.
+
+| Refusal | When |
+|---|---|
+| `invalid_params` / `permanent` | A supplied set has an invalid shape, item address, order or count. |
+| `not_found` / `permanent` | A synced name's set is missing, an item was added or removed, or a version changed in place. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
+| `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. |
+
+`admin.reclassify` is not a trusted Desktop operation. On signed admin and the
+CLI it needs no per-name sets, but refuses the entire operation with
+`sync_conflict_unresolved` and a count if a name it would change has different
+live values. The CLI reports how many synced names it would update.
+
+Module writes do not acquire a reviewed set or refuse a conflict. An admitted
+cookie re-deposit replaces the configured module's current value as before,
+including normal sync replacement notes and retirements. Local-only observations
+such as `report_auth_failure` do not pick a candidate or change the sync set;
+refresh retains its existing write rules.
+
+See the [real handler exchanges](../crates/credentials-module/tests/fixtures/sync-change-sets-v1/).
 
 ## 15. Fonso secrets
 
@@ -4562,7 +4611,7 @@ Two steps, told apart by their key sets. Step 1 is `{name}`; it answers
 `{status: "approval_required", request_id, statement_b64url, expires_at_ms}` for a delete
 statement. A name with no row answers the uniform `not_found`; an unset self member id
 answers `secret_setup_incomplete`. A repeat while a live delete request exists for that
-incarnation returns the same request.
+incarnation and the same sync set returns the same request.
 
 The trusted desktop route may request this same statement without pairing or phone keys.
 Step 1 does not delete the secret and is available even when development approvals are off.
@@ -4582,6 +4631,20 @@ On the phone, step 2 is `{envelope_b64url, signature_b64url}` with a `delete` en
 (no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
+
+For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
+`request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
+the exact reviewed `items` and `all_computers: true`. The v1 statement continues unchanged
+for unsynced names. A v1 commit for a now-synced name is refused, even if it was
+signed before sync. If any valid delete in the batch has a missing or stale set,
+the entire commit replies `{error:{code:"not_found",class:"permanent"}}`. If a
+matching set has different values, the code is `sync_conflict_unresolved`. No
+item of the batch is deleted and no observation or replay entry is written.
+Sync replacement or removal retains earlier delete requests until they expire,
+so a stale signature cannot authorize another item in the same batch even when
+the secret's incarnation changed.
+Phone Build 524 cannot review v2 and refuses the unknown tag and fields before
+signing.
 
 On the trusted desktop without confirmation, the [development form](#development-desktop-approvals) is:
 `{envelope_b64url}` with the same canonical delete envelope and the all-zero device
@@ -5313,6 +5376,7 @@ the message is fixed text and never echoes the request.
 |---|---|---|---|
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
 | `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit |
+| `sync_conflict_unresolved` | `permanent` | result error | The reviewed delete set matches but includes different live values; resolve before deleting. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |
@@ -5525,7 +5589,9 @@ so this is not `store_error`; commit repeats the check. The existing v2-tag rule
 remains for every secret: a forwarded flow_id equal to either v2 tag is refused at
 request and commit, while a local flow_id equal to a v2 tag remains accepted.
 
-Delete is unchanged: `ck-secret-delete-statement/v1` carries no scope or asker.
+Delete carries no scope or asker. Unsynced deletes still use
+`ck-secret-delete-statement/v1`; synced deletes use v2 with
+`all_computers: true` and the sorted `items` set.
 Its commit branch decodes no scope and removes even a corrupt extended row, its
 grants and pending requests. A corrupt scope on an approve instead takes
 `approval_quarantine`: the row becomes `corrupt`, one `SecretQuarantine` audit is
@@ -9958,12 +10024,12 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `op` | `v` | Other params |
 |---|---|---|
 | `admin.status` | 1 | — |
-| `admin.remove` | 1 | `id` |
+| `admin.remove` | 1 | `id`, `items` for a synced name |
 | `admin.logout` | 1 | `id` |
 | `admin.reactivate` | 1 | `id` |
 | `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
 | `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?` |
-| `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids` |
+| `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
@@ -10006,11 +10072,15 @@ removable id, the vault asks the daemon on the request's channel and epoch with
 `Delete the sign-in <credential id> from this computer. This can't be undone.` If the id cannot fit
 in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
 “Delete a stored sign-in from this computer. This can't be undone.”
+When `items` is supplied, both prompts say “all your computers” instead.
+The final write checks the set again in its transaction.
 
 | Refusal | Class | Reason |
 |---|---|---|
 | `approval_declined` | `permanent` | `person`, `backoff` (with `retry_after_ms` when applicable), `route_closed`, `caller_cancelled`, or `module_closed` |
 | `approval_unavailable` | `transient` | `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, or `provider_error` |
+| `not_found` | `permanent` | The reviewed set for the synced name is missing or stale. |
+| `sync_conflict_unresolved` | `permanent` | Resolve the different live values before applying the change. |
 
 The refusal is under `Response.result.error`. An unavailable client gives
 `unsupported_platform`; transport or unexpected replies give `provider_error`
@@ -10041,6 +10111,7 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
    |---|---|
    | `InvalidAgentSsh`, `InvalidDisplayName` | `invalid_params` |
    | `SecretNameExists` | `name_exists` |
+   | `SyncChangeStale`, `SyncConflictUnresolved` | `not_found`, `sync_conflict_unresolved`, respectively. |
    | `DeclaredGrant`, `SettingsGrant` | `declared_grant` |
    | `ConditionHomeOwned`, `SecretSetupIncomplete`, `SecretMultiHostDisabled`, `SecretBasicAuthDisabled`, `SecretLocalProgramsDisabled`, `InvalidCredentialId`, `InvalidCategoryName`, `InvalidServiceName`, `ServiceInProviderCatalog`, `InvalidPlanTier`, `InvalidProviderId`, `InvalidGatewaySettings`, `GatewayFixed`, `KindMismatch`, `InvalidPrincipal`, `EnrollmentNameHasGrants`, `CredentialIdIsRemote`, `CredentialIdIsLocal`, `InvalidMemberId`, `MemberGrantSharingSwitch`, `RemoteRecordHomeWatch`, `TransferKeyReserved`, `FleetKeyReserved`, `BusKeyReserved`, `HubAudienceReserved`, `TransferKeyProtected`, `PolicyRootProtected`, `GitHubAppCompanionProtected`, `PolicyRootExists`, `PolicyRootEstablished`, `PolicyRootAbsent`, `SigningKeyNotFound`, `NotSigningKey` | The variant's snake_case name (including `github_app_companion_protected`). |
 
@@ -10085,6 +10156,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `not_found` | The requested item was not found. |
 | `exists` | The requested item already exists. |
 | `conflict` | The item changed before the operation could complete. |
+| `sync_conflict_unresolved` | Resolve the different synced values before making this change. |
 | `fenced` | Another process took over the vault. |
 | `corrupt` | The vault could not read the credential. |
 | `needs_reauth` | Sign in again to use this credential. |
@@ -10545,7 +10617,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?}`. `provider` and `id`
+Params: `{provider?, id?, replace, items?, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -10553,6 +10625,11 @@ vault resolves the provider's default, preferring OAuth, then Google OAuth,
 then an API-key row. A mismatched or invalid id is refused before provider I/O.
 `replace: false` refuses an existing resolved id at start; the check at commit
 is authoritative. `replace: true` may replace only a credential of the same kind.
+In key mode with `replace: true`, send `items` for a synced name. The vault checks
+the set at start and again in the replacement transaction (which also writes any
+default provider IDs). `items` is invalid in other modes. A late refusal uses the
+terminal event `{event:"failed",reason:"not_found"}` for a missing or stale set,
+or `{event:"failed",reason:"sync_conflict_unresolved"}` for different live values.
 The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
@@ -10978,10 +11055,11 @@ invalid names and a duplicate create.
 
 Like `apikey.create`, this mutation requires a local route with the daemon's
 `operator_app` stamp (§ 20). Send the closed object
-`{provider, label?, fields, connect_ref?, replace?, media?}`. The label is 1–64
+`{provider, label?, fields, connect_ref?, replace?, media?, items?}`. The label is 1–64
 bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
 `A-Za-z0-9._:-`. It cannot be combined with `replace: true`; optional
-members cannot be `null`.
+members cannot be `null`. `items` is valid only on replacement and is required
+when replacing a synced name.
 
 `fields` contains exactly the names advertised by `login.providers`. For App
 Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10
@@ -11020,7 +11098,8 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `invalid_fields` | A field name is missing or extra. |
 | `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
 | `exists` | Creation would occupy an id already held by any kind of record. |
-| `not_found` | The id is absent or not a token key when replacing. |
+| `not_found` | The id is absent, is not a token key when replacing, or the reviewed sync set is missing or stale. |
+| `sync_conflict_unresolved` | A reviewed replacement would remove different live values; resolve them first. |
 
 The current [desktop samples](../crates/credentials-module/tests/fixtures/token-key-v1.1/README.md)
 show an ungrouped token key. The original `token-key-v1` recordings are unchanged.

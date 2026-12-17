@@ -1589,6 +1589,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             id: Some(id.into()),
             resource: (provider == "mcp").then(|| "https://example.test/mcp".into()),
             replace: Some(false),
+            items: None,
             connect_ref: None,
             media: None,
             device: None,

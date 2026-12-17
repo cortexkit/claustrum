@@ -17,6 +17,7 @@ pub const FLOW_STATEMENT_TAG: &[u8] = b"ck-secret-flow-statement/v1";
 pub const FLOW_STATEMENT_V2_TAG: &[u8] = b"ck-secret-flow-statement/v2";
 pub const FLOW_STATEMENT_V3_TAG: &[u8] = b"ck-secret-flow-statement/v3";
 pub const DELETE_STATEMENT_TAG: &[u8] = b"ck-secret-delete-statement/v1";
+pub const SYNC_DELETE_STATEMENT_TAG: &str = "ck-secret-delete-statement/v2";
 pub const USE_ENVELOPE_TAG: &[u8] = b"ck-secret-use-envelope/v1";
 pub const MAX_SECRET_NAME_BYTES: usize = 64;
 pub const SECRET_RECORD_VERSION: u64 = 1;
@@ -46,6 +47,7 @@ pub enum SecretError {
     InvalidParams,
     LimitExceeded,
     NotFound,
+    SyncConflictUnresolved,
     Ambiguous,
     PairingUnavailable,
     PhoneNotAttested,
@@ -78,6 +80,7 @@ impl SecretError {
             Self::InvalidParams => "invalid_params",
             Self::LimitExceeded => "limit_exceeded",
             Self::NotFound => "not_found",
+            Self::SyncConflictUnresolved => "sync_conflict_unresolved",
             Self::Ambiguous => "ambiguous",
             Self::PairingUnavailable => "pairing_unavailable",
             Self::PhoneNotAttested => "phone_not_attested",

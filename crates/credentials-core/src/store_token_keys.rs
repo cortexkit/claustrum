@@ -15,6 +15,9 @@ pub enum TokenKeyWriteMode<'a> {
         media: Option<bool>,
     },
     Replace,
+    ReplaceReviewed {
+        items: Option<&'a [SyncResolveCandidate]>,
+    },
 }
 
 /// Generic admin and federation deposits may not write token-key records or ids.
@@ -74,7 +77,10 @@ impl EncryptedStore {
         categories.dedup();
         let mut record =
             VaultRecord::new_static(CredentialKind::TokenKey, "token_key", field_set, None);
-        let replace = matches!(mode, TokenKeyWriteMode::Replace);
+        let replace = matches!(
+            mode,
+            TokenKeyWriteMode::Replace | TokenKeyWriteMode::ReplaceReviewed { .. }
+        );
         let op = if replace {
             AuditOp::Overwrite
         } else {
@@ -85,11 +91,16 @@ impl EncryptedStore {
             record.payload.expose(),
         ));
         let created = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let TokenKeyWriteMode::ReplaceReviewed { items } = mode {
+                if let Err(error) = self.prepare_person_sync_change_tx(tx, SyncName::Credential(id), items)? {
+                    return Ok(Err(error));
+                }
+            }
             let now = now_ms();
             let sync = replace.then(|| self.sync_local_before_tx(tx, SyncName::Credential(id))).transpose()?;
             let mut pins = FlowPinReplacement::default();
             let media_dropped = match mode {
-                TokenKeyWriteMode::Replace => {
+                TokenKeyWriteMode::Replace | TokenKeyWriteMode::ReplaceReviewed { .. } => {
                     pins = match self.replace_token_key_in_tx(tx, id, &mut record, now, actor, approval.confirmed_flow_pins())? {
                         Ok(pins) => pins,
                         Err(error) => return Ok(Err(error)),

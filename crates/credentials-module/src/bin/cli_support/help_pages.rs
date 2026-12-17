@@ -116,11 +116,11 @@ fn secret_help(path: &str) -> Option<String> {
             " (<name> | --name <name>) --kind <kind> [flags]",
             "  --kind <kind>           api-key, site-login, or local-program\n  --name <name>           secret name, if not given as the first argument\n  --host <host>           API key: allow requests to this host\n  --rule <host[/prefix]>  API key: allow this host and path (repeatable)\n  --path-prefix <path>    API key: narrow --host to paths with this prefix\n  --location <where>      API key: where to put it (default: bearer header)\n  --origin <https://host> site login: allow sign-in at this origin (repeatable)\n  --program <sudo>        local program that receives the value\n  --use <use>             optional use, which must match the program\n  --target <user>         approved local user (repeatable)\n  --material-file <path>  read the secret from a private file (mode 0600)\n\nStore a Fonso secret under a new name. Omit --material-file to enter the\nsecret without echoing it. Use --rule or --host with an optional prefix,\nnot both.",
         ),
-        "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants."),
+        "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants.\nSynced names show the owning computer and version of each item."),
         "secret grants" => ("", "List live grants to use Fonso secrets."),
         "secret delete" => (
             " (<name> | --name <name>)",
-            "  --name <name>  secret name, instead of giving it as the first argument\n\nDelete a Fonso secret along with its grants and pending requests.",
+            "  --name <name>  secret name, instead of giving it as the first argument\n\nDelete a Fonso secret along with its grants and pending requests.\nFor a synced secret, this deletes the value on all your computers.\nResolve different live values before deleting.",
         ),
         "secret revoke" => (
             " --grant-id <id>",

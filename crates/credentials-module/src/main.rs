@@ -6825,6 +6825,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_change_sets_module_cookie_redeposit_bypasses_person_review() {
+        use base64::Engine as _;
+        use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+        let (surface, admin, store) = deposit_cookie_rig(149);
+        deposit_cookie_grant(&store, "cerebellum", GrantOperation::Deposit);
+        let created = deposit_cookie_frame(
+            &surface,
+            &admin,
+            deposit_cookie_principal(),
+            OP_DEPOSIT_COOKIE,
+            deposit_cookie_params(),
+        )
+        .await;
+        assert_eq!(
+            deposit_cookie_body(&created)["result"]["outcome"],
+            "created"
+        );
+        let owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let item = "11111111111111111111111111111111";
+        let peer_time: i64 = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT created_at_ms + 1 FROM credentials WHERE credential_id=?1",
+                    [DEPOSIT_COOKIE_ID],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        let list = json!({"kind":"list","generation":"1","items":[{
+            "item_id":item,"owner":owner,"name":{"domain":"credential","id":DEPOSIT_COOKIE_ID},
+            "version":1,"created_at_ms":peer_time,
+            "value":{"kind":"cookie","payload":base64::engine::general_purpose::STANDARD.encode(b"session=fixture-peer"),"provider_ids":[]}
+        }],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        assert_eq!(
+            store
+                .apply_verified_sync_list(
+                    &SyncReadContext {
+                        fingerprint: owner,
+                        stream_key: "fixture",
+                        writer_box: owner,
+                        own_box: "cccccccccccccccccccccccccccccccc",
+                        generation: 1,
+                    },
+                    &serde_json::to_vec(&list).unwrap()
+                )
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        assert!(store
+            .sync_conflict_for("credential", DEPOSIT_COOKIE_ID)
+            .unwrap()
+            .is_some());
+        let next_version = store.meta(DEPOSIT_COOKIE_ID).unwrap().record_version + 1;
+
+        let mut params = deposit_cookie_params();
+        params["cookie"] = json!("session=fixture-redeposit");
+        let reply = deposit_cookie_frame(
+            &surface,
+            &admin,
+            deposit_cookie_principal(),
+            OP_DEPOSIT_COOKIE,
+            params.clone(),
+        )
+        .await;
+        let response = deposit_cookie_body(&reply);
+        assert_eq!(
+            response,
+            wrap_result(
+                json!({"id":DEPOSIT_COOKIE_ID,"outcome":"replaced","record_version":next_version})
+            )
+        );
+        let note: (String, i64, String) = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT item_id, version, owner FROM sync_replace_notes",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(note, (item.into(), 1, owner.into()));
+        assert!(store
+            .sync_conflict_for("credential", DEPOSIT_COOKIE_ID)
+            .unwrap()
+            .is_none());
+        let case =
+            json!({"request":{"method":OP_DEPOSIT_COOKIE,"params":params},"response":response});
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/sync-change-sets-v1/module-cookie.json");
+        let bytes = format!("{}\n", serde_json::to_string_pretty(&case).unwrap());
+        if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+            std::fs::write(path, bytes).unwrap();
+        } else {
+            assert_eq!(std::fs::read(path).unwrap(), bytes.as_bytes());
+        }
+    }
+
+    #[tokio::test]
     async fn deposit_cookie_create_replace_route_pins_categories_identity_and_audit() {
         let (surface, admin, store) = deposit_cookie_rig(151);
         deposit_cookie_grant(&store, "cerebellum", GrantOperation::Deposit);

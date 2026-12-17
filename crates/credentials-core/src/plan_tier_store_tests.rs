@@ -683,6 +683,7 @@ fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
             };
             let op = if identity_policy {
                 AdminOpBody::StoreWithIdentityPolicy {
+                    items: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: id.clone(),
                     record: Box::new(incoming.clone()),
@@ -695,6 +696,7 @@ fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
                 }
             } else {
                 AdminOpBody::Store {
+                    items: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: id.clone(),
                     record: Box::new(incoming.clone()),

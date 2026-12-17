@@ -1157,6 +1157,7 @@ pub(crate) fn store_op(
 ) -> AdminOpBody {
     match mode {
         StoreMode::ReplaceUnconditional => AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.to_string(),
             record: Box::new(record),
@@ -1164,6 +1165,7 @@ pub(crate) fn store_op(
             clear_identity: false,
         },
         mode => AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.to_string(),
             record: Box::new(record),
@@ -1198,6 +1200,7 @@ pub(crate) fn set_deposit_providers<E>(
 ) -> Result<(), DepositError<E>> {
     if !ids.is_empty() {
         apply(AdminOpBody::SetProviders {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: id.into(),
             mode: SetProvidersMode::Add,

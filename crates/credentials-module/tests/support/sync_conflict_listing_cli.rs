@@ -1,7 +1,8 @@
 use serde_json::Value;
 
 use super::sync_conflict_fixture::{
-    apply_copy, assert_no_material, expected_conflict, KEY_ID, SECRET_NAME, THIRD_ITEM,
+    apply_copy, apply_copy_generation, assert_no_material, expected_conflict, KEY_ID, SECRET_NAME,
+    THIRD_ITEM,
 };
 use super::{open_leased_store, GrantCliVault};
 
@@ -34,6 +35,72 @@ fn assert_no_conflicts(vault: &GrantCliVault) {
         assert!(text.contains(name));
         assert!(!text.contains("versions from different computers"));
     }
+}
+
+#[test]
+fn sync_change_sets_cli_warns_and_sends_reviewed_items_without_a_flag() {
+    let vault = GrantCliVault::new("sync-change-sets-cli");
+    vault.bootstrap();
+    apply_copy(&open_leased_store(&vault.data_dir, &vault.key_path), 0);
+    let row = key_row(&vault);
+    assert_eq!(row["sync"]["items"][0]["version"], 1);
+    assert_eq!(row["sync"]["items"][0]["in_use"], true);
+    let listed = stdout(&vault, &["secret", "list"]);
+    assert!(listed.contains("sync 33333333333333333333333333333333:1"));
+    for (args, name) in [
+        (&["remove", "--id", KEY_ID][..], KEY_ID),
+        (&["secret", "delete", SECRET_NAME][..], SECRET_NAME),
+    ] {
+        let output = vault.run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("This change removes the value on all your computers.")
+                .count(),
+            1
+        );
+    }
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert!(store.meta(KEY_ID).is_err());
+}
+
+#[test]
+fn sync_change_sets_cli_login_warns_once_across_two_guarded_writes() {
+    let vault = GrantCliVault::new("sync-change-sets-cli-login");
+    vault.bootstrap();
+    let id = "apikey:cheapllm";
+    apply_copy_generation(
+        &open_leased_store(&vault.data_dir, &vault.key_path),
+        id,
+        0,
+        1,
+    );
+    let payload = vault.root.join("fixture-key");
+    std::fs::write(&payload, "fixture-cli-login-replacement\n").unwrap();
+    let output = vault.run(&[
+        "login",
+        "--provider",
+        "cheapllm",
+        "--replace",
+        "--no-browser",
+        "--payload-file",
+        payload.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("This change replaces the value on all your computers.")
+            .count(),
+        1
+    );
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert_eq!(store.provider_ids(id).unwrap(), ["cheapllm"]);
+    assert_eq!(
+        store.sync_items_for("credential", id).unwrap().unwrap()[0].version,
+        2
+    );
 }
 
 #[test]

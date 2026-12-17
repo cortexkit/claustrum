@@ -42,6 +42,24 @@ enum ItemMode<'a, 'tx> {
     Preview(&'a mut Option<DesktopSecretItem>),
 }
 
+fn delete_statement(
+    id: &str,
+    member: &str,
+    name: &str,
+    kind: &str,
+    incarnation: &str,
+    expiry: i64,
+    items: Option<&[SyncResolveCandidate]>,
+) -> Value {
+    let mut statement = agent_secret::delete_statement(id, member, name, kind, incarnation, expiry);
+    if let Some(items) = items {
+        statement["v"] = json!(agent_secret::SYNC_DELETE_STATEMENT_TAG);
+        statement["items"] = json!(items);
+        statement["all_computers"] = json!(true);
+    }
+    statement
+}
+
 fn desktop_use_item(pending: &Pending, owner: &str) -> DesktopSecretItem {
     DesktopSecretItem::Use {
         name: pending.name.clone(),
@@ -193,16 +211,49 @@ impl EncryptedStore {
         let Some((kind, incarnation)) = secret else {
             return Ok(Err(SecretError::NotFound));
         };
+        let items = self.secret_sync_items_from_snapshot(tx, name)?;
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
-        let prior: Option<(String,Vec<u8>,i64)> = tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='delete' AND incarnation=?1",[&incarnation],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        // Keep earlier statements until expiration so a signed stale request
+        // still identifies the name and refuses the entire delete batch.
+        let prior = {
+            let mut query = tx.prepare("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='delete' AND incarnation=?1 ORDER BY request_expires_at_ms DESC, request_id DESC")?;
+            let mut rows = query.query([&incarnation])?;
+            let mut prior = None;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let bytes: Vec<u8> = row.get(1)?;
+                let expiry = row.get(2)?;
+                let current = delete_statement(
+                    &id,
+                    &member,
+                    name,
+                    &kind,
+                    &incarnation,
+                    expiry,
+                    items.as_deref(),
+                );
+                if serde_json::from_slice::<Value>(&bytes).ok().as_ref() == Some(&current) {
+                    prior = Some((id, bytes, expiry));
+                    break;
+                }
+            }
+            prior
+        };
         let (id, bytes, expiry) = if let Some(prior) = prior {
             prior
         } else {
             let id = agent_secret::request_id(now)
                 .map_err(|_| rusqlite_err("request id generation failed"))?;
             let expiry = now + SECRET_PENDING_LIFETIME_LIMIT_MS;
-            let statement =
-                agent_secret::delete_statement(&id, &member, name, &kind, &incarnation, expiry);
+            let statement = delete_statement(
+                &id,
+                &member,
+                name,
+                &kind,
+                &incarnation,
+                expiry,
+                items.as_deref(),
+            );
             let bytes = serde_json::to_vec(&statement)
                 .map_err(|_| rusqlite_err("statement encoding failed"))?;
             let digest = phone::hex(&payload_hash(&bytes));
@@ -257,6 +308,28 @@ impl EncryptedStore {
             }
         }
         let actor = authority.actor(fingerprint, false);
+        if delete {
+            // Validate every reviewed set before applying any item in the batch.
+            for item in &envelope.items {
+                let mut sync_refusal = None;
+                self.secret_approval_item_tx(
+                    tx,
+                    ItemMode::Preview(&mut None),
+                    item,
+                    &envelope,
+                    member.as_deref(),
+                    &hash,
+                    &actor,
+                    None,
+                    true,
+                    now,
+                    &mut sync_refusal,
+                )?;
+                if let Some(refusal) = sync_refusal {
+                    return Ok(Err(refusal));
+                }
+            }
+        }
         let mut results = Vec::with_capacity(envelope.items.len());
         for item in &envelope.items {
             if single_entry || (paired_batch && has_entry_request(tx, item)?) {
@@ -306,6 +379,7 @@ impl EncryptedStore {
                 card_ref,
                 delete,
                 now,
+                &mut None,
             )?;
             if accepted {
                 results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
@@ -384,6 +458,7 @@ impl EncryptedStore {
             let local_disabled = !phone::local_programs_enabled(conn)
                 && conn.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get::<_, bool>(0))?;
             let mut display = None;
+            let mut sync_refusal = None;
             if !local_disabled {
                 self.secret_approval_item_tx(
                     conn,
@@ -396,7 +471,11 @@ impl EncryptedStore {
                     None,
                     delete,
                     now,
+                    &mut sync_refusal,
                 )?;
+            }
+            if let Some(refusal) = sync_refusal {
+                return Ok(Err(refusal));
             }
             items.extend(display);
             let code = if local_disabled {
@@ -428,6 +507,7 @@ impl EncryptedStore {
         card_ref: Option<&str>,
         delete: bool,
         now: i64,
+        sync_refusal: &mut Option<SecretError>,
     ) -> rusqlite::Result<bool> {
         let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?})).optional()?;
         let Some(p) = pending else {
@@ -501,15 +581,51 @@ impl EncryptedStore {
             );
         }
         let row = conn.query_row("SELECT kind,state,host,path_prefix,location,origin,envelope,scope_json FROM agent_secrets WHERE name=?1 AND incarnation=?2",rusqlite::params![p.name,p.incarnation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?))).optional()?;
-        let Some((kind, state, host, path_prefix, location, origin, blob, scope_json)) = row else {
-            return Ok(false);
-        };
         if delete {
-            if e.duration != "none"
-                || statement["v"] != "ck-secret-delete-statement/v1"
-                || statement.get("asking_member_id").is_some()
-            {
+            if e.duration != "none" || statement.get("asking_member_id").is_some() {
                 return Ok(false);
+            }
+            let items = match statement["v"].as_str() {
+                Some("ck-secret-delete-statement/v1") => None,
+                Some(agent_secret::SYNC_DELETE_STATEMENT_TAG)
+                    if statement["all_computers"] == true =>
+                {
+                    let Ok(items) = serde_json::from_value::<Vec<SyncResolveCandidate>>(
+                        statement["items"].clone(),
+                    ) else {
+                        return Ok(false);
+                    };
+                    Some(items)
+                }
+                _ => return Ok(false),
+            };
+            // Sync may have replaced the incarnation since the statement was issued.
+            // A retained statement identifies the stale item but cannot authorize
+            // deleting the replacement or any other secret in the same batch.
+            if row.is_none() {
+                *sync_refusal = Some(SecretError::NotFound);
+                return Ok(false);
+            }
+            let name = SyncName::Secret(&p.name);
+            let review = match &mode {
+                ItemMode::Write(tx) => {
+                    self.prepare_person_sync_change_tx(tx, name, items.as_deref())
+                }
+                ItemMode::Preview(_) => {
+                    self.check_person_sync_change_tx(conn, name, items.as_deref())
+                }
+            }?;
+            match review {
+                Ok(()) => {}
+                Err(StoreOpError::SyncChangeStale) => {
+                    *sync_refusal = Some(SecretError::NotFound);
+                    return Ok(false);
+                }
+                Err(StoreOpError::SyncConflictUnresolved { .. }) => {
+                    *sync_refusal = Some(SecretError::SyncConflictUnresolved);
+                    return Ok(false);
+                }
+                Err(_) => return Err(rusqlite_err("unexpected sync change refusal")),
             }
             let Some(tx) = mode.writer(|| {
                 let grants = conn.query_row(
@@ -517,7 +633,7 @@ impl EncryptedStore {
                     rusqlite::params![p.incarnation, now],
                     |row| row.get(0),
                 )?;
-                Ok(DesktopSecretItem::Delete { name: p.name.clone(), grants })
+                Ok(DesktopSecretItem::Delete { name: p.name.clone(), grants, all_computers: items.is_some() })
             })? else {
                 return Ok(true);
             };
@@ -534,6 +650,9 @@ impl EncryptedStore {
             )?;
             return Ok(true);
         }
+        let Some((kind, state, host, path_prefix, location, origin, blob, scope_json)) = row else {
+            return Ok(false);
+        };
         if state != "active"
             || !statement["durations"]
                 .as_array()
@@ -900,16 +1019,35 @@ pub(in crate::store) fn delete_secret_rows_tx(
     name: &str,
     incarnation: &str,
 ) -> rusqlite::Result<()> {
-    for table in [
-        "secret_grants",
-        "secret_flow_grants",
-        "secret_pending_requests",
-    ] {
+    delete_secret_rows(tx, name, incarnation, false)
+}
+
+pub(in crate::store) fn delete_synced_secret_rows_tx(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    incarnation: &str,
+) -> rusqlite::Result<()> {
+    delete_secret_rows(tx, name, incarnation, true)
+}
+
+fn delete_secret_rows(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    incarnation: &str,
+    retain_delete_requests: bool,
+) -> rusqlite::Result<()> {
+    for table in ["secret_grants", "secret_flow_grants"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE incarnation=?1"),
             [incarnation],
         )?;
     }
+    // Keep signed delete statements recognizable until the normal expiry sweep.
+    // Their old incarnation prevents them from authorizing the replacement.
+    tx.execute(
+        "DELETE FROM secret_pending_requests WHERE incarnation=?1 AND (NOT ?2 OR request_kind!='delete')",
+        rusqlite::params![incarnation, retain_delete_requests],
+    )?;
     tx.execute(
         "DELETE FROM agent_secrets WHERE incarnation=?1",
         [incarnation],

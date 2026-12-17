@@ -431,6 +431,7 @@ fn policy_root_mutations_are_refused_before_duplicate_or_not_found_checks() {
             let error = apply(
                 &store,
                 AdminOpBody::Store {
+                    items: None,
                     v,
                     id: id.clone(),
                     record: Box::new(record.clone()),
@@ -449,7 +450,7 @@ fn policy_root_mutations_are_refused_before_duplicate_or_not_found_checks() {
         }
         for op in [
             AdminOpBody::Invalidate { v, id: id.clone() },
-            AdminOpBody::Remove { v, id },
+            AdminOpBody::Remove { items: None, v, id },
         ] {
             let error = apply(
                 &store,

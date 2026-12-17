@@ -33,12 +33,29 @@ const SECRET_VALUES: [&[u8]; 2] = [
 ];
 
 pub(super) fn apply_copy(store: &EncryptedStore, copy: usize) {
+    apply_copy_generation(store, KEY_ID, copy, 1);
+}
+
+pub(super) fn apply_copy_generation(
+    store: &EncryptedStore,
+    key_id: &str,
+    copy: usize,
+    generation: u64,
+) {
     let owner = [FIRST_OWNER, SECOND_OWNER, THIRD_OWNER][copy];
     let created_at_ms = [FIRST_MS, SECOND_MS, THIRD_MS][copy];
+    let payload = if generation == 1 {
+        KEY_VALUES[copy]
+    } else {
+        KEY_VALUES[2]
+    };
     let mut items = vec![json!({"item_id":KEY_ITEMS[copy], "owner":owner,
-        "name":{"domain":"credential","id":KEY_ID}, "version":1,"created_at_ms":created_at_ms,
-        "value":{"kind":"api_key","payload":STANDARD.encode(KEY_VALUES[copy]),"provider_ids":[]}
+        "name":{"domain":"credential","id":key_id}, "version":generation,"created_at_ms":created_at_ms,
+        "value":{"kind":"api_key","payload":STANDARD.encode(payload),"provider_ids":[]}
     })];
+    if key_id != KEY_ID {
+        items[0]["value"]["categories"] = json!(["custom"]);
+    }
     if let Some(value) = SECRET_VALUES.get(copy) {
         let material = SecretMaterial::ApiKey(value.to_vec().into());
         let frame = deposit_plaintext(&material);
@@ -49,7 +66,7 @@ pub(super) fn apply_copy(store: &EncryptedStore, copy: usize) {
         }));
     }
     let list = json!({
-        "kind":"list", "generation":"1", "items":items, "notes":[],
+        "kind":"list", "generation":generation.to_string(), "items":items, "notes":[],
         "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
     });
     assert_eq!(
@@ -60,7 +77,7 @@ pub(super) fn apply_copy(store: &EncryptedStore, copy: usize) {
                     stream_key: "fixture",
                     writer_box: owner,
                     own_box: "cccccccccccccccccccccccccccccccc",
-                    generation: 1,
+                    generation,
                 },
                 &serde_json::to_vec(&list).unwrap()
             )

@@ -1,0 +1,28 @@
+{
+  "presigned_v1_mixed_batch": {
+    "response": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    }
+  },
+  "v2_statement": {
+    "all_computers": true,
+    "items": [
+      {
+        "item_id": "11111111111111111111111111111111",
+        "version": 1
+      }
+    ],
+    "member_id": "fed-computer:00000000000000000000000000000011",
+    "request_expires_at_ms": 1700000600000,
+    "request_id": "01HF7YAT000000000000000001",
+    "secret": {
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "kind": "agent_api_key",
+      "name": "desktop-key"
+    },
+    "v": "ck-secret-delete-statement/v2"
+  }
+}

@@ -434,10 +434,22 @@ impl EncryptedStore {
         name: &str,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
+        self.secret_operator_delete_reviewed(name, actor, SyncChangeReview::Internal)
+    }
+
+    pub(crate) fn secret_operator_delete_reviewed(
+        &self,
+        name: &str,
+        actor: &str,
+        review: SyncChangeReview<'_>,
+    ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(name).map_err(secret_validation_error)?;
         let audit_key = self.audit_key.clone();
         let target = format!("secret|{name}");
-        self.fenced_write(|tx| {
+        self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = review.prepare(self, tx, SyncName::Secret(name))? {
+                return Ok(Err(error));
+            }
             let row: Option<(String, String)> = tx
                 .query_row(
                     "SELECT kind,incarnation FROM agent_secrets WHERE name=?1",
@@ -446,7 +458,7 @@ impl EncryptedStore {
                 )
                 .optional()?;
             let Some((kind, incarnation)) = row else {
-                return Ok(Err(SecretError::NotFound));
+                return Ok(Err(StoreOpError::NotFound));
             };
             let sync = self.sync_local_before_tx(tx, SyncName::Secret(name))?;
             super::approval::delete_secret_rows_tx(tx, name, &incarnation)?;
@@ -467,8 +479,6 @@ impl EncryptedStore {
             )?;
             Ok(Ok(serde_json::json!({"status":"deleted"})))
         })
-        .map_err(StoreOpError::from)?
-        .map_err(secret_store_error)
     }
 
     /// Remove one grant by id, keeping the secret it covered.
@@ -563,6 +573,7 @@ pub struct OperatorSecretRow {
     /// Flow holders are separate because they have no agent scope or coverage.
     pub flow_grants: Vec<OperatorFlowGrantRow>,
     pub sync_conflict: Option<SyncConflict>,
+    pub sync: Option<SyncInventory>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -680,6 +691,7 @@ pub fn agent_secret_inventory_read_only(
                 grants: Vec::new(),
                 flow_grants: Vec::new(),
                 sync_conflict: None,
+                sync: None,
             })
         })
         .map_err(map)?
@@ -714,14 +726,17 @@ pub fn agent_secret_inventory_read_only(
             local_use: raw.as_deref().map(phone::listing_local_use).transpose()?,
         })
     };
-    let mut conflicts = match key {
+    let mut inventory = match key {
         Some(key) => {
-            sync::conflicts_from_snapshot(&conn, key, sync::ConflictDomain::Secret).map_err(map)?
+            sync::inventory_from_snapshot(&conn, key, sync::ConflictDomain::Secret).map_err(map)?
         }
         None => Default::default(),
     };
     for secret in &mut secrets {
-        secret.sync_conflict = conflicts.remove(&secret.name);
+        if let Some(sync) = inventory.remove(&secret.name) {
+            secret.sync_conflict = sync.conflict;
+            secret.sync = Some(sync.live);
+        }
         secret.grants = conn
             .prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,{asking_member},{local_use} FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id"))
             .map_err(map)?

@@ -1,0 +1,19 @@
+{
+  "start": {
+    "method": "login.start",
+    "params": {
+      "items": [
+        {
+          "item_id": "11111111111111111111111111111111",
+          "version": 1
+        }
+      ],
+      "provider": "cline-pass",
+      "replace": true
+    }
+  },
+  "terminal": {
+    "event": "failed",
+    "reason": "not_found"
+  }
+}

@@ -52,6 +52,7 @@ fn store_body(
     mode: StoreMode,
 ) -> AdminOpBody {
     AdminOpBody::Store {
+        items: None,
         v: ADMIN_OP_SCHEMA_V1,
         id: id.to_string(),
         record: Box::new(record),
@@ -357,6 +358,7 @@ fn an_inactive_case_variant_cannot_disable_active_transfer_key_mutation_fences()
             StoreMode::ReplaceUnconditional,
         ),
         AdminOpBody::Remove {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: VAULT_TRANSFER_ID.into(),
         },
@@ -434,6 +436,7 @@ fn the_identity_policy_replace_is_refused_on_the_active_transfer_key() {
     assert_protected(
         &store,
         AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: VAULT_TRANSFER_ID.into(),
             record: Box::new(transfer_record()),
@@ -554,6 +557,7 @@ fn remove_is_refused_on_the_active_transfer_key() {
     assert_protected(
         &store,
         AdminOpBody::Remove {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: VAULT_TRANSFER_ID.into(),
         },

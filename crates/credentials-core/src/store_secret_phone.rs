@@ -442,15 +442,17 @@ impl EncryptedStore {
                 return Ok(refusal);
             }
             let mut reply = self.secret_list_tx(tx, clock())?;
-            let mut conflicts =
-                sync::conflicts_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
+            let mut inventory =
+                sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
             for row in reply["secrets"]
                 .as_array_mut()
                 .expect("desktop secret rows")
             {
-                if let Some(conflict) = row["name"].as_str().and_then(|name| conflicts.remove(name))
-                {
-                    row["sync_conflict"] = json!(conflict);
+                if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
+                    row["sync"] = json!(sync.live);
+                    if let Some(conflict) = sync.conflict {
+                        row["sync_conflict"] = json!(conflict);
+                    }
                 }
             }
             Ok(Ok(reply))
@@ -576,7 +578,8 @@ impl EncryptedStore {
                     | PhoneOperation::DeleteCommit { .. }
                     | PhoneOperation::DeleteRequest { .. }
             );
-        let answer = self.fenced_write(|tx| {
+        let answer = self.fenced_write_or_rollback(|tx| {
+            let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
             let admitted = before_deadline();
             // Disabled local deposits must not update even phone observations. The
             // deposit transaction repeats the gate before consulting replay tombstones.
@@ -676,7 +679,14 @@ impl EncryptedStore {
                 PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &device.route_id(), op_now).map(Ok),
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }
-        }).map_err(|_| SecretError::StoreError)?;
+            };
+            let result = apply()?;
+            Ok(match result {
+                Err(error @ (SecretError::NotFound | SecretError::SyncConflictUnresolved))
+                    if matches!(op, PhoneOperation::DeleteCommit { .. }) => Err(error),
+                result => Ok(result),
+            })
+        }).map_err(|_| SecretError::StoreError)?.unwrap_or_else(Err);
         if answer == Err(SecretError::PhoneKeyConflict) {
             // Diagnostics cannot turn the stable conflict reply into a storage error.
             let actor = device.route_id();

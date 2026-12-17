@@ -822,10 +822,10 @@ pub fn list_meta_read_only_with_schema(
     Ok((inventory.rows, schema))
 }
 
-/// Local credential rows plus any conflict metadata read from their snapshot.
+/// Local credential rows plus sync metadata read from their snapshot.
 pub struct CredentialInventoryMetadata {
     pub rows: Vec<(String, RecordMeta)>,
-    pub conflicts: std::collections::BTreeMap<String, SyncConflict>,
+    pub sync: std::collections::BTreeMap<String, SyncRowInventory>,
 }
 
 /// Read inventory without taking a writer lease or migrating the store. A key is
@@ -862,11 +862,11 @@ fn credential_inventory_from_snapshot(
     key: Option<&MasterKey>,
 ) -> rusqlite::Result<CredentialInventoryMetadata> {
     let rows = list_meta_from_conn(conn, schema_version)?;
-    let conflicts = match key {
-        Some(key) => sync::conflicts_from_snapshot(conn, key, sync::ConflictDomain::Credential)?,
+    let sync = match key {
+        Some(key) => sync::inventory_from_snapshot(conn, key, sync::ConflictDomain::Credential)?,
         None => Default::default(),
     };
-    Ok(CredentialInventoryMetadata { rows, conflicts })
+    Ok(CredentialInventoryMetadata { rows, sync })
 }
 
 /// List credential metadata from a store file WITHOUT a lease or a master key.

@@ -897,6 +897,19 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         if let Some(conflict) = &secret.sync_conflict {
             status_cli::print_sync_conflict("secret", &secret.name, conflict);
         }
+        if let Some(sync) = &secret.sync {
+            for item in &sync.items {
+                let in_use = if item.in_use { " (in use)" } else { "" };
+                println!(
+                    "  sync {}:{} owner={} created={}{}",
+                    item.item_id,
+                    item.version,
+                    item.owner,
+                    stamp(item.created_at_ms),
+                    in_use
+                );
+            }
+        }
         for grant in &secret.grants {
             print_list_grant(grant, &stamp);
         }
@@ -1079,6 +1092,7 @@ fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     commit_admin(
         global,
         AdminOpBody::SecretDelete {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             name: name.clone(),
         },

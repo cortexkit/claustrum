@@ -450,6 +450,9 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
         if let Some(conflict) = entry.sync_conflict {
             value["sync_conflict"] = json!(conflict);
         }
+        if let Some(sync) = entry.sync {
+            value["sync"] = json!(sync);
+        }
         rows.push(value);
     }
     for entry in inventory.remote {

@@ -482,6 +482,81 @@ impl Rig {
 // Send, deliver, accept
 // ---------------------------------------------------------------------------------
 
+#[tokio::test]
+async fn sync_change_sets_transfer_replace_refuses_only_a_synced_target() {
+    use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+    for synced in [false, true] {
+        let rig = Rig::new(if synced {
+            "transfer-replace-synced"
+        } else {
+            "transfer-replace-local"
+        })
+        .await;
+        rig.api_key_on_a(API_ID, b"fixture-incoming-value");
+        let store = rig.b.store();
+        store
+            .create(
+                API_ID,
+                &VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "fixture",
+                    b"fixture-existing-value".to_vec(),
+                    None,
+                ),
+            )
+            .unwrap();
+        if synced {
+            let owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let list = json!({"kind":"list","generation":"1","items":[],"notes":[],
+                "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+            assert_eq!(
+                store
+                    .apply_verified_sync_list(
+                        &SyncReadContext {
+                            fingerprint: owner,
+                            stream_key: "fixture",
+                            writer_box: owner,
+                            own_box: "cccccccccccccccccccccccccccccccc",
+                            generation: 1,
+                        },
+                        &serde_json::to_vec(&list).unwrap()
+                    )
+                    .unwrap(),
+                SyncApplyOutcome::Applied
+            );
+        }
+        let sent = rig.a.transfers.send(API_ID, &rig.b.member).await.unwrap();
+        let audit = store.audit_tip().unwrap();
+        let accepted = rig
+            .b
+            .transfers
+            .accept(&sent.transfer_id, &rig.a.member, true)
+            .await;
+        if synced {
+            let refusal = accepted.unwrap_err();
+            assert_eq!((refusal.code, refusal.class), ("not_found", "permanent"));
+            assert_eq!(rig.b.transfers.receive().unwrap().len(), 1);
+            assert_eq!(store.audit_tip().unwrap(), audit);
+            assert_eq!(
+                store.get(API_ID).unwrap().payload.expose(),
+                b"fixture-existing-value"
+            );
+        } else {
+            assert!(matches!(
+                accepted.unwrap(),
+                AcceptReport::Accepted {
+                    record_version: 2,
+                    ..
+                }
+            ));
+            assert_eq!(
+                store.get(API_ID).unwrap().payload.expose(),
+                b"fixture-incoming-value"
+            );
+        }
+    }
+}
+
 /// An API key sent A to B exists on B only after accept, with its id, the body's
 /// categories (not the catalog defaults) and its provider ids; each side audits once.
 #[tokio::test]

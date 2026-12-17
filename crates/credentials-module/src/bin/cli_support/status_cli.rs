@@ -158,7 +158,7 @@ fn request_inventory_report(
     Ok((
         result,
         meta_schema.or(grant_schema),
-        include_conflicts && key.is_none(),
+        include_conflicts && key.is_none() && sync_conflicts_may_exist(&db),
     ))
 }
 
@@ -916,6 +916,11 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
 
 pub(super) const SYNC_CONFLICTS_NEED_KEY: &str =
     "Sync duplicates can't be shown without the master key.";
+
+pub(super) fn sync_conflicts_may_exist(db: &std::path::Path) -> bool {
+    // The advisory needs evidence of sync activity; a failed check must not hide the listing.
+    matches!(EncryptedStore::has_sync_activity_read_only(db), Ok(true))
+}
 
 fn inventory_sync_conflict(
     row: Option<&serde_json::Value>,

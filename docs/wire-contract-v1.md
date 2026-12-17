@@ -3710,8 +3710,11 @@ peer. The resolve never writes an item owned by someone else.
 | Refusal | Where | When |
 |---|---|---|
 | `operator_carrier_required` | Classless route `Error` (§ 20) | The route lacks the required trusted operator carrier, before parameters or candidates are inspected. |
-| `invalid_params` | Classless route `Error` (§ 1a) | The request is malformed, including an invalid selector or a `keep` that is not 32 lowercase hex digits. |
 | `not_found` / `permanent` | `Response.result.error` | No such live candidate of that name; stale and wrong-name picks are indistinguishable and write nothing. |
+
+A malformed request, including an invalid selector or a `keep` that is not 32
+lowercase hex digits, receives the classless transport `invalid_params` `Error`
+frame from § 1a, not a result error.
 
 The local operator command `ck auth sync resolve --id <selector> --keep <item_id>`
 uses the same validation, transaction, and usual CLI exit codes for permanent

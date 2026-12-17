@@ -59,6 +59,31 @@ pub(super) fn sync_schema_present(conn: &rusqlite::Connection) -> rusqlite::Resu
     Ok(read_schema_version(conn)? >= SYNC_SCHEMA_VERSION)
 }
 
+impl EncryptedStore {
+    /// Check for sync activity without opening any envelopes or taking the writer lease.
+    pub fn has_sync_activity_read_only(path: &std::path::Path) -> Result<bool, StoreOpError> {
+        let map_err =
+            |error: rusqlite::Error| StoreOpError::from(StoreError::Backend(error.to_string()));
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(map_err)?;
+        let tx = conn.unchecked_transaction().map_err(map_err)?;
+        if !sync_schema_present(&tx).map_err(map_err)? {
+            return Ok(false);
+        }
+        // Opening a vault seeds local items even before it syncs. Look for peers,
+        // received items, or evidence that this vault published instead.
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_peers)
+                 OR EXISTS(SELECT 1 FROM sync_live_peer_refs)
+                 OR EXISTS(SELECT 1 FROM sync_state WHERE ever_published = 1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)
+    }
+}
+
 pub(super) fn recovery_id_tx(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Option<String>> {
     tx.query_row(
         "SELECT recovery_id FROM sync_state WHERE singleton = 1",

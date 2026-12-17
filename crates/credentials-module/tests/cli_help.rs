@@ -231,13 +231,13 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 // This flag selects an input file; it isn't a JSON output switch.
                 check_refusal(home.run(AUTH, &args), &args, "--json", "requires a value");
             }
-            "list" | "status" => {
+            "list" | "status" | "sync status" => {
                 let vault = Home::new();
                 let globals = ["--data-dir", "vault", "--key-path", "master.key"];
                 let boot = vault.run(AUTH, &[globals.as_slice(), &["bootstrap"]].concat());
                 assert!(boot.status.success(), "bootstrap test vault: {boot:?}");
-                if path == "status" {
-                    // Bootstrap leaves recovery tables for the first writer to migrate.
+                if path != "list" {
+                    // Bootstrap leaves recovery and sync tables for the first writer to migrate.
                     let put = [
                         "put",
                         "--id",
@@ -256,10 +256,14 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 let output = vault.run(AUTH, &[globals.as_slice(), &args].concat());
                 assert!(output.status.success(), "{path} test vault: {output:?}");
                 let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
-                if path == "list" {
-                    assert_eq!(json, serde_json::json!({"v": 1, "credentials": []}));
-                } else {
-                    assert_eq!(json["status"], "ok");
+                match path.as_str() {
+                    "list" => assert_eq!(json, serde_json::json!({"v": 1, "credentials": []})),
+                    "status" => assert_eq!(json["status"], "ok"),
+                    "sync status" => {
+                        assert_eq!(json["duplicates"], 0);
+                        assert_eq!(json["peers"], serde_json::json!([]));
+                    }
+                    _ => unreachable!(),
                 }
             }
             "policy migrate dry-run" | "policy migrate status" => {

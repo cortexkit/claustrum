@@ -936,7 +936,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             phone.fingerprint, phone.pairing_id
         );
     }
-    if key.is_none() {
+    if key.is_none() && status_cli::sync_conflicts_may_exist(&db) {
         println!("{}", status_cli::SYNC_CONFLICTS_NEED_KEY);
     }
     Ok(())

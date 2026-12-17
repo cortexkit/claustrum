@@ -1106,6 +1106,46 @@ impl Drop for GrantCliVault {
 }
 
 #[test]
+fn keyless_list_warns_about_sync_duplicates_only_after_sync_activity() {
+    let vault = GrantCliVault::new("keyless-sync-advisory");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    store
+        .create(
+            "apikey:local-only",
+            &credentials_core::VaultRecord::new_static(
+                credentials_core::CredentialKind::ApiKey,
+                "local-only fixture",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    drop(store);
+
+    let check_keyless_lists = |expected| {
+        let saved = vault.root.join("saved.key");
+        std::fs::rename(&vault.key_path, &saved).unwrap();
+        for args in [&["list"][..], &["secret", "list"][..]] {
+            let output = vault.run(args);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                text.lines()
+                    .any(|line| line == "Sync duplicates can't be shown without the master key."),
+                expected,
+                "{args:?}: {text}"
+            );
+        }
+        std::fs::rename(saved, &vault.key_path).unwrap();
+    };
+
+    check_keyless_lists(false);
+    sync_conflict_fixture::apply_copy(&open_leased_store(&vault.data_dir, &vault.key_path), 0);
+    check_keyless_lists(true);
+}
+
+#[test]
 fn sync_cli_reports_metadata_and_refuses_a_missing_pick() {
     let vault = GrantCliVault::new("sync-cli-status");
     vault.bootstrap();
@@ -6893,11 +6933,12 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        52,
+        53,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
     assert!(verbs.contains(&"recover"));
+    assert!(verbs.contains(&"sync"));
     assert!(accepted_help_flags("login").contains(&"--no-browser".to_string()));
     assert!(accepted_help_flags("revoke-handle").contains(&"--hash".to_string()));
     let mut violations = Vec::new();

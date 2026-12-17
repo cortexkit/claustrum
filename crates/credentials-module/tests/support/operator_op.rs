@@ -11,6 +11,7 @@ use credentials_core::refresh_adapters::{
 };
 use credentials_core::store::{AuthEventPrincipal, ConditionReport, GrantOperation, StoreOpError};
 use credentials_core::test_support::TestTempDir;
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use subc_protocol::peer::{OperatorApp, RouteBindPeer};
 use subc_protocol::scope::{ScopeKind, ScopeStamp};
@@ -632,7 +633,15 @@ fn assert_refusal(reply: Frame, code: &str, class: &str, message: &str) {
 
 type StoreRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
 
-fn store_rows(rig: &Rig, normalize_wall_time: bool) -> StoreRows {
+fn store_rows(rig: &Rig, normalize_local_values: bool) -> StoreRows {
+    store_rows_with_sync_item(rig, normalize_local_values, None)
+}
+
+fn store_rows_with_sync_item(
+    rig: &Rig,
+    normalize_local_values: bool,
+    fresh_item: Option<&str>,
+) -> StoreRows {
     let db = rig.db();
     let mut list = db
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name <> 'audit_log'")
@@ -646,6 +655,12 @@ fn store_rows(rig: &Rig, normalize_wall_time: bool) -> StoreRows {
     tables
         .into_iter()
         .map(|table| {
+            let fresh_item = fresh_item.filter(|_| {
+                matches!(
+                    table.as_str(),
+                    "sync_owned_items" | "sync_name_backing" | "sync_retired_items"
+                )
+            });
             let quoted = quote(&table);
             let columns = db
                 .prepare(&format!("SELECT * FROM {quoted} LIMIT 0"))
@@ -654,14 +669,32 @@ fn store_rows(rig: &Rig, normalize_wall_time: bool) -> StoreRows {
                 .column_names()
                 .map(|name| {
                     let column = quote(name);
-                    // The mutators read wall time for these fields. Preserve NULL so
-                    // a missing transition cannot compare equal to a recorded one.
-                    if normalize_wall_time
+                    // The encrypted value is opened and compared separately. Use the same
+                    // placeholder for the fresh id in the item, backing and retirement rows.
+                    let replacement = match (table.as_str(), name) {
+                        (_, "item_id") => Some("''"),
+                        ("sync_owned_items", "created_at_ms") => Some("0"),
+                        ("sync_owned_items", "recovery_id") => {
+                            Some("CASE WHEN recovery_id IS NOT NULL THEN '' END")
+                        }
+                        ("sync_owned_items", "envelope") => Some("X''"),
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement.filter(|_| fresh_item.is_some()) {
+                        return format!(
+                            "CASE WHEN item_id = ?1 THEN {replacement} ELSE {column} END"
+                        );
+                    }
+                    // Mutators read wall time, and opening each copy of the fixture
+                    // mints a different startup recovery id. Preserve NULL so a
+                    // missing transition cannot compare equal to a recorded one.
+                    if normalize_local_values
                         && matches!(
                             (table.as_str(), name),
                             ("credentials", "updated_at_ms")
                                 | ("credential_plan_tiers", "observed_at_ms")
                                 | ("enrolled_consumers", "revoked_at_ms")
+                                | ("sync_state", "recovery_id")
                         )
                     {
                         format!("CASE WHEN {column} IS NOT NULL THEN 0 END")
@@ -682,13 +715,78 @@ fn store_rows(rig: &Rig, normalize_wall_time: bool) -> StoreRows {
                 ))
                 .unwrap();
             let values = rows
-                .query_map([], |row| (0..width).map(|pos| row.get(pos)).collect())
+                .query_map(rusqlite::params_from_iter(fresh_item), |row| {
+                    (0..width).map(|pos| row.get(pos)).collect()
+                })
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
             (table, values)
         })
         .collect()
+}
+
+fn parity_sync_backing(rig: &Rig) -> (String, i64) {
+    rig.db().query_row(
+        "SELECT item_id, version FROM sync_name_backing JOIN sync_owned_items USING (item_id, domain, name)
+         WHERE domain = 'credential' AND name = ?1",
+        [ID],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap()
+}
+
+fn parity_sync_replacement(rig: &Rig, original: &(String, i64)) -> String {
+    let (fresh_id, version) = parity_sync_backing(rig);
+    assert!(fresh_id != original.0, "replacement must have a fresh id");
+    assert_eq!(version, 1);
+    assert_eq!(parity_sync_retired_version(rig, &original.0), original.1);
+    fresh_id
+}
+
+fn parity_sync_retired_version(rig: &Rig, id: &str) -> i64 {
+    rig.db()
+        .query_row(
+            "SELECT version FROM sync_retired_items WHERE item_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn parity_sync_value(rig: &Rig, id: &str) -> Option<credentials_core::secret::Secret<Vec<u8>>> {
+    let (domain, name, version, envelope, born_in_recovery): (String, String, i64, Vec<u8>, bool) =
+        rig.db()
+            .query_row(
+                "SELECT domain, name, version, envelope,
+               sync_owned_items.recovery_id = sync_state.recovery_id
+         FROM sync_owned_items JOIN sync_state ON singleton = 1 WHERE item_id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .unwrap()?;
+    assert!(born_in_recovery);
+    let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
+    Some(credentials_core::secret::Secret::new(
+        credentials_core::envelope::open(
+            &key,
+            &envelope,
+            &credentials_core::RecordBinding {
+                credential_id: &format!("sync-owned\0{id}\0{domain}\0{name}"),
+                record_version: u64::try_from(version).unwrap(),
+            },
+        )
+        .expect("open the replacement sync item")
+        .to_vec(),
+    ))
 }
 
 fn audit_fields(entry: &AuditEntry) -> (&str, Option<&str>, Option<&str>, bool, Option<&str>) {
@@ -944,6 +1042,8 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
 
     let operator = fixture.copy_fixture("operator");
     let admin = fixture.copy_fixture("admin");
+    let original_sync_item = parity_sync_backing(&fixture);
+    let mut fresh_items = None;
     StandIn::attach(&operator.admin, Ok(confirmed()), None);
     operator.bind_desktop().await;
     admin.bind(EPOCH, Principal::Direct, None, None).await;
@@ -999,8 +1099,34 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
         assert_eq!(desktop.body, terminal.body, "{name}");
         capture(&name, desktop);
 
-        let terminal_rows = store_rows(&admin, true);
-        let desktop_rows = store_rows(&operator, true);
+        // Each start begins a restore check. These fixtures never finish the check,
+        // so set_providers retires the older item and creates a fresh one on each route.
+        if name == "admin.set_providers" {
+            fresh_items = Some((
+                parity_sync_replacement(&admin, &original_sync_item),
+                parity_sync_replacement(&operator, &original_sync_item),
+            ));
+        }
+        let (terminal_item, desktop_item) = match &fresh_items {
+            Some((terminal, desktop)) => {
+                let terminal_value = parity_sync_value(&admin, terminal);
+                let desktop_value = parity_sync_value(&operator, desktop);
+                if name == "admin.remove" {
+                    assert!(terminal_value.is_none() && desktop_value.is_none());
+                    assert_eq!(parity_sync_retired_version(&admin, terminal), 1);
+                    assert_eq!(parity_sync_retired_version(&operator, desktop), 1);
+                } else {
+                    assert!(
+                        terminal_value.unwrap().expose() == desktop_value.unwrap().expose(),
+                        "{name}: replacement sync values differ"
+                    );
+                }
+                (Some(terminal.as_str()), Some(desktop.as_str()))
+            }
+            None => (None, None),
+        };
+        let terminal_rows = store_rows_with_sync_item(&admin, true, terminal_item);
+        let desktop_rows = store_rows_with_sync_item(&operator, true, desktop_item);
         assert_eq!(
             desktop_rows.keys().collect::<Vec<_>>(),
             terminal_rows.keys().collect::<Vec<_>>(),

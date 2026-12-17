@@ -188,6 +188,110 @@ fn assert_exchange(http: &FixtureTransport, index: usize, login: &SignInCase, cl
 }
 
 #[tokio::test]
+async fn workspace_scoped_identity_samples() {
+    const SECOND_ID: &str = "oauth:google-workspace:unverified";
+    const SECOND_SUBJECT: &str = "fixture-unverified-subject";
+    const OTHER_ID: &str = "oauth:notion";
+    let http = Arc::new(FixtureTransport::new(vec![
+        token(true, false),
+        identity(GOOGLE_ID),
+        token(true, false),
+        response(
+            json!({"sub":SECOND_SUBJECT, "email":"unverified@example.test", "email_verified":false}),
+        ),
+    ]));
+    let (clock, _) = Clock::new();
+    let rig = rig(TestHooks {
+        transport: Some(http),
+        clock: Some(clock),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    capture(&rig, first_params(), workspace_done()).await;
+    let mut second = first_params();
+    second["id"] = json!(SECOND_ID);
+    capture(
+        &rig,
+        second,
+        json!({"event":"done", "id":SECOND_ID,
+        "identity":{"account_id":SECOND_SUBJECT}, "notes":[]}),
+    )
+    .await;
+
+    let oauth = credentials_core::OAuthCredential {
+        access_token: "fixture-other-access".to_owned().into(),
+        refresh_token: "fixture-other-refresh".to_owned().into(),
+        expires_at_ms: None,
+        token_url: "https://example.test/token".into(),
+        client_id: None,
+        client_secret: None,
+        scopes: Vec::new(),
+    };
+    rig.store
+        .create(
+            OTHER_ID,
+            &VaultRecord::new_oauth(
+                "fixture",
+                "hosted-mcp",
+                oauth,
+                b"fixture-other-access".to_vec(),
+            ),
+        )
+        .unwrap();
+    for (index, id) in [workspace::DEFAULT_ID, SECOND_ID, OTHER_ID]
+        .into_iter()
+        .enumerate()
+    {
+        rig.store
+            .force_credential_incarnation_for_test(id, &format!("{:032x}", index + 1));
+    }
+    rig.db()
+        .execute("UPDATE credentials SET created_at_ms = 1755000000000", [])
+        .unwrap();
+    goodbye(&rig).await;
+    let reader = "workspace-identity-reader";
+    for op in [GrantOperation::List, GrantOperation::Read] {
+        rig.store
+            .create_read_grant_audited(
+                "reserved",
+                reader,
+                SelectorKind::Category,
+                "connector",
+                op,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    rig.bind(EPOCH, reserved(reader), None, None).await;
+    let params = json!({});
+    let frame = raw_reply(&rig, "credential.list_scoped", params.clone()).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let reply = sample(&frame);
+    let rows = reply["body"]["result"]["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(row(workspace::DEFAULT_ID)["account_id"], GOOGLE_ID);
+    assert_eq!(row(workspace::DEFAULT_ID)["email"], EMAIL);
+    assert_eq!(row(SECOND_ID)["account_id"], SECOND_SUBJECT);
+    assert!(row(SECOND_ID).get("email").is_none());
+    assert!(row(OTHER_ID).get("account_id").is_none());
+    assert!(row(OTHER_ID).get("email").is_none());
+    let recording =
+        json!({"request":{"method":"credential.list_scoped", "params":params}, "reply":reply});
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&recording).unwrap());
+    super::desktop_samples::pin_samples(
+        "google-workspace-identity-v1",
+        &[
+            (
+                "README.md",
+                include_bytes!("../fixtures/google-workspace-identity-v1/README.md"),
+            ),
+            ("list-scoped.json", bytes.as_bytes()),
+        ],
+    );
+}
+
+#[tokio::test]
 async fn workspace_desktop_wire_samples_and_read_scope_parity() {
     let logs = Logs::default();
     let _logs = tracing::subscriber::set_default(logs.clone());

@@ -1,0 +1,131 @@
+{
+  "reply": {
+    "body": {
+      "result": {
+        "credentials": [
+          {
+            "account_id": "fixture-google-subject",
+            "auth_method": "oauth",
+            "categories": [
+              "connector",
+              "google-workspace-native"
+            ],
+            "email": "fixture@example.test",
+            "hosts": [
+              "calendarmcp.googleapis.com",
+              "chatmcp.googleapis.com",
+              "docsmcp.googleapis.com",
+              "drivemcp.googleapis.com",
+              "gmailmcp.googleapis.com",
+              "people.googleapis.com",
+              "sheetsmcp.googleapis.com",
+              "slidesmcp.googleapis.com",
+              "tasksmcp.googleapis.com"
+            ],
+            "id": "oauth:google-workspace",
+            "incarnation": "00000000000000000000000000000001",
+            "operations": [
+              "read",
+              "list"
+            ],
+            "plan_tier_observed_at_ms": null,
+            "provider": "google-workspace",
+            "provider_ids": [],
+            "record_version": 1,
+            "refresh_adapter": "google-workspace",
+            "scopes": [
+              "https://www.googleapis.com/auth/gmail.send",
+              "https://www.googleapis.com/auth/userinfo.email",
+              "openid"
+            ],
+            "serves": [],
+            "state": "active",
+            "type": "oauth"
+          },
+          {
+            "account_id": "fixture-unverified-subject",
+            "auth_method": "oauth",
+            "categories": [
+              "connector",
+              "google-workspace-native"
+            ],
+            "hosts": [
+              "calendarmcp.googleapis.com",
+              "chatmcp.googleapis.com",
+              "docsmcp.googleapis.com",
+              "drivemcp.googleapis.com",
+              "gmailmcp.googleapis.com",
+              "people.googleapis.com",
+              "sheetsmcp.googleapis.com",
+              "slidesmcp.googleapis.com",
+              "tasksmcp.googleapis.com"
+            ],
+            "id": "oauth:google-workspace:unverified",
+            "incarnation": "00000000000000000000000000000002",
+            "operations": [
+              "read",
+              "list"
+            ],
+            "plan_tier_observed_at_ms": null,
+            "provider": "google-workspace",
+            "provider_ids": [],
+            "record_version": 1,
+            "refresh_adapter": "google-workspace",
+            "scopes": [
+              "https://www.googleapis.com/auth/gmail.send",
+              "https://www.googleapis.com/auth/userinfo.email",
+              "openid"
+            ],
+            "serves": [],
+            "state": "active",
+            "type": "oauth"
+          },
+          {
+            "auth_method": "oauth",
+            "categories": [
+              "connector",
+              "notion-native"
+            ],
+            "hosts": [
+              "mcp.notion.com"
+            ],
+            "id": "oauth:notion",
+            "incarnation": "00000000000000000000000000000003",
+            "operations": [
+              "read",
+              "list"
+            ],
+            "plan_tier_observed_at_ms": null,
+            "provider": "notion",
+            "provider_ids": [],
+            "record_version": 1,
+            "refresh_adapter": "hosted-mcp",
+            "resource": "https://mcp.notion.com/mcp",
+            "serves": [],
+            "state": "active",
+            "type": "oauth"
+          }
+        ],
+        "grant_tuples": [
+          {
+            "operation": "list",
+            "selector": "connector",
+            "selector_kind": "category"
+          },
+          {
+            "operation": "read",
+            "selector": "connector",
+            "selector_kind": "category"
+          }
+        ],
+        "grants": 2,
+        "view": "HWV1gVYlbPnT+WJqZ4jHNU2iYReT+qnoMxTh0XjcwBU="
+      }
+    },
+    "frame": "Response"
+  },
+  "request": {
+    "method": "credential.list_scoped",
+    "params": {}
+  }
+}

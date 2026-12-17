@@ -10698,6 +10698,8 @@ they do not store a credential or change the prior one on replacement:
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
 show start, progress, refusals, inventory and CLI output.
+The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
+show verified and unverified identity in the connector reader's listing.
 
 **Slack sign-in.** For `provider: "slack"`, use the `client_id` and `client_secret`
 of your own internal Slack app configured for Slack MCP Server. On replacement

@@ -5,6 +5,7 @@
 
 use super::{DeclaredGrantSet, EncryptedStore, GrantOperation, SetCategoryMode};
 use crate::admin_ops::{AdminOpBody, GitHubBindingChange, SecretHomeTarget, StoreMode};
+use crate::charge_basis::ChargeAllowance;
 use crate::federation::{MemberGrantSelector, MEMBER_MAPPING_SETTING, VAULT_TRANSFER_ID};
 use crate::record::{AgentSshTarget, CredentialKind};
 use std::collections::BTreeSet;
@@ -122,6 +123,11 @@ enum Classification<'a> {
 }
 
 enum Predicate<'a> {
+    ChargeAllowance {
+        id: &'a str,
+        incarnation: Option<&'a str>,
+        allowance: ChargeAllowance,
+    },
     Reactivate(&'a str),
     Switch {
         setting: &'static str,
@@ -273,9 +279,17 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         SetChargeBasis {
             credential_id,
             charge_basis,
+            incarnation,
             ..
         } => {
             use crate::charge_basis::ChargeBasis;
+            if let Ok(Some(allowance)) = op.charge_allowance() {
+                return Conditional(Predicate::ChargeAllowance {
+                    id: credential_id,
+                    incarnation: incarnation.as_deref(),
+                    allowance,
+                });
+            }
             if *charge_basis != Some(ChargeBasis::SubscriptionIncluded) {
                 return Never;
             }

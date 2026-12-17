@@ -870,7 +870,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "set-category" => &["--set", "--add", "--remove"],
         "set-providers" => &["--id"],
         "set-plan" => &["--id", "--tier", "--since"],
-        "set-charge-basis" => &["--id", "--basis"],
+        "set-charge-basis" => &["--id", "--basis", "--allowance", "--unit"],
         "clear-condition" => &["--id"],
         "login" => &[
             "--provider",
@@ -1284,7 +1284,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          set-category        replace/add/remove authorization categories\n\
            set-providers       replace/add/remove catalog provider ids\n\
            set-plan            set/clear a subscription tier and optional start date\n\
-           set-charge-basis    set/clear the charge basis for an API key or gateway\n\
+           set-charge-basis    set/clear the charge basis and monthly free allowance\n\
            clear-condition     clear a provider login condition\n\
           reclassify          apply registry category defaults atomically\n\
         mint-handle         mint a capability handle for a credential\n\
@@ -1517,17 +1517,21 @@ fn help_verb(verb: &str) -> String {
              --since requires --tier; omitting it clears any previous start date."
         }
         "set-charge-basis" => {
-            "ck auth set-charge-basis --id <credential-id> (--basis <value> | --clear)\n\
+            "ck auth set-charge-basis --id <credential-id>\n\
+             \x20   (--basis <value> [--allowance <amount> --unit <unit>] | --clear)\n\
              \n\
              \x20 --id <credential-id>  API key or gateway whose charge basis is edited\n\
              \x20 --basis <value>       metered_api or subscription_included\n\
-             \x20 --clear               remove the override and use Model Catalog if known\n\
+             \x20 --allowance <amount>  positive decimal; cents allowed for usd only\n\
+             \x20 --unit <unit>         usd or a catalog unit such as request\n\
+             \x20 --clear               remove both the override and its allowance\n\
              \n\
              NOTES\n\
-             Choose exactly one of --basis and --clear. Only API keys and gateways can\n\
-             have an override. Plan-covered usage skips spend checks, so\n\
-             subscription_included requires confirmation at the Careful and Locked\n\
-             safety levels."
+             Choose exactly one of --basis and --clear. Use --allowance and --unit\n\
+             together, only with --basis metered_api. Setting a basis without those\n\
+             flags removes any allowance. Only API keys and gateways can have an\n\
+             override. At Careful and Locked, setting subscription_included, adding or\n\
+             raising an allowance, or changing its unit requires confirmation."
         }
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\

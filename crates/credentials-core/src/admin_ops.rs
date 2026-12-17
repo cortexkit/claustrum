@@ -21,7 +21,7 @@ use crate::agent_policy::Binding;
 use crate::agent_secret::SecretPut;
 use crate::audit::AuditRecord;
 use crate::audit::{AuditCtx, AuditOp};
-use crate::charge_basis::ChargeBasis;
+use crate::charge_basis::{ChargeAllowance, ChargeBasis};
 use crate::federation::{MemberGrantOperation, MemberGrantSelector};
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
 use crate::store::module_secrets::{validate_module_secret_name, ModuleSecretOwner};
@@ -35,6 +35,7 @@ use crate::store::{
 pub const ADMIN_OP_SCHEMA_V1: u32 = 1;
 pub const ADMIN_OP_SCHEMA_V2: u32 = 2;
 pub const ADMIN_OP_SCHEMA_V3: u32 = 3;
+pub const INVALID_CHARGE_ALLOWANCE: &str = "invalid_params: The allowance is invalid or not permitted for this charge basis and operation version.";
 
 /// Operator signing is for short machine-authentication transcripts, not artifacts.
 /// Keep the decoded limit below the unchanged admin-envelope limit online.
@@ -572,6 +573,12 @@ pub enum AdminOpBody {
         incarnation: Option<String>,
         #[serde(deserialize_with = "Option::deserialize")]
         charge_basis: Option<ChargeBasis>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_scope_value"
+        )]
+        allowance: Option<serde_json::Value>,
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
@@ -1248,12 +1255,14 @@ impl std::fmt::Debug for AdminOpBody {
                 credential_id,
                 incarnation,
                 charge_basis,
+                allowance,
             } => f
                 .debug_struct("SetChargeBasis")
                 .field("v", v)
                 .field("credential_id", credential_id)
                 .field("incarnation", incarnation)
                 .field("charge_basis", charge_basis)
+                .field("has_allowance", &allowance.is_some())
                 .finish(),
             AdminOpBody::ClearCondition { v, credential_id } => f
                 .debug_struct("ClearCondition")
@@ -1711,12 +1720,37 @@ impl AdminOpBody {
     }
 
     pub fn has_valid_schema_version(&self) -> bool {
+        if matches!(self, AdminOpBody::SetChargeBasis { .. }) {
+            return matches!(
+                self.schema_version(),
+                ADMIN_OP_SCHEMA_V2 | ADMIN_OP_SCHEMA_V3
+            );
+        }
         if matches!(self, AdminOpBody::ProviderSet { .. }) {
             return self.schema_version() == ADMIN_OP_SCHEMA_V3
                 || (self.schema_version() == ADMIN_OP_SCHEMA_V2
                     && self.required_schema_version() == ADMIN_OP_SCHEMA_V2);
         }
         self.schema_version() == self.required_schema_version()
+    }
+
+    pub fn charge_allowance(&self) -> Result<Option<ChargeAllowance>, StoreOpError> {
+        let Self::SetChargeBasis {
+            v,
+            charge_basis,
+            allowance: Some(allowance),
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let refusal = || StoreOpError::Encode(INVALID_CHARGE_ALLOWANCE.into());
+        if *v != ADMIN_OP_SCHEMA_V3 || *charge_basis != Some(ChargeBasis::MeteredApi) {
+            return Err(refusal());
+        }
+        ChargeAllowance::deserialize(allowance)
+            .map(Some)
+            .map_err(|_| refusal())
     }
 
     /// The credential id this op serializes against, for per-credential single-flight
@@ -2433,6 +2467,7 @@ fn apply_inner(
         return Err(requires_daemon_refusal(&op));
     }
     op.validate_sync_items()?;
+    let allowance = op.charge_allowance()?;
     if matches!(context, ApprovalContext::Offline) {
         op.validate_before_approval()?;
     }
@@ -3092,10 +3127,16 @@ fn apply_inner(
                 &credential_id,
                 incarnation.as_deref(),
                 charge_basis,
+                allowance.as_ref(),
                 AuditCtx::route_admin(AuditOp::SetChargeBasis, actor),
                 approval,
             )?;
-            Ok(serde_json::json!({ "charge_basis": charge_basis }))
+            let mut reply = serde_json::json!({ "charge_basis": charge_basis });
+            if let Some(allowance) = allowance {
+                reply["allowance"] =
+                    serde_json::to_value(allowance).expect("serialize allowance strings");
+            }
+            Ok(reply)
         }
         AdminOpBody::ClearCondition { credential_id, .. } => {
             let cleared = store.clear_condition_audited(
@@ -4707,6 +4748,7 @@ mod admin_schema_v2_tests {
                     credential_id: "id".into(),
                     incarnation: Some("incarnation".into()),
                     charge_basis: Some(ChargeBasis::MeteredApi),
+                    allowance: None,
                 },
                 v2,
                 Some("id"),

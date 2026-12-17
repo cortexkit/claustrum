@@ -437,6 +437,12 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
             ) {
                 value["charge_basis"] = json!(basis.basis);
                 value["charge_basis_source"] = json!(basis.source);
+                if let Some(allowance) = inventory
+                    .charge_basis
+                    .allowance_for(&record.id, &record.incarnation)
+                {
+                    value["charge_allowance"] = json!(allowance);
+                }
                 next_expiry = next_expiry.into_iter().chain(basis.until_ms).min();
             }
         }
@@ -523,6 +529,7 @@ pub(crate) fn project_historical_inventory(result: &mut Value) {
         let row = row.as_object_mut().unwrap();
         row.remove("label");
         row.remove("added_at_ms");
+        row.remove("charge_allowance");
         if let Some(plan) = row.get_mut("plan") {
             plan.as_object_mut().unwrap().remove("name");
         }

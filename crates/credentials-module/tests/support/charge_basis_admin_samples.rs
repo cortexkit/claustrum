@@ -6,6 +6,9 @@ use tokio::sync::oneshot;
 
 include!("charge_basis_samples.rs");
 
+#[path = "charge_allowance_admin_samples.rs"]
+mod allowance_samples;
+
 const KEY: &str = "apikey:openai:charge-basis-sample";
 const OAUTH: &str = "oauth:anthropic:charge-basis-sample";
 

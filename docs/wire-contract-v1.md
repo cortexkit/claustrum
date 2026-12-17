@@ -75,6 +75,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `enrollment_name_has_grants` | permanent | enrollment approval needs explicit consent to inherit existing name-bound grants; revoke them first or pass `--keep-grants` |
 | `invalid_plan_tier` | permanent | a plan tier set with `ck auth set-plan` is outside `^[a-z][a-z0-9_]{0,31}$` |
 | `charge_basis_override_not_allowed` | permanent | the credential does not authenticate as `apikey` or `gateway` |
+| `invalid_params` (charge allowance) | permanent | `allowance` is malformed, not on v3, or supplied without `metered_api` |
 | `report_status_not_credential_death` | permanent | `report_auth_failure` carried a `provider_status` outside {401, 403} |
 | `condition_not_admitted` | permanent | the login or its refresh adapter does not admit the reported condition reason |
 | `condition_status_refused` | permanent | a condition report carried a `provider_status` other than 403 |
@@ -1136,6 +1137,12 @@ the wire spellings; the TypeScript client uses `chargeBasis` and
 `chargeBasisSource`. Both decode an absent or unrecognised value as unknown.
 Only `subscription_included` means an app may skip its spend check.
 
+`charge_allowance` is `{ "amount": "1000", "unit": "request" }` when the local
+credential's `metered_api` override has a monthly free allowance. It is omitted
+otherwise, including on rows the caller can neither `read` nor `list`. It is
+never `null`. `ck auth list --json` carries the same member when present. The
+vault stores the setting; it does not count usage or apply the credit.
+
 The vault uses the credential override first. Otherwise, it looks up the exact
 `(fusiform_provider_id, plan_tier)` in Model Catalog's `plan_charge_basis`
 timeline, then `(fusiform_provider_id, auth_method)` in `charge_basis`. The
@@ -1254,8 +1261,12 @@ and retain the same view framing. After that, append byte 8 and a length-prefixe
 decimal string only when `token_ends_at_ms` is present. Then append byte 9 and a
 length-prefixed `person_id` only when present. Then append byte 10 and a length-prefixed
 `resource` only when present, byte 11 and a length-prefixed `charge_basis` only when present,
-and byte 12 and a length-prefixed `charge_basis_source` only when present. A committed
-override or catalog copy wakes `auth.watch_scoped` when a covered row's digest changes.
+and byte 12 and a length-prefixed `charge_basis_source` only when present. Scoped
+rows with `scopes` append byte 13, a u32 count and each length-prefixed scope in
+served order. Only rows with `charge_allowance` append byte 14, followed by its
+length-prefixed `amount` and `unit` strings, in that order. A committed override,
+allowance change or catalog copy wakes `auth.watch_scoped` when a covered row's
+digest changes.
 The watch also recomputes when a winning claim on a covered row reaches its `until_ms`.
 Notices stay digest-only, and rows with unknown billing add no bytes. Adding the provider-id count and the auth-method
 presence byte changed every nonempty view once, even when provider ids and methods
@@ -1603,12 +1614,13 @@ re-seal the envelope, and never change provider ids or authorization categories.
 
 ### `admin.set_charge_basis`
 
-This v2 operation is available through the signed `admin.op` and to a trusted
+This v2 or v3 operation is available through the signed `admin.op` and to a trusted
 desktop through `operator.op`. The offline CLI uses the same apply under the
 single-writer lease. Send `charge_basis` explicitly, including `null` to clear:
 
 ```json
 {"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","charge_basis":"metered_api"}
+{"op":"admin.set_charge_basis","v":3,"credential_id":"apikey:openai:work","charge_basis":"metered_api","allowance":{"amount":"5.00","unit":"usd"}}
 {"op":"admin.set_charge_basis","v":2,"credential_id":"apikey:openai:work","incarnation":"<incarnation from connectors.list>","charge_basis":null}
 ```
 
@@ -1617,25 +1629,40 @@ single-writer lease. Send `charge_basis` explicitly, including `null` to clear:
 cannot apply the override to a different key. With no incarnation (as in the
 CLI), the operation addresses the row by id alone.
 
-Success returns `{"charge_basis":<value or null>}`. Only `metered_api` and
+V3 accepts `allowance` only with `metered_api`. The setting replaces the previous
+one: v2 and v3 requests without `allowance` clear any old allowance. A v3 allowance
+has two string members. `amount` is a positive decimal of at most 20 characters,
+with no sign, exponent or leading zeros. `usd` allows one or two fractional
+digits, including amounts such as `0.50`; all other units require whole numbers.
+`unit` matches `^[a-z][a-z0-9_]{0,31}$`. The vault does not check the unit against
+the provider's catalog entry.
+
+Success returns `{"charge_basis":<value or null>}` and, on v3 only when set,
+`"allowance":{"amount":<string>,"unit":<string>}`. Only `metered_api` and
 `subscription_included` may be set. A malformed body refuses at decode
-(`invalid_params` on `operator.op`). A missing row or mismatched incarnation
+(`invalid_params` on `operator.op`). An invalid or disallowed `allowance`
+(including explicit `null`) refuses with a permanent `invalid_params` naming
+`allowance`. A missing row or mismatched incarnation
 gives `not_found`; a row other than a saved API key or gateway gives
 `charge_basis_override_not_allowed`.
 Both domain refusals are permanent. On the signed carrier they are the
 `code/class` message of an `admin_refused` error. No refusal changes the override.
 
-Setting `subscription_included` lets apps skip spend checks, so it is a widening
-write. At Careful or Locked, both online carriers wait for `operator.confirm`,
-naming the credential id, its label if present, and the new basis. A metered
-value or clear does not prompt. Deleting
-or re-creating the credential drops the old incarnation's override in the same
+Setting `subscription_included` lets apps skip spend checks. Adding an allowance,
+raising its amount, or changing its unit also widens what counts as free usage.
+At Careful or Locked, both online carriers wait for `operator.confirm`, naming
+the credential and the proposed basis or monthly allowance. Lowering the same
+unit or clearing the allowance does not prompt. Deleting or re-creating the
+credential drops the old incarnation's override and allowance in the same
 transaction. Only actual changes write an HMAC audit row with op
 `set_charge_basis` and target `charge_basis:<credential-id>|<old>|<new>`; an
-absent old or new value is an empty field. Split from the last two delimiters.
+absent old or new value is an empty field. A metered setting with an allowance
+uses `metered_api:<amount>:<unit>` within that old or new field. Split from the
+last two `|` delimiters.
 
 Handler-recorded examples are in
-`crates/credentials-module/tests/fixtures/charge-basis-v1.1/`.
+`crates/credentials-module/tests/fixtures/charge-basis-v1.1/` (v2) and
+`crates/credentials-module/tests/fixtures/charge-allowance-v1/` (v3).
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -2393,7 +2420,9 @@ route channel and binding epoch. Each notice is sheddable (`ADMISSION=2`):
 - `view` is exactly the `credential.list_scoped` view for this caller, computed by
   `list_scoped_view`, not a second digest definition. Learning a visible `github_app`
   pair or attestation changes `view`, not `keys`; recording the same pair again
-  changes neither. The webhook companion enters neither digest.
+  changes neither. The webhook companion enters neither digest. A visible
+  `charge_allowance` change moves `view` but not `keys`; the notice carries
+  digests only, not the allowance itself.
 - `keys` is standard padded base64 SHA-256 over the bytes of
   `claustrum.watch_scoped.keys.v1`, byte `1`, a big-endian u32 row count, then each
   reachable signing/KEM row sorted by id bytes: its id as big-endian u32 UTF-8 byte
@@ -5989,6 +6018,7 @@ and the vault's health counts.
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `charge_basis?`, `charge_basis_source?` | Local rows only. The same [effective charge basis and source as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method): `metered_api` or `subscription_included` from `override`, `plan` or `method`. Both are omitted when unknown and on all copies. |
+| `charge_allowance?` | Local rows only. The monthly free allowance object (`amount` and `unit` strings) on the row's `metered_api` override. Omitted when unset and on all copies. |
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
@@ -6032,8 +6062,9 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. Changes to `resource`, `token_ends_at_ms`, `charge_basis`
-or `charge_basis_source`, including appearance or omission, also change the version.
+changes the version. Changes to `resource`, `token_ends_at_ms`, `charge_basis`,
+`charge_basis_source` or `charge_allowance`, including appearance or omission,
+also change the version.
 A charge basis claim can expire and change the version without a vault write.
 Adding, changing, or resolving a [sync conflict](#listing-duplicates-and-resolving-a-candidate)
 changes the version as well. `auth.watch_scoped` hashes its separate scoped
@@ -10054,6 +10085,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.reactivate` | 1 | `id` |
 | `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
 | `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?` |
+| `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
@@ -10179,6 +10211,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `operator_op_not_allowed` (`permanent`) | This operation is not available from the desktop app. |
 | `op_version_unsupported` (`permanent`) | This vault does not support that operation version. |
 | `invalid_params` (`permanent` for decoding) | The operation parameters are invalid. |
+| `invalid_params` (`permanent`, charge allowance) | The allowance is invalid or not permitted for this charge basis and operation version. |
 | `not_found` | The requested item was not found. |
 | `exists` | The requested item already exists. |
 | `conflict` | The item changed before the operation could complete. |

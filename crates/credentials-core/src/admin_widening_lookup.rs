@@ -189,6 +189,26 @@ fn conditional(
 ) -> rusqlite::Result<()> {
     use WideningEffect as Effect;
     match predicate {
+        Predicate::ChargeAllowance {
+            id,
+            incarnation,
+            allowance,
+        } => {
+            let old = super::super::charge_basis_store::previous_allowance(conn, id, incarnation)?;
+            if allowance.widens(old.as_ref()) {
+                let unit = if allowance.unit() == "usd" {
+                    "USD"
+                } else {
+                    allowance.unit()
+                };
+                let label = crate::credential_id::parse_credential_id(id).account;
+                let mut names = vec![allowance.amount(), unit, "for"];
+                names.extend(label.as_deref());
+                draft
+                    .effects
+                    .insert(item("Set monthly free allowance to", &names, Some(id)));
+            }
+        }
         Predicate::Reactivate(id) => {
             if local_state(conn, id)?.is_some_and(|state| state != RecordState::Active) {
                 draft.effects.insert(Effect::Revive(id.into()));

@@ -1111,9 +1111,27 @@ the credential is removed and created again.
 Marking a credential `subscription_included` lets apps skip spend checks. At
 Careful and Locked, the daemon waits for the computer's confirmation before
 making that change, including when requested from the trusted desktop.
-`metered_api` and `--clear` do not require that confirmation. In
+Setting `metered_api` without an allowance or using `--clear` does not require
+that confirmation. In
 `ck auth list --json`, absent charge-basis fields mean the vault does not know how the
 credential is billed, not that usage is included.
+
+#### Monthly free allowance
+
+For a pay-per-use key, use both `--allowance` and `--unit`, for example:
+
+```text
+ck auth set-charge-basis --id apikey:tavily:work --basis metered_api --allowance 1000 --unit request
+ck auth set-charge-basis --id apikey:parallel:work --basis metered_api --allowance 5.00 --unit usd
+```
+
+Use the provider's catalog unit; only `usd` accepts fractional amounts (up to
+two digits). At Careful or Locked, adding an allowance, raising it or changing
+its unit requires confirmation. Lowering it in the same unit does not. Setting
+a basis without the allowance flags removes the allowance; `--clear` removes
+both the allowance and the override. `ck auth list --json` shows it as
+`charge_allowance`. The vault only saves the setting on this computer; the
+Spending Tracker counts usage and applies the monthly credit.
 
 ---
 
@@ -1822,7 +1840,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `flow_pins_carried` | Carry approved flow pins to the new key in the replacement transaction. The target is the entry id; `payload_hash` is a keyed fingerprint over the old fingerprint, the new fingerprint, and the number of automations carried, with the three fields separated by newlines. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
-| `set_charge_basis` | Change or clear an API key or gateway billing override; records the old and new basis. |
+| `set_charge_basis` | Change or clear an API key or gateway billing override; records the old and new basis, with `metered_api:<amount>:<unit>` for either setting that carries an allowance. |
 | `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |

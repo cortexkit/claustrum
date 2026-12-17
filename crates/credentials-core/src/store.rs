@@ -97,6 +97,7 @@ mod charge_basis_store;
 mod credentials;
 pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
+const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};

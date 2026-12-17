@@ -1649,6 +1649,8 @@ mod login_regressions {
             "--id",
             "--basis",
             "--clear",
+            "--allowance",
+            "--unit",
             "metered_api",
             "subscription_included",
             "Careful and Locked",
@@ -1656,9 +1658,9 @@ mod login_regressions {
             assert!(help.contains(member), "missing {member}: {help}");
         }
         assert!(help.lines().all(|line| line.len() <= 80), "{help}");
-        assert!(usage_short()
-            .lines()
-            .any(|line| line.contains("set-charge-basis") && line.contains("charge basis")));
+        assert!(usage_short().lines().any(
+            |line| line.contains("set-charge-basis") && line.contains("monthly free allowance")
+        ));
     }
 
     #[test]

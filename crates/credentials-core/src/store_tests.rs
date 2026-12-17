@@ -5860,7 +5860,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        74,
+        75,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."
@@ -5924,7 +5924,7 @@ fn key_deposit_migration_pins_columns_and_defaults_old_tombstones_to_agent_secre
 fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation() {
     use crate::{
         admin_approval::ApprovalContext,
-        admin_ops::{self, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+        admin_ops::{self, AdminOpBody, ADMIN_OP_SCHEMA_V3},
         charge_basis::ChargeBasis,
     };
     let root = TestTempDir::new("ck-cred-charge-basis-migration");
@@ -5948,10 +5948,11 @@ fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation(
         admin_ops::apply(
             &store,
             AdminOpBody::SetChargeBasis {
-                v: ADMIN_OP_SCHEMA_V2,
+                v: ADMIN_OP_SCHEMA_V3,
                 credential_id: id.into(),
                 incarnation: None,
                 charge_basis: Some(ChargeBasis::MeteredApi),
+                allowance: Some(serde_json::json!({"amount": "5.00", "unit": "usd"})),
             },
             "fixture",
             ApprovalContext::Exempt,
@@ -5967,12 +5968,23 @@ fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation(
             .override_for(id, &incarnation),
         Some(ChargeBasis::MeteredApi)
     );
+    let inventory = store.charge_basis_inventory().unwrap();
+    let allowance = inventory.allowance_for(id, &incarnation).unwrap();
+    assert_eq!((allowance.amount(), allowance.unit()), ("5.00", "usd"));
+    assert!(inventory.allowance_for(id, "another-incarnation").is_none());
     store
         .with_raw_conn(|conn| {
             for (table, expected) in [
                 (
                     "credential_charge_basis",
-                    ["credential_id", "incarnation", "basis"].as_slice(),
+                    [
+                        "credential_id",
+                        "incarnation",
+                        "basis",
+                        "allowance_amount",
+                        "allowance_unit",
+                    ]
+                    .as_slice(),
                 ),
                 (
                     "catalog_charge_basis_copy",

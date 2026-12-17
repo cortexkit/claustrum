@@ -115,20 +115,20 @@ pub enum AdminOutcome {
 }
 
 pub enum AdminApplyError {
-    UnsupportedSchemaVersion { version: u32, policy_derive: bool },
+    UnsupportedSchemaVersion {
+        version: u32,
+        supported: &'static str,
+    },
     Store(StoreOpError),
 }
 
 impl std::fmt::Debug for AdminApplyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedSchemaVersion {
-                version,
-                policy_derive,
-            } => f
+            Self::UnsupportedSchemaVersion { version, supported } => f
                 .debug_struct("UnsupportedSchemaVersion")
                 .field("version", version)
-                .field("policy_derive", policy_derive)
+                .field("supported", supported)
                 .finish(),
             Self::Store(_) => f.write_str("Store(..)"),
         }
@@ -139,10 +139,15 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
     if !op.has_valid_schema_version() {
         return Err(AdminApplyError::UnsupportedSchemaVersion {
             version: op.schema_version(),
-            policy_derive: matches!(op, AdminOpBody::AgentPolicyDerive { .. }),
+            supported: match op {
+                AdminOpBody::AgentPolicyDerive { .. } => "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release",
+                AdminOpBody::SetChargeBasis { .. } => "SetChargeBasis accepts v2 and v3",
+                _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
+            },
         });
     }
     op.check_store_mode().map_err(AdminApplyError::Store)?;
+    op.charge_allowance().map_err(AdminApplyError::Store)?;
     op.check_github_app_companion()
         .map_err(AdminApplyError::Store)
 }
@@ -194,15 +199,7 @@ impl AdminDispatch {
             Self::Daemon(outcome) => outcome,
             Self::Local(Ok(result)) => AdminOutcome::Ok(result),
             Self::Local(Err(AdminApplyError::Store(error))) => store_err(error),
-            Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion {
-                version,
-                policy_derive,
-            })) => {
-                let supported = if policy_derive {
-                    "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release"
-                } else {
-                    "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3"
-                };
+            Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion { version, supported })) => {
                 AdminOutcome::Refused(format!(
                     "unsupported admin op schema version/variant pairing {version} ({supported})"
                 ))
@@ -1297,12 +1294,12 @@ impl AdminSurface {
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
                 incarnation,
-                charge_basis:
-                    Some(credentials_core::charge_basis::ChargeBasis::SubscriptionIncluded),
                 ..
             } = &op
             {
-                store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
+                if op.widening_class() != WideningClass::Never {
+                    store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
+                }
             }
             let pins = advisory_flow_pins(&store, &op)?;
             let plan = advisory_plan(
@@ -4354,6 +4351,9 @@ mod tests {
         for op in ops {
             let mut body = base.clone();
             body["op"] = json!(format!("admin.{op}"));
+            if op == "set_charge_basis" {
+                body["v"] = json!(4);
+            }
             if matches!(op, "set_category" | "set_providers") {
                 body["mode"] = json!("set");
             }
@@ -4370,7 +4370,12 @@ mod tests {
             else {
                 panic!("accepted {op}")
             };
-            assert_eq!(message, "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)");
+            let expected = if op == "set_charge_basis" {
+                "unsupported admin op schema version/variant pairing 4 (SetChargeBasis accepts v2 and v3)"
+            } else {
+                "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
+            };
+            assert_eq!(message, expected);
         }
         let provider = json!({"op":"admin.provider_set", "v":3, "service":"custom", "categories":[], "provider_ids":[]});
         for version in [0, 1, 4, u32::MAX] {

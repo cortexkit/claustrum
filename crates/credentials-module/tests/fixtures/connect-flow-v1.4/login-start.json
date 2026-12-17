@@ -1,0 +1,83 @@
+{
+  "cases": {
+    "google-workspace_first": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "<session>",
+          "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-google-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "client_id": "synthetic-google-workspace-client",
+        "client_secret": "synthetic-google-workspace-secret",
+        "id": "oauth:google-workspace:work",
+        "provider": "google-workspace",
+        "replace": false,
+        "scopes": [
+          "https://www.googleapis.com/auth/gmail.send"
+        ]
+      }
+    },
+    "google-workspace_reconsent": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "<session>",
+          "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-google-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "id": "oauth:google-workspace:work",
+        "provider": "google-workspace",
+        "replace": true,
+        "scopes": [
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/calendar.events"
+        ]
+      }
+    },
+    "slack_first": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "<session>",
+          "url": "https://slack.com/oauth/v2_user/authorize?user_scope=search%3Aread&client_id=synthetic-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "client_id": "synthetic-slack-client",
+        "client_secret": "synthetic-slack-secret",
+        "id": "oauth:slack:team",
+        "provider": "slack",
+        "replace": false,
+        "scopes": [
+          "search:read"
+        ]
+      }
+    },
+    "slack_reconsent": {
+      "body": {
+        "result": {
+          "mode": "loopback",
+          "session": "<session>",
+          "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=synthetic-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "id": "oauth:slack:team",
+        "provider": "slack",
+        "replace": true,
+        "scopes": [
+          "search:read",
+          "channels:read"
+        ]
+      }
+    }
+  },
+  "method": "login.start"
+}

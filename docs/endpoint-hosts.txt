@@ -1389,6 +1389,8 @@ crates/credentials-module/src/github_installations_tests.rs INLINE_001 hooks.cor
 crates/credentials-module/src/phone_connect_tests.rs INLINE_001 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_002 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_003 mcp.notion.com
+crates/credentials-module/src/phone_connect_tests.rs INLINE_004 www.googleapis.com
+crates/credentials-module/src/phone_connect_tests.rs INLINE_005 www.googleapis.com
 crates/credentials-module/src/secret_home_vectors_tests.rs INLINE_001 x.test
 crates/credentials-module/src/secret_home_vectors_tests.rs INLINE_002 login.example.test
 crates/credentials-module/src/secret_phone_tests.rs INLINE_001 b.test

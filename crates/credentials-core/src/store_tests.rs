@@ -5953,6 +5953,7 @@ fn charge_basis_migration_pins_columns_and_drops_overrides_with_the_incarnation(
                 incarnation: None,
                 charge_basis: Some(ChargeBasis::MeteredApi),
                 allowance: Some(serde_json::json!({"amount": "5.00", "unit": "usd"})),
+                items: None,
             },
             "fixture",
             ApprovalContext::Exempt,

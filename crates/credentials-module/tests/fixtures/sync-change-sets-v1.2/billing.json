@@ -1,0 +1,156 @@
+{
+  "allowance": {
+    "not_found": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "allowance": {
+            "amount": "5.00",
+            "unit": "usd"
+          },
+          "charge_basis": "metered_api",
+          "credential_id": "apikey:openai:sync-billing",
+          "items": [
+            {
+              "item_id": "11111111111111111111111111111111",
+              "version": 1
+            }
+          ],
+          "op": "admin.set_charge_basis",
+          "v": 3
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      }
+    },
+    "statement_outdated": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "allowance": {
+            "amount": "5.00",
+            "unit": "usd"
+          },
+          "charge_basis": "metered_api",
+          "credential_id": "apikey:openai:sync-billing",
+          "op": "admin.set_charge_basis",
+          "v": 3
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_outdated",
+            "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+          }
+        }
+      }
+    }
+  },
+  "basis": {
+    "not_found": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "charge_basis": "subscription_included",
+          "credential_id": "apikey:openai:sync-billing",
+          "items": [
+            {
+              "item_id": "11111111111111111111111111111111",
+              "version": 1
+            }
+          ],
+          "op": "admin.set_charge_basis",
+          "v": 2
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      }
+    },
+    "statement_outdated": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "charge_basis": "subscription_included",
+          "credential_id": "apikey:openai:sync-billing",
+          "op": "admin.set_charge_basis",
+          "v": 2
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_outdated",
+            "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+          }
+        }
+      }
+    }
+  },
+  "plan": {
+    "not_found": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "credential_id": "apikey:openai:sync-billing",
+          "items": [
+            {
+              "item_id": "11111111111111111111111111111111",
+              "version": 1
+            }
+          ],
+          "op": "admin.set_plan",
+          "plan_tier": "plus",
+          "since_ms": 10,
+          "v": 2
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      }
+    },
+    "statement_outdated": {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "credential_id": "apikey:openai:sync-billing",
+          "op": "admin.set_plan",
+          "plan_tier": "plus",
+          "since_ms": 10,
+          "v": 2
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_outdated",
+            "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+          }
+        }
+      }
+    }
+  }
+}

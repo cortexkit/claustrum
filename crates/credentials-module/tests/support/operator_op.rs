@@ -1044,6 +1044,7 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     let admin = fixture.copy_fixture("admin");
     let original_sync_item = parity_sync_backing(&fixture);
     let mut fresh_items = None;
+    let mut fresh_version = 1;
     StandIn::attach(&operator.admin, Ok(confirmed()), None);
     operator.bind_desktop().await;
     admin.bind(EPOCH, Principal::Direct, None, None).await;
@@ -1099,9 +1100,10 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
         assert_eq!(desktop.body, terminal.body, "{name}");
         capture(&name, desktop);
 
-        // Each start begins a restore check. These fixtures never finish the check,
-        // so set_providers retires the older item and creates a fresh one on each route.
-        if name == "admin.set_providers" {
+        // The copied vaults have not finished checking which versions peers hold.
+        // Setting the plan retires the old item; the provider edit raises the
+        // replacement's version because it was created after the copy opened.
+        if name == "admin.set_plan" {
             fresh_items = Some((
                 parity_sync_replacement(&admin, &original_sync_item),
                 parity_sync_replacement(&operator, &original_sync_item),
@@ -1109,12 +1111,26 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
         }
         let (terminal_item, desktop_item) = match &fresh_items {
             Some((terminal, desktop)) => {
+                if name == "admin.set_providers" {
+                    fresh_version = 2;
+                    assert_eq!(
+                        parity_sync_backing(&admin),
+                        (terminal.clone(), fresh_version)
+                    );
+                    assert_eq!(
+                        parity_sync_backing(&operator),
+                        (desktop.clone(), fresh_version)
+                    );
+                }
                 let terminal_value = parity_sync_value(&admin, terminal);
                 let desktop_value = parity_sync_value(&operator, desktop);
                 if name == "admin.remove" {
                     assert!(terminal_value.is_none() && desktop_value.is_none());
-                    assert_eq!(parity_sync_retired_version(&admin, terminal), 1);
-                    assert_eq!(parity_sync_retired_version(&operator, desktop), 1);
+                    assert_eq!(parity_sync_retired_version(&admin, terminal), fresh_version);
+                    assert_eq!(
+                        parity_sync_retired_version(&operator, desktop),
+                        fresh_version
+                    );
                 } else {
                     assert!(
                         terminal_value.unwrap().expose() == desktop_value.unwrap().expose(),

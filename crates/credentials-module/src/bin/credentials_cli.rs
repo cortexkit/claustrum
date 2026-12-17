@@ -1283,8 +1283,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          set-identity        attach non-secret account metadata to one credential\n\
          set-category        replace/add/remove authorization categories\n\
            set-providers       replace/add/remove catalog provider ids\n\
-           set-plan            set/clear a subscription tier and optional start date\n\
-           set-charge-basis    set/clear the charge basis and monthly free allowance\n\
+           set-plan            edit plan tier and start date (syncs for synced keys)\n\
+           set-charge-basis    edit charge basis and monthly free allowance (syncs)\n\
            clear-condition     clear a provider login condition\n\
           reclassify          apply registry category defaults atomically\n\
         mint-handle         mint a capability handle for a credential\n\
@@ -1514,7 +1514,8 @@ fn help_verb(verb: &str) -> String {
              1-32 characters. Pricing owns the override vocabulary. Automatic detection\n\
              cannot verify an operator override; clear it to use the detected tier.\n\
              A bare date means midnight UTC. The start must be positive and not future.\n\
-             --since requires --tier; omitting it clears any previous start date."
+             --since requires --tier; omitting it clears any previous start date.\n\
+             For a synced key, the edit reaches every computer."
         }
         "set-charge-basis" => {
             "ck auth set-charge-basis --id <credential-id>\n\
@@ -1531,7 +1532,8 @@ fn help_verb(verb: &str) -> String {
              together, only with --basis metered_api. Setting a basis without those\n\
              flags removes any allowance. Only API keys and gateways can have an\n\
              override. At Careful and Locked, setting subscription_included, adding or\n\
-             raising an allowance, or changing its unit requires confirmation."
+             raising an allowance, or changing its unit requires confirmation.\n\
+             For a synced key, the edit reaches every computer."
         }
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\

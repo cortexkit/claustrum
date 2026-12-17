@@ -58,6 +58,10 @@ struct CredentialValue<'a> {
     provider_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gateway: Option<crate::gateway::GatewaySettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<sync::live::SyncPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charge_basis: Option<charge_basis_store::SyncChargeBasis>,
 }
 
 #[derive(Serialize)]
@@ -129,6 +133,18 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
         Err(rusqlite::Error::FromSqlConversionFailure(..)) => return Ok(RowValue::Unreadable),
         Err(error) => return Err(error),
     };
+    let plan = conn
+        .query_row(
+            "SELECT plan_tier, since_ms FROM credential_plan_tiers WHERE credential_id = ?1",
+            [id],
+            |row| {
+                Ok(sync::live::SyncPlan {
+                    plan_tier: row.get(0)?,
+                    since_ms: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
     let payload = Zeroizing::new(STANDARD.encode(record.payload.expose()));
     encode_value(
         &CredentialValue {
@@ -140,6 +156,8 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
             categories,
             provider_ids: provider_ids_from_conn(conn, id, SYNC_SCHEMA_VERSION)?,
             gateway,
+            plan,
+            charge_basis: charge_basis_store::sync_charge_setting(conn, id)?,
         },
         created_at_ms,
     )

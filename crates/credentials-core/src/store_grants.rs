@@ -1655,7 +1655,7 @@ impl EncryptedStore {
         Ok(Ok(resulting))
     }
 
-    /// Set or clear a plaintext operator assertion without opening the envelope.
+    /// Set or clear a plaintext operator assertion without rewriting the envelope.
     /// Only a transition writes an audit row; the target records both old and new tiers.
     pub fn set_plan_audited(
         &self,
@@ -1673,6 +1673,23 @@ impl EncryptedStore {
         since_ms: Option<u64>,
         ctx: AuditCtx<'_>,
     ) -> Result<Option<String>, StoreOpError> {
+        self.set_plan_since_reviewed(
+            credential_id,
+            plan_tier,
+            since_ms,
+            ctx,
+            SyncChangeReview::Internal,
+        )
+    }
+
+    pub(crate) fn set_plan_since_reviewed(
+        &self,
+        credential_id: &str,
+        plan_tier: Option<&str>,
+        since_ms: Option<u64>,
+        ctx: AuditCtx<'_>,
+        review: SyncChangeReview<'_>,
+    ) -> Result<Option<String>, StoreOpError> {
         if plan_tier.is_some_and(|tier| !crate::plan_tier::valid_plan_tier(tier)) {
             return Err(StoreOpError::InvalidPlanTier);
         }
@@ -1682,10 +1699,15 @@ impl EncryptedStore {
         }) {
             return Err(StoreOpError::InvalidPlanTier);
         }
-        self.fenced_write(|tx| {
+        self.fenced_write_or_refuse(|tx| {
+            let name = SyncName::Credential(credential_id);
+            if let Err(error) = review.prepare(self, tx, name)? {
+                return Ok(Err(error));
+            }
             let Some(tables) = metadata_tables_for(tx, credential_id)? else {
                 return Ok(Err(StoreOpError::NotFound));
             };
+            let sync = self.sync_local_before_tx(tx, name)?;
             write_plan_tier_in_tx(
                 tx,
                 &self.audit_key,
@@ -1695,8 +1717,9 @@ impl EncryptedStore {
                 since_ms.map(|time| time as i64),
                 ctx,
             )?;
+            self.sync_local_finish_tx(tx, sync)?;
             Ok(Ok(plan_tier.map(str::to_owned)))
-        })?
+        })
     }
 
     pub fn detected_plans(&self) -> Result<DetectedPlanListing, StoreOpError> {

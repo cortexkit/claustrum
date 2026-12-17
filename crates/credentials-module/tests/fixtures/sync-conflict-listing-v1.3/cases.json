@@ -1,0 +1,174 @@
+{
+  "duplicate_merge": {
+    "inventory": {
+      "items": [
+        {
+          "created_at_ms": 1700000000000,
+          "in_use": true,
+          "item_id": "11111111111111111111111111111111",
+          "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "version": 3
+        },
+        {
+          "created_at_ms": 1700000001000,
+          "in_use": false,
+          "item_id": "22222222222222222222222222222222",
+          "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "version": 2
+        }
+      ]
+    },
+    "later_copy": {
+      "for_you": {
+        "deleted": [],
+        "floor": "0",
+        "held": [],
+        "notes_done": [],
+        "regressed": []
+      },
+      "generation": "2",
+      "items": [
+        {
+          "created_at_ms": 1700000001000,
+          "item_id": "22222222222222222222222222222222",
+          "name": {
+            "domain": "credential",
+            "id": "apikey:openai:sync-billing"
+          },
+          "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "value": {
+            "categories": [
+              "llm-provider",
+              "media-provider"
+            ],
+            "charge_basis": {
+              "basis": "subscription_included"
+            },
+            "kind": "api_key",
+            "payload": "cHVibGljLXNhbXBsZQ==",
+            "plan": {
+              "plan_tier": "pro",
+              "since_ms": 20
+            },
+            "provider_ids": []
+          },
+          "version": 2
+        }
+      ],
+      "kind": "list",
+      "notes": []
+    },
+    "receiver": {
+      "auth_method": "apikey",
+      "categories": [
+        "llm-provider",
+        "media-provider"
+      ],
+      "charge_allowance": {
+        "amount": "5.00",
+        "unit": "usd"
+      },
+      "charge_basis": "metered_api",
+      "charge_basis_source": "override",
+      "fusiform_provider_id": "openai",
+      "hosts": [
+        "api.openai.com"
+      ],
+      "id": "apikey:openai:sync-billing",
+      "incarnation": "ffeeddccbbaa99887766554433221100",
+      "operations": [
+        "list"
+      ],
+      "plan_tier": "plus",
+      "plan_tier_observed_at_ms": 1700000000000,
+      "plan_tier_since_ms": 10,
+      "plan_tier_source": "operator",
+      "provider": "openai",
+      "provider_ids": [],
+      "record_version": 3,
+      "serves": [
+        "openai"
+      ],
+      "state": "active",
+      "type": "apikey"
+    }
+  },
+  "receiver": {
+    "auth_method": "apikey",
+    "categories": [
+      "llm-provider",
+      "media-provider"
+    ],
+    "charge_allowance": {
+      "amount": "5.00",
+      "unit": "usd"
+    },
+    "charge_basis": "metered_api",
+    "charge_basis_source": "override",
+    "fusiform_provider_id": "openai",
+    "hosts": [
+      "api.openai.com"
+    ],
+    "id": "apikey:openai:sync-billing",
+    "incarnation": "ffeeddccbbaa99887766554433221100",
+    "operations": [
+      "list"
+    ],
+    "plan_tier": "plus",
+    "plan_tier_observed_at_ms": 1700000000000,
+    "plan_tier_since_ms": 10,
+    "plan_tier_source": "operator",
+    "provider": "openai",
+    "provider_ids": [],
+    "record_version": 2,
+    "serves": [
+      "openai"
+    ],
+    "state": "active",
+    "type": "apikey"
+  },
+  "sync_list": {
+    "for_you": {
+      "deleted": [],
+      "floor": "0",
+      "held": [],
+      "notes_done": [],
+      "regressed": []
+    },
+    "generation": "3",
+    "items": [
+      {
+        "created_at_ms": 1700000000000,
+        "item_id": "11111111111111111111111111111111",
+        "name": {
+          "domain": "credential",
+          "id": "apikey:openai:sync-billing"
+        },
+        "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "value": {
+          "categories": [
+            "llm-provider",
+            "media-provider"
+          ],
+          "charge_basis": {
+            "allowance": {
+              "amount": "5.00",
+              "unit": "usd"
+            },
+            "basis": "metered_api"
+          },
+          "kind": "api_key",
+          "payload": "cHVibGljLXNhbXBsZQ==",
+          "plan": {
+            "plan_tier": "plus",
+            "since_ms": 10
+          },
+          "provider_ids": []
+        },
+        "version": 3
+      }
+    ],
+    "kind": "list",
+    "notes": []
+  }
+}

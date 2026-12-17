@@ -18,6 +18,7 @@ fn plan_since_is_cleared_on_tier_change_and_repeats_are_unaudited() {
         credential_id: ID.into(),
         plan_tier: tier.map(str::to_owned),
         since_ms: since_ms.map(serde_json::Value::from),
+        items: None,
     };
     apply(
         &store,
@@ -445,6 +446,7 @@ fn set_plan_validates_syntax_refuses_unknown_and_audits_only_old_to_new_transiti
         credential_id: id.into(),
         plan_tier: tier.map(str::to_owned),
         since_ms: None,
+        items: None,
     };
     assert_eq!(
         apply(

@@ -1262,7 +1262,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
         remove              delete a credential on every computer that syncs it\n\
-        status              vault health, safety settings, recovery and inventory\n\
+         status              vault health, applied settings, recovery and inventory\n\
         list                credential inventory, token ends and gateway settings\n\
        provider-report     compare routing ids or list uncovered providers\n\
        provider            list, set or remove operator provider defaults\n\
@@ -1680,7 +1680,8 @@ fn help_verb(verb: &str) -> String {
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
               Long-lived local logins with a stored end date show when the token ends (UTC).\n\
-              Shows the safety settings recorded in the store, not the settings file.\n\
+               Shows the safety settings recorded in the store, not the settings file.\n\
+               JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\
                Offline JSON: fleet recovery key id is null, conflict is false."
         }

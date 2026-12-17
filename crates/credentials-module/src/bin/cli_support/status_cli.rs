@@ -469,6 +469,8 @@ struct StatusJson<'a> {
     serving: u64,
     total: u64,
     safety: StatusSafetyJson<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secrets_sync: Option<bool>,
     recovery_key_id: Option<&'a str>,
     recovery_change_pending: bool,
     recovery_wrap: Option<&'a str>,
@@ -525,6 +527,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 media_keys_for_new_keys: media.as_str(),
                 terminal_widening: widening.as_str(),
             },
+            secrets_sync: db.as_ref().and_then(|db| {
+                credentials_core::EncryptedStore::secrets_sync_read_only(db)
+                    .ok()
+                    .filter(|enabled| !enabled)
+            }),
             recovery_key_id: recovery.key_id.as_deref(),
             recovery_change_pending: recovery.change_pending,
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),

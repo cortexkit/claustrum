@@ -2150,21 +2150,26 @@ async fn handle_control_request(
             // needing re-auth is `degraded` detail, never `failing`, so a healthy
             // vault is never restart-flapped.
             let store = Arc::clone(surface.store());
-            let sync_detail =
-                blocking_task(move || federation::sync_status::degraded_detail(&store)).await?;
+            let (sync_degraded, sync_setting) = blocking_task(move || {
+                (
+                    federation::sync_status::degraded_detail(&store),
+                    federation::sync_status::setting_detail(&store),
+                )
+            })
+            .await?;
             let mut report = health_report_with_usage(surface);
-            if let (Some(sync_detail), ModuleControlResponse::HealthCheck { status, detail, .. }) =
-                (sync_detail, &mut report)
-            {
-                if *status == HealthStatus::Ok {
+            if let ModuleControlResponse::HealthCheck { status, detail, .. } = &mut report {
+                if sync_degraded.is_some() && *status == HealthStatus::Ok {
                     *status = HealthStatus::Degraded;
                 }
-                match detail {
-                    Some(detail) => {
-                        detail.push_str("; ");
-                        detail.push_str(sync_detail);
+                for suffix in [sync_degraded, sync_setting].into_iter().flatten() {
+                    match detail {
+                        Some(detail) => {
+                            detail.push_str("; ");
+                            detail.push_str(suffix);
+                        }
+                        None => *detail = Some(suffix.to_string()),
                     }
-                    None => *detail = Some(sync_detail.to_string()),
                 }
             }
             report

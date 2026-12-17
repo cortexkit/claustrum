@@ -108,7 +108,24 @@ impl EncryptedStore {
     }
 
     pub fn record_safety_lowerings(&self, lowerings: SafetyLowerings) -> Result<(), StoreOpError> {
-        if lowerings.media.is_none() && lowerings.terminal.is_none() {
+        self.commit_config_after_login(lowerings, None)
+    }
+
+    /// Keep a failed sync-setting write from leaving safety lowerings committed.
+    pub fn record_config_after_login(
+        &self,
+        lowerings: SafetyLowerings,
+        secrets_sync: bool,
+    ) -> Result<(), StoreOpError> {
+        self.commit_config_after_login(lowerings, Some(secrets_sync))
+    }
+
+    fn commit_config_after_login(
+        &self,
+        lowerings: SafetyLowerings,
+        secrets_sync: Option<bool>,
+    ) -> Result<(), StoreOpError> {
+        if lowerings.media.is_none() && lowerings.terminal.is_none() && secrets_sync.is_none() {
             return Ok(());
         }
         let mut cached = self.safety_settings.lock().unwrap();
@@ -119,6 +136,9 @@ impl EncryptedStore {
                 terminal_widening: lowerings.terminal.unwrap_or(before.terminal_widening),
             };
             write_changed(tx, before, lowered)?;
+            if let Some(enabled) = secrets_sync {
+                Self::write_secrets_sync_tx(tx, enabled)?;
+            }
             Ok(lowered)
         })?;
         *cached = Some(lowered);

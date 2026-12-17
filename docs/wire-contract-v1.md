@@ -2843,6 +2843,7 @@ switches and restores copies from the hub when the current binding is available.
 Invalid input never enables sharing: startup is off; later invalid edits
 retain the applied value. The vault declares `config.review` and opts into
 `config.gate` when offered; consumer wire operations and replies are unchanged.
+The separate `secrets_sync` setting does not affect login sharing.
 
 ### Channel identity and harness mapping
 
@@ -3377,15 +3378,22 @@ This contract is for the `vault-synced-items` bucket, not `vault-shared-logins`.
 It defines the sync format before deployment; it does not change `secret.use`,
 `secret.home`, grants, approvals, or the phone deposit wire.
 
-With member mapping and login sharing enabled, a vault publishes its public key
-at `<own box>.key` and a sealed entry for each bound, listed `vault`-share peer at
-`<writer box>.<recipient box>`. It reads and applies lists only from such peers.
+With member mapping, login sharing, and `secrets_sync` enabled, a vault publishes
+its public key at `<own box>.key` and a sealed entry for each bound, listed
+`vault`-share peer at `<writer box>.<recipient box>`. It reads and applies lists
+only from such peers. The vault uses the applied `secrets_sync` value, defaulting
+to `true` when absent. Config gate delivery resolves the fleet value and any
+user override. The daemon treats `false` to `true` as a loosening; safety presets
+do not set this switch.
 Box ids are the daemons' machine ids, both 32 lowercase hex digits. Unlisted
 peers get `ended`, not a list. A confirmed removal can receive `ended` at its
 unclaimed former box using its last verified key; no write is made to a
 reassigned box or without that verified target. `ended`, losing a binding, and
-turning sharing off freeze the retained list; none means the writer deleted its
-items. With sharing off the vault also stops applying lists and moving floors.
+turning login sharing or `secrets_sync` off freeze the retained list; none means
+the writer deleted its items. Turning `secrets_sync` off takes the existing pause
+path: the writer sends `ended` to its peers and stops reading incoming item lists
+and moving floors. Turning it back on resumes when the other prerequisites hold.
+The item entry format and login-sharing wire behavior are unchanged.
 
 #### Signed sync entries and key verification
 

@@ -90,6 +90,16 @@ Shares this computer's logins with your paired computers, and accepts the logins
 
 Turning it off also removes the shared copies this computer received; access you granted by hand stays. Turning it on again restores sharing. An invalid value never turns sharing on.
 
+### `/secrets_sync`
+
+Syncs saved keys and secrets between your paired computers. Default: `true`. Set it to `false` to pause updates without deleting existing copies or turning off login sharing:
+
+```jsonc
+{ "secrets_sync": false }
+```
+
+The daemon's config gate applies this setting. You can set it across your fleet; a value in this computer's file overrides the fleet value here.
+
 ## Commands
 
 The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one's flags.

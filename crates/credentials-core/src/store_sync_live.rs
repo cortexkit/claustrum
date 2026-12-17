@@ -789,15 +789,21 @@ impl EncryptedStore {
             }
             return Ok(unsynced());
         };
-        if matches!(
-            sync_local::row_value(tx, &self.key, name)?,
-            sync_local::RowValue::Ineligible
-        ) {
+        let current = sync_local::row_value(tx, &self.key, name)?;
+        if matches!(current, sync_local::RowValue::Ineligible) {
             return Ok(unsynced());
         }
-        if !expected.is_some_and(|items| {
-            valid_sync_items(items) && resolve::matches_live_items(candidates, items)
-        }) {
+        let Some(expected) = expected else {
+            // A request without a set uses the form that predates reviewed sets. Say
+            // so when the name exists here, so the client can ask for an update; a
+            // name with no local row keeps the uniform `not_found`.
+            return Ok(Err(if matches!(current, sync_local::RowValue::Missing) {
+                StoreOpError::SyncChangeStale
+            } else {
+                StoreOpError::SyncChangeOutdated
+            }));
+        };
+        if !(valid_sync_items(expected) && resolve::matches_live_items(candidates, expected)) {
             return Ok(Err(StoreOpError::SyncChangeStale));
         }
         if refuse_person_change_on_conflict(candidates) {

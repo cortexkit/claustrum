@@ -45,6 +45,9 @@ async fn refused(rig: &Rig, params: Value, code: &str, field: Option<&str>) -> V
     match code {
         "not_found" => error["message"] = json!("The requested item was not found."),
         "exists" => error["message"] = json!("The requested item already exists."),
+        "statement_outdated" => {
+            error["message"] = json!(credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE)
+        }
         _ => {}
     }
     if let Some(field) = field {
@@ -80,6 +83,44 @@ fn connector<'a>(list: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|row| row["id"] == id)
         .unwrap()
+}
+
+#[tokio::test]
+async fn sync_change_sets_key_create_without_items_asks_for_an_update() {
+    let rig = desktop().await;
+    created(&rig, create_params(), ID).await;
+    let mut replace = create_params();
+    replace["replace"] = json!(true);
+    // A replacement without a set still works while the key is local.
+    created(&rig, replace.clone(), ID).await;
+
+    super::commit_tests::start_sync(&rig.store);
+    let items = rig.store.sync_items_for("credential", ID).unwrap();
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    refused(&rig, replace.clone(), "statement_outdated", None).await;
+
+    // A route without the desktop stamp refuses before looking at the synced key.
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let frame = raw_reply(&rig, "key.create", replace.clone()).await;
+    assert_operator_carrier_required(frame.header.ty, &frame.body, "key.create");
+    bind_desktop(&rig).await;
+
+    // An unknown id keeps the uniform refusal.
+    rig.store
+        .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    refused(&rig, replace, "not_found", None).await;
+}
+
+#[tokio::test]
+async fn sync_change_sets_key_create_with_items_replaces_a_synced_key() {
+    let rig = desktop().await;
+    created(&rig, create_params(), ID).await;
+    super::commit_tests::start_sync(&rig.store);
+    let mut replace = create_params();
+    replace["replace"] = json!(true);
+    replace["items"] = json!(rig.store.sync_items_for("credential", ID).unwrap());
+    created(&rig, replace, ID).await;
 }
 
 #[tokio::test]

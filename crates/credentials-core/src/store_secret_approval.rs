@@ -621,6 +621,10 @@ impl EncryptedStore {
                     *sync_refusal = Some(SecretError::NotFound);
                     return Ok(false);
                 }
+                Err(StoreOpError::SyncChangeOutdated) => {
+                    *sync_refusal = Some(SecretError::StatementOutdated);
+                    return Ok(false);
+                }
                 Err(StoreOpError::SyncConflictUnresolved { .. }) => {
                     *sync_refusal = Some(SecretError::SyncConflictUnresolved);
                     return Ok(false);

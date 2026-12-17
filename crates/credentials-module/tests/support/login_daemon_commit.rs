@@ -98,6 +98,90 @@ async fn sync_change_sets_login_checks_versions_again_when_completing() {
     }
 }
 
+/// Give the vault a Computer Box ID with an empty peer list. Every eligible local
+/// row then has a live item of its own, so the name is synced.
+pub(super) fn start_sync(store: &EncryptedStore) {
+    use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+    let sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let list = json!({"kind":"list","generation":"1","items":[],"notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+    assert_eq!(
+        store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: sender,
+                    stream_key: "fixture",
+                    writer_box: sender,
+                    own_box: "cccccccccccccccccccccccccccccccc",
+                    generation: 1,
+                },
+                &serde_json::to_vec(&list).unwrap()
+            )
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+}
+
+#[tokio::test]
+async fn sync_change_sets_login_without_items_asks_for_an_update() {
+    use credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE;
+    let outdated = json!({"error":{"code":"statement_outdated","class":"permanent",
+        "message":STATEMENT_OUTDATED_MESSAGE}});
+    let rig = rig(TestHooks::default());
+    bind_desktop(&rig).await;
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"old".to_vec(), None);
+    rig.store
+        .create_audited(
+            KEY_ID,
+            &record,
+            AuditCtx::route_admin(AuditOp::Put, "fixture"),
+        )
+        .unwrap();
+
+    // A session started while the name was local finds it synced at commit.
+    let late = start_unchecked(&rig, true).await;
+    assert_eq!(late["mode"], "key");
+    let mut watch = watch_waiting(&rig, id(&late), 58).await;
+    start_sync(&rig.store);
+    let items = rig.store.sync_items_for("credential", KEY_ID).unwrap();
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(complete_key(&rig, &late).await, json!({}));
+    watch_event(
+        &mut watch,
+        58,
+        json!({"event":"failed","reason":"statement_outdated"}),
+    )
+    .await;
+    watch_end(&mut watch, 58).await;
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert_eq!(rig.store.get(KEY_ID).unwrap().payload.expose(), b"old");
+
+    // A new start without a set is refused before a session exists.
+    assert_eq!(start_unchecked(&rig, true).await, outdated);
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+
+    // A route without the desktop stamp keeps its carrier refusal for a synced name.
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let frame = raw_reply(
+        &rig,
+        "login.start",
+        json!({"provider": KEY_PROVIDER, "replace":true}),
+    )
+    .await;
+    assert_operator_carrier_required(frame.header.ty, &frame.body, "login.start");
+    bind_desktop(&rig).await;
+
+    // With the reviewed set the same replacement starts.
+    let reviewed = call(
+        &rig,
+        "login.start",
+        json!({"provider":KEY_PROVIDER,"replace":true,"items":items}),
+    )
+    .await;
+    assert_eq!(reviewed["mode"], "key", "{reviewed}");
+}
+
 fn browser_tokens() -> Value {
     json!({"access_token": ACCESS, "refresh_token": REFRESH})
 }

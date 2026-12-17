@@ -3779,7 +3779,8 @@ not projected into sync (such as state, identity and plan) is not part of this r
 | Refusal | When |
 |---|---|
 | `invalid_params` / `permanent` | A supplied set has an invalid shape, item address, order or count. |
-| `not_found` / `permanent` | A synced name's set is missing, an item was added or removed, or a version changed in place. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
+| `not_found` / `permanent` | A supplied set no longer matches: an item was added or removed, or a version changed in place. A request without `items` also gets this code when the name has no local row. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
+| `statement_outdated` / `permanent` | The request has no `items`, the form that predates reviewed sets, and the name exists and is synced on this vault. Nothing is changed. The client must be updated, and the person reviews the name again. |
 | `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. |
 
 `admin.reclassify` is not a trusted Desktop operation. On signed admin and the
@@ -3793,7 +3794,15 @@ including normal sync replacement notes and retirements. Local-only observations
 such as `report_auth_failure` do not pick a candidate or change the sync set;
 refresh retains its existing write rules.
 
-See the [real handler exchanges](../crates/credentials-module/tests/fixtures/sync-change-sets-v1/).
+`statement_outdated` is checked only after the route's own admission and the
+name's existence, so an unadmitted caller or an unknown name still gets its
+existing refusal. A request without `items` for a name that is not synced works
+as before. A sealed transfer with `--replace` has no reviewed form and keeps
+`not_found`.
+
+See the [real handler exchanges](../crates/credentials-module/tests/fixtures/sync-change-sets-v1.1/).
+The original [v1 recordings](../crates/credentials-module/tests/fixtures/sync-change-sets-v1/)
+are unchanged and show the earlier `not_found` for a request without `items`.
 
 ## 15. Fonso secrets
 
@@ -4636,10 +4645,19 @@ For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
 the exact reviewed `items` and `all_computers: true`. The v1 statement continues unchanged
 for unsynced names. A v1 commit for a now-synced name is refused, even if it was
-signed before sync. If any valid delete in the batch has a missing or stale set,
-the entire commit replies `{error:{code:"not_found",class:"permanent"}}`. If a
+signed before sync. The checks run in this order: the route's admission (stamp,
+phone or paired-desktop registration, production-build mark), the envelope
+signature and each item's statement checks, then the synced name. If any valid
+delete in the batch is a v1 statement for a name that still exists and is now
+synced, the entire commit replies
+`{error:{code:"statement_outdated",class:"permanent",message:"…"}}` with a fixed
+message: the app must be updated and the person reviews the name again. If any
+valid delete has a v2 set that is no longer current, or its secret is gone, the
+entire commit replies `{error:{code:"not_found",class:"permanent"}}`. The first
+refused item in the batch's order decides which of these codes is sent. If a
 matching set has different values, the code is `sync_conflict_unresolved`. No
 item of the batch is deleted and no observation or replay entry is written.
+A v1 commit for a name that is still unsynced deletes it as before.
 Sync replacement or removal retains earlier delete requests until they expire,
 so a stale signature cannot authorize another item in the same batch even when
 the secret's incarnation changed.
@@ -5375,7 +5393,8 @@ the message is fixed text and never echoes the request.
 | Code | Class | Form | Meaning |
 |---|---|---|---|
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
-| `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit |
+| `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current |
+| `statement_outdated` | `permanent` | result error | an admitted delete commit carries a v1 statement, which has no reviewed set, for a name that exists and is synced; nothing changed; the message is fixed text |
 | `sync_conflict_unresolved` | `permanent` | result error | The reviewed delete set matches but includes different live values; resolve before deleting. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
@@ -10079,7 +10098,8 @@ The final write checks the set again in its transaction.
 |---|---|---|
 | `approval_declined` | `permanent` | `person`, `backoff` (with `retry_after_ms` when applicable), `route_closed`, `caller_cancelled`, or `module_closed` |
 | `approval_unavailable` | `transient` | `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, or `provider_error` |
-| `not_found` | `permanent` | The reviewed set for the synced name is missing or stale. |
+| `not_found` | `permanent` | The supplied reviewed set for the synced name is no longer current. |
+| `statement_outdated` | `permanent` | The request has no `items`, but the name exists and is synced. Nothing is changed and no prompt is shown. |
 | `sync_conflict_unresolved` | `permanent` | Resolve the different live values before applying the change. |
 
 The refusal is under `Response.result.error`. An unavailable client gives
@@ -10111,7 +10131,7 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
    |---|---|
    | `InvalidAgentSsh`, `InvalidDisplayName` | `invalid_params` |
    | `SecretNameExists` | `name_exists` |
-   | `SyncChangeStale`, `SyncConflictUnresolved` | `not_found`, `sync_conflict_unresolved`, respectively. |
+   | `SyncChangeStale`, `SyncChangeOutdated`, `SyncConflictUnresolved` | `not_found`, `statement_outdated`, `sync_conflict_unresolved`, respectively. |
    | `DeclaredGrant`, `SettingsGrant` | `declared_grant` |
    | `ConditionHomeOwned`, `SecretSetupIncomplete`, `SecretMultiHostDisabled`, `SecretBasicAuthDisabled`, `SecretLocalProgramsDisabled`, `InvalidCredentialId`, `InvalidCategoryName`, `InvalidServiceName`, `ServiceInProviderCatalog`, `InvalidPlanTier`, `InvalidProviderId`, `InvalidGatewaySettings`, `GatewayFixed`, `KindMismatch`, `InvalidPrincipal`, `EnrollmentNameHasGrants`, `CredentialIdIsRemote`, `CredentialIdIsLocal`, `InvalidMemberId`, `MemberGrantSharingSwitch`, `RemoteRecordHomeWatch`, `TransferKeyReserved`, `FleetKeyReserved`, `BusKeyReserved`, `HubAudienceReserved`, `TransferKeyProtected`, `PolicyRootProtected`, `GitHubAppCompanionProtected`, `PolicyRootExists`, `PolicyRootEstablished`, `PolicyRootAbsent`, `SigningKeyNotFound`, `NotSigningKey` | The variant's snake_case name (including `github_app_companion_protected`). |
 
@@ -10157,6 +10177,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `exists` | The requested item already exists. |
 | `conflict` | The item changed before the operation could complete. |
 | `sync_conflict_unresolved` | Resolve the different synced values before making this change. |
+| `statement_outdated` | This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again. |
 | `fenced` | Another process took over the vault. |
 | `corrupt` | The vault could not read the credential. |
 | `needs_reauth` | Sign in again to use this credential. |
@@ -10627,8 +10648,13 @@ then an API-key row. A mismatched or invalid id is refused before provider I/O.
 is authoritative. `replace: true` may replace only a credential of the same kind.
 In key mode with `replace: true`, send `items` for a synced name. The vault checks
 the set at start and again in the replacement transaction (which also writes any
-default provider IDs). `items` is invalid in other modes. A late refusal uses the
-terminal event `{event:"failed",reason:"not_found"}` for a missing or stale set,
+default provider IDs). `items` is invalid in other modes. A key-mode replacement
+without `items` for a name that exists and is synced is refused with the
+permanent result error `statement_outdated` at start, or the terminal event
+`{event:"failed",reason:"statement_outdated"}` if the name became synced before
+commit. A late refusal uses the terminal event `{event:"failed",reason:"not_found"}`
+for a set that is no longer current (and for a browser-mode replacement of a
+synced name, which has no reviewed form),
 or `{event:"failed",reason:"sync_conflict_unresolved"}` for different live values.
 The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
@@ -11098,7 +11124,8 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `invalid_fields` | A field name is missing or extra. |
 | `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
 | `exists` | Creation would occupy an id already held by any kind of record. |
-| `not_found` | The id is absent, is not a token key when replacing, or the reviewed sync set is missing or stale. |
+| `not_found` | The id is absent, is not a token key when replacing, or the supplied reviewed sync set is no longer current. |
+| `statement_outdated` | A replacement without `items` names a token key that exists and is synced. Nothing is changed. |
 | `sync_conflict_unresolved` | A reviewed replacement would remove different live values; resolve them first. |
 
 The current [desktop samples](../crates/credentials-module/tests/fixtures/token-key-v1.1/README.md)

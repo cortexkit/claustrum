@@ -682,7 +682,7 @@ impl EncryptedStore {
             };
             let result = apply()?;
             Ok(match result {
-                Err(error @ (SecretError::NotFound | SecretError::SyncConflictUnresolved))
+                Err(error @ (SecretError::NotFound | SecretError::SyncConflictUnresolved | SecretError::StatementOutdated))
                     if matches!(op, PhoneOperation::DeleteCommit { .. }) => Err(error),
                 result => Ok(result),
             })

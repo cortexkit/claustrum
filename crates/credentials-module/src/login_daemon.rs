@@ -127,6 +127,7 @@ enum Refusal {
     CallbackInvalid,
     Retired,
     NotFound,
+    StatementOutdated,
     SyncConflictUnresolved,
     ProviderRequired,
     ScopeNotAllowed(OwnClientProvider),
@@ -228,6 +229,11 @@ impl Refusal {
                     json!({"error":{"code":"sync_conflict_unresolved","class":"permanent"}}),
                 )
             }
+            Self::StatementOutdated => (
+                "statement_outdated",
+                "permanent",
+                credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE,
+            ),
         };
         wrap_result(json!({"error": {"code": code, "class": class, "message": message}}))
     }
@@ -1441,6 +1447,7 @@ async fn start(
                     result = tokio::task::spawn_blocking(move || store.check_credential_sync_change(&id, items.as_deref())) => {
                         result.map_err(|_| Refusal::StartFailed)?.map_err(|error| match error {
                             StoreOpError::SyncChangeStale => Refusal::NotFound,
+                            StoreOpError::SyncChangeOutdated => Refusal::StatementOutdated,
                             StoreOpError::SyncConflictUnresolved { .. } => Refusal::SyncConflictUnresolved,
                             _ => Refusal::StartFailed,
                         })?;
@@ -2256,6 +2263,16 @@ fn commit_locked(
         }
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncChangeStale))) => {
             return failure("not_found")
+        }
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncChangeOutdated))) => {
+            // Only a key-mode replacement has a form that carries `items`. A browser
+            // sign-in cannot send a reviewed set, so updating the client would not
+            // help; it keeps the uniform `not_found`.
+            return failure(if key && replace {
+                "statement_outdated"
+            } else {
+                "not_found"
+            });
         }
         Err(DepositError::Store(AdminApplyError::Store(
             StoreOpError::SyncConflictUnresolved { .. },

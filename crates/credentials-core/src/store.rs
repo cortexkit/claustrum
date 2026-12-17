@@ -955,6 +955,9 @@ pub enum StoreOpError {
     /// The credential id does not exist.
     NotFound,
     SyncChangeStale,
+    /// A person-made change without a reviewed set, in the form that predates
+    /// reviewed sets, named an existing synced item. Nothing was changed.
+    SyncChangeOutdated,
     SyncConflictUnresolved {
         count: usize,
     },
@@ -1205,6 +1208,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::ApprovalRequiresVault => f.write_str("approval_requires_vault"),
             StoreOpError::NotFound => f.write_str("credential not found"),
             StoreOpError::SyncChangeStale => f.write_str("the reviewed sync items are no longer current"),
+            StoreOpError::SyncChangeOutdated => f.write_str("this change has no reviewed sync set but the name is synced; update the client and review the name again"),
             StoreOpError::SyncConflictUnresolved { count } => write!(f, "resolve sync conflicts for {count} name(s) first"),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
@@ -1361,6 +1365,7 @@ impl StoreOpError {
             Self::ApprovalStale => Some("approval_stale"),
             Self::ApprovalRequiresVault => Some("approval_requires_vault"),
             Self::SyncChangeStale => Some("not_found"),
+            Self::SyncChangeOutdated => Some("statement_outdated"),
             Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             Self::PolicyMigrationRefused { code, .. } => Some(code),

@@ -1406,6 +1406,7 @@ fn store_body(
     mode: StoreMode,
 ) -> AdminOpBody {
     AdminOpBody::Store {
+        items: None,
         v: ADMIN_OP_SCHEMA_V1,
         id: id.to_string(),
         record: Box::new(record),
@@ -1629,6 +1630,7 @@ fn import_refuses_an_id_held_by_a_remote_record() {
     let replaced = apply(
         &store,
         AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:anthropic".into(),
             record: Box::new(oauth_record()),

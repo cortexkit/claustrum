@@ -119,18 +119,24 @@ pub async fn execute_operator_op(
     if !allowed_op(&op) {
         return Some(refusal("operator_op_not_allowed", "permanent"));
     }
-    if let AdminOpBody::Remove { id, .. } = &op {
+    if op.validate_sync_items().is_err() {
+        return Some(refusal("invalid_params", "permanent"));
+    }
+    if let AdminOpBody::Remove { id, items, .. } = &op {
         if let Err(error) = validate_op(&op) {
             return Some(apply_refusal(&error));
         }
-        if let Err(error) = admin.preflight_operator_remove(id).await {
+        if let Err(error) = admin.preflight_operator_remove(id, items.clone()).await {
             return Some(store_refusal(&error));
         }
         bind.while_live(epochs, || ())?;
         let operation = op.op_name();
-        let mut request =
-            OperatorConfirmRequest::new(remove_summary(id), header.channel, header.epoch)
-                .with_kind(Some(OperatorConfirmKind::Operation));
+        let mut request = OperatorConfirmRequest::new(
+            remove_summary_for_scope(id, items.is_some()),
+            header.channel,
+            header.epoch,
+        )
+        .with_kind(Some(OperatorConfirmKind::Operation));
         request.operation = Some(operation.into());
         if let Err(reply) =
             require_confirmation(admin.desktop_confirmation(), request, operation).await
@@ -205,14 +211,23 @@ fn apply_refusal(error: &AdminApplyError) -> Value {
     }
 }
 
+#[cfg(test)]
 fn remove_summary(id: &str) -> String {
-    const FALLBACK: &str = "Delete a stored sign-in from this computer. This can't be undone.";
-    let summary = format!("Delete the sign-in {id} from this computer. This can't be undone.");
+    remove_summary_for_scope(id, false)
+}
+
+fn remove_summary_for_scope(id: &str, synced: bool) -> String {
+    let scope = if synced {
+        "all your computers"
+    } else {
+        "this computer"
+    };
+    let summary = format!("Delete the sign-in {id} from {scope}. This can't be undone.");
     // Keep an unsafe label out of the system prompt rather than changing the id it shows.
     let summary = if !id.is_empty() && id.trim() == id && valid_remove_summary(&summary) {
         summary
     } else {
-        FALLBACK.to_owned()
+        format!("Delete a stored sign-in from {scope}. This can't be undone.")
     };
     debug_assert!(valid_remove_summary(&summary));
     summary
@@ -274,6 +289,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             ("store_error", "transient")
         }
         E::NotFound => ("not_found", "permanent"),
+        E::SyncChangeStale | E::SyncConflictUnresolved { .. } => unreachable!("typed sync refusal"),
         E::AlreadyExists => ("exists", "permanent"),
         E::McpIdInUse | E::OwnClientIdInUse => ("id_in_use", "permanent"),
         E::OwnClientClientMismatch => ("client_mismatch", "permanent"),
@@ -357,6 +373,9 @@ fn refusal(code: &str, class: &str) -> Value {
         "not_found" => "The requested item was not found.",
         "exists" => "The requested item already exists.",
         "conflict" => "The item changed before the operation could complete.",
+        "sync_conflict_unresolved" => {
+            "Resolve the different synced values before making this change."
+        }
         "fenced" => "Another process took over the vault.",
         "corrupt" => "The vault could not read the credential.",
         "needs_reauth" => "Sign in again to use this credential.",

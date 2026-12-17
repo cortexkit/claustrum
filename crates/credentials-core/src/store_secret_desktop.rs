@@ -247,9 +247,19 @@ fn desktop_computer(
 }
 
 pub(super) enum DesktopSecretItem {
-    Use { name: String, who: String },
-    Flow { name: String, flow: String },
-    Delete { name: String, grants: i64 },
+    Use {
+        name: String,
+        who: String,
+    },
+    Flow {
+        name: String,
+        flow: String,
+    },
+    Delete {
+        name: String,
+        grants: i64,
+        all_computers: bool,
+    },
 }
 
 pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> String {
@@ -269,8 +279,22 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
             &["Allow the automation ", " to use the secret ", "."],
             &[flow, name],
         ),
-        [Delete { name, grants }] => summary(
-            &["Delete the secret ", &format!(" and its {grants} grants.")],
+        [Delete {
+            name,
+            grants,
+            all_computers,
+        }] => summary(
+            &[
+                "Delete the secret ",
+                &format!(
+                    "{} and its {grants} grants.",
+                    if *all_computers {
+                        " on all your computers"
+                    } else {
+                        ""
+                    }
+                ),
+            ],
             &[name],
         ),
         items => {
@@ -280,14 +304,24 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
             for item in items {
                 let (name, count) = match item {
                     Use { name, .. } | Flow { name, .. } => (name, 0),
-                    Delete { name, grants } => (name, *grants),
+                    Delete { name, grants, .. } => (name, *grants),
                 };
                 if seen.insert(name) {
                     grants += count;
                     names.push(name.as_str());
                 }
             }
-            let prefix = if matches!(items.first(), Some(Delete { .. })) {
+            let prefix = if items.iter().any(|item| {
+                matches!(
+                    item,
+                    Delete {
+                        all_computers: true,
+                        ..
+                    }
+                )
+            }) {
+                format!("Delete {} secrets and their {grants} grants, including synced values on all your computers: ", names.len())
+            } else if matches!(items.first(), Some(Delete { .. })) {
                 format!("Delete {} secrets and their {grants} grants: ", names.len())
             } else {
                 format!("Approve {} requests to use secrets: ", items.len())
@@ -710,7 +744,13 @@ impl EncryptedStore {
         bytes: &[u8],
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
-        self.secret_dev_desktop_approval_tx(|tx| {
+        self.fenced_write_or_rollback(|tx| {
+            if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
+                return Ok(Err(SecretError::NotFound));
+            }
+            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
+                return Ok(refusal);
+            }
             self.secret_approval_tx(
                 tx,
                 DEV_DESKTOP_FINGERPRINT,
@@ -721,6 +761,7 @@ impl EncryptedStore {
                 clock(),
             )
         })
+        .map_err(|_| SecretError::StoreError)?
     }
 
     fn secret_dev_desktop_approval_tx(

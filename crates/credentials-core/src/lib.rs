@@ -150,6 +150,7 @@ pub struct ConnectorRow<T> {
     pub auth_reason: Option<String>,
     pub condition: Option<store::Condition>,
     pub sync_conflict: Option<store::SyncConflict>,
+    pub sync: Option<store::SyncInventory>,
 }
 
 pub struct ConnectorInventory {

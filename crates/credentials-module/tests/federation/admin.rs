@@ -248,6 +248,7 @@ async fn online_admin_replace_refuses_a_kind_change_without_writing() {
     let before = replacement_snapshot(store, &handle.raw);
     let outcome = vault
         .run(&AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: API_ID.into(),
             record: Box::new(VaultRecord::new_static(
@@ -953,6 +954,7 @@ async fn a_remote_role_vault_refuses_puts_and_deposits_but_allows_cleanup() {
     )
     .unwrap();
     ok(a.run(&AdminOpBody::SecretDelete {
+        items: None,
         v: ADMIN_OP_SCHEMA_V2,
         name: "leftover".into(),
     })
@@ -1166,6 +1168,7 @@ async fn the_admin_lock_is_not_held_across_an_outbound_await() {
         .await
     });
     let set_category = |category: &str| AdminOpBody::SetCategory {
+        items: None,
         v: ADMIN_OP_SCHEMA_V2,
         credential_id: API_ID.into(),
         mode: SetCategoryMode::Add,
@@ -1489,6 +1492,7 @@ async fn home_watch_operator_commands_refuse_remove_category_and_different_home_
             credential_id: LOGIN_ID.into(),
         },
         AdminOpBody::SetCategory {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: LOGIN_ID.into(),
             mode: SetCategoryMode::Set,
@@ -1690,6 +1694,7 @@ async fn remote_add_provider_ids_seed_from_catalog_and_remain_operator_editable(
     assert_eq!(b.store().provider_ids(id).unwrap(), ["xai"]);
 
     ok(b.run(&AdminOpBody::SetProviders {
+        items: None,
         v: ADMIN_OP_SCHEMA_V2,
         credential_id: id.into(),
         mode: SetProvidersMode::Set,

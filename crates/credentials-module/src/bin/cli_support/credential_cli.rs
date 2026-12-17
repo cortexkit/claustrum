@@ -690,6 +690,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         commit_admin(
             global,
             AdminOpBody::StoreWithIdentityPolicy {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.clone(),
                 record: Box::new(record),
@@ -773,6 +774,7 @@ pub(super) fn cmd_set_category(global: &GlobalArgs, args: &[String]) -> Result<(
     commit_admin(
         global,
         AdminOpBody::SetCategory {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: credential_id.clone(),
             mode: *mode,
@@ -883,6 +885,7 @@ pub(super) fn cmd_remove(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let result = commit_admin(
         global,
         AdminOpBody::Remove {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.clone(),
         },

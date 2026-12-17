@@ -287,6 +287,7 @@ fn store_admin(
     apply(
         store,
         AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: ID.into(),
             record: Box::new(record),
@@ -319,6 +320,7 @@ fn put_and_import_project_only_the_current_long_lived_envelope() {
             apply(
                 &store,
                 AdminOpBody::StoreWithIdentityPolicy {
+                    items: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: ID.into(),
                     record: Box::new(record.clone()),

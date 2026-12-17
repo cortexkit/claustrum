@@ -934,6 +934,142 @@ mod secret_home_vectors {
         json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(serde_json::to_vec(envelope).unwrap())})
     }
 
+    async fn phone_delete(rig: &Rig, params: &serde_json::Value) -> serde_json::Value {
+        let secret_phone::PhoneAnswer::Reply(reply) = rig.phone_with_params(secret_phone::DELETE_OP, params).await else {
+            panic!("expected a phone delete response");
+        };
+        reply
+    }
+
+    fn signed_phone_delete(mut envelope: serde_json::Value) -> serde_json::Value {
+        use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+        envelope["device_fingerprint"] = json!(PHONE_FP);
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        let signature: Signature = SigningKey::from_slice(&[21; 32]).unwrap().sign(&bytes);
+        json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(bytes),
+            "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())})
+    }
+
+    fn signed_delete_batch(first: &serde_json::Value, second: &serde_json::Value) -> serde_json::Value {
+        let mut batch = first.clone();
+        batch["items"].as_array_mut().unwrap().push(second["items"][0].clone());
+        batch["items"].as_array_mut().unwrap().sort_by_cached_key(|item| item["request_id"].as_str().unwrap().to_owned());
+        signed_phone_delete(batch)
+    }
+
+    #[tokio::test]
+    async fn sync_change_sets_phone_v1_after_box_refuses_a_whole_batch() {
+        use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+
+        let rig = Rig::new(238).await;
+        let local_request = result(&desktop_delete_setup(&rig).await);
+        rig.register_sample_phone().await;
+        rig.store.set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet)).unwrap();
+        let put = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, sudo_put_params("root")).await;
+        assert_eq!(result(&put)["status"], "stored");
+        let unsynced = phone_delete(&rig, &json!({"name":"desktop-sudo"})).await;
+        let local_envelope = delete_envelope(&local_request);
+        let unsynced_envelope = delete_envelope(&unsynced);
+        let batch = signed_delete_batch(&unsynced_envelope, &local_envelope);
+
+        let box_id = "cccccccccccccccccccccccccccccccc";
+        let sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let list = json!({"kind":"list","generation":"1","items":[],"notes":[],
+            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        assert_eq!(rig.store.apply_verified_sync_list(&SyncReadContext {
+            fingerprint:sender, stream_key:"fixture", writer_box:sender, own_box:box_id, generation:1,
+        }, &serde_json::to_vec(&list).unwrap()).unwrap(), SyncApplyOutcome::Applied);
+        let prepared = phone_delete(&rig, &json!({"name":DESKTOP_SECRET_NAME})).await;
+        rig.db().execute("UPDATE secret_phone_observations SET observed_at_ms=0 WHERE fingerprint=?1", [PHONE_FP]).unwrap();
+        let audit = rig.store.audit_tip().unwrap();
+        let refusal = phone_delete(&rig, &batch).await;
+        assert_eq!(refusal, json!({"error":{"code":"not_found","class":"permanent"}}));
+        assert_delete_counts(&rig, (2, 1, 3, 0));
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+        let observed_at_ms: i64 = rig.db().query_row("SELECT observed_at_ms FROM secret_phone_observations WHERE fingerprint=?1", [PHONE_FP], |r| r.get(0)).unwrap();
+        assert_eq!(observed_at_ms, 0);
+        let (notes, retired): (i64, i64) = rig.db().query_row(
+            "SELECT (SELECT count(*) FROM sync_replace_notes), (SELECT count(*) FROM sync_retired_items)",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!((notes, retired), (0, 0));
+
+        let unsynced_reply = phone_delete(&rig, &signed_phone_delete(unsynced_envelope)).await;
+        assert_eq!(unsynced_reply["results"][0]["outcome"], "granted");
+        let mut statement: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD.decode(prepared["statement_b64url"].as_str().unwrap()).unwrap(),
+        ).unwrap();
+        assert_eq!(statement["v"], "ck-secret-delete-statement/v2");
+        assert_eq!(statement["all_computers"], true);
+        assert_eq!(statement["items"].as_array().unwrap().len(), 1);
+        let row: String = rig.db().query_row("SELECT item_id FROM sync_owned_items WHERE domain='secret' AND name=?1", [DESKTOP_SECRET_NAME], |r| r.get(0)).unwrap();
+        assert_eq!(statement["items"], json!([{"item_id":row,"version":1}]));
+        let reply = phone_delete(&rig, &signed_phone_delete(delete_envelope(&prepared))).await;
+        assert_eq!(reply["results"][0]["outcome"], "granted");
+
+        // These are the fields generated at runtime that change across recordings.
+        statement["request_id"] = json!("01HF7YAT000000000000000001");
+        statement["secret"]["incarnation"] = json!(DESKTOP_INCARNATION);
+        statement["items"][0]["item_id"] = json!("11111111111111111111111111111111");
+        let case = json!({"presigned_v1_mixed_batch":{"response":refusal},"v2_statement":statement});
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-change-sets-v1/phone.json");
+        let bytes = format!("{}\n", serde_json::to_string_pretty(&case).unwrap());
+        if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+            std::fs::write(path, bytes).unwrap();
+        } else {
+            assert_eq!(std::fs::read(path).unwrap(), bytes.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_change_sets_phone_peer_edit_refuses_batch_until_old_request_expires() {
+        use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, store::{SyncApplyOutcome, SyncReadContext}};
+        let rig = Rig::new(239).await;
+        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        rig.set_self(SELF_MEMBER);
+        rig.register_sample_phone().await;
+        rig.store.set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet)).unwrap();
+        let put = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, sudo_put_params("root")).await;
+        assert_eq!(result(&put)["status"], "stored");
+
+        let apply = |generation: u64, key: &[u8]| {
+            let owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let material = deposit_plaintext(&SecretMaterial::ApiKey(key.to_vec().into()));
+            let list = json!({"kind":"list","generation":generation.to_string(),"items":[{
+                "item_id":"11111111111111111111111111111111","owner":owner,"created_at_ms":DESKTOP_SAMPLE_TIME_MS,
+                "name":{"domain":"secret","id":DESKTOP_SECRET_NAME},"version":generation,
+                "value":{"kind":"agent_api_key","scope":{"host":"x.test","path_prefix":"/demo","location":"authorization_bearer"},
+                    "material":base64::engine::general_purpose::STANDARD.encode(material.expose())}
+            }],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+            assert_eq!(rig.store.apply_verified_sync_list(&SyncReadContext {
+                fingerprint:owner, stream_key:"fixture", writer_box:owner, own_box:"cccccccccccccccccccccccccccccccc", generation,
+            }, &serde_json::to_vec(&list).unwrap()).unwrap(), SyncApplyOutcome::Applied);
+        };
+        apply(1, b"fixture-phone-one");
+        let current_incarnation = || rig.db().query_row("SELECT incarnation FROM agent_secrets WHERE name=?1", [DESKTOP_SECRET_NAME], |r| r.get::<_, String>(0)).unwrap();
+        let old_incarnation = current_incarnation();
+        let prompt = phone_delete(&rig, &json!({"name":DESKTOP_SECRET_NAME})).await;
+        let sibling = phone_delete(&rig, &json!({"name":"desktop-sudo"})).await;
+        let batch = signed_delete_batch(&delete_envelope(&sibling), &delete_envelope(&prompt));
+        apply(2, b"fixture-phone-two");
+        let new_incarnation = current_incarnation();
+        assert_ne!(new_incarnation, old_incarnation);
+        assert_delete_counts(&rig, (2, 0, 2, 0));
+        let audit = rig.store.audit_tip().unwrap();
+        let refused = phone_delete(&rig, &batch).await;
+        assert_eq!(refused, json!({"error":{"code":"not_found","class":"permanent"}}));
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+        assert_eq!(current_incarnation(), new_incarnation);
+        assert_delete_counts(&rig, (2, 0, 2, 0));
+
+        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(prompt["expires_at_ms"].as_i64().unwrap()));
+        let fresh = phone_delete(&rig, &json!({"name":DESKTOP_SECRET_NAME})).await;
+        assert_eq!(fresh["status"], "approval_required");
+        assert_ne!(fresh["request_id"], prompt["request_id"]);
+        assert_delete_counts(&rig, (2, 0, 1, 0));
+    }
+
     fn assert_delete_counts(rig: &Rig, expected: (i64, i64, i64, i64)) {
         let counts = rig.db().query_row(
             "SELECT (SELECT count(*) FROM agent_secrets), (SELECT count(*) FROM secret_grants),

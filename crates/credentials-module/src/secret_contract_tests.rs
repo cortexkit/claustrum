@@ -1777,6 +1777,7 @@ secret_error_golden! {
     InvalidParams => "invalid_params", "none", "transport Error";
     LimitExceeded => "limit_exceeded", "context_overflow", "result error";
     NotFound => "not_found", "permanent", "result error";
+    SyncConflictUnresolved => "sync_conflict_unresolved", "permanent", "result error";
     Ambiguous => "ambiguous", "permanent", "result error";
     PairingUnavailable => "pairing_unavailable", "transient", "result error";
     PhoneNotAttested => "phone_not_attested", "permanent", "result error";

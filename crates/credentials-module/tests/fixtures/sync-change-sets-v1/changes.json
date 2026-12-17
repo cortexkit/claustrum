@@ -1,0 +1,213 @@
+{
+  "added": {
+    "request": {
+      "method": "operator.op",
+      "params": {
+        "id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.remove",
+        "v": 1
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found",
+          "message": "The requested item was not found."
+        }
+      }
+    }
+  },
+  "conflict": {
+    "request": {
+      "method": "operator.op",
+      "params": {
+        "id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          },
+          {
+            "item_id": "22222222222222222222222222222222",
+            "version": 1
+          }
+        ],
+        "op": "admin.remove",
+        "v": 1
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "sync_conflict_unresolved",
+          "message": "Resolve the different synced values before making this change."
+        }
+      }
+    }
+  },
+  "delete": {
+    "request": {
+      "method": "admin.op",
+      "params": {
+        "id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.remove",
+        "v": 1
+      }
+    },
+    "response": {
+      "result": {
+        "handles_deleted": 0,
+        "removed": true
+      }
+    }
+  },
+  "missing": {
+    "request": {
+      "method": "operator.op",
+      "params": {
+        "id": "apikey:sync-listing",
+        "op": "admin.remove",
+        "v": 1
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found",
+          "message": "The requested item was not found."
+        }
+      }
+    }
+  },
+  "raised": {
+    "request": {
+      "method": "operator.op",
+      "params": {
+        "id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.remove",
+        "v": 1
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found",
+          "message": "The requested item was not found."
+        }
+      }
+    }
+  },
+  "single_version": {
+    "admin_status_row": {
+      "categories": [],
+      "id": "apikey:sync-listing",
+      "incarnation": "ffeeddccbbaa99887766554433221100",
+      "plan_tier": null,
+      "plan_tier_observed_at_ms": null,
+      "plan_tier_since_ms": null,
+      "provider": null,
+      "provider_ids": [],
+      "record_version": 1,
+      "state": "active",
+      "sync": {
+        "items": [
+          {
+            "created_at_ms": 1700000000000,
+            "in_use": true,
+            "item_id": "11111111111111111111111111111111",
+            "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": 1
+          }
+        ]
+      }
+    },
+    "credential": {
+      "result": {
+        "rows": [
+          {
+            "added_at_ms": 1700000000000,
+            "groups": [],
+            "id": "apikey:sync-listing",
+            "incarnation": "ffeeddccbbaa99887766554433221100",
+            "kind": "api_key",
+            "name": "apikey:sync-listing",
+            "permissions": [],
+            "setup": [
+              {
+                "state": "done",
+                "step": "key",
+                "where": "computer"
+              }
+            ],
+            "status": {
+              "state": "ok"
+            },
+            "sync": {
+              "items": [
+                {
+                  "created_at_ms": 1700000000000,
+                  "in_use": true,
+                  "item_id": "11111111111111111111111111111111",
+                  "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        ],
+        "version": "0cfa280e36cb66396ed4878ea1e7800df2bd82528a2f6c57a56397951f9dea6b",
+        "watch": true
+      }
+    },
+    "secret": {
+      "result": {
+        "secrets": [
+          {
+            "flow_grants": [],
+            "grants": [],
+            "host": "x.test",
+            "incarnation": "00112233445566778899aabbccddeeff",
+            "kind": "agent_api_key",
+            "location": "authorization_bearer",
+            "name": "sync-listing-secret",
+            "path_prefix": "/demo",
+            "state": "active",
+            "sync": {
+              "items": [
+                {
+                  "created_at_ms": 1700000000000,
+                  "in_use": true,
+                  "item_id": "33333333333333333333333333333333",
+                  "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

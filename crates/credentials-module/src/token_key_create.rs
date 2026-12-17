@@ -7,8 +7,8 @@ use credentials_core::{
     catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
     settings::MediaKeysForNewKeys,
     store::{
-        flow_entries::valid_connect_ref, prepare_token_key_fields, EncryptedStore, StoreOpError,
-        TokenKeyWriteMode,
+        flow_entries::valid_connect_ref, prepare_token_key_fields, valid_sync_items,
+        EncryptedStore, StoreOpError, SyncResolveCandidate, TokenKeyWriteMode,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -45,6 +45,8 @@ struct Params {
     media: Option<bool>,
     #[serde(default)]
     replace: bool,
+    #[serde(default, deserialize_with = "present")]
+    items: Option<Vec<SyncResolveCandidate>>,
 }
 
 struct Create<'a> {
@@ -54,6 +56,7 @@ struct Create<'a> {
     connect_ref: Option<String>,
     media: Option<bool>,
     replace: bool,
+    items: Option<Vec<SyncResolveCandidate>>,
 }
 
 impl<'a> Create<'a> {
@@ -68,12 +71,16 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            items,
         } = serde_json::from_value(params).map_err(|_| permanent("invalid_params"))?;
         if label.as_deref().is_some_and(|label| !valid_label(label))
             || connect_ref
                 .as_deref()
                 .is_some_and(|reference| !valid_connect_ref(reference))
             || (replace && connect_ref.is_some())
+            || items
+                .as_deref()
+                .is_some_and(|items| !replace || !valid_sync_items(items))
         {
             return Err(permanent("invalid_params"));
         }
@@ -101,6 +108,7 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            items,
         })
     }
 
@@ -118,6 +126,7 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            items,
         } = self;
         let providers = provider
             .default_provider_ids
@@ -130,7 +139,9 @@ impl<'a> Create<'a> {
             .map(|category| category.as_str().to_owned())
             .collect::<Vec<_>>();
         let mode = match (replace, connect_ref.as_deref()) {
-            (true, _) => TokenKeyWriteMode::Replace,
+            (true, _) => TokenKeyWriteMode::ReplaceReviewed {
+                items: items.as_deref(),
+            },
             (false, Some(reference)) => TokenKeyWriteMode::Connect {
                 catalog,
                 reference,
@@ -209,12 +220,17 @@ pub(crate) async fn create(
     let flow_pins = if request.replace {
         let store = Arc::clone(engine.store());
         let id = request.id.clone();
-        let plan =
-            match tokio::task::spawn_blocking(move || store.plan_flow_pin_carry(&id, None)).await {
-                Ok(Ok(plan)) => plan,
-                Ok(Err(error)) => return wrap_result(store_refusal(&error)),
-                Err(_) => return wrap_result(store_error()),
-            };
+        let items = request.items.clone();
+        let plan = match tokio::task::spawn_blocking(move || {
+            store.check_credential_sync_change(&id, items.as_deref())?;
+            store.plan_flow_pin_carry(&id, None)
+        })
+        .await
+        {
+            Ok(Ok(plan)) => plan,
+            Ok(Err(error)) => return wrap_result(store_refusal(&error)),
+            Err(_) => return wrap_result(store_error()),
+        };
         confirm_flow_pin_carry(admin.desktop_confirmation(), route, "key.create", plan).await
     } else {
         None
@@ -284,6 +300,7 @@ mod tests {
                 connect_ref: connect_ref.map(str::to_owned),
                 media,
                 replace,
+                items: None,
             }
             .write(&rig.store, catalog, "test", ApprovalGuard::EXEMPT)
             .unwrap()

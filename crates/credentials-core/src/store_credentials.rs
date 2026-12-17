@@ -1048,6 +1048,7 @@ impl EncryptedStore {
             expected_payload_hash,
             ctx,
             crate::admin_approval::ApprovalGuard::EXEMPT,
+            SyncChangeReview::Internal,
         )
         .map(|_| ())
     }
@@ -1059,6 +1060,7 @@ impl EncryptedStore {
         expected_payload_hash: &[u8; 32],
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        review: SyncChangeReview<'_>,
     ) -> Result<FlowPinReplacement, StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         validate_deposit_credential_id(credential_id)?;
@@ -1072,10 +1074,12 @@ impl EncryptedStore {
         }
         // Read + decrypt the current record to verify the CAS precondition. A
         // decrypt failure here quarantines the id (handled by `get`).
-        let current = self.get(credential_id)?;
-        if &payload_hash(current.payload.expose()) != expected_payload_hash {
-            return Err(StoreOpError::CasMismatch);
+        if matches!(review, SyncChangeReview::Person(_)) {
+            self.store.with_read(|conn| {
+                review.check(self, conn, SyncName::Credential(credential_id))
+            })??;
         }
+        let current = self.get(credential_id)?;
         let next_version = current.record_version.saturating_add(1);
         let mut record = validate_overwrite_identity(credential_id, record)?;
         retain_detected_plan(&mut record, Some(&current));
@@ -1093,6 +1097,12 @@ impl EncryptedStore {
         // version we read, so a concurrent writer that already bumped it leaves zero
         // rows changed (no error-string matching). Zero changed => CasMismatch.
         let changed = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+                return Ok(Err(error));
+            }
+            if &payload_hash(current.payload.expose()) != expected_payload_hash {
+                return Ok(Err(StoreOpError::CasMismatch));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -1214,10 +1224,13 @@ impl EncryptedStore {
             preserve_existing_identity,
             ctx,
             super::admin_approval::ApprovalGuard::EXEMPT,
+            SyncChangeReview::Internal,
+            &[],
         )
         .map(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn overwrite_audited_with_identity(
         &self,
         credential_id: &str,
@@ -1225,6 +1238,8 @@ impl EncryptedStore {
         preserve_existing_identity: bool,
         ctx: AuditCtx<'_>,
         approval: super::admin_approval::ApprovalGuard<'_>,
+        review: SyncChangeReview<'_>,
+        default_provider_ids: &[String],
     ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
@@ -1253,6 +1268,9 @@ impl EncryptedStore {
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
         let (outcome, identity, pins) = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -1345,6 +1363,12 @@ impl EncryptedStore {
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
                 write_own_client_metadata(tx, credential_id, &sealed)?;
+                if !default_provider_ids.is_empty() && provider_ids_from_conn(tx, credential_id, read_schema_version(tx)?)?.is_empty() {
+                    let provider_ctx = AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor);
+                    if let Err(error) = self.set_providers_in_tx(tx, credential_id, SetProvidersMode::Set, default_provider_ids, provider_ctx)? {
+                        return Ok(Err(error));
+                    }
+                }
                 self.sync_local_finish_tx(tx, sync)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
@@ -1374,6 +1398,29 @@ impl EncryptedStore {
             IdentityPolicyOverwriteOutcome::Updated(0) => Err(StoreOpError::CasMismatch),
             IdentityPolicyOverwriteOutcome::Updated(_) => Ok((identity, pins)),
         }
+    }
+
+    pub fn replace_login_key_reviewed(
+        &self,
+        id: &str,
+        record: &VaultRecord,
+        actor: &str,
+        items: Option<&[SyncResolveCandidate]>,
+        default_provider_ids: &[String],
+        flow_pins: Option<&super::flow_entries::FlowPinCarryPlan>,
+    ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
+        validate_deposit_credential_id(id)?;
+        refuse_token_key_deposit(id, record.kind)?;
+        crate::provider_ids::check_provider_ids(default_provider_ids)?;
+        self.overwrite_audited_with_identity(
+            id,
+            record,
+            true,
+            AuditCtx::route_admin(AuditOp::Overwrite, actor),
+            crate::admin_approval::ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins),
+            SyncChangeReview::Person(items),
+            default_provider_ids,
+        )
     }
 
     fn finish_overwrite_tx(
@@ -2347,12 +2394,24 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<usize, StoreOpError> {
+        self.remove_audited_with_review(credential_id, ctx, SyncChangeReview::Internal)
+    }
+
+    pub(crate) fn remove_audited_with_review(
+        &self,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        review: SyncChangeReview<'_>,
+    ) -> Result<usize, StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let audit_key = self.audit_key.clone();
         let handles = self.fenced_write_or_refuse(|tx| {
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
+            }
+            if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+                return Ok(Err(error));
             }
             let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             let Some(handles) = remove_credential_rows_tx(tx, credential_id)? else {

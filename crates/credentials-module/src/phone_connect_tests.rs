@@ -1040,6 +1040,7 @@ async fn carry_admin_replace(rig: &Rig) -> Frame {
 
     let challenge = result(&rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "admin.challenge", json!({})).await);
     let op = AdminOpBody::Store {
+        items: None,
         v: ADMIN_OP_SCHEMA_V1,
         id: SHARED_BOUND_ID.into(),
         record: Box::new(VaultRecord::new_static(CredentialKind::ApiKey, "fixture", ROTATED_KEY.to_vec(), None)),

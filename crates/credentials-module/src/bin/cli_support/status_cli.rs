@@ -90,9 +90,9 @@ fn request_inventory_report(
         Err(error) => return Err(error),
     };
     let inventory_key = key.as_ref().filter(|_| include_conflicts);
-    let (metas, conflicts, meta_schema) =
+    let (metas, sync, meta_schema) =
         match credentials_core::store::credential_inventory_read_only(&db, inventory_key) {
-            Ok((inventory, schema)) => (inventory.rows, inventory.conflicts, Some(schema)),
+            Ok((inventory, schema)) => (inventory.rows, inventory.sync, Some(schema)),
             Err(StoreOpError::NotFound) => (Vec::new(), Default::default(), None),
             Err(error) => return Err(CliError::Store(error)),
         };
@@ -118,7 +118,7 @@ fn request_inventory_report(
     };
     let mut result =
         credentials_core::admin_ops::status_result(&metas, &grants, open_intents, false);
-    credentials_core::admin_ops::attach_sync_conflicts(&mut result, &conflicts);
+    credentials_core::admin_ops::attach_sync_inventory(&mut result, &sync);
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
     credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote);
     let read_condition = |id: &str, incarnation: &str| {
@@ -1079,6 +1079,9 @@ fn inventory_json_rows(
                 }
                 if let Some(conflict) = inventory_sync_conflict(entry) {
                     row["sync_conflict"] = serde_json::json!(conflict);
+                }
+                if let Some(sync) = entry.and_then(|entry| entry.get("sync")) {
+                    row["sync"] = sync.clone();
                 }
                 row
             },

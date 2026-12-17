@@ -203,6 +203,7 @@ impl CommitSeam for RealCommit<'_> {
                 return Ok(result);
             }
             CommitAction::Replace => AdminOpBody::StoreWithIdentityPolicy {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: final_id.to_string(),
                 record: Box::new(record),

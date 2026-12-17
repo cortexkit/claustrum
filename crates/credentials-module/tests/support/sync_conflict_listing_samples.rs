@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::sync_conflict_fixture::{
-    apply_copy, assert_no_material, expected_conflict, FIRST_MS, KEY_ID, SECRET_NAME, THIRD_ITEM,
-    THIRD_MS, THIRD_OWNER,
+    apply_copy, apply_copy_generation, assert_no_material, expected_conflict, FIRST_MS, KEY_ID,
+    SECRET_NAME, THIRD_ITEM, THIRD_MS, THIRD_OWNER,
 };
 use super::*;
 
@@ -34,6 +34,27 @@ async fn request(rig: &Rig, method: &str, params: Value) -> Value {
 }
 
 async fn listings(rig: &Rig) -> (Value, Value) {
+    let (secrets, connectors) = live_listings(rig).await;
+    (
+        legacy_listing(secrets, "secrets"),
+        legacy_listing(connectors, "rows"),
+    )
+}
+
+/// Keep historical listings byte-pinned as published, including the hash of the old rows.
+fn legacy_listing(mut listing: Value, member: &str) -> Value {
+    let rows = &mut listing["result"][member];
+    for row in rows.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("sync");
+    }
+    if member == "rows" {
+        let version = Sha256::digest(serde_json::to_vec(rows).unwrap());
+        listing["result"]["version"] = json!(format!("{version:x}"));
+    }
+    listing
+}
+
+async fn live_listings(rig: &Rig) -> (Value, Value) {
     let secrets = request(rig, "secret.list", json!({})).await;
     let connectors = request(rig, "connectors.list", json!({})).await;
     for (body, rows, id, expected) in [
@@ -244,4 +265,265 @@ fn pin_samples(versioned_dir: &str, cases: &Value) {
             assert_eq!(fs::read(path).unwrap(), contents.as_bytes(), "{name}");
         }
     }
+}
+
+fn reviewed(row: &Value) -> Value {
+    json!(row["sync"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| { json!({"item_id":item["item_id"],"version":item["version"]}) })
+        .collect::<Vec<_>>())
+}
+
+fn change_snapshot(rig: &Rig) -> (i64, i64, i64, impl Eq + std::fmt::Debug) {
+    let (notes, retired, owned) = rig
+        .db()
+        .query_row(
+            "SELECT (SELECT count(*) FROM sync_replace_notes),
+                (SELECT count(*) FROM sync_retired_items),
+                (SELECT count(*) FROM sync_owned_items)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    (notes, retired, owned, rig.store.audit_tip().unwrap())
+}
+
+#[tokio::test]
+async fn sync_change_sets_real_handlers_refuse_stale_sets_and_emit_samples() {
+    let mut cases = json!({});
+    for case in ["missing", "added", "raised", "conflict"] {
+        let rig = empty_rig(case);
+        rig.bind_desktop().await;
+        apply_copy(&rig.store, 0);
+        pin_key_row_metadata(&rig);
+        let (mut secret, key) = live_listings(&rig).await;
+        assert_eq!(
+            key["result"]["rows"][0]["sync"]["items"],
+            json!([{
+                "item_id":"11111111111111111111111111111111", "version":1,
+                "owner":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "created_at_ms":FIRST_MS, "in_use":true
+            }])
+        );
+        let status = signed_status(&rig).await;
+        assert_eq!(status["sync"], key["result"]["rows"][0]["sync"]);
+        if case == "missing" {
+            // The vault generates an incarnation for each materialized secret.
+            secret["result"]["secrets"][0]["incarnation"] =
+                json!("00112233445566778899aabbccddeeff");
+            cases["single_version"] =
+                json!({"credential":key,"secret":secret,"admin_status_row":status});
+        }
+        let mut op = json!({"op":"admin.remove","v":1,"id":KEY_ID});
+        if case != "missing" {
+            op["items"] = reviewed(&status);
+        }
+        match case {
+            "added" | "conflict" => apply_copy(&rig.store, 1),
+            "raised" => apply_copy_generation(&rig.store, KEY_ID, 0, 2),
+            _ => {}
+        }
+        if case == "conflict" {
+            op["items"] = reviewed(&signed_status(&rig).await);
+        }
+        let before = change_snapshot(&rig);
+        let lists = live_listings(&rig).await;
+        let reply = request(&rig, "operator.op", op.clone()).await;
+        let code = if case == "conflict" {
+            "sync_conflict_unresolved"
+        } else {
+            "not_found"
+        };
+        assert_eq!(reply["result"]["error"]["code"], code);
+        assert_eq!(reply["result"]["error"]["class"], "permanent");
+        assert_eq!(change_snapshot(&rig), before);
+        assert_eq!(live_listings(&rig).await, lists);
+        let signed = rig
+            .request(OP_ADMIN_OP, rig.signed_admin_params(&op).await)
+            .await;
+        assert_eq!(signed.header.ty, FrameType::Error);
+        let signed: Value = serde_json::from_slice(&signed.body).unwrap();
+        assert_eq!(signed["code"], "admin_refused");
+        assert!(
+            signed["message"].as_str().unwrap().contains(code),
+            "{signed}"
+        );
+        assert_eq!(change_snapshot(&rig), before);
+        cases[case] = exchange("operator.op", op.clone(), reply);
+
+        if case == "conflict" {
+            let resolve = json!({"id":format!("credential:{KEY_ID}"),"keep":op["items"][0]["item_id"],"candidates":op["items"]});
+            assert_eq!(
+                request(&rig, "sync.resolve", resolve).await,
+                json!({"result":{"status":"resolved"}})
+            );
+        }
+        if matches!(case, "missing" | "conflict") {
+            op["items"] = reviewed(&signed_status(&rig).await);
+            let removed = request(&rig, OP_ADMIN_OP, rig.signed_admin_params(&op).await).await;
+            assert_eq!(
+                removed,
+                json!({"result":{"removed":true,"handles_deleted":0}})
+            );
+            assert!(rig.store.meta(KEY_ID).is_err());
+            if case == "missing" {
+                cases["delete"] = exchange(OP_ADMIN_OP, op, removed);
+                assert_eq!(change_snapshot(&rig).0, 1);
+            }
+        }
+    }
+    assert_no_material(&cases.to_string());
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-change-sets-v1");
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
+    if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+        fs::write(dir.join("changes.json"), bytes).unwrap();
+    } else {
+        assert_eq!(
+            fs::read(dir.join("changes.json")).unwrap(),
+            bytes.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sync_change_sets_start_requiring_review_when_the_computer_box_is_known() {
+    let rig = empty_rig("activate-box");
+    rig.bind_desktop().await;
+    let record = credentials_core::record::VaultRecord::new_static(
+        credentials_core::record::CredentialKind::ApiKey,
+        "fixture",
+        b"fixture-start".to_vec(),
+        None,
+    );
+    rig.store.create(KEY_ID, &record).unwrap();
+    assert!(signed_status(&rig).await.get("sync").is_none());
+    let mut op = json!({"op":"admin.set_providers","v":2,"credential_id":KEY_ID,"mode":"set","provider_ids":["before-box"]});
+    assert_eq!(
+        request(&rig, "operator.op", op.clone()).await,
+        json!({"result":{"provider_ids":["before-box"]}})
+    );
+    apply_copy_generation(&rig.store, "apikey:openai", 0, 1);
+    let status = request(&rig, "operator.op", json!({"op":"admin.status","v":1})).await;
+    let row = status["result"]["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == KEY_ID)
+        .unwrap();
+    assert_eq!(
+        row["sync"]["items"][0]["owner"],
+        "cccccccccccccccccccccccccccccccc"
+    );
+    assert_eq!(row["sync"]["items"][0]["in_use"], true);
+    op["provider_ids"] = json!(["after-box"]);
+    let before = change_snapshot(&rig);
+    assert_eq!(
+        request(&rig, "operator.op", op.clone()).await["result"]["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(change_snapshot(&rig), before);
+    assert_eq!(rig.store.provider_ids(KEY_ID).unwrap(), ["before-box"]);
+    op["items"] = reviewed(row);
+    assert_eq!(
+        request(&rig, "operator.op", op).await,
+        json!({"result":{"provider_ids":["after-box"]}})
+    );
+}
+
+#[tokio::test]
+async fn sync_change_sets_notes_only_reviewed_items_when_a_retained_list_becomes_unreadable() {
+    let rig = empty_rig("unreadable-retained-list");
+    rig.bind_desktop().await;
+    apply_copy(&rig.store, 0);
+    apply_copy(&rig.store, 1);
+    let unavailable_owner = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let cached: i64 = rig.db().query_row("SELECT count(*) FROM sync_live_peer_refs WHERE domain='credential' AND name=?1 AND owner=?2",
+        [KEY_ID, unavailable_owner], |row| row.get(0)).unwrap();
+    assert_eq!(cached, 1);
+    let corrupted = rig
+        .db()
+        .execute(
+            "UPDATE sync_retained_lists SET envelope=X'00' WHERE fingerprint=?1",
+            [unavailable_owner],
+        )
+        .unwrap();
+    assert_eq!(corrupted, 1);
+    let status = signed_status(&rig).await;
+    let reviewed = reviewed(&status);
+    assert_eq!(
+        reviewed,
+        json!([{"item_id":"11111111111111111111111111111111","version":1}])
+    );
+    let op = json!({"op":"admin.remove","v":1,"id":KEY_ID,"items":reviewed});
+    let reply = request(&rig, OP_ADMIN_OP, rig.signed_admin_params(&op).await).await;
+    assert_eq!(
+        reply,
+        json!({"result":{"removed":true,"handles_deleted":0}})
+    );
+    let notes = {
+        let db = rig.db();
+        let mut query = db
+            .prepare("SELECT item_id, version FROM sync_replace_notes ORDER BY item_id")
+            .unwrap();
+        query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(notes, [("11111111111111111111111111111111".into(), 1)]);
+}
+
+#[tokio::test]
+async fn sync_change_sets_reclassify_is_atomic_on_conflict_and_works_after_resolve() {
+    let rig = empty_rig("reclassify");
+    rig.bind_desktop().await;
+    let id = "apikey:openai";
+    apply_copy_generation(&rig.store, id, 0, 1);
+    apply_copy_generation(&rig.store, id, 1, 1);
+    let other = credentials_core::record::VaultRecord::new_static(
+        credentials_core::record::CredentialKind::ApiKey,
+        "fixture",
+        b"fixture-other".to_vec(),
+        None,
+    );
+    rig.store.create("apikey:anthropic", &other).unwrap();
+    rig.store
+        .set_categories_audited(
+            "apikey:anthropic",
+            credentials_core::store::SetCategoryMode::Set,
+            &["custom".into()],
+            credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::SetCategory),
+        )
+        .unwrap();
+    let op = json!({"op":"admin.reclassify","v":2,"force":true});
+    let before = change_snapshot(&rig);
+    let refused = rig
+        .request(OP_ADMIN_OP, rig.signed_admin_params(&op).await)
+        .await;
+    assert_eq!(refused.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&refused.body).unwrap();
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("sync_conflict_unresolved") && message.contains("1 name"),
+        "{body}"
+    );
+    assert_eq!(change_snapshot(&rig), before);
+    assert_eq!(
+        rig.store.categories("apikey:anthropic").unwrap(),
+        ["custom"]
+    );
+    let resolved = request(
+        &rig,
+        "sync.resolve",
+        json!({"id":format!("credential:{id}"),"keep":"11111111111111111111111111111111"}),
+    )
+    .await;
+    assert_eq!(resolved, json!({"result":{"status":"resolved"}}));
+    let updated = request(&rig, OP_ADMIN_OP, rig.signed_admin_params(&op).await).await;
+    assert_eq!(updated["result"]["credentials_reclassified"], 2);
+    assert_ne!(rig.store.categories(id).unwrap(), ["custom"]);
 }

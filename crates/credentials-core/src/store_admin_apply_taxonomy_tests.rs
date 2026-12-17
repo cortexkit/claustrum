@@ -15,6 +15,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
         let operations = [
             store_op(id, Some(true), StoreMode::Create),
             AdminOpBody::Store {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(api_record()),
@@ -22,6 +23,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 mode: StoreMode::Create,
             },
             AdminOpBody::Store {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(api_record()),
@@ -29,6 +31,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 mode: StoreMode::ReplaceUnconditional,
             },
             AdminOpBody::Store {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(api_record()),
@@ -38,6 +41,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 },
             },
             AdminOpBody::StoreWithIdentityPolicy {
+                items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(api_record()),
@@ -66,6 +70,7 @@ fn store_op(id: &str, choice: Option<bool>, mode: StoreMode) -> AdminOpBody {
     let record = Box::new(api_record());
     match choice {
         Some(media) => AdminOpBody::StoreWithMediaChoice {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             id: id.into(),
             record,
@@ -74,6 +79,7 @@ fn store_op(id: &str, choice: Option<bool>, mode: StoreMode) -> AdminOpBody {
             media,
         },
         None => AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.into(),
             record,
@@ -249,6 +255,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     let (_root, store) = rig("replace-contract", 87);
     for operation in [
         AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
             record: Box::new(api_record()),
@@ -256,6 +263,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
             mode: StoreMode::ReplaceUnconditional,
         },
         AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
             record: Box::new(api_record()),
@@ -277,6 +285,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     apply(
         &store,
         AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
             record: Box::new(api_record()),
@@ -302,6 +311,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     apply(
         &store,
         AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
             record: Box::new(api_record()),

@@ -1361,6 +1361,7 @@ impl EncryptedStore {
             categories,
             ctx,
             crate::admin_approval::ApprovalGuard::EXEMPT,
+            SyncChangeReview::Internal,
         )
     }
 
@@ -1371,6 +1372,7 @@ impl EncryptedStore {
         categories: &[String],
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        review: SyncChangeReview<'_>,
     ) -> Result<bool, StoreOpError> {
         if credential_id.contains('|') {
             return Err(StoreOpError::InvalidCredentialId);
@@ -1426,6 +1428,11 @@ impl EncryptedStore {
                 return Ok(Err(StoreOpError::GatewayFixed {
                     rule: crate::gateway::GatewayFixedRule::Category,
                 }));
+            }
+            if tables == MetadataTables::Local {
+                if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+                    return Ok(Err(error));
+                }
             }
             let sync = (tables == MetadataTables::Local)
                 .then(|| self.sync_local_before_tx(tx, SyncName::Credential(credential_id)))
@@ -1517,6 +1524,7 @@ impl EncryptedStore {
             provider_ids,
             ctx,
             crate::admin_approval::ApprovalGuard::EXEMPT,
+            SyncChangeReview::Internal,
         )
     }
 
@@ -1527,9 +1535,13 @@ impl EncryptedStore {
         provider_ids: &[String],
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        review: SyncChangeReview<'_>,
     ) -> Result<Vec<String>, StoreOpError> {
         crate::provider_ids::check_provider_ids(provider_ids)?;
-        self.fenced_write_approved(approval, |tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+                return Ok(Err(error));
+            }
             let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             match self.set_providers_in_tx(tx, credential_id, mode, provider_ids, ctx)? {
                 Ok(resulting) => {
@@ -1538,7 +1550,7 @@ impl EncryptedStore {
                 }
                 Err(error) => Ok(Err(error)),
             }
-        })?
+        })
     }
 
     /// Apply a transition after the caller has checked the request's provider ids.
@@ -1718,12 +1730,13 @@ impl EncryptedStore {
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<usize, StoreOpError> {
         let audit_key = self.audit_key.clone();
-        self.fenced_write_approved(approval, |tx| {
-            let mut ids_stmt = tx.prepare("SELECT credential_id FROM credentials ORDER BY credential_id")?;
-            let ids = ids_stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(ids_stmt);
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            let plan = reclassification_plan(tx, force)?;
+            let inventory = sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Credential)?;
+            let count = plan.iter().filter(|change| inventory.get(&change.id).is_some_and(|row| row.blocks_person_change)).count();
+            if count > 0 {
+                return Ok(Err(StoreOpError::SyncConflictUnresolved { count }));
+            }
             // A CATEGORY AN ACTIVE GRANT SELECTS ON IS NOT THE REGISTRY'S TO REMOVE.
             //
             // `--force` deletes each credential's set and reinserts the registry's, so any
@@ -1760,31 +1773,14 @@ impl EncryptedStore {
                 drop(stmt);
                 rows.into_iter().collect()
             };
-            let mut changed = 0usize;
-            for credential_id in ids {
-                if gateway::has_settings(tx, &credential_id)? {
-                    continue;
-                }
-                let mut defaults = crate::catalog::category_defaults(&credential_id);
-                if defaults.is_empty() || credential_id.contains('|') {
-                    continue;
-                }
-                let mut categories_stmt = tx.prepare(
-                    "SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category",
-                )?;
-                let current = categories_stmt
-                    .query_map(rusqlite::params![&credential_id], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-                drop(categories_stmt);
-                if !force && !current.is_empty() {
-                    continue;
-                }
-                if !force {
-                    crate::settings::MediaKeysForNewKeys::filter_defaults(tx, &mut defaults, None)?;
-                }
-                let defaults: BTreeSet<_> = defaults.into_iter().collect();
-                if current == defaults {
-                    continue;
+            let changed = plan.len();
+            let own_box = if sync::sync_schema_present(tx)? { sync::own_box(tx)? } else { None };
+            for CategoryReclassification { id: credential_id, current, defaults } in plan {
+                if let Some(own_box) = own_box.as_deref() {
+                    let peers = inventory.get(&credential_id).into_iter().flat_map(|row| &row.live.items)
+                        .filter(|item| item.owner != own_box)
+                        .map(|item| (item.item_id.as_str(), item.version, item.owner.as_str()));
+                    sync::rebuild_live_peer_refs(tx, SyncName::Credential(&credential_id), peers)?;
                 }
                 // Refuse before the first write if this would strip a category some grant
                 // is selecting on. The whole call fails, so no credential is left half
@@ -1832,14 +1828,77 @@ impl EncryptedStore {
                         alarm: ctx.alarm,
                     },
                 )?;
-                changed += 1;
             }
             // One call is one mutation however many rows it refilled, and a call that
             // changed nothing is not a mutation at all.
             if changed > 0 {
                 bump_grants_generation_tx(tx)?;
             }
-            Ok(changed)
+            Ok(Ok(changed))
         })
     }
+
+    pub fn reclassify_sync_count_read_only(
+        path: &std::path::Path,
+        key: &MasterKey,
+        force: bool,
+    ) -> Result<usize, StoreOpError> {
+        let map_err = |error: rusqlite::Error| StoreError::Backend(error.to_string());
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(map_err)?;
+        let tx = conn.unchecked_transaction().map_err(map_err)?;
+        let inventory = sync::inventory_from_snapshot(&tx, key, sync::ConflictDomain::Credential)
+            .map_err(map_err)?;
+        Ok(reclassification_plan(&tx, force)
+            .map_err(map_err)?
+            .iter()
+            .filter(|change| inventory.contains_key(&change.id))
+            .count())
+    }
+}
+
+struct CategoryReclassification {
+    id: String,
+    current: BTreeSet<String>,
+    defaults: BTreeSet<String>,
+}
+
+fn reclassification_plan(
+    conn: &rusqlite::Connection,
+    force: bool,
+) -> rusqlite::Result<Vec<CategoryReclassification>> {
+    let mut ids_stmt =
+        conn.prepare("SELECT credential_id FROM credentials ORDER BY credential_id")?;
+    let ids = ids_stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut categories_stmt = conn.prepare(
+        "SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category",
+    )?;
+    let mut plan = Vec::new();
+    for id in ids {
+        let mut defaults = crate::catalog::category_defaults(&id);
+        if defaults.is_empty() || id.contains('|') || gateway::has_settings(conn, &id)? {
+            continue;
+        }
+        let current = categories_stmt
+            .query_map([&id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        if !force {
+            if !current.is_empty() {
+                continue;
+            }
+            crate::settings::MediaKeysForNewKeys::filter_defaults(conn, &mut defaults, None)?;
+        }
+        let defaults = defaults.into_iter().collect();
+        if current != defaults {
+            plan.push(CategoryReclassification {
+                id,
+                current,
+                defaults,
+            });
+        }
+    }
+    Ok(plan)
 }

@@ -12,7 +12,7 @@ mod handover;
 pub(super) mod live;
 #[path = "store_sync_resolve.rs"]
 mod resolve;
-pub use resolve::{SyncResolve, SyncResolveCandidate};
+pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolveCandidate};
 #[path = "store_sync_status.rs"]
 mod status;
 pub use status::{SyncHeldRow, SyncPeerStatus, SyncStatus, SYNC_HANDOVER_UNAVAILABLE};
@@ -27,8 +27,8 @@ pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
 pub use handover::SyncRemovalTarget;
-pub(super) use live::conflicts_from_snapshot;
-pub use live::{SyncCandidate, SyncConflict};
+pub(super) use live::{inventory_from_snapshot, own_box, rebuild_live_peer_refs};
+pub use live::{SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory};
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{SyncTransportCondition, SyncWrite, SyncWriteTarget};
 
@@ -44,6 +44,38 @@ fn mint_sync_id() -> rusqlite::Result<String> {
 pub(super) enum SyncName<'a> {
     Credential(&'a str),
     Secret(&'a str),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SyncChangeReview<'a> {
+    Internal,
+    Person(Option<&'a [SyncResolveCandidate]>),
+}
+
+impl SyncChangeReview<'_> {
+    pub(super) fn check(
+        self,
+        store: &EncryptedStore,
+        conn: &rusqlite::Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        match self {
+            Self::Internal => Ok(Ok(())),
+            Self::Person(expected) => store.check_person_sync_change_tx(conn, name, expected),
+        }
+    }
+
+    pub(super) fn prepare(
+        self,
+        store: &EncryptedStore,
+        tx: &rusqlite::Transaction<'_>,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        match self {
+            Self::Internal => Ok(Ok(())),
+            Self::Person(expected) => store.prepare_person_sync_change_tx(tx, name, expected),
+        }
+    }
 }
 
 impl SyncName<'_> {

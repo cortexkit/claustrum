@@ -318,6 +318,12 @@ pub enum AdminOpBody {
         record: Box<VaultRecord>,
         audit_op: AdminAuditOp,
         mode: StoreMode,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// An older vault must refuse the choice rather than silently using its defaults.
     #[serde(rename = "admin.store_with_media_choice")]
@@ -328,6 +334,12 @@ pub enum AdminOpBody {
         audit_op: AdminAuditOp,
         mode: StoreMode,
         media: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// Use a separate discriminator so an older daemon cannot silently use defaults.
     #[serde(rename = "admin.store_with_categories")]
@@ -359,6 +371,12 @@ pub enum AdminOpBody {
         record: Box<VaultRecord>,
         audit_op: AdminAuditOp,
         clear_identity: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// Update only the non-secret identity attached to an existing record. The store
     /// re-seals the unchanged credential material and keeps its lifecycle state.
@@ -390,7 +408,16 @@ pub enum AdminOpBody {
     /// reversible sibling — remove is for retiring an account or cleaning up a
     /// mistaken id.
     #[serde(rename = "admin.remove")]
-    Remove { v: u32, id: String },
+    Remove {
+        v: u32,
+        id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
+    },
     #[serde(rename = "admin.mint_handle")]
     MintHandle { v: u32, id: String },
     #[serde(rename = "admin.revoke_handle")]
@@ -497,6 +524,12 @@ pub enum AdminOpBody {
         credential_id: String,
         mode: SetCategoryMode,
         categories: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// Set, add to or remove from a credential's catalog provider ids. Non-secret
     /// operator metadata kept beside the record: the envelope is never opened, and the
@@ -507,6 +540,12 @@ pub enum AdminOpBody {
         credential_id: String,
         mode: SetProvidersMode,
         provider_ids: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// Set or clear an operator-asserted subscription tier; pricing owns its vocabulary.
     #[serde(rename = "admin.set_plan")]
@@ -662,7 +701,16 @@ pub enum AdminOpBody {
     /// operator put in place would make `put` reversible only through a device the
     /// operator may no longer hold.
     #[serde(rename = "admin.secret_delete")]
-    SecretDelete { v: u32, name: String },
+    SecretDelete {
+        v: u32,
+        name: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
+    },
     #[serde(rename = "admin.module_secret_list")]
     ModuleSecretList { v: u32, module: Option<String> },
     #[serde(rename = "admin.module_secret_delete")]
@@ -932,6 +980,7 @@ impl std::fmt::Debug for AdminOpBody {
                 record,
                 audit_op,
                 mode,
+                ..
             } => f
                 .debug_struct("Store")
                 .field("v", v)
@@ -975,6 +1024,7 @@ impl std::fmt::Debug for AdminOpBody {
                 record,
                 audit_op,
                 clear_identity,
+                ..
             } => f
                 .debug_struct("StoreWithIdentityPolicy")
                 .field("v", v)
@@ -1032,7 +1082,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("id", id)
                 .finish(),
-            AdminOpBody::Remove { v, id } => f
+            AdminOpBody::Remove { v, id, .. } => f
                 .debug_struct("Remove")
                 .field("v", v)
                 .field("id", id)
@@ -1160,6 +1210,7 @@ impl std::fmt::Debug for AdminOpBody {
                 credential_id,
                 mode,
                 categories,
+                ..
             } => f
                 .debug_struct("SetCategory")
                 .field("v", v)
@@ -1172,6 +1223,7 @@ impl std::fmt::Debug for AdminOpBody {
                 credential_id,
                 mode,
                 provider_ids,
+                ..
             } => f
                 .debug_struct("SetProviders")
                 .field("v", v)
@@ -1308,7 +1360,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("from", from)
                 .field("to", to)
                 .finish(),
-            AdminOpBody::SecretDelete { v, name } => f
+            AdminOpBody::SecretDelete { v, name, .. } => f
                 .debug_struct("SecretDelete")
                 .field("v", v)
                 .field("name", name)
@@ -2201,10 +2253,59 @@ impl AdminOpBody {
 
     /// Keep put validation ahead of the confirmation prompt. Preview has no material.
     pub fn validate_before_approval(&self) -> Result<(), StoreOpError> {
+        self.validate_sync_items()?;
         if matches!(self, Self::SecretPut { .. }) {
             EncryptedStore::validate_secret_put(
                 &self.clone().into_secret_put().expect("matched SecretPut"),
             )?;
+        }
+        Ok(())
+    }
+
+    /// Return the name and the set field together so the CLI reads the right inventory
+    /// before sending the same operation through either admin carrier.
+    pub fn sync_change_target(&mut self) -> Option<SyncChangeTarget<'_>> {
+        use AdminOpBody::*;
+        match self {
+            Store {
+                id, mode, items, ..
+            }
+            | StoreWithMediaChoice {
+                id, mode, items, ..
+            } if !matches!(mode, StoreMode::Create) => Some(("credential", id, items)),
+            StoreWithIdentityPolicy { id, items, .. }
+            | Remove { id, items, .. }
+            | SetCategory {
+                credential_id: id,
+                items,
+                ..
+            }
+            | SetProviders {
+                credential_id: id,
+                items,
+                ..
+            } => Some(("credential", id, items)),
+            SecretDelete { name, items, .. } => Some(("secret", name, items)),
+            _ => None,
+        }
+    }
+
+    pub fn validate_sync_items(&self) -> Result<(), StoreOpError> {
+        use AdminOpBody::*;
+        let items = match self {
+            Store { items, .. }
+            | StoreWithMediaChoice { items, .. }
+            | StoreWithIdentityPolicy { items, .. }
+            | Remove { items, .. }
+            | SetCategory { items, .. }
+            | SetProviders { items, .. }
+            | SecretDelete { items, .. } => items.as_deref(),
+            _ => None,
+        };
+        if items.is_some_and(|items| !crate::store::valid_sync_items(items)) {
+            return Err(StoreOpError::Encode(
+                "invalid_params: invalid sync items".into(),
+            ));
         }
         Ok(())
     }
@@ -2245,6 +2346,12 @@ impl AdminOpBody {
     }
 }
 
+pub type SyncChangeTarget<'a> = (
+    &'static str,
+    &'a str,
+    &'a mut Option<Vec<crate::store::SyncResolveCandidate>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn apply_store(
     store: &EncryptedStore,
@@ -2254,6 +2361,7 @@ fn apply_store(
     mode: StoreMode,
     media: Option<bool>,
     approval: ApprovalGuard<'_>,
+    items: Option<&[crate::store::SyncResolveCandidate]>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     crate::store::refuse_token_key_deposit(id, record.kind)?;
@@ -2269,8 +2377,15 @@ fn apply_store(
             }
         }
         StoreMode::ReplaceUnconditional => {
-            let (identity, pins) =
-                store.overwrite_audited_with_identity(id, record, true, ctx, approval)?;
+            let (identity, pins) = store.overwrite_audited_with_identity(
+                id,
+                record,
+                true,
+                ctx,
+                approval,
+                crate::store::SyncChangeReview::Person(items),
+                &[],
+            )?;
             *deposit_identity = Some(identity);
             pins.report(&mut reply);
         }
@@ -2278,7 +2393,14 @@ fn apply_store(
             let expected = decode_hash32(&expected_hash_hex)
                 .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
             store
-                .overwrite_cas_audited_approved(id, record, &expected, ctx, approval)?
+                .overwrite_cas_audited_approved(
+                    id,
+                    record,
+                    &expected,
+                    ctx,
+                    approval,
+                    crate::store::SyncChangeReview::Person(items),
+                )?
                 .report(&mut reply);
         }
     }
@@ -2310,6 +2432,7 @@ fn apply_inner(
     if op.requires_daemon() {
         return Err(requires_daemon_refusal(&op));
     }
+    op.validate_sync_items()?;
     if matches!(context, ApprovalContext::Offline) {
         op.validate_before_approval()?;
     }
@@ -2654,6 +2777,7 @@ fn apply_inner(
             audit_op,
             mode,
             media,
+            items,
             ..
         } => apply_store(
             store,
@@ -2663,6 +2787,7 @@ fn apply_inner(
             mode,
             Some(media),
             approval,
+            items.as_deref(),
             deposit_identity,
         ),
         AdminOpBody::Store {
@@ -2670,6 +2795,7 @@ fn apply_inner(
             record,
             audit_op,
             mode,
+            items,
             ..
         } => apply_store(
             store,
@@ -2679,6 +2805,7 @@ fn apply_inner(
             mode,
             None,
             approval,
+            items.as_deref(),
             deposit_identity,
         ),
         AdminOpBody::StoreWithCategories {
@@ -2695,6 +2822,7 @@ fn apply_inner(
             record,
             audit_op,
             clear_identity,
+            items,
             ..
         } => {
             crate::store::refuse_token_key_deposit(&id, record.kind)?;
@@ -2705,6 +2833,8 @@ fn apply_inner(
                 !clear_identity,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
                 approval,
+                crate::store::SyncChangeReview::Person(items.as_deref()),
+                &[],
             )?;
             *deposit_identity = Some(identity);
             let mut reply = serde_json::json!({"stored": true});
@@ -2752,9 +2882,13 @@ fn apply_inner(
             // as "the credential is back" when nothing happened.
             Ok(serde_json::json!({ "state_changed": state_changed }))
         }
-        AdminOpBody::Remove { id, .. } => {
+        AdminOpBody::Remove { id, items, .. } => {
             let ctx = AuditCtx::route_admin(AuditOp::Remove, actor);
-            let handles_deleted = store.remove_audited(&id, ctx)?;
+            let handles_deleted = store.remove_audited_with_review(
+                &id,
+                ctx,
+                crate::store::SyncChangeReview::Person(items.as_deref()),
+            )?;
             // The count rides the wire so the CLI can tell an operator that live
             // capability handles just stopped resolving. Handles are bearer tokens
             // with no record of who holds them, so this is the only warning
@@ -2901,6 +3035,7 @@ fn apply_inner(
             credential_id,
             mode,
             categories,
+            items,
             ..
         } => {
             let changed = store.set_categories_audited_approved(
@@ -2909,6 +3044,7 @@ fn apply_inner(
                 &categories,
                 AuditCtx::route_admin(AuditOp::SetCategory, actor),
                 approval,
+                crate::store::SyncChangeReview::Person(items.as_deref()),
             )?;
             Ok(serde_json::json!({ "category_changed": changed }))
         }
@@ -2916,6 +3052,7 @@ fn apply_inner(
             credential_id,
             mode,
             provider_ids,
+            items,
             ..
         } => {
             let resulting = store.set_providers_audited_approved(
@@ -2924,6 +3061,7 @@ fn apply_inner(
                 &provider_ids,
                 AuditCtx::route_admin(AuditOp::SetProviders, actor),
                 approval,
+                crate::store::SyncChangeReview::Person(items.as_deref()),
             )?;
             Ok(serde_json::json!({ "provider_ids": resulting }))
         }
@@ -3058,9 +3196,11 @@ fn apply_inner(
             actor,
             approval,
         ),
-        AdminOpBody::SecretDelete { name, .. } => {
-            store.secret_operator_delete_audited(&name, actor)
-        }
+        AdminOpBody::SecretDelete { name, items, .. } => store.secret_operator_delete_reviewed(
+            &name,
+            actor,
+            crate::store::SyncChangeReview::Person(items.as_deref()),
+        ),
         AdminOpBody::ModuleSecretList { module, .. } => {
             let owner = module
                 .as_deref()
@@ -3246,7 +3386,7 @@ fn apply_inner(
                 open_intents,
                 store.is_fenced_out(),
             );
-            attach_sync_conflicts(&mut result, &inventory.conflicts);
+            attach_sync_inventory(&mut result, &inventory.sync);
             let remote = store.remote_inventory()?;
             attach_remote_credentials(&mut result, &remote);
             attach_login_conditions(
@@ -3606,15 +3746,18 @@ pub fn status_result(
     result
 }
 
-/// Attach conflict metadata from the credential snapshot, without candidate values or digests.
-pub fn attach_sync_conflicts(
+/// Attach live sync metadata from the credential snapshot, without values or digests.
+pub fn attach_sync_inventory(
     result: &mut serde_json::Value,
-    conflicts: &std::collections::BTreeMap<String, crate::store::SyncConflict>,
+    inventory: &std::collections::BTreeMap<String, crate::store::SyncRowInventory>,
 ) {
     if let Some(rows) = result["credentials"].as_array_mut() {
         for row in rows {
-            if let Some(conflict) = row["id"].as_str().and_then(|id| conflicts.get(id)) {
-                row["sync_conflict"] = serde_json::json!(conflict);
+            if let Some(sync) = row["id"].as_str().and_then(|id| inventory.get(id)) {
+                row["sync"] = serde_json::json!(sync.live);
+                if let Some(conflict) = &sync.conflict {
+                    row["sync_conflict"] = serde_json::json!(conflict);
+                }
             }
         }
     }
@@ -3932,6 +4075,7 @@ mod tests {
             None,
         );
         let op = AdminOpBody::Store {
+            items: None,
             v: 1,
             id: "apikey:x".to_string(),
             record: Box::new(record),
@@ -3983,6 +4127,7 @@ mod tests {
     fn round_trips_through_bytes() {
         let record = VaultRecord::new_static(CredentialKind::ApiKey, "t", b"k".to_vec(), None);
         let op = AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:x".into(),
             record: Box::new(record),
@@ -4019,6 +4164,7 @@ mod tests {
     #[test]
     fn legacy_create_store_bytes_remain_compatible() {
         let op = AdminOpBody::Store {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:x".into(),
             record: Box::new(VaultRecord::new_static(
@@ -4037,6 +4183,7 @@ mod tests {
     #[test]
     fn legacy_unconditional_store_bytes_remain_compatible() {
         let op = AdminOpBody::Store {
+            items: None,
             v: 1,
             id: "apikey:x".into(),
             record: Box::new(VaultRecord::new_static(
@@ -4318,6 +4465,7 @@ mod admin_schema_v2_tests {
             (
                 "Store",
                 AdminOpBody::Store {
+                    items: None,
                     v: v1,
                     id: "id".into(),
                     record: record(),
@@ -4330,6 +4478,7 @@ mod admin_schema_v2_tests {
             (
                 "StoreWithMediaChoice",
                 AdminOpBody::StoreWithMediaChoice {
+                    items: None,
                     v: v2,
                     id: "id".into(),
                     record: record(),
@@ -4354,6 +4503,7 @@ mod admin_schema_v2_tests {
             (
                 "StoreWithIdentityPolicy",
                 AdminOpBody::StoreWithIdentityPolicy {
+                    items: None,
                     v: v1,
                     id: "id".into(),
                     record: record(),
@@ -4403,6 +4553,7 @@ mod admin_schema_v2_tests {
             (
                 "Remove",
                 AdminOpBody::Remove {
+                    items: None,
                     v: v1,
                     id: "id".into(),
                 },
@@ -4517,6 +4668,7 @@ mod admin_schema_v2_tests {
             (
                 "SetCategory",
                 AdminOpBody::SetCategory {
+                    items: None,
                     v: v2,
                     credential_id: "id".into(),
                     mode: SetCategoryMode::Set,
@@ -4528,6 +4680,7 @@ mod admin_schema_v2_tests {
             (
                 "SetProviders",
                 AdminOpBody::SetProviders {
+                    items: None,
                     v: v2,
                     credential_id: "id".into(),
                     mode: SetProvidersMode::Add,
@@ -4691,6 +4844,7 @@ mod admin_schema_v2_tests {
             (
                 "SecretDelete",
                 AdminOpBody::SecretDelete {
+                    items: None,
                     v: v2,
                     name: "key".into(),
                 },

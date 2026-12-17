@@ -127,6 +127,7 @@ enum Refusal {
     CallbackInvalid,
     Retired,
     NotFound,
+    SyncConflictUnresolved,
     ProviderRequired,
     ScopeNotAllowed(OwnClientProvider),
 }
@@ -222,6 +223,11 @@ impl Refusal {
                 },
             ),
             Self::Retired | Self::NotFound => return uniform_not_found(),
+            Self::SyncConflictUnresolved => {
+                return wrap_result(
+                    json!({"error":{"code":"sync_conflict_unresolved","class":"permanent"}}),
+                )
+            }
         };
         wrap_result(json!({"error": {"code": code, "class": class, "message": message}}))
     }
@@ -238,6 +244,8 @@ struct StartParams {
     resource: Option<String>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     replace: Option<bool>,
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    items: Option<Vec<credentials_core::store::SyncResolveCandidate>>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     connect_ref: Option<String>,
     #[serde(default, deserialize_with = "token_key_create::present")]
@@ -296,6 +304,7 @@ struct ApiKeyCreateParams {
 struct Target {
     id: String,
     replace: bool,
+    items: Option<Vec<credentials_core::store::SyncResolveCandidate>>,
     connect_ref: Option<String>,
     media: Option<bool>,
     actor: &'static str,
@@ -408,10 +417,18 @@ impl StartParams {
                 Selection::Browser(wire, resource, own_client)
             }
         };
+        if self.items.as_deref().is_some_and(|items| {
+            self.replace != Some(true)
+                || !matches!(selection, Selection::Key(..))
+                || !credentials_core::store::valid_sync_items(items)
+        }) {
+            return Err(Refusal::InvalidParams);
+        }
         Ok((
             Target {
                 id,
                 replace: self.replace.ok_or(Refusal::InvalidParams)?,
+                items: self.items,
                 connect_ref: self.connect_ref,
                 media: self.media,
                 actor,
@@ -1262,6 +1279,7 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
             id: Some(id.to_owned()),
             resource: None,
             replace: Some(false),
+            items: None,
             connect_ref: None,
             media: None,
             device: None,
@@ -1414,6 +1432,21 @@ async fn start(
 
     match selection {
         Selection::Key(row, account) => {
+            if target.replace {
+                let id = target.id.clone();
+                let items = target.items.clone();
+                tokio::select! {
+                    biased;
+                    _ = abort.changed() => return Err(Refusal::Retired),
+                    result = tokio::task::spawn_blocking(move || store.check_credential_sync_change(&id, items.as_deref())) => {
+                        result.map_err(|_| Refusal::StartFailed)?.map_err(|error| match error {
+                            StoreOpError::SyncChangeStale => Refusal::NotFound,
+                            StoreOpError::SyncConflictUnresolved { .. } => Refusal::SyncConflictUnresolved,
+                            _ => Refusal::StartFailed,
+                        })?;
+                    }
+                }
+            }
             let deadline = sessions.clock().now() + SESSION_LIFETIME;
             bind.while_live(&routes.0, || {
                 sessions.registry().publish(
@@ -2078,6 +2111,7 @@ fn commit_locked(
     let Target {
         id,
         replace,
+        items,
         connect_ref,
         media,
         actor,
@@ -2128,9 +2162,21 @@ fn commit_locked(
                 notes.push("media_dropped");
             }
             Some(sealed_identity)
+        } else if key && replace {
+            let (sealed_identity, pins) = store
+                .replace_login_key_reviewed(&id, &record, actor, items.as_deref(), &ids, flow_pins)
+                .map_err(|error| DepositError::Store(AdminApplyError::Store(error)))?;
+            let mut result = json!({});
+            pins.report(&mut result);
+            pin_report = [
+                result.get("automations_kept").cloned(),
+                result.get("automations_waiting").cloned(),
+            ];
+            Some(sealed_identity)
         } else {
             let op = match (media, &mode) {
                 (Some(media), StoreMode::Create) => AdminOpBody::StoreWithMediaChoice {
+                    items: None,
                     v: ADMIN_OP_SCHEMA_V2,
                     id: id.clone(),
                     record: Box::new(record),
@@ -2163,6 +2209,25 @@ fn commit_locked(
                 deposited(store);
             }
         }
+        if key {
+            // Replacement assigned the defaults in its guarded write. A create
+            // still initializes them after the new record and any flow binding.
+            if !replace && !ids.is_empty() {
+                use credentials_core::{
+                    audit::{AuditCtx, AuditOp},
+                    store::SetProvidersMode,
+                };
+                store
+                    .set_providers_audited(
+                        &id,
+                        SetProvidersMode::Add,
+                        &ids,
+                        AuditCtx::route_admin(AuditOp::SetProviders, actor),
+                    )
+                    .map_err(|error| DepositError::SetProviders(AdminApplyError::Store(error)))?;
+            }
+            return Ok(());
+        }
         login_shared::set_deposit_providers(&id, &ids, |op| {
             apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt, None)
                 .map(|(result, _)| result)
@@ -2189,6 +2254,12 @@ fn commit_locked(
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::KindMismatch { .. }))) => {
             return failure("kind_mismatch")
         }
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncChangeStale))) => {
+            return failure("not_found")
+        }
+        Err(DepositError::Store(AdminApplyError::Store(
+            StoreOpError::SyncConflictUnresolved { .. },
+        ))) => return failure("sync_conflict_unresolved"),
         Err(DepositError::Store(_)) => return failure("store_error"),
         Err(DepositError::SetProviders(_)) => notes.push("provider_ids_failed"),
         Ok(_)

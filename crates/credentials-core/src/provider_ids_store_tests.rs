@@ -446,6 +446,7 @@ fn the_cap_applies_to_the_resulting_set_and_names_the_crossing_id() {
 fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_the_set() {
     let (_root, store) = created("provider-admin-op", 164);
     let op = |mode: SetProvidersMode, list: &[&str]| AdminOpBody::SetProviders {
+        items: None,
         v: ADMIN_OP_SCHEMA_V2,
         credential_id: ID.to_string(),
         mode,
@@ -495,6 +496,7 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
     let error = apply(
         &store,
         AdminOpBody::SetProviders {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: ID.to_string(),
             mode: SetProvidersMode::Set,
@@ -514,6 +516,7 @@ fn a_direct_set_providers_op_refuses_with_the_labelled_display_and_replies_with_
     let error = apply(
         &store,
         AdminOpBody::SetProviders {
+            items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: "apikey:missing".into(),
             mode: SetProvidersMode::Set,

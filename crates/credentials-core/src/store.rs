@@ -68,13 +68,15 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
-    SyncFeedback, SyncHeldRow, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget,
-    SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncStatus,
+    present_sync_items, valid_sync_items, SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome,
+    SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow, SyncInventory, SyncItem,
+    SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget, SyncResolve,
+    SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory, SyncStatus,
     SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;
+pub(crate) use sync::SyncChangeReview;
 use sync::SyncName;
 
 const SYNC_SCHEMA_VERSION: u32 = 74;
@@ -952,6 +954,10 @@ pub enum StoreOpError {
     InvalidAgentSsh,
     /// The credential id does not exist.
     NotFound,
+    SyncChangeStale,
+    SyncConflictUnresolved {
+        count: usize,
+    },
     SigningKeyNotFound,
     NotSigningKey,
     /// The record or its provider does not admit the reported condition.
@@ -1198,6 +1204,8 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::ApprovalStale => f.write_str("approval_stale"),
             StoreOpError::ApprovalRequiresVault => f.write_str("approval_requires_vault"),
             StoreOpError::NotFound => f.write_str("credential not found"),
+            StoreOpError::SyncChangeStale => f.write_str("the reviewed sync items are no longer current"),
+            StoreOpError::SyncConflictUnresolved { count } => write!(f, "resolve sync conflicts for {count} name(s) first"),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
             StoreOpError::ConditionLinkRefused => f.write_str("condition action link refused"),
@@ -1352,6 +1360,8 @@ impl StoreOpError {
         match self {
             Self::ApprovalStale => Some("approval_stale"),
             Self::ApprovalRequiresVault => Some("approval_requires_vault"),
+            Self::SyncChangeStale => Some("not_found"),
+            Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),

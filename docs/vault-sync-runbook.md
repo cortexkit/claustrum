@@ -97,11 +97,12 @@ Until you choose, the vault serves
 the earliest candidate by creation time, breaking ties by item id. Look under
 the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
 `ck auth secret list` for secrets and `ck auth list` for credentials. The
-listings show each item id, its owning computer and creation time, and mark the
-candidate in use. `ck auth list --json` exposes the same candidate metadata as
-`sync_conflict`. The human CLI lists can still show inventory without the
-master key, but say that they can't show duplicates. No listing shows any
-candidate value or value digest. Equal values merge without a choice.
+listings show each item id, version, owning computer and creation time, and mark
+the item in use. `ck auth list --json` exposes `sync.items` even for just one
+live item, and `sync_conflict` only for different values. The human CLI lists
+can still show inventory without the master key, but can't review the synced
+items. No listing shows an item value or digest. Equal values merge without a
+choice.
 
 Pick a currently listed candidate in the desktop app, or run:
 
@@ -115,6 +116,24 @@ resolve writes nothing; refresh the listing before choosing again. Resolution
 is a new edit and propagates when peers are connected. If two computers pick
 different values while apart, the duplicate can reappear. Coordinate one
 choice after both computers catch up.
+
+## Edit or remove a synced value
+
+Once the vault has a Computer Box ID and a name has a live item, replacing it,
+editing synced metadata, or removing it affects all your computers. Current
+clients include the item IDs and versions they reviewed. The CLI reads them
+itself and prints the scope; there is no extra flag. If the set changes before
+the write, nothing is changed; refresh the inventory and try again. When a name
+has different live values, resolve it before editing or removing it. An older
+Desktop or phone that cannot review the set cannot make the change. Phone Build
+524 cannot approve a synced delete; use an updated Desktop or `ck auth secret
+delete` instead. A phone delete signed before sync does not override this rule.
+
+Module updates still use their existing rules. An admitted module cookie
+re-deposit can replace a conflicted value and retire the other versions; it does
+not prompt a person to choose one. A local authentication failure report leaves
+the synced values alone. A sealed transfer can still create a fresh name, but
+cannot replace a name already managed by sync.
 
 ## Remove a computer (hand-over)
 

@@ -797,6 +797,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
     apply(
         &store,
         AdminOpBody::StoreWithIdentityPolicy {
+            items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "antigravity:google:replace".into(),
             record: Box::new(second_record),

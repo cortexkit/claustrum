@@ -349,14 +349,16 @@ where
 
 /// Model Catalog serves `catalog.status` and `plan.prices` on its tool-provider
 /// role; it declares no management surface, so the daemon refuses a route opened
-/// to one before the call reaches the module.
-fn catalog_call(method: &str, params: Value) -> RouteCall {
+/// to one before the call reaches the module. A tool-provider route carries the
+/// tool-call envelope (`name` plus `arguments`); Model Catalog refuses any other
+/// body as `bad_request` before it reads the tool.
+fn catalog_call(tool: &str, arguments: Value) -> RouteCall {
     RouteCall {
         target: RouteTarget::ToolProvider {
             module_id: "fusiform".to_owned(),
         },
         prelude: None,
-        request: json!({"method": method, "params": params}),
+        request: json!({"name": tool, "arguments": arguments}),
     }
 }
 
@@ -415,16 +417,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_calls_open_model_catalogs_tool_provider_role() {
-        let call = catalog_call("catalog.status", json!({"polls": 0}));
-        assert!(matches!(
-            &call.target,
-            RouteTarget::ToolProvider { module_id } if module_id == "fusiform"
-        ));
-        assert_eq!(
-            call.request,
-            json!({"method": "catalog.status", "params": {"polls": 0}})
-        );
+    fn catalog_calls_send_model_catalogs_recorded_request_bytes() {
+        // The requests the poller sends must equal the ones Model Catalog's own
+        // served golden records, envelope included.
+        let golden: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/catalog-plan-prices-source/served-cases.json"
+        ))
+        .unwrap();
+        for (case, tool, arguments) in [
+            ("catalog.status — signed store release", "catalog.status", json!({"polls": 0})),
+            ("plan.prices — current charge basis", "plan.prices", json!({})),
+        ] {
+            let call = catalog_call(tool, arguments);
+            assert!(matches!(
+                &call.target,
+                RouteTarget::ToolProvider { module_id } if module_id == "fusiform"
+            ));
+            assert_eq!(call.request, golden[case]["request"], "{case}");
+        }
     }
 
     #[test]

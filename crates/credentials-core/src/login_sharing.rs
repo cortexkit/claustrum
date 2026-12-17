@@ -49,6 +49,8 @@ struct Config {
     login_sharing: bool,
     // The legacy file may contain these members, but only a daemon-approved
     // view can change their recorded values.
+    #[serde(rename = "secrets_sync")]
+    _secrets_sync: Option<serde::de::IgnoredAny>,
     #[serde(rename = "media_keys_for_new_keys")]
     _media_keys_for_new_keys: Option<serde::de::IgnoredAny>,
     #[serde(rename = "terminal_widening")]
@@ -97,6 +99,7 @@ mod tests {
         ("{}", true),
         (r#"{"login_sharing":true}"#, true),
         (r#"{"login_sharing":false}"#, false),
+        (r#"{"secrets_sync":false}"#, true),
         (
             r#"{"login_sharing":false,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#,
             false,

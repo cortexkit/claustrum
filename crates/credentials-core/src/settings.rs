@@ -9,9 +9,15 @@ use subc_config::{
 use crate::login_sharing::Input;
 
 pub const LOGIN_SHARING: &str = "login_sharing";
+pub const SECRETS_SYNC: &str = "secrets_sync";
 pub const MEDIA_KEYS_FOR_NEW_KEYS: &str = "media_keys_for_new_keys";
 pub const TERMINAL_WIDENING: &str = "terminal_widening";
-pub const MEMBERS: [&str; 3] = [LOGIN_SHARING, MEDIA_KEYS_FOR_NEW_KEYS, TERMINAL_WIDENING];
+pub const MEMBERS: [&str; 4] = [
+    LOGIN_SHARING,
+    SECRETS_SYNC,
+    MEDIA_KEYS_FOR_NEW_KEYS,
+    TERMINAL_WIDENING,
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +97,13 @@ pub fn schema() -> Value {
                 // Sharing needs Connected Devices. Apps use the requirement to say why.
                 "x-ck-requires": ["connected-devices/v1"]
             },
+            "secrets_sync": {
+                "type": "boolean", "default": true,
+                "title": "Sync saved keys and secrets between your computers",
+                "description": "Turn off to stop sending and receiving updates to saved keys and secrets without turning off login sharing.",
+                "x-ck-apply": "live", "x-ck-layers": ["user"],
+                "x-ck-fleet": true, "x-ck-bound": "lower_only", "x-ck-ordering": [false, true]
+            },
             // Both safety settings are fleet-wide so the most relaxed computer
             // cannot decide what reaches the others.
             "media_keys_for_new_keys": {
@@ -130,6 +143,8 @@ pub fn schema() -> Value {
 struct Config {
     #[serde(default = "enabled", rename = "login_sharing")]
     _login_sharing: bool,
+    #[serde(default = "enabled", rename = "secrets_sync")]
+    _secrets_sync: bool,
     #[serde(default, rename = "media_keys_for_new_keys")]
     _media_keys_for_new_keys: MediaKeysForNewKeys,
     #[serde(default, rename = "terminal_widening")]
@@ -182,7 +197,7 @@ fn parse_document(bytes: &[u8], malformed_path: &str) -> Result<Value, Refusal> 
     let object = value.as_object().ok_or_else(malformed)?;
     for (name, value) in object {
         let accepted = match name.as_str() {
-            LOGIN_SHARING => value.is_boolean(),
+            LOGIN_SHARING | SECRETS_SYNC => value.is_boolean(),
             MEDIA_KEYS_FOR_NEW_KEYS => matches!(value.as_str(), Some("automatic" | "ask")),
             TERMINAL_WIDENING => matches!(value.as_str(), Some("allowed" | "approve")),
             _ => false,

@@ -320,6 +320,9 @@ impl Delivery {
                 return Err(vec![format!("invalid value at {}", refusal.path)]);
             }
         };
+        let secrets_sync = tuple.effective[settings::SECRETS_SYNC]
+            .as_bool()
+            .ok_or_else(|| vec!["invalid config view".into()])?;
         let wanted = serde_json::from_value::<SafetySettings>(tuple.effective)
             .map_err(|_| vec!["invalid config view".into()])?;
         let store_failure = || vec!["config store write failed".into()];
@@ -336,10 +339,12 @@ impl Delivery {
         // A committed raise survives rejection, a lost report and restart. A later
         // approved view, including the Active recovery view, can lower it here.
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.record_safety_lowerings(lowerings))
-            .await
-            .map_err(|_| store_failure())?
-            .map_err(|_| store_failure())?;
+        tokio::task::spawn_blocking(move || {
+            store.record_config_after_login(lowerings, secrets_sync)
+        })
+        .await
+        .map_err(|_| store_failure())?
+        .map_err(|_| store_failure())?;
         self.has_view = true;
         Ok(())
     }

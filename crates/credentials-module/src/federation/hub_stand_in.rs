@@ -26,6 +26,8 @@ struct State {
 struct Bucket {
     revision: u64,
     entries: BTreeMap<String, HubEntry>,
+    #[cfg(test)]
+    point_reads: BTreeMap<String, usize>,
     watchers: Vec<WatchSink>,
     watch_opens: usize,
     paused: bool,
@@ -132,6 +134,15 @@ impl StandIn {
 
     pub(crate) fn watch_opens(&self, bucket: &str) -> usize {
         self.0.lock().unwrap().buckets[bucket].watch_opens
+    }
+
+    #[cfg(test)]
+    pub(crate) fn point_reads(&self, bucket: &str, key: &str) -> usize {
+        self.0.lock().unwrap().buckets[bucket]
+            .point_reads
+            .get(key)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub(crate) fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
@@ -405,7 +416,17 @@ impl Hub for StandInClient {
     }
 
     async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
-        self.hub().entry(bucket, key)
+        let hub = self.hub();
+        #[cfg(test)]
+        {
+            let mut state = hub.0.lock().unwrap();
+            *state
+                .bucket(bucket)?
+                .point_reads
+                .entry(key.into())
+                .or_default() += 1;
+        }
+        hub.entry(bucket, key)
     }
 
     async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> WriteResult {

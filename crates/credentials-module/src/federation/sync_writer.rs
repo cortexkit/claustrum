@@ -1032,6 +1032,7 @@ mod tests {
 
     struct Lifecycle {
         worker: Worker,
+        stand_in: StandIn,
         remote: super::super::hub::stand_in::StandInClient,
         bindings: watch::Sender<Option<HubBindings>>,
         pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
@@ -1094,6 +1095,7 @@ mod tests {
                     keys: Arc::default(),
                     progress: Progress::default(),
                 },
+                stand_in,
                 remote,
                 bindings,
                 pairings,
@@ -1151,6 +1153,70 @@ mod tests {
                 .unwrap()
                 .plaintext()
         }
+    }
+
+    #[tokio::test]
+    async fn secrets_sync_switch_ends_the_stream_skips_item_reads_and_resumes() {
+        let dir = TestTempDir::new("hub-secrets-sync-toggle");
+        let mut fixture = Lifecycle::new(&dir).await;
+        let incoming = format!("{B}.{A}");
+        fixture.create("opaque:local");
+        fixture.worker.reconcile().await.unwrap();
+        let before = fixture.outgoing().await.unwrap();
+        assert_eq!(
+            fixture.decode_to_b(&before)["items"][0]["name"]["id"],
+            "opaque:local"
+        );
+        let reads_before = fixture.stand_in.point_reads(SYNC_BUCKET, &incoming);
+        assert!(reads_before > 0);
+
+        fixture.worker.store.record_secrets_sync(false).unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let ended = fixture
+            .stand_in
+            .entry(SYNC_BUCKET, OUTGOING)
+            .unwrap()
+            .unwrap();
+        assert!(ended.revision > before.revision);
+        assert_eq!(fixture.decode_to_b(&ended), json!({"kind":"ended"}));
+        assert_eq!(
+            fixture.stand_in.point_reads(SYNC_BUCKET, &incoming),
+            reads_before
+        );
+        let ended_reads = fixture.stand_in.point_reads(SYNC_BUCKET, OUTGOING);
+
+        fixture
+            .send_from_b(
+                json!([{"item_id":"44444444444444444444444444444444","owner":B,
+            "name":{"domain":"credential","id":"opaque:received"},"version":1,"created_at_ms":10,
+            "value":{"kind":"opaque","payload":"b3du","provider_ids":[]}}]),
+                json!([]),
+            )
+            .await;
+        // The remote writer reads its own entry before writing it. Count only
+        // the additional reads made by the following reconcile on this vault.
+        let paused_reads = fixture.stand_in.point_reads(SYNC_BUCKET, &incoming);
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.stand_in.point_reads(SYNC_BUCKET, &incoming),
+            paused_reads
+        );
+        assert_eq!(
+            fixture.stand_in.point_reads(SYNC_BUCKET, OUTGOING),
+            ended_reads
+        );
+        assert!(matches!(
+            fixture.worker.store.get("opaque:received"),
+            Err(StoreOpError::NotFound)
+        ));
+
+        fixture.worker.store.record_secrets_sync(true).unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let resumed = fixture.outgoing().await.unwrap();
+        assert!(resumed.revision > ended.revision);
+        assert_eq!(fixture.decode_to_b(&resumed)["kind"], "list");
+        assert!(fixture.stand_in.point_reads(SYNC_BUCKET, &incoming) > paused_reads);
+        assert!(fixture.worker.store.get("opaque:received").is_ok());
     }
 
     #[tokio::test]

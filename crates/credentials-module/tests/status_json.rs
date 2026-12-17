@@ -303,6 +303,16 @@ fn policy_migration_status_pins_one_json_sample_per_phase() {
 }
 
 #[test]
+fn status_json_reports_secrets_sync_only_when_applied_off() {
+    let vault = Vault::new("secrets-sync");
+    assert!(vault.json_status().get("secrets_sync").is_none());
+    vault.store.record_secrets_sync(false).unwrap();
+    assert_eq!(vault.json_status()["secrets_sync"], false);
+    vault.store.record_secrets_sync(true).unwrap();
+    assert!(vault.json_status().get("secrets_sync").is_none());
+}
+
+#[test]
 fn status_json_reports_the_recovery_key_state_for_setup() {
     // The writer holds the lease and the subprocess has no master key source.
     let vault = Vault::new("state");

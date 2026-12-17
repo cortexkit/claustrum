@@ -1609,6 +1609,9 @@ For scripts, `ck auth status --json` prints one object on stdout: `status`, `ser
 `recovery_change_pending` (a boolean), `recovery_wrap` (`ok`, `missing`,
 or `unreadable` when a recovery key is kept, otherwise `null`),
 `fleet_recovery_key_id`, and `fleet_recovery_key_conflict`, in that order.
+When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
+after `safety`. Health detail says `saved keys and secrets sync is off` without
+degrading health for that choice alone. Both report the applied setting, not a file edit.
 
 If the vault has a saved Model Catalog copy, status also reports its
 `catalog_copy_rates_version` and `catalog_copy_age_ms`. JSON includes
@@ -2812,6 +2815,24 @@ has seen named. No data is copied from the old hub, and matching values already
 on the connected hub can be left in place. Seeing the same hub id again, or
 connecting through an older ck-bus that does not report a hub id, does not queue
 a re-seed.
+
+#### Pause syncing saved keys and secrets
+
+Saved keys and secrets sync is on by default when member mapping and login sharing
+are on. Set `secrets_sync` to `false` in the fleet settings to pause it across your
+computers, or in this computer's `<config home>/cortexkit/claustrum.jsonc` to pause
+it here only. A value in that file overrides the fleet value:
+
+```jsonc
+{ "secrets_sync": false }
+```
+
+This setting needs the daemon's config gate and takes effect without a restart.
+The vault sends `ended` in place of its lists and stops taking item updates from
+peers; previously synced items are kept. Login sharing continues unchanged. Turning
+sync back on resumes updates and is a change that widens access: the daemon handles
+approval at Careful and Locked. Safety presets do not change `secrets_sync`. Use
+`ck auth status --json` or health detail to check whether the vault applied the pause.
 
 #### Keep this computer's vault separate
 

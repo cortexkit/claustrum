@@ -100,8 +100,42 @@ pub(super) fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
             && matches!(
                 read_setting(conn, "federation.login_sharing")?.as_deref(),
                 None | Some("true")
-            ),
+            )
+            && EncryptedStore::secrets_sync_read_only(conn)?,
     )
+}
+
+impl EncryptedStore {
+    /// Read the applied choice, independently of other sync prerequisites.
+    pub fn secrets_sync_read_only(conn: &Connection) -> rusqlite::Result<bool> {
+        Ok(matches!(
+            federation_store::read_setting(conn, crate::settings::SECRETS_SYNC)?.as_deref(),
+            None | Some("true")
+        ))
+    }
+
+    pub fn secrets_sync(&self) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(Self::secrets_sync_read_only)?)
+    }
+
+    pub(in crate::store) fn write_secrets_sync_tx(
+        tx: &rusqlite::Transaction<'_>,
+        enabled: bool,
+    ) -> rusqlite::Result<()> {
+        if Self::secrets_sync_read_only(tx)? != enabled {
+            federation_store::write_setting_tx(
+                tx,
+                crate::settings::SECRETS_SYNC,
+                if enabled { "true" } else { "false" },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_secrets_sync(&self, enabled: bool) -> Result<(), StoreOpError> {
+        Ok(self.fenced_write(|tx| Self::write_secrets_sync_tx(tx, enabled))?)
+    }
 }
 
 pub(super) fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Result<bool> {

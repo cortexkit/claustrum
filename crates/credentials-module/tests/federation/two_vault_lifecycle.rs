@@ -292,6 +292,19 @@ fn login(org: &str) -> VaultRecord {
 }
 
 #[test]
+fn secrets_sync_off_does_not_stop_login_sharing() {
+    within_hang_guard("secrets_sync_off_does_not_stop_login_sharing", || async {
+        let rig = Rig::new("login-sharing-without-secrets-sync").await;
+        rig.wait_for_login("original", PAIR).await;
+        rig.home.record_secrets_sync(false).unwrap();
+        rig.member.record_secrets_sync(false).unwrap();
+        rig.overwrite("updated-with-secrets-sync-off");
+        rig.wait_for_login("updated-with-secrets-sync-off", PAIR)
+            .await;
+    });
+}
+
+#[test]
 fn publishes_login_updates_and_ended_preserves_manual_copies() {
     within_hang_guard(
         stringify!(publishes_login_updates_and_ended_preserves_manual_copies),

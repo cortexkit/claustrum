@@ -459,6 +459,12 @@ const MEDIA_SCHEMA: &str = concat!(
     r#""locked":{"line":"Each new provider key asks before it pays for voice and media","value":"ask"},"#,
     r#""open":{"line":"New provider keys can pay for voice and media","value":"automatic"}}}"#,
 );
+const SECRETS_SYNC_SCHEMA: &str = concat!(
+    r#"{"default":true,"description":"Turn off to stop sending and receiving updates to saved keys and "#,
+    r#"secrets without turning off login sharing.","title":"Sync saved keys and secrets between your computers","#,
+    r#""type":"boolean","x-ck-apply":"live","x-ck-bound":"lower_only","x-ck-fleet":true,"#,
+    r#""x-ck-layers":["user"],"x-ck-ordering":[false,true]}"#,
+);
 const TERMINAL_SCHEMA: &str = concat!(
     r#"{"default":"allowed","description":"Choose whether ck auth changes that give something new access "#,
     r#"apply at once or wait for this computer's check.","enum":["allowed","approve"],"#,
@@ -485,10 +491,14 @@ fn gate_safety_schema_members_are_byte_pinned() {
 }
 
 #[test]
-fn gate_schema_marks_only_safety_settings_as_fleet_wide() {
+fn gate_schema_marks_sync_and_safety_settings_as_fleet_wide_but_not_login_sharing() {
     let schema = settings::schema();
     let properties = &schema["properties"];
-    for member in ["media_keys_for_new_keys", "terminal_widening"] {
+    for member in [
+        "media_keys_for_new_keys",
+        "secrets_sync",
+        "terminal_widening",
+    ] {
         assert_eq!(properties[member]["x-ck-fleet"], true, "{member}");
         assert!(
             properties[member]["x-ck-layers"]
@@ -498,6 +508,10 @@ fn gate_schema_marks_only_safety_settings_as_fleet_wide() {
         );
     }
     assert!(properties["login_sharing"].get("x-ck-fleet").is_none());
+    assert_eq!(
+        serde_json::to_string(&properties["secrets_sync"]).unwrap(),
+        SECRETS_SYNC_SCHEMA
+    );
     subc_config::Schema::new(schema).expect("the daemon must admit the fleet settings schema");
 }
 
@@ -516,11 +530,11 @@ async fn gate_declares_the_vault_settings_schema_before_get() {
             "received from your other computers.\",",
             r#""title":"Share logins with paired computers","#,
             r#""type":"boolean","x-ck-apply":"live","x-ck-layers":["user"],"x-ck-level":"simple","#,
-            r#""x-ck-requires":["connected-devices/v1"]}},"media_keys_for_new_keys":{},"terminal_widening":{}}},"#,
+            r#""x-ck-requires":["connected-devices/v1"]}},"media_keys_for_new_keys":{},"secrets_sync":{},"terminal_widening":{}}},"#,
             r#""title":"Credential Vault","#,
             r#""type":"object","unevaluatedProperties":false}},"user_file":{},"project_dirs":[]}}"#,
         ),
-        MEDIA_SCHEMA, TERMINAL_SCHEMA, user_file,
+        MEDIA_SCHEMA, SECRETS_SYNC_SCHEMA, TERMINAL_SCHEMA, user_file,
     );
     assert_eq!(std::str::from_utf8(&frame.body).unwrap(), expected);
     let request: ConfigDeclareRequest = serde_json::from_slice(&frame.body).unwrap();
@@ -603,6 +617,81 @@ async fn gate_applies_a_fleet_only_view() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn gate_applies_secrets_sync_from_fleet_and_user_layers() {
+    use subc_protocol::session::{ModuleControlRequest, ModuleControlResponse};
+
+    let mut rig = Rig::new(
+        true,
+        None,
+        r#"{"login_sharing":false,"secrets_sync":false}"#,
+    )
+    .await;
+    assert!(EncryptedStore::secrets_sync_read_only(&rig.db).unwrap());
+    rig.declared().await;
+    for (generation, fleet, user, expected) in [
+        (1, Some(false), None, false),
+        (2, Some(false), Some(true), true),
+        (3, Some(true), Some(false), false),
+        (4, None, None, true),
+    ] {
+        let user = user.map(|value| serde_json::to_vec(&json!({"secrets_sync":value})).unwrap());
+        let mut pending = view(
+            &rig.path,
+            generation,
+            ConfigStatus::Pending,
+            user.as_deref(),
+        );
+        pending.effective["secrets_sync"] = json!(!expected);
+        if let Some(value) = fleet {
+            pending.layers.insert(
+                0,
+                fleet_snapshot(&serde_json::to_vec(&json!({"secrets_sync":value})).unwrap()),
+            );
+        }
+        if generation > 1 {
+            rig.hint(generation).await;
+        }
+        rig.get(None, Some(pending)).await;
+        let report = rig.request(CONFIG_APPLIED_OP).await;
+        assert_eq!(body(&report)["result"], "ack", "{}", body(&report));
+        assert_eq!(
+            EncryptedStore::secrets_sync_read_only(&rig.db).unwrap(),
+            expected
+        );
+        assert_eq!(rig.value(), Some(true));
+        rig.ok(report, ConfigAppliedReply::new()).await;
+
+        rig.send(
+            FrameType::Request,
+            902,
+            serde_json::to_value(ModuleControlRequest::HealthCheck {}).unwrap(),
+        )
+        .await;
+        let frame = rig.recv().await;
+        assert_eq!(
+            (frame.header.ty, frame.header.corr),
+            (FrameType::Response, 902)
+        );
+        let ModuleControlResponse::HealthCheck { status, detail, .. } =
+            serde_json::from_slice(&frame.body).unwrap()
+        else {
+            panic!("expected a health report");
+        };
+        assert_eq!(status, subc_protocol::session::HealthStatus::Ok);
+        assert_eq!(
+            detail
+                .as_deref()
+                .unwrap_or_default()
+                .split("; ")
+                .filter(|line| *line == "saved keys and secrets sync is off")
+                .count(),
+            usize::from(!expected)
+        );
+    }
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn gate_lowers_fleet_settings_only_after_local_apply_succeeds() {
     let mut rig = Rig::new_seeded(
         true,
@@ -636,6 +725,37 @@ async fn gate_lowers_fleet_settings_only_after_local_apply_succeeds() {
     assert_eq!(rig.safety(), SafetySettings::default());
     rig.ok(report, ConfigAppliedReply::new()).await;
     rig.ping().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_secrets_sync_write_failure_rolls_back_safety_lowerings() {
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(false),
+        Some(SafetySettings::STRICT),
+        "{}",
+        |_| std::future::ready(None),
+    )
+    .await;
+    rig.declared().await;
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER refuse_secrets_sync BEFORE INSERT ON settings
+             WHEN NEW.name = 'secrets_sync'
+             BEGIN SELECT RAISE(FAIL, 'test sync setting failure'); END;",
+        )
+        .unwrap();
+    let report = rig.pending(1, br#"{"secrets_sync":false}"#).await;
+    assert_eq!(body(&report)["result"], "nack");
+    assert_eq!(
+        body(&report)["reasons"],
+        json!(["config store write failed"])
+    );
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
+    assert!(EncryptedStore::secrets_sync_read_only(&rig.db).unwrap());
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.assert_widening_grant_still_asks().await;
     rig.finish().await;
 }
 
@@ -1221,13 +1341,14 @@ async fn gate_review_reply_uses_supplied_bytes_and_base_not_disk() {
         ConfigStatus::Active,
         Some(br#"{"login_sharing":true}"#),
     );
-    base.effective = json!({"login_sharing": false, "media_keys_for_new_keys": "automatic", "terminal_widening": "allowed"});
+    base.effective = json!({"login_sharing": false, "secrets_sync": false, "media_keys_for_new_keys": "automatic", "terminal_widening": "allowed"});
     for member in settings::MEMBERS {
         base.sources.insert(format!("/{member}"), Layer::User);
     }
     for (bytes, invalid_path) in [
-        (br#"{"login_sharing":true,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#.as_slice(), None),
+        (br#"{"login_sharing":true,"secrets_sync":true,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#.as_slice(), None),
         (br#"{"login_sharing":"private-marker"}"#.as_slice(), Some("/login_sharing")),
+        (br#"{"secrets_sync":"private-marker"}"#.as_slice(), Some("/secrets_sync")),
         (br#"{"media_keys_for_new_keys":"private-marker"}"#.as_slice(), Some("/media_keys_for_new_keys")),
         (br#"{"terminal_widening":"private-marker"}"#.as_slice(), Some("/terminal_widening")),
         (br#"{"unknown/key":"private-marker"}"#.as_slice(), Some("/unknown~1key")),
@@ -1263,9 +1384,10 @@ async fn gate_review_reply_uses_supplied_bytes_and_base_not_disk() {
                 .contains("private-marker"));
         } else {
             assert!(reply.refusals.is_empty());
-            assert_eq!(reply.fields.len(), 3);
+            assert_eq!(reply.fields.len(), 4);
             for (field, (path, old, new)) in reply.fields.iter().zip([
                 ("/login_sharing", json!(false), json!(true)),
+                ("/secrets_sync", json!(false), json!(true)),
                 ("/media_keys_for_new_keys", json!("automatic"), json!("ask")),
                 ("/terminal_widening", json!("allowed"), json!("approve")),
             ]) {

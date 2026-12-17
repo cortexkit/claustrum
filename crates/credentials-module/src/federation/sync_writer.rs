@@ -115,12 +115,14 @@ impl Views {
             && matches!(self.pairings.has_changed(), Ok(false))
     }
 
-    pub(super) fn with_current<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
-        // Hold both sampled inputs stable through the store decision, but never
-        // across hub I/O. If either watch advanced, repeat with both new views.
-        let _bindings = self.bindings.borrow();
-        let _pairings = self.pairings.borrow();
-        self.current().then(f)
+    /// Start a check for one store write. Pass `Hold::check` as the write's
+    /// `still_current`, and keep the `Hold` alive until the write returns.
+    pub(super) fn hold(&self) -> Hold<'_> {
+        Hold {
+            views: self,
+            _held: None,
+            current: false,
+        }
     }
 
     pub(super) fn binding_view(&self) -> Option<HubBindings> {
@@ -129,6 +131,42 @@ impl Views {
 
     pub(super) fn pairing_view(&self) -> Option<Arc<VaultSharingSnapshot>> {
         self.pairings.borrow().clone()
+    }
+}
+
+/// Both views, read from inside one store transaction and kept until it commits.
+///
+/// Every path that combines a store write with these views takes the SQLite
+/// writer first and reads the views second, the same order as the hub member
+/// watcher and manifest collector. Reading a view and then waiting for the
+/// writer would close a cycle: a publisher queued on that view blocks new
+/// readers, including a hub path that already holds the writer.
+pub(super) struct Hold<'a> {
+    views: &'a Views,
+    _held: Option<HeldViews<'a>>,
+    current: bool,
+}
+
+type HeldViews<'a> = (
+    watch::Ref<'a, Option<Arc<VaultSharingSnapshot>>>,
+    watch::Ref<'a, Option<HubBindings>>,
+);
+
+impl Hold<'_> {
+    /// The store calls this once it holds the writer. Neither view can change
+    /// until the `Hold` is dropped, so a write that sees them current commits
+    /// before any newer view is published.
+    pub(super) fn check(&mut self) -> bool {
+        let pairings = self.views.pairings.borrow();
+        let bindings = self.views.bindings.borrow();
+        self.current = self.views.current();
+        self._held = Some((pairings, bindings));
+        self.current
+    }
+
+    /// Whether the store ran the check and found both views current.
+    pub(super) fn current(&self) -> bool {
+        self.current
     }
 }
 
@@ -155,13 +193,9 @@ fn record_status_bindings(
     views: &Views,
     bindings: Vec<(String, String, String)>,
 ) -> Result<(), StoreOpError> {
-    views
-        .with_current(|| {
-            before_store();
-            store.record_sync_status_bindings(bindings, || true)
-        })
-        .transpose()?;
-    Ok(())
+    let mut hold = views.hold();
+    before_store();
+    store.record_sync_status_bindings(bindings, || hold.check())
 }
 
 pub(super) struct Identity {
@@ -482,14 +516,14 @@ impl Worker {
         let views = self.views.clone();
         let targets: Vec<_> = peers.iter().map(|round| round.peer.clone()).collect();
         store_work(move || {
-            views
-                .with_current(|| {
-                    for peer in targets {
-                        store.record_verified_sync_target(&peer.target(), || true)?;
-                    }
-                    Ok(())
-                })
-                .unwrap_or(Ok(()))
+            for peer in targets {
+                let mut hold = views.hold();
+                store.record_verified_sync_target(&peer.target(), || hold.check())?;
+                if !hold.current() {
+                    break;
+                }
+            }
+            Ok(())
         })
         .await
         .map_err(|_| ())?;
@@ -563,24 +597,24 @@ impl Worker {
             let store = Arc::clone(&self.store);
             let views = self.views.clone();
             store_work(move || {
-                views
-                    .with_current(|| {
-                        if store.sync_transport_enabled()? {
-                            let recipients: Vec<_> = recipients
-                                .iter()
-                                .map(|(fp, stream, box_id)| {
-                                    (fp.as_str(), stream.as_str(), box_id.as_str())
-                                })
-                                .collect();
-                            store.prepare_sync_publish(&recipients, |fp, stream, box_id| {
-                                trusted
-                                    .get(&StreamId(fp.into(), stream.into()))
-                                    .is_some_and(|b| b == box_id)
-                            }, || true)?;
-                        }
-                        Ok(())
-                    })
-                    .unwrap_or(Ok(()))
+                if !views.current() || !store.sync_transport_enabled()? {
+                    return Ok(());
+                }
+                let recipients: Vec<_> = recipients
+                    .iter()
+                    .map(|(fp, stream, box_id)| (fp.as_str(), stream.as_str(), box_id.as_str()))
+                    .collect();
+                let mut hold = views.hold();
+                store.prepare_sync_publish(
+                    &recipients,
+                    |fp, stream, box_id| {
+                        trusted
+                            .get(&StreamId(fp.into(), stream.into()))
+                            .is_some_and(|b| b == box_id)
+                    },
+                    || hold.check(),
+                )?;
+                Ok(())
             })
             .await
             .map_err(|_| ())?;
@@ -619,13 +653,13 @@ impl Worker {
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
         store_work(move || {
-            if views.current() {
-                store.record_sync_transport_condition(
-                    &fingerprint,
-                    &stream_key,
-                    SyncTransportCondition::KeyUnverified, || true)?;
-            }
-            Ok(())
+            let mut hold = views.hold();
+            store.record_sync_transport_condition(
+                &fingerprint,
+                &stream_key,
+                SyncTransportCondition::KeyUnverified,
+                || hold.check(),
+            )
         })
         .await
         .map_err(|_| ())
@@ -665,7 +699,9 @@ impl Worker {
                 store.record_sync_transport_condition(
                     &peer.fingerprint,
                     &peer.stream_key,
-                    SyncTransportCondition::ListTooLarge, || true)?;
+                    SyncTransportCondition::ListTooLarge,
+                    || true,
+                )?;
                 return Ok(None);
             }
             Ok(Some((Arc::new(Delivery { peer, write }), bytes)))
@@ -779,29 +815,29 @@ impl Worker {
         let own_key_id = identity.hybrid_id.clone();
         let views = self.views.clone();
         let accepted = store_work(move || {
-            views
-                .with_current(|| {
-                    if !store.sync_transport_ready(&own_box)? {
-                        return Ok(None);
-                    }
-                    let Some(incoming) = peer.open(&store, &own_box, &own_key_id, &entry) else {
-                        store.record_sync_transport_condition(
-                            &peer.fingerprint,
-                            &peer.stream_key,
-                            SyncTransportCondition::ListRejected, || true)?;
-                        return Ok(Some(false));
-                    };
-                    let feedback = incoming.restore_feedback(&store)?.is_some();
-                    let outcome = incoming.apply(&store, || true)?;
-                    Ok(outcome.map(|outcome| {
-                        feedback
-                            && matches!(
-                                outcome,
-                                SyncApplyOutcome::Applied | SyncApplyOutcome::Replay
-                            )
-                    }))
-                })
-                .unwrap_or(Ok(None))
+            if !views.current() || !store.sync_transport_ready(&own_box)? {
+                return Ok(None);
+            }
+            let Some(incoming) = peer.open(&store, &own_box, &own_key_id, &entry) else {
+                let mut hold = views.hold();
+                store.record_sync_transport_condition(
+                    &peer.fingerprint,
+                    &peer.stream_key,
+                    SyncTransportCondition::ListRejected,
+                    || hold.check(),
+                )?;
+                return Ok(hold.current().then_some(false));
+            };
+            let feedback = incoming.restore_feedback(&store)?.is_some();
+            let mut hold = views.hold();
+            let outcome = incoming.apply(&store, || hold.check())?;
+            Ok(outcome.map(|outcome| {
+                feedback
+                    && matches!(
+                        outcome,
+                        SyncApplyOutcome::Applied | SyncApplyOutcome::Replay
+                    )
+            }))
         })
         .await
         .map_err(|_| ())?;

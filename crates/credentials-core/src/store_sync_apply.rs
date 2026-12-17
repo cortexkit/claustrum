@@ -1392,7 +1392,9 @@ mod tests {
             receive(&store, A, 2, &invalid),
             SyncApplyOutcome::Rejected(_)
         ));
-        store.record_sync_status_bindings(Vec::new(), || true).unwrap();
+        store
+            .record_sync_status_bindings(Vec::new(), || true)
+            .unwrap();
         store
             .fenced_write(|tx| {
                 set_active_once(tx, A, "pair", SYNC_HANDOVER_UNAVAILABLE)?;
@@ -1665,7 +1667,9 @@ mod tests {
             .unwrap();
         let targets = store.sync_removal_targets().unwrap();
         assert_eq!(targets.len(), 1);
-        assert!(store.confirm_sync_removal(HERE, &targets[0], || true).unwrap());
+        assert!(store
+            .confirm_sync_removal(HERE, &targets[0], || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
         assert_eq!(count(&store, "sync_owned_items"), 0);
         payload(&store, OTHER, b"untouched");
@@ -1877,7 +1881,9 @@ mod tests {
             receive(&store, A, 1, &message(1, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], current_peer, || true).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(
             text(&store, "SELECT label FROM sync_credential_labels"),
             "earlier"
@@ -1891,14 +1897,20 @@ mod tests {
             receive(&store, A, 3, &message(3, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], current_peer, || true).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 1);
         assert_eq!(
             receive(&store, A, 4, &message(4, true)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], |_, _, _| false, || true).unwrap());
-        assert!(store.prepare_sync_publish(&[], current_peer, || true).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], |_, _, _| false, || true)
+            .unwrap());
+        assert!(store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 0);
         assert_eq!(
             text(&store, "SELECT item_id FROM sync_retired_items"),

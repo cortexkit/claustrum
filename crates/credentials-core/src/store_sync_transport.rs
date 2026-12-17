@@ -562,7 +562,9 @@ mod tests {
             })
             .unwrap();
         let public = store.ensure_sync_key().unwrap();
-        store.record_verified_sync_target(&target(&public), || true).unwrap();
+        store
+            .record_verified_sync_target(&target(&public), || true)
+            .unwrap();
         (root, store, public)
     }
 

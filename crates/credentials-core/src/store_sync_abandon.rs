@@ -632,7 +632,9 @@ mod tests {
             key: &public,
         };
         for fp in [B, C] {
-            store.record_verified_sync_target(&target(fp), || true).unwrap();
+            store
+                .record_verified_sync_target(&target(fp), || true)
+                .unwrap();
         }
         let maximum = i64::MAX as u64;
         let observations = [
@@ -748,7 +750,12 @@ mod tests {
         );
         assert_eq!(
             store
-                .check_sync_restore(OWN, Some(&current), &[peer(B, Some(&stale_feedback))], || true)
+                .check_sync_restore(
+                    OWN,
+                    Some(&current),
+                    &[peer(B, Some(&stale_feedback))],
+                    || true
+                )
                 .unwrap(),
             SyncRestoreOutcome::Retry
         );

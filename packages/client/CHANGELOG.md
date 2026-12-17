@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.1
+
+- Accept `@cortexkit/subc-client` 0.29 (`>=0.26.11 <0.30.0`). This client only
+  calls the vault's management surface, so 0.29's local refusal of `call()` on
+  tool-provider routes doesn't affect it. Tested against 0.26.11 and 0.29.0.
+
 ## 0.27.0
 
 - `listScoped` rows carry optional `resource`: the exact server address a remote

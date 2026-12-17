@@ -123,6 +123,11 @@ impl Views {
         self.current().then(f)
     }
 
+    #[cfg(test)]
+    fn with_store_views<T>(&self, store: impl FnOnce(&mut dyn FnMut() -> bool) -> T) -> T {
+        self.with_current(|| store(&mut || self.current())).unwrap()
+    }
+
     pub(super) fn binding_view(&self) -> Option<HubBindings> {
         self.bindings.borrow().clone()
     }
@@ -834,6 +839,56 @@ mod tests {
     const B: &str = "22222222222222222222222222222222";
     const FP: &str = "33333333333333333333333333333333";
     const OUTGOING: &str = "11111111111111111111111111111111.22222222222222222222222222222222";
+
+    #[test]
+    fn sync_waiting_for_sqlite_does_not_block_binding_publication() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = TestTempDir::new("sync-views-lock-order");
+        let sqlite = Arc::new(
+            open_sqlite(&StorageDescriptor {
+                module_id: MODULE_ID.into(),
+                storage_namespace: STORAGE_NAMESPACE.into(),
+                isolation: Isolation::Module,
+                backend: StorageBackend::Sqlite {
+                    path: dir.join("store.db").to_str().unwrap().into(),
+                },
+            })
+            .unwrap(),
+        );
+        let (bindings, bound) = watch::channel(None);
+        let (_pairings, paired) = watch::channel(None);
+        let views = Views {
+            bindings: bound,
+            pairings: paired,
+        };
+        let budget = Duration::from_secs(5);
+        let (at_store, attempting_store) = mpsc::channel();
+        let (published, publication) = mpsc::channel();
+
+        // Keep SQLite until the publisher can update the binding. The sync job
+        // must not hold either view while it waits for this transaction to end.
+        let (sync, publisher, observed) = sqlite
+            .with_conn_fenced(|_| {
+                let sqlite = Arc::clone(&sqlite);
+                let sync = thread::spawn(move || {
+                    views.with_store_views(|current| {
+                        at_store.send(()).unwrap();
+                        sqlite.with_conn_fenced(|_| Ok(current())).unwrap()
+                    })
+                });
+                attempting_store.recv_timeout(budget).unwrap();
+                let publisher = thread::spawn(move || {
+                    bindings.send_replace(None);
+                    let _ = published.send(());
+                });
+                Ok((sync, publisher, publication.recv_timeout(budget)))
+            })
+            .unwrap();
+        observed.expect("binding publication blocked behind a sync job waiting for SQLite");
+        assert!(!sync.join().unwrap(), "sync admitted a superseded binding");
+        publisher.join().unwrap();
+    }
 
     fn signing_pem(seed: u8) -> String {
         let mut der = vec![

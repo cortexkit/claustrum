@@ -5,6 +5,15 @@
 - Accept `@cortexkit/subc-client` 0.29 (`>=0.26.11 <0.30.0`). This client only
   calls the vault's management surface, so 0.29's local refusal of `call()` on
   tool-provider routes doesn't affect it. Tested against 0.26.11 and 0.29.0.
+- `listScoped` rows (`ScopedInventoryRow`) carry `chargeBasis`
+  (`metered_api`, `subscription_included` or `unknown`) and `chargeBasisSource`
+  (`override`, `plan`, `method` or `unknown`). Both are **required** members of
+  the type: code that builds rows or mocks the type must now set them. Rows from
+  vaults that omit the fields decode as `unknown`.
+- `listScoped` rows carry optional `scopes`: the granted OAuth scopes of a Google
+  Workspace or Slack login.
+- These two entries were missing when 0.27.1 was published, and the required
+  members should have made it a minor release.
 
 ## 0.27.0
 

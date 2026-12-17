@@ -4643,8 +4643,8 @@ item of the batch is deleted and no observation or replay entry is written.
 Sync replacement or removal retains earlier delete requests until they expire,
 so a stale signature cannot authorize another item in the same batch even when
 the secret's incarnation changed.
-Phone Build 524 cannot review v2 and refuses the unknown tag and fields before
-signing.
+A phone that reads only v1 refuses the unknown tag and fields before signing,
+so it cannot delete a synced secret until it is updated.
 
 On the trusted desktop without confirmation, the [development form](#development-desktop-approvals) is:
 `{envelope_b64url}` with the same canonical delete envelope and the all-zero device

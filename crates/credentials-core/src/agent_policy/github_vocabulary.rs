@@ -10,7 +10,8 @@ use cingulate_grant::{Effect, Group};
 use serde::{Serialize, Serializer};
 
 use super::{
-    encode_jcs, github_rule_set_for_named_release, policy_sha256, Class, Kind, Request, RuleSet,
+    definition_digest, encode_jcs, github_rule_set_for_named_release, policy_sha256, Class, Kind,
+    Request, RuleSet,
 };
 
 mod presentation;
@@ -95,12 +96,6 @@ struct VocabularyAction<'a> {
     effect: Effect,
     definition: BTreeSet<&'a str>,
     definition_digest: String,
-}
-
-#[derive(Serialize)]
-struct DigestInput<'a> {
-    definition: Vec<&'a Kind>,
-    matcher_version: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -334,16 +329,14 @@ fn vocabulary<'a>(
         let (label, effect) = display
             .remove(id)
             .ok_or_else(|| format!("missing vocabulary display entry for {id}"))?;
-        let input = DigestInput {
-            definition: definition.iter().map(|kind| kinds[kind]).collect(),
-            matcher_version,
-        };
+        let resolved: Vec<_> = definition.iter().map(|kind| kinds[kind]).collect();
+        let definition_digest = definition_digest(&resolved, Some(matcher_version))?;
         actions.push(VocabularyAction {
             id,
             label,
             effect,
             definition,
-            definition_digest: policy_sha256(&encode_jcs(&input)?),
+            definition_digest,
         });
     }
     if let Some((id, _)) = display.first_key_value() {

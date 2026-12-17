@@ -186,6 +186,62 @@ fn mcp_resource_column(schema_version: u32) -> &'static str {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnClientMetadata {
+    pub scopes: Vec<String>,
+    client_fingerprint: String,
+}
+
+impl std::fmt::Debug for OwnClientMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnClientMetadata")
+            .field("scopes", &self.scopes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OwnClientMetadata {
+    pub fn client_matches(&self, client_id: &str) -> bool {
+        self.client_fingerprint == own_client_fingerprint(client_id)
+    }
+}
+
+pub(super) fn own_client_fingerprint(client_id: &str) -> String {
+    sha256_hex_of_bytes(client_id.as_bytes())[..16].to_owned()
+}
+
+fn own_client_columns(schema_version: u32) -> &'static str {
+    if schema_version >= OWN_CLIENT_SCHEMA_VERSION {
+        "own_client_scopes, own_client_fingerprint"
+    } else {
+        "NULL, NULL"
+    }
+}
+
+fn own_client_metadata(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<OwnClientMetadata>> {
+    let columns = row
+        .get::<_, Option<String>>(index)?
+        .zip(row.get::<_, Option<String>>(index + 1)?);
+    columns
+        .map(|(scopes, client_fingerprint)| {
+            let scopes = serde_json::from_str(&scopes).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            Ok(OwnClientMetadata {
+                scopes,
+                client_fingerprint,
+            })
+        })
+        .transpose()
+}
+
 /// Synchronize the stored deadline after a successful versioned envelope write,
 /// using the incarnation and version of the row just written in this transaction.
 pub(super) fn write_token_end_tx(
@@ -494,6 +550,9 @@ pub fn check_replacement_kind_read_only(
 pub struct ListedAuth {
     pub auth_method: Option<crate::ListAuthMethod>,
     pub resource: Option<String>,
+    pub refresh_adapter: Option<String>,
+    pub record_version: u64,
+    pub incarnation: Option<String>,
 }
 
 /// Read the auth methods without a lease, without exposing other record metadata.
@@ -534,29 +593,39 @@ fn listed_auth_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
 ) -> rusqlite::Result<std::collections::BTreeMap<String, ListedAuth>> {
-    let mut stmt =
-        conn.prepare("SELECT credential_id, record_version, envelope FROM credentials")?;
+    let incarnation = if read_schema_version(conn)? >= 33 {
+        "incarnation"
+    } else {
+        "NULL"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT credential_id, record_version, envelope, {incarnation} FROM credentials"
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, i64>(1)? as u64,
             row.get::<_, Vec<u8>>(2)?,
+            row.get::<_, Option<String>>(3)?,
         ))
     })?;
     let mut methods = std::collections::BTreeMap::new();
     for row in rows {
-        let (id, version, envelope) = row?;
+        let (id, version, envelope, incarnation) = row?;
         if gateway::has_settings(conn, &id)? {
             methods.insert(
                 id,
                 ListedAuth {
                     auth_method: Some(crate::ListAuthMethod::Gateway),
                     resource: None,
+                    refresh_adapter: None,
+                    record_version: version,
+                    incarnation,
                 },
             );
             continue;
         }
-        let method = envelope::open(
+        let record = envelope::open(
             key,
             &envelope,
             &RecordBinding {
@@ -565,18 +634,28 @@ fn listed_auth_from_conn(
             },
         )
         .ok()
-        .and_then(|plain| VaultRecord::decode(&plain).ok())
-        .map(|record| ListedAuth {
-            auth_method: crate::list_auth_method::list_auth_method(
+        .and_then(|plain| VaultRecord::decode(&plain).ok());
+        let resource = record.as_ref().and_then(|record| {
+            crate::refresh_adapters::mcp::record_resource(&id, record).map(str::to_owned)
+        });
+        let auth_method = record.as_ref().and_then(|record| {
+            crate::list_auth_method::list_auth_method(
                 record.kind,
                 record.refresh_adapter.as_deref(),
-            ),
-            resource: crate::refresh_adapters::mcp::record_resource(&id, &record)
-                .map(str::to_owned),
+            )
         });
         // Keep unreadable envelopes in the inventory, without claiming an auth method
         // or resource for a record the vault could not open.
-        methods.insert(id, method.unwrap_or_default());
+        methods.insert(
+            id,
+            ListedAuth {
+                auth_method,
+                resource,
+                refresh_adapter: record.and_then(|record| record.refresh_adapter),
+                incarnation,
+                record_version: version,
+            },
+        );
     }
     Ok(methods)
 }
@@ -680,10 +759,11 @@ pub(super) fn list_meta_from_conn(
     let token_end = token_ends_at_column(schema_version);
     let install_pending = super::github_app_store::install_pending_column(schema_version);
     let mcp_resource = mcp_resource_column(schema_version);
+    let own_client = own_client_columns(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -716,6 +796,7 @@ pub(super) fn list_meta_from_conn(
                     waiting_for_install: row.get(13)?,
                     gateway: None,
                     resource: row.get(14)?,
+                    own_client: own_client_metadata(row, 15)?,
                 },
             ))
         })?
@@ -903,14 +984,15 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                       )), ''), created_by, {}, {}, {}, {}, {}, {} \
+                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {} \
                        FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
                       plan_tier_since_column(schema_version),
                        token_ends_at_column(schema_version),
                         super::github_app_store::install_pending_column(schema_version),
-                        mcp_resource_column(schema_version)),
+                         mcp_resource_column(schema_version),
+                         own_client_columns(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -929,7 +1011,8 @@ impl EncryptedStore {
                             token_ends_at_ms: row.get(9)?,
                             waiting_for_install: row.get(10)?,
                             gateway: None,
-                            resource: row.get(11)?,
+                             resource: row.get(11)?,
+                             own_client: own_client_metadata(row, 12)?,
                         })
                     },
                 )

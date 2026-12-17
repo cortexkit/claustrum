@@ -1908,6 +1908,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "secret_home_vectors_tests.rs",
         "test_support.rs",
         "usage_forwarder.rs",
+        "catalog_copy.rs",
         "usage_report_tests.rs",
         "federation/ingress.rs",
         "federation/hub.rs",

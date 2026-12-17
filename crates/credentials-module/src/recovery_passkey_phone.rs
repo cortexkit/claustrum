@@ -1,4 +1,4 @@
-//! In-memory requests for passkey recovery files sealed by a paired approver.
+//! In-memory requests for passkey recovery files sealed by a signed approver.
 
 use std::{
     collections::VecDeque,
@@ -28,7 +28,7 @@ use crate::{
     admin_surface::{refused, AdminOutcome, PhoneRecoveryAdmin},
     federation::{self, Lookup, OutboundClient},
     recovery_passkey_route as passkey_file,
-    secret_phone::broker_action_clock,
+    secret_phone::{answer, broker_action_clock, PhoneAnswer},
     RouteEpochs,
 };
 
@@ -271,6 +271,37 @@ fn is_lower_hex_id(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+pub(crate) async fn seal_from_local_desktop(
+    store: Arc<EncryptedStore>,
+    routes: &Arc<RouteEpochs>,
+    actor: &'static str,
+    params: &Value,
+) -> PhoneAnswer {
+    let params = match SealParams::parse(params) {
+        Ok(params) => params,
+        Err(error) => return answer(Err(error)),
+    };
+    let clock = broker_action_clock();
+    let read = Arc::clone(&store);
+    let (approval_key, fingerprint) =
+        match tokio::task::spawn_blocking(move || read.recovery_passkey_desktop_key()).await {
+            Ok(Ok(key)) => key,
+            Ok(Err(refusal)) => return PhoneAnswer::Reply(refusal),
+            Err(_) => return answer(Err(SecretError::StoreError)),
+        };
+    let reply = seal_for_approver(
+        store,
+        routes,
+        &fingerprint,
+        actor.to_owned(),
+        params,
+        approval_key,
+        clock,
+    )
+    .await;
+    PhoneAnswer::Reply(reply.unwrap_or_else(|refusal| refusal))
+}
+
 pub(crate) async fn seal(
     store: Arc<EncryptedStore>,
     routes: &Arc<RouteEpochs>,
@@ -279,7 +310,28 @@ pub(crate) async fn seal(
     approval_key: Vec<u8>,
     clock: impl FnOnce() -> i64,
 ) -> Result<Value, Value> {
-    let envelope = Envelope::verify_for_replay(&params, &approval_key, device.fingerprint)
+    seal_for_approver(
+        store,
+        routes,
+        device.fingerprint,
+        device.route_id(),
+        params,
+        approval_key,
+        clock,
+    )
+    .await
+}
+
+async fn seal_for_approver(
+    store: Arc<EncryptedStore>,
+    routes: &Arc<RouteEpochs>,
+    fingerprint: &str,
+    actor: String,
+    params: SealParams,
+    approval_key: Vec<u8>,
+    clock: impl FnOnce() -> i64,
+) -> Result<Value, Value> {
+    let envelope = Envelope::verify_for_replay(&params, &approval_key, fingerprint)
         .map_err(SecretError::body)?;
     envelope
         .check_payload(&params.payload)
@@ -294,7 +346,6 @@ pub(crate) async fn seal(
         }
         Claim::Started(claim, material) => {
             let routes = Arc::clone(routes);
-            let actor = device.route_id();
             // The blocking task owns the claim, so dropping the route cannot lose
             // the reply after an export commits. The guard also covers unwinding.
             tokio::task::spawn_blocking(move || {

@@ -895,7 +895,7 @@ async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
     let mut mesh = Mesh::<2>::new("restore-pre-migration", true).await;
     let a = &mut mesh.vaults[0];
     a.create(X, "before sync");
-    let backup = a.snapshot("pre-migration-70");
+    let backup = a.snapshot("pre-migration-73");
     a.restore(&a.snapshot("first-upgrade"));
     mesh.start_all().await;
 

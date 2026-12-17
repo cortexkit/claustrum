@@ -286,7 +286,7 @@ pub(super) mod tests {
     #[test]
     fn sync_migration_only_adds_empty_tables_and_preserves_legacy_ddl() {
         let (_root, store) = sqlite("sync-ddl", 41);
-        migrate_through_for_test(&store, 70).unwrap();
+        migrate_through_for_test(&store, 73).unwrap();
         let schema =
             |conn: &rusqlite::Connection| -> rusqlite::Result<BTreeMap<(String, String), String>> {
                 let mut stmt = conn
@@ -299,7 +299,7 @@ pub(super) mod tests {
         let mut after = store.with_conn(schema).unwrap();
         store
             .with_conn(|conn| {
-                assert_eq!(read_schema_version(conn)?, 71);
+                assert_eq!(read_schema_version(conn)?, 74);
                 let mut columns =
                     conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
                 for &(table, names) in SYNC_TABLES {

@@ -3929,6 +3929,14 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Google Workspace",
+              "id": "oauth:google-workspace",
+              "mode": "browser",
+              "provider": "google-workspace"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "Kimi",
               "id": "oauth:kimi",
               "mode": "device",
@@ -3941,6 +3949,14 @@
               "id": "oauth:meta",
               "mode": "device",
               "provider": "meta"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Slack",
+              "id": "oauth:slack",
+              "mode": "browser",
+              "provider": "slack"
             },
             {
               "account_id": "none",

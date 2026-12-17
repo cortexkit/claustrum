@@ -5,8 +5,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{get_sql_uint, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
+    agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
-    store::append_audit_tx,
+    store::{append_audit_tx, store_agent_secrets::secret_home_role_conn},
 };
 
 /// A row from a validated Connected Devices read. The key must match
@@ -15,7 +16,8 @@ pub struct DeviceObservation {
     pub device_fingerprint: String,
     pub pairing_id: String,
     pub approval_key_fingerprint: String,
-    /// Phone consent key from Connected Devices, if supplied instead of a vault registration.
+    /// Phone or paired Desktop approval key supplied by Connected Devices.
+    /// A row without key bytes falls back to the vault registration for its pairing.
     pub approval_public_key: Option<Vec<u8>>,
     pub fleet_records: bool,
     pub fleet_since_ms: u64,
@@ -104,6 +106,25 @@ impl EncryptedStore {
 
     pub fn fleet_desktop_key(&self) -> Result<Option<Vec<u8>>, StoreOpError> {
         self.store.with_conn(desktop_key).map_err(Into::into)
+    }
+
+    /// Read the local approval key and its registration fingerprint for a
+    /// passkey recovery seal on a Single or Home vault.
+    pub fn recovery_passkey_desktop_key(&self) -> Result<(Vec<u8>, String), serde_json::Value> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                if let Some(refusal) = secret_home_role_conn(&read).phone_deposit_refusal() {
+                    return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
+                }
+                Ok(desktop_key(&read)?
+                    .map(|key| {
+                        let fingerprint = fingerprint(&key);
+                        (key, fingerprint)
+                    })
+                    .ok_or_else(|| SecretError::PhoneNotRegistered.body()))
+            })
+            .map_err(|_| SecretError::StoreError.body())?
     }
 
     /// Do not even enter a write transaction on a failed or invalid read.

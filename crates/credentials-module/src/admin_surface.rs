@@ -253,6 +253,12 @@ type AdminBinds = Mutex<HashMap<u16, BindState>>;
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
     Direct(DirectApproval),
+    OperatorChargeBasis(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
+}
+
+pub(crate) enum AdminPreparationFailure {
+    Store(StoreOpError),
+    Confirmation(AdminConfirmRefusal),
 }
 
 #[allow(dead_code)] // Only the daemon reads these fields; the probe refuses recovery ops.
@@ -1244,10 +1250,53 @@ impl AdminSurface {
                 Err(_) => store_err(StoreOpError::Store("admin plan task failed".into())),
             };
         }
+        let is_charge_basis = matches!(op, AdminOpBody::SetChargeBasis { .. });
+        let (op, approval) = match self.prepare_admin(op, channel, epoch).await {
+            Ok(value) => value,
+            Err(AdminPreparationFailure::Store(StoreOpError::NotFound)) if is_charge_basis => {
+                return refused("not_found", "permanent", None)
+            }
+            Err(AdminPreparationFailure::Store(error)) => return store_err(error),
+            Err(AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(_))) => {
+                return refused("approval_declined", "permanent", None)
+            }
+            Err(AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Unavailable(
+                reason,
+            ))) => return approval_unavailable(&reason),
+        };
+        match self
+            .dispatch(op, ROUTE_ADMIN_ACTOR, AdminAdmission::Direct(approval))
+            .await
+        {
+            AdminDispatch::Local(Err(AdminApplyError::Store(StoreOpError::NotFound)))
+                if is_charge_basis =>
+            {
+                refused("not_found", "permanent", None)
+            }
+            result => result.into_admin_outcome(),
+        }
+    }
+
+    pub(crate) async fn prepare_admin(
+        &self,
+        op: AdminOpBody,
+        channel: u16,
+        epoch: u32,
+    ) -> Result<(AdminOpBody, DirectApproval), AdminPreparationFailure> {
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
+            if let AdminOpBody::SetChargeBasis {
+                credential_id,
+                incarnation,
+                charge_basis:
+                    Some(credentials_core::charge_basis::ChargeBasis::SubscriptionIncluded),
+                ..
+            } = &op
+            {
+                store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
+            }
             let pins = advisory_flow_pins(&store, &op)?;
             let plan = advisory_plan(
                 &store,
@@ -1260,8 +1309,12 @@ impl AdminSurface {
         .await;
         let (op, plan, mut flow_pins) = match plan {
             Ok(Ok(value)) => value,
-            Ok(Err(error)) => return store_err(error),
-            Err(_) => return store_err(StoreOpError::Store("admin plan task failed".into())),
+            Ok(Err(error)) => return Err(AdminPreparationFailure::Store(error)),
+            Err(_) => {
+                return Err(AdminPreparationFailure::Store(StoreOpError::Store(
+                    "admin plan task failed".into(),
+                )))
+            }
         };
         #[cfg(test)]
         if let Some(planned) = self.plan_finished.get() {
@@ -1281,27 +1334,21 @@ impl AdminSurface {
                         effects = plan.effects;
                     }
                 }
-                Err(AdminConfirmRefusal::Declined(_reason)) if mandatory.is_some() => {
-                    return refused("approval_declined", "permanent", None);
-                }
-                Err(AdminConfirmRefusal::Unavailable(reason)) if mandatory.is_some() => {
-                    return approval_unavailable(&reason)
+                Err(failure) if mandatory.is_some() => {
+                    return Err(AdminPreparationFailure::Confirmation(failure));
                 }
                 Err(_) => flow_pins = None,
             }
         }
-        self.dispatch(
+        Ok((
             op,
-            ROUTE_ADMIN_ACTOR,
-            AdminAdmission::Direct(DirectApproval {
+            DirectApproval {
                 channel,
                 epoch,
                 effects,
                 flow_pins,
-            }),
-        )
-        .await
-        .into_admin_outcome()
+            },
+        ))
     }
 
     pub(crate) fn while_direct<T>(
@@ -1328,7 +1375,9 @@ impl AdminSurface {
     ) -> AdminDispatch {
         let ControlFlow::Continue(op) = RecoveryAdminOp::split(op) else {
             return AdminDispatch::Daemon(match admission {
-                AdminAdmission::Exempt(_) => refused("operator_op_not_allowed", "permanent", None),
+                AdminAdmission::Exempt(_) | AdminAdmission::OperatorChargeBasis(..) => {
+                    refused("operator_op_not_allowed", "permanent", None)
+                }
                 AdminAdmission::Direct(_) => approval_unavailable("unsupported_platform"),
             });
         };
@@ -1420,6 +1469,13 @@ impl AdminSurface {
                     }
                 }
                 AdminAdmission::Exempt(_) => (op, None, None),
+                AdminAdmission::OperatorChargeBasis(..) => {
+                    return AdminDispatch::Daemon(refused(
+                        "operator_op_not_allowed",
+                        "permanent",
+                        None,
+                    ))
+                }
             };
             return AdminDispatch::Daemon(match op {
                 AdminOpBody::AgentPolicyMigrateStart(_) => self.start_policy_migration().await,
@@ -1529,6 +1585,16 @@ impl AdminSurface {
                         value["recovery_key_unreadable"] = serde_json::json!(status.unreadable);
                     }
                 }
+                if is_status {
+                    if let (Ok(value), Ok(Some(copy))) = (&mut result, store.catalog_copy()) {
+                        credentials_core::charge_basis::CatalogCopyStatus::new(
+                            &copy,
+                            store.catalog_copy_confirmed_at_ms(&copy),
+                            chrono::Utc::now().timestamp_millis().max(0) as u64,
+                        )
+                        .attach(value);
+                    }
+                }
                 result
             })
         };
@@ -1540,6 +1606,16 @@ impl AdminSurface {
                 }
             }
             AdminAdmission::Exempt(None) => spawn(None, None),
+            AdminAdmission::OperatorChargeBasis(
+                DirectApproval {
+                    effects, flow_pins, ..
+                },
+                bind,
+                epochs,
+            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins)) {
+                Some(worker) => worker,
+                None => return AdminDispatch::BindChanged,
+            },
             AdminAdmission::Direct(DirectApproval {
                 channel,
                 epoch,
@@ -2242,7 +2318,10 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     }
     if let (Some(code), Some(class)) = (e.wire_code(), e.wire_class()) {
         let outcome = refused(code, class, None);
-        return if matches!(e, StoreOpError::KindMismatch { .. }) {
+        return if matches!(
+            e,
+            StoreOpError::KindMismatch { .. } | StoreOpError::OwnClientScopeNotGranted(_)
+        ) {
             outcome.with_detail(&e.to_string())
         } else {
             outcome
@@ -4196,7 +4275,8 @@ mod tests {
             "identity":{}, "payload_b64":"", "handle":"", "handle_hash":"", "principal_id":"p",
             "credential_prefix":"apikey:", "operation":"read", "principal_kind":"reserved", "selector_kind":"exact", "selector":"id",
             "request_id":"request", "final_name":"name", "name":"name", "display_name":"label",
-            "force":false, "artifact_sha256":"00", "approver":"operator", "enabled":true,
+            "force":false, "artifact_sha256":"00", "approver":"operator", "enabled":true, "charge_basis":null,
+            "incarnation":"00000000000000000000000000000001",
             "kind":"agent_api_key", "material_b64url":"", "grant_id":"grant", "home":"self", "member":"member",
             "self_member":"member", "to":"member", "from":"member", "transfer_id":"id", "replace":false
         });
@@ -4227,6 +4307,7 @@ mod tests {
             "set_category",
             "set_providers",
             "set_plan",
+            "set_charge_basis",
             "clear_condition",
             "reclassify",
             "approval",
@@ -4366,7 +4447,7 @@ mod tests {
             AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
         let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(body).unwrap());
         assert!(matches!(r.admin.execute(5, body, &tag).await,
-            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored agent policy"));
+            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored Fonso policy"));
         assert_eq!(r.store.audit_tip().unwrap(), tip);
     }
 

@@ -17,6 +17,7 @@
 
 pub mod admin_auth;
 pub mod admin_ops;
+pub mod charge_basis;
 pub use store::admin_approval;
 pub use store::admin_widening;
 pub mod agent_policy;
@@ -44,6 +45,7 @@ pub use claustrum_model::fusiform_providers;
 pub mod gateway;
 pub mod gh_manifest;
 pub use claustrum_providers::google_login;
+pub use claustrum_providers::google_workspace;
 pub mod health;
 pub mod hub_counters;
 pub use claustrum_providers::http;
@@ -53,6 +55,7 @@ pub use claustrum_providers::list_auth_method;
 pub mod login_sharing;
 pub use claustrum_model::oauth;
 pub use claustrum_providers::oauth_login;
+pub use claustrum_providers::own_client;
 pub use claustrum_providers::plan_detection;
 pub mod plan_tier;
 mod process_hardening;
@@ -64,6 +67,7 @@ pub mod resolver;
 pub use claustrum_model::secret;
 pub mod settings;
 pub mod signing;
+pub use claustrum_providers::slack;
 pub mod store;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/bot-grants-switch-v1/check.rs"]
@@ -131,7 +135,9 @@ pub struct ConnectorRecordMetadata {
     pub categories: Vec<String>,
     pub provider_ids: Vec<String>,
     pub kind: &'static str,
+    pub auth_method: Option<ListAuthMethod>,
     pub resource: Option<String>,
+    pub scopes: Option<Vec<String>>,
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,
@@ -151,6 +157,7 @@ pub struct ConnectorInventory {
     pub remote: Vec<ConnectorRow<federation::RemoteInventoryRow>>,
     pub providers: Vec<store::RegisteredProvider>,
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
+    pub charge_basis: store::ChargeBasisInventory,
     pub computer: Option<String>,
 }
 pub use refresh_adapters::anthropic::AnthropicAdapter;

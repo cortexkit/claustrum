@@ -81,6 +81,7 @@ fn scoped_remote_rows(
         );
         rows.push(ScopedListRow {
             github_app: None,
+            scopes: None,
             resource: refresh_adapter
                 .as_deref()
                 .and_then(|adapter| {
@@ -141,7 +142,7 @@ fn scoped_coverage_conn(
         .map(|grant| (grant.selector_kind.as_str().to_owned(), grant.selector))
         .collect();
     let caller_active_grants = grants.len() as u32;
-    if operation == GrantOperation::AccountToken {
+    if operation.uses_audience() {
         return Ok(ScopedCoverage {
             covered: grants.iter().any(|(kind, selector)| {
                 kind == SelectorKind::Audience.as_str() && credential_id == selector
@@ -277,7 +278,7 @@ pub(super) fn validate_read_grant(
     // Let it name the reserved-key refusal even for an otherwise invalid operation.
     if selector_kind != SelectorKind::Exact || !crate::federation::is_bus_seal_key_id(selector) {
         selector_kind
-            .validate_operation(operation)
+            .validate_selector(selector, operation)
             .map_err(StoreOpError::Store)?;
     }
     // The transfer key's one admissible grant is checked before every other grant
@@ -774,7 +775,7 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
         selector_kind
-            .validate_operation(operation)
+            .validate_selector(selector, operation)
             .map_err(StoreOpError::Store)?;
         // Before the closed kind list, it is the transfer key's own fence that answers:
         // an id under its prefix is refused by that name rather than by whichever
@@ -1257,22 +1258,24 @@ impl EncryptedStore {
                             keys.push((id.clone(), record_version));
                         }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
-                        disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource))
+                         let scopes = crate::own_client::granted_scopes(&record);
+                         disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource, scopes))
                     } else {
                         None
                     };
-                    let (identity, refresh_adapter, auth_method, detected_plan, detected_observed_at_ms, resource) = match decoded_record {
-                        Some((identity, adapter, auth_method, detected_plan, observed, resource)) => {
-                            (Some(identity), adapter, auth_method, detected_plan, observed, resource)
+                     let (identity, refresh_adapter, auth_method, detected_plan, detected_observed_at_ms, resource, scopes) = match decoded_record {
+                         Some((identity, adapter, auth_method, detected_plan, observed, resource, scopes)) => {
+                             (Some(identity), adapter, auth_method, detected_plan, observed, resource, scopes)
                         }
-                        None => (None, None, is_gateway.then_some(crate::ListAuthMethod::Gateway), None, None, None),
+                         None => (None, None, is_gateway.then_some(crate::ListAuthMethod::Gateway), None, None, None, None),
                     };
                     let (plan_tier, plan_tier_source) = crate::plan_detection::effective_plan(
                         identity.as_ref().and(plan_tier), detected_plan.as_ref(),
                     );
-                    rows.push(ScopedListRow {
-                        github_app,
-                        resource,
+                     rows.push(ScopedListRow {
+                         github_app,
+                         resource,
+                         scopes,
                         token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),
@@ -1314,6 +1317,7 @@ impl EncryptedStore {
                     providers: registered_providers,
                     gateways,
                     conditions,
+                    charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
                 }))
             })
             .map_err(StoreOpError::from)

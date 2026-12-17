@@ -8863,10 +8863,13 @@ fn github_app_cli_replays_entorhinal_resolution_for_agents_outside_the_live_list
     vault.bootstrap();
     let peer = ProviderRoutePeer::start_inner(&vault, false, true);
     let cases = [
-        ("agent_0000000000000005", "not in the live agent list yet"),
-        ("agent_0000000000000004", "The agent is retired"),
-        ("agent_0000000000000601", "The agent was merged"),
-        ("agent_ffffffffffffffff", "The agent id is unknown"),
+        (
+            "agent_0000000000000005",
+            "The Fonso is not in the live list yet",
+        ),
+        ("agent_0000000000000004", "The Fonso is retired"),
+        ("agent_0000000000000601", "The Fonso was merged"),
+        ("agent_ffffffffffffffff", "The Fonso ID is unknown"),
     ];
     for (agent, expected) in cases {
         let output = github_app_cli_command(&vault, &peer, agent)
@@ -9744,7 +9747,7 @@ fn secret_put_scope_validation_names_invalid_fields_without_storing() {
         );
         assert_eq!(
             String::from_utf8_lossy(&list.stdout).trim(),
-            "no agent-secret tables yet"
+            "no Fonso secret tables yet"
         );
     }
 
@@ -10106,14 +10109,14 @@ fn secret_list_and_grants_work_with_the_daemon_down_and_show_phone_key_state() {
     let text = String::from_utf8_lossy(&list.stdout).to_string();
     assert!(text.contains("ops-key agent_api_key active"), "{text}");
     assert!(text.contains("location=authorization_bearer"), "{text}");
-    assert!(!text.contains("no agent secrets stored"), "{text}");
+    assert!(!text.contains("no Fonso secrets stored"), "{text}");
     let grants = vault.run(&["secret", "grants"]);
     assert!(grants.status.success());
     // Nothing has a grant yet, so the grants listing says only that, and the secret
     // listing invents no phone state it has not seen.
     assert_eq!(
         String::from_utf8_lossy(&grants.stdout),
-        "no agent-secret grants\n"
+        "no Fonso secret grants\n"
     );
     assert!(!text.contains("phone"), "{text}");
     // Once the only secret is gone, a migrated store says it holds none, rather than
@@ -10124,7 +10127,7 @@ fn secret_list_and_grants_work_with_the_daemon_down_and_show_phone_key_state() {
     assert!(empty.status.success());
     assert_eq!(
         String::from_utf8_lossy(&empty.stdout),
-        "no agent secrets stored\n"
+        "no Fonso secrets stored\n"
     );
 }
 
@@ -10253,17 +10256,17 @@ fn local_use_listing_cli_orders_secret_ssh_and_phone_rows_without_a_key() {
         );
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("signing:a SHA256:signing:a"), "{text}");
-        assert!(!text.contains("no agent-secret grants"), "{text}");
-        assert!(!text.contains("no agent secrets stored"), "{text}");
+        assert!(!text.contains("no Fonso secret grants"), "{text}");
+        assert!(!text.contains("no Fonso secrets stored"), "{text}");
     }
     conn.execute("DELETE FROM secret_grants", []).unwrap();
     assert_eq!(
         String::from_utf8_lossy(&vault.run(&["secret", "grants"]).stdout),
-        "no agent-secret grants\n"
+        "no Fonso secret grants\n"
     );
     assert_eq!(
         String::from_utf8_lossy(&vault.run(&["secret", "list"]).stdout),
-        "no agent secrets stored\n"
+        "no Fonso secrets stored\n"
     );
 }
 
@@ -10299,7 +10302,7 @@ fn secret_list_and_grants_on_a_pre_migration_store_print_no_agent_secret_tables(
         );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            "no agent-secret tables yet\n"
+            "no Fonso secret tables yet\n"
         );
     }
 }

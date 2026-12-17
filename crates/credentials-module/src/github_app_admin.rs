@@ -225,12 +225,12 @@ impl GitHubAppAdmin {
         {
             Ok(Ok(Ok(true))) => {
                 return refusal(
-                    "github_app_agent_exists/permanent: an App already holds this agent",
+                    "github_app_agent_exists/permanent: this Fonso already has a GitHub App",
                 )
             }
             Ok(Ok(Ok(false))) => {}
             _ => return refusal(
-                "relay_unavailable/transient: could not check agent ownership before conversion",
+                "relay_unavailable/transient: could not check whether the Fonso already has a GitHub App before conversion",
             ),
         }
         let Ok(http) = self.http() else {

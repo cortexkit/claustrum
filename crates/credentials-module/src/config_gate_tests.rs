@@ -438,11 +438,22 @@ fn view(
     view
 }
 
+fn fleet_snapshot(bytes: &[u8]) -> ConfigLayerSnapshot {
+    let mut snapshot = ConfigLayerSnapshot::file(
+        credentials_core::MODULE_ID,
+        ConfigLayer::Fleet,
+        "",
+        Some(bytes.to_vec()),
+    );
+    snapshot.path = None;
+    snapshot
+}
+
 const MEDIA_SCHEMA: &str = concat!(
     r#"{"default":"automatic","description":"Choose whether a new provider key joins the voice-and-media "#,
     r#"group at once or asks first; keys you already have keep their groups.","enum":["automatic","ask"],"#,
     r#""title":"Voice and media keys","type":"string","x-ck-apply":"live","x-ck-bound":"raise_only","#,
-    r#""x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"],"x-ck-safety":{"#,
+    r#""x-ck-fleet":true,"x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"],"x-ck-safety":{"#,
     r#""balanced":{"line":"New provider keys can pay for voice and media","value":"automatic"},"#,
     r#""careful":{"line":"New provider keys can pay for voice and media","value":"automatic"},"#,
     r#""locked":{"line":"Each new provider key asks before it pays for voice and media","value":"ask"},"#,
@@ -452,7 +463,7 @@ const TERMINAL_SCHEMA: &str = concat!(
     r#"{"default":"allowed","description":"Choose whether ck auth changes that give something new access "#,
     r#"apply at once or wait for this computer's check.","enum":["allowed","approve"],"#,
     r#""title":"Approval for ck auth changes that widen access","type":"string","x-ck-apply":"live","#,
-    r#""x-ck-bound":"raise_only","x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"],"x-ck-safety":{"#,
+    r#""x-ck-bound":"raise_only","x-ck-fleet":true,"x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"],"x-ck-safety":{"#,
     r#""balanced":{"line":"Access changes from ck auth apply at once","value":"allowed"},"#,
     r#""careful":{"line":"Access changes from ck auth wait for your approval","value":"approve"},"#,
     r#""locked":{"line":"Access changes from ck auth wait for your approval","value":"approve"},"#,
@@ -471,6 +482,23 @@ fn gate_safety_schema_members_are_byte_pinned() {
             literal
         );
     }
+}
+
+#[test]
+fn gate_schema_marks_only_safety_settings_as_fleet_wide() {
+    let schema = settings::schema();
+    let properties = &schema["properties"];
+    for member in ["media_keys_for_new_keys", "terminal_widening"] {
+        assert_eq!(properties[member]["x-ck-fleet"], true, "{member}");
+        assert!(
+            properties[member]["x-ck-layers"]
+                .as_array()
+                .is_some_and(|layers| layers.iter().any(|layer| layer == "user")),
+            "{member} must allow the user layer"
+        );
+    }
+    assert!(properties["login_sharing"].get("x-ck-fleet").is_none());
+    subc_config::Schema::new(schema).expect("the daemon must admit the fleet settings schema");
 }
 
 #[tokio::test(start_paused = true)]
@@ -513,16 +541,17 @@ async fn gate_present_uses_only_view_bytes_and_changed_gets_without_redeclare() 
         "gate startup must not read the local file"
     );
     rig.declared().await;
-    rig.get(
-        Some(view(
-            &rig.path,
-            0,
-            ConfigStatus::Unstamped,
-            Some(br#"{"login_sharing":false,"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#),
-        )),
-        None,
-    )
-    .await;
+    let mut delivered = view(
+        &rig.path,
+        0,
+        ConfigStatus::Unstamped,
+        Some(br#"{"login_sharing":false}"#),
+    );
+    delivered.layers.insert(
+        0,
+        fleet_snapshot(br#"{"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#),
+    );
+    rig.get(Some(delivered), None).await;
     rig.applied(false).await;
     rig.ping().await;
     std::fs::write(&rig.path, r#"{"login_sharing":true,"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#).unwrap();
@@ -548,6 +577,106 @@ async fn gate_present_uses_only_view_bytes_and_changed_gets_without_redeclare() 
         Some(true),
         "a refusal also retains an in-run apply"
     );
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_applies_a_fleet_only_view() {
+    let mut rig = Rig::new(true, Some(false), r#"{"terminal_widening":"allowed"}"#).await;
+    rig.declared().await;
+    let mut pending = view(&rig.path, 1, ConfigStatus::Pending, None);
+    pending.layers = vec![fleet_snapshot(
+        br#"{"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#,
+    )];
+    rig.get(None, Some(pending)).await;
+    let report = rig.request(CONFIG_APPLIED_OP).await;
+    assert_eq!(body(&report)["result"], "ack");
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
+    assert_eq!(
+        rig.value(),
+        Some(true),
+        "login sharing uses its local default"
+    );
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_lowers_fleet_settings_only_after_local_apply_succeeds() {
+    let mut rig = Rig::new_seeded(
+        true,
+        Some(false),
+        Some(SafetySettings::STRICT),
+        "{}",
+        |_| std::future::ready(None),
+    )
+    .await;
+    rig.declared().await;
+    // At the local apply step, both values must still be strict.
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER forbid_early_lowering BEFORE INSERT ON settings
+             WHEN NEW.name = 'federation.login_sharing' AND (
+                 (SELECT value FROM settings WHERE name = 'media_keys_for_new_keys') IS NOT 'ask'
+                 OR (SELECT value FROM settings WHERE name = 'terminal_widening') IS NOT 'approve'
+             )
+             BEGIN SELECT RAISE(FAIL, 'test early lowering'); END;",
+        )
+        .unwrap();
+    let mut pending = view(&rig.path, 1, ConfigStatus::Pending, None);
+    pending.layers = vec![fleet_snapshot(
+        br#"{"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#,
+    )];
+    assert_eq!(rig.safety(), SafetySettings::STRICT);
+    rig.get(None, Some(pending)).await;
+    let report = rig.request(CONFIG_APPLIED_OP).await;
+    assert_eq!(body(&report)["result"], "ack", "{}", body(&report));
+    assert_eq!(rig.value(), Some(true));
+    assert_eq!(rig.safety(), SafetySettings::default());
+    rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gate_refuses_forbidden_or_invalid_fleet_members() {
+    let mut rig = Rig::new(true, Some(false), "{}").await;
+    rig.declared().await;
+    for (generation, (bytes, path)) in [
+        (br#"{"login_sharing":true}"#.as_slice(), "/login_sharing"),
+        (
+            br#"{"terminal_widening":"invalid"}"#.as_slice(),
+            "/terminal_widening",
+        ),
+        (br#"{"unknown/key":true}"#.as_slice(), "/unknown~1key"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let generation = generation as u64 + 1;
+        let mut pending = view(
+            &rig.path,
+            generation,
+            ConfigStatus::Pending,
+            Some(br#"{"terminal_widening":"approve"}"#),
+        );
+        pending.layers.insert(0, fleet_snapshot(bytes));
+        if generation > 1 {
+            rig.hint(generation).await;
+        }
+        rig.get(None, Some(pending)).await;
+        let report = rig.request(CONFIG_APPLIED_OP).await;
+        assert_eq!(body(&report)["result"], "nack", "{path}");
+        assert_eq!(
+            body(&report)["reasons"],
+            json!([format!("invalid value at {path}")])
+        );
+        assert_eq!(rig.safety(), SafetySettings::default());
+        assert_eq!(rig.value(), Some(false));
+        rig.ok(report, ConfigAppliedReply::new()).await;
+        rig.ping().await;
+    }
     rig.finish().await;
 }
 
@@ -868,16 +997,12 @@ async fn gate_invalid_startup_is_off_and_invalid_edit_retains_applied_value() {
     )
     .await;
     rig.declared().await;
-    rig.get(
-        Some(view(
-            &rig.path,
-            0,
-            ConfigStatus::Unstamped,
-            Some(b"invalid"),
-        )),
-        None,
-    )
-    .await;
+    let mut invalid = view(&rig.path, 0, ConfigStatus::Unstamped, Some(b"invalid"));
+    invalid.layers.insert(
+        0,
+        fleet_snapshot(br#"{"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#),
+    );
+    rig.get(Some(invalid), None).await;
     rig.applied(false).await;
     rig.ping().await;
     assert_eq!(rig.safety(), SafetySettings::STRICT);
@@ -1002,6 +1127,84 @@ async fn gate_without_a_view_keeps_recorded_values_and_fresh_defaults() {
         rig.refuse(get, "config_gated").await;
         rig.finish().await;
     }
+}
+
+#[test]
+fn gate_refuses_unknown_duplicate_and_misplaced_fleet_layers() {
+    let fleet = fleet_snapshot(br#"{"terminal_widening":"approve"}"#);
+    let mut unknown = fleet.clone();
+    unknown.layer = ConfigLayer::Unknown("unrecognized".into());
+    let mut path = fleet.clone();
+    path.path = Some("not-a-fleet-location".into());
+    let mut proposal = fleet.clone();
+    proposal.proposal_id = Some("not-a-fleet-proposal".into());
+
+    let mut missing = fleet.clone();
+    missing.bytes = None;
+    missing.digest = None;
+    let user = ConfigLayerSnapshot::file(
+        credentials_core::MODULE_ID,
+        ConfigLayer::User,
+        "claustrum.jsonc",
+        None,
+    );
+    for (case, layers) in [
+        ("unknown", vec![unknown]),
+        ("duplicate fleet", vec![missing, fleet.clone()]),
+        ("fleet with path", vec![path]),
+        ("fleet with proposal", vec![proposal]),
+        ("fleet after user", vec![user, fleet]),
+    ] {
+        assert!(settings_input(&layers).is_err(), "accepted {case}");
+    }
+}
+
+#[test]
+fn gate_review_user_value_overrides_the_same_fleet_member() {
+    let reply = review(ConfigReviewRequest::new(
+        1,
+        vec![
+            fleet_snapshot(br#"{"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#),
+            ConfigLayerSnapshot::file(
+                credentials_core::MODULE_ID,
+                ConfigLayer::User,
+                "claustrum.jsonc",
+                Some(br#"{"terminal_widening":"allowed"}"#.to_vec()),
+            ),
+        ],
+        None,
+    ));
+    assert!(reply.refusals.is_empty());
+    let field = reply
+        .fields
+        .iter()
+        .find(|f| f.path == "/terminal_widening")
+        .unwrap();
+    assert_eq!(field.new, RecordedValue::new(json!("allowed")));
+    assert_eq!(field.new_source, Layer::User);
+    let field = reply
+        .fields
+        .iter()
+        .find(|f| f.path == "/media_keys_for_new_keys")
+        .unwrap();
+    assert_eq!(field.new, RecordedValue::new(json!("ask")));
+}
+
+#[test]
+fn gate_review_reports_fleet_as_the_source() {
+    let reply = review(ConfigReviewRequest::new(
+        1,
+        vec![fleet_snapshot(br#"{"terminal_widening":"approve"}"#)],
+        None,
+    ));
+    assert!(reply.refusals.is_empty());
+    let field = reply
+        .fields
+        .iter()
+        .find(|f| f.path == "/terminal_widening")
+        .unwrap();
+    assert_eq!(field.new, RecordedValue::new(json!("approve")));
+    assert_eq!(field.new_source, Layer::Fleet);
 }
 
 #[tokio::test(start_paused = true)]

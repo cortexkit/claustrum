@@ -4,6 +4,7 @@ mod scoped_watch {
     use std::time::Duration;
     use subc_protocol::{AdmissionClass, FLAG_SUBSCRIPTION};
     include!("list_scoped_vectors_tests.rs");
+    include!("../tests/support/charge_basis_scoped_samples.rs");
 
     struct Rig {
         surface: Arc<ReadSurface>,

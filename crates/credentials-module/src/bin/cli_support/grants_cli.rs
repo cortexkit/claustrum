@@ -255,7 +255,9 @@ fn render_grants(result: &serde_json::Value) -> Result<Vec<String>, CliError> {
                 .filter(|_| grant.selector_kind == "category")
                 .unwrap_or(&grant.credential_prefix),
             grant.operation,
-            if grant.selector_kind == "audience" {
+            if grant.operation == "account_identity" {
+                "account".to_owned()
+            } else if grant.selector_kind == "audience" {
                 "token".to_owned()
             } else {
                 reach(&grant).to_string()
@@ -341,8 +343,13 @@ pub(super) fn render_grant_reach(
     operation: GrantOperation,
 ) -> GrantReachReport {
     if selector_kind == SelectorKind::Audience {
+        let scope = if operation == GrantOperation::AccountIdentity {
+            "  reads the CortexKit account this computer is signed into".to_owned()
+        } else {
+            format!("  exchanges tokens for audience {selector}")
+        };
         return GrantReachReport {
-            stdout: vec![format!("  exchanges tokens for audience {selector}")],
+            stdout: vec![scope],
             stderr: Vec::new(),
         };
     }
@@ -608,7 +615,7 @@ pub(super) fn cmd_grant(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         || !credentials_core::federation::is_bus_seal_key_id(&selector)
     {
         selector_kind
-            .validate_operation(operation)
+            .validate_selector(&selector, operation)
             .map_err(CliError::Usage)?;
     }
     // The CLI refuses before it contacts the daemon, so an operator gets the reason as
@@ -701,7 +708,7 @@ pub(super) fn cmd_revoke_grant(global: &GlobalArgs, args: &[String]) -> Result<(
         .parse::<GrantOperation>()
         .map_err(CliError::Usage)?;
     selector_kind
-        .validate_operation(operation)
+        .validate_selector(&selector, operation)
         .map_err(CliError::Usage)?;
     if selector_kind == SelectorKind::Exact {
         credentials_core::federation::transfer_key_admits_grant(

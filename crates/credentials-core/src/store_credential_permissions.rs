@@ -172,7 +172,15 @@ impl EncryptedStore {
                     categories,
                     provider_ids: metadata::split_provider_ids(row.get(9)?),
                     kind,
+                    auth_method: (state != RecordState::Corrupt)
+                        .then(|| {
+                            crate::list_auth_method(record.kind, record.refresh_adapter.as_deref())
+                        })
+                        .flatten(),
                     resource,
+                    scopes: (state != RecordState::Corrupt)
+                        .then(|| crate::own_client::granted_scopes(&record))
+                        .flatten(),
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,
@@ -207,6 +215,7 @@ impl EncryptedStore {
             remote,
             providers,
             gateways,
+            charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
             computer,
         })
     }
@@ -286,7 +295,11 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
                 "id":grant_id(&grant),
                 "holder":holder,
                 "module":"claustrum",
-                "subject_label":credential_subject_label(grant.selector_kind.as_str(), &grant.selector),
+                "subject_label": if grant.operation == GrantOperation::AccountIdentity {
+                    "This computer's CortexKit account".to_owned()
+                } else {
+                    credential_subject_label(grant.selector_kind.as_str(), &grant.selector)
+                },
                 "scope":grant.operation.as_str(),
                 "scope_label":credential_scope_label(grant.selector_kind.as_str(), &grant.selector, grant.operation.as_str(), reach),
                 "granted_at_ms":grant.created_at_ms,
@@ -364,6 +377,9 @@ fn credential_scope_label(
     reach: usize,
 ) -> String {
     if selector_kind == "audience" {
+        if operation == "account_identity" {
+            return "can read the CortexKit account this computer is signed into".into();
+        }
         return format!("can get CortexKit account tokens for {selector}");
     }
     if selector_kind == "category" {

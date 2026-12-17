@@ -565,7 +565,7 @@ pub(super) mod tests {
     #[test]
     fn first_start_seeds_only_readable_eligible_rows_and_marker_atomically() {
         let (root, sqlite) = sqlite("sync-seed", 31);
-        migrate_through_for_test(&sqlite, 70).unwrap();
+        migrate_through_for_test(&sqlite, 73).unwrap();
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([31; 32])).unwrap();
         for id in [ID, "apikey:quarantined", "apikey:broken"] {
             store.create(id, &api_record()).unwrap();

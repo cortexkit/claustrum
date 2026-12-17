@@ -35,6 +35,7 @@ mod admin_surface;
 mod app_approval_samples;
 mod broker_action;
 mod callosum_fleet;
+mod catalog_copy;
 #[cfg(test)]
 #[path = "../tests/support/claude_token_samples.rs"]
 mod claude_token_samples;
@@ -171,6 +172,7 @@ const HEALTH_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_s
 // Capability-handle read-surface operations plus the separate principal-scoped read.
 const OP_DEPOSIT_COOKIE: &str = "credential.deposit_cookie";
 const OP_ACCOUNT_TOKEN: &str = "credential.account_token";
+const OP_ACCOUNT_IDENTITY: &str = "account.identity";
 const OP_GET: &str = "credential.get";
 const OP_GET_SCOPED: &str = "credential.get_scoped";
 const OP_USAGE_REPORT_SCOPED: &str = "usage.report_scoped";
@@ -211,7 +213,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("manifest.approve", "Approve bot permissions"),
     ("secret.list", "List secrets"),
     ("secret.delete", "Delete a secret"),
-    ("secret.revoke_grant", "Stop an agent's use of a secret"),
+    ("secret.revoke_grant", "Stop a Fonso from using a secret"),
     ("secret.home", "Show where secrets are kept"),
     ("secret.use", "Use a secret"),
     ("secret.ssh_sign", "Sign with an SSH key"),
@@ -269,6 +271,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("connectors.watch", "Watch sign-ins and keys"),
     ("permissions.revoke", "Remove access"),
     ("credential.account_token", "Get a CortexKit account token"),
+    ("account.identity", "Show this computer's CortexKit account"),
     ("admin.challenge", "Start a change from the terminal"),
     ("admin.op", "Make a change from the terminal"),
     ("operator.op", "Make a change from the desktop app"),
@@ -1152,6 +1155,10 @@ where
         Arc::clone(surface.store()),
         outbound.clone(),
         Arc::clone(routes.phone_requests()),
+    ));
+    let _catalog_guard = AbortOnDrop(catalog_copy::spawn(
+        Arc::clone(surface.store()),
+        outbound.clone(),
     ));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply
@@ -2544,6 +2551,7 @@ impl std::fmt::Debug for ReadRequest {
                 | policy_token::OP_INSTALLATION_REPOSITORIES
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
+                | secret_phone::OP_PASSKEY_SEAL_PHONE
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
                 | recovery_file_route::PASSWORD_FILE_CREATE
@@ -2597,7 +2605,7 @@ async fn dispatch_route_request(
 }
 
 enum SecretCarrier {
-    Desktop,
+    Desktop(operator_admission::OperatorBind),
     Phone,
     Missing,
     NotRequired,
@@ -2621,16 +2629,14 @@ fn secret_carrier(
                     | "manifest.approve"
                     | secret_phone::OP_APPROVE_ACTION
                     | secret_phone::OP_ACCESS_APPROVE
+                    | secret_phone::OP_PASSKEY_SEAL_PHONE
             )
     }) {
         return SecretCarrier::NotRequired;
     }
     let header = request.header;
-    if admin
-        .capture_operator_bind(header.channel, header.epoch)
-        .is_some()
-    {
-        SecretCarrier::Desktop
+    if let Some(bind) = admin.capture_operator_bind(header.channel, header.epoch) {
+        SecretCarrier::Desktop(bind)
     } else if matches!(caller, federation::RouteCaller::Phone(_))
         || admin.is_phone_bind(header.channel, header.epoch)
     {
@@ -2661,7 +2667,7 @@ async fn dispatch_request(
     let method = decoded.body.as_ref().ok();
     if let Some(request) = method {
         if let Some(op) = callosum_fleet::DesktopKeyOp::parse(&request.method) {
-            if !matches!(secret_carrier, SecretCarrier::Desktop) {
+            if !matches!(secret_carrier, SecretCarrier::Desktop(_)) {
                 return send_route_result(writer, header, uniform_not_found()).await;
             }
             return op
@@ -2688,7 +2694,7 @@ async fn dispatch_request(
         }
     }
     if let Some(request) = method.filter(|request| request.method == desktop_confirm::BATCH_OP) {
-        if !matches!(secret_carrier, SecretCarrier::Desktop)
+        if !matches!(secret_carrier, SecretCarrier::Desktop(_))
             || !matches!(caller, federation::RouteCaller::Principal(_))
         {
             return send_route_result(writer, header, uniform_not_found()).await;
@@ -2705,7 +2711,20 @@ async fn dispatch_request(
     if matches!(secret_carrier, SecretCarrier::Missing) {
         return send_operator_carrier_required(writer, header).await;
     }
-    let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop);
+    if let (SecretCarrier::Desktop(bind), Some(request)) = (
+        &secret_carrier,
+        method.filter(|request| request.method == secret_phone::OP_PASSKEY_SEAL_PHONE),
+    ) {
+        let answer = recovery_passkey_phone::seal_from_local_desktop(
+            Arc::clone(surface.store()),
+            routes,
+            bind.actor(),
+            &request.params,
+        )
+        .await;
+        return send_phone_answer(writer, header, answer).await;
+    }
+    let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop(_));
     if let Some(request) = method.filter(|r| r.method == broker_action::OP_REQUEST_ACTION) {
         return broker_action::serve(
             header,
@@ -3446,6 +3465,27 @@ async fn serve_read_request(
                     };
                     return invalid_params(writer, ver, channel, epoch, corr, detail).await;
                 }
+            }
+        }
+        OP_ACCOUNT_IDENTITY => {
+            if !request
+                .params
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+            {
+                return invalid_params(
+                    writer,
+                    ver,
+                    channel,
+                    epoch,
+                    corr,
+                    "account identity parameters must be an empty object",
+                )
+                .await;
+            }
+            match surface.account_identity(&caller).await {
+                Ok(account) => wrap_result(json!({"account": account})),
+                Err(code) => wrap_result(json!({"error": {"code": code, "class": code.class()}})),
             }
         }
         OP_ACCOUNT_TOKEN => {
@@ -4483,28 +4523,28 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "key.deposit".into(), description: Some("Save a sealed service key from a registered phone.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "connect.describe".into(), description: Some("Show catalog fields and whether each service is connected.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "secret.approve".into(), description: Some("Allow an agent or automation to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.approve".into(), description: Some("Allow a Fonso or automation to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.approve_batch".into(), description: Some("Approve several vault permissions with one desktop confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on a paired phone.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the GitHub commands and repositories agents' bots may use.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the GitHub commands and repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove an agent's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
-            ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's agent secrets.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
-            ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret to an approved agent.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign an agent's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories agents' bots may use.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.latest".into(), description: Some("Show the newest signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.watch".into(), description: Some("Follow changes to the signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.report_active".into(), description: Some("Record which signed command list this computer's GitHub filter uses.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.active_status".into(), description: Some("Show whether every computer uses the expected signed command list.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for agents' bots.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for agents' bots.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "bot_grants.active".into(), description: Some("Show the GitHub repository grants for agents' bots.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for agents' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "bot_grants.active".into(), description: Some("Show the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
@@ -4528,6 +4568,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation {
                 name: OP_ACCOUNT_TOKEN.to_string(),
                 description: Some("Get a short-lived CortexKit account token signed with this computer's key.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: OP_ACCOUNT_IDENTITY.to_string(),
+                description: Some("Read the CortexKit account this computer is signed into.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
@@ -5390,7 +5435,7 @@ mod tests {
             ("manifest.approve", "Approve bot permissions"),
             ("secret.list", "List secrets"),
             ("secret.delete", "Delete a secret"),
-            ("secret.revoke_grant", "Stop an agent's use of a secret"),
+            ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
             ("secret.use", "Use a secret"),
             ("secret.ssh_sign", "Sign with an SSH key"),
@@ -5448,6 +5493,7 @@ mod tests {
             ("connectors.watch", "Watch sign-ins and keys"),
             ("permissions.revoke", "Remove access"),
             ("credential.account_token", "Get a CortexKit account token"),
+            ("account.identity", "Show this computer's CortexKit account"),
             ("admin.challenge", "Start a change from the terminal"),
             ("admin.op", "Make a change from the terminal"),
             ("operator.op", "Make a change from the desktop app"),
@@ -6399,7 +6445,7 @@ mod tests {
         serde_json::from_str(&response).expect("decode response")
     }
 
-    async fn scoped_route_reply_utf8(
+    pub(crate) async fn scoped_route_reply_utf8(
         surface: &Arc<ReadSurface>,
         admin: &Arc<admin_surface::AdminSurface>,
         channel: u16,
@@ -8619,6 +8665,7 @@ mod tests {
                         | "manifest.approve"
                         | secret_phone::OP_APPROVE_ACTION
                         | secret_phone::OP_ACCESS_APPROVE
+                        | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
                         | secret_phone::DELETE_OP
                         | connect_describe::OP
@@ -9016,6 +9063,12 @@ mod tests {
     mod phone_passkey_route_tests {
         include!("../tests/fixtures/recovery-passkey-phone-v2/live.rs");
 
+        mod local_desktop {
+            use super::*;
+
+            include!("../tests/fixtures/recovery-passkey-phone-v3/live.rs");
+        }
+
         use super::*;
         use crate::{
             operator_op_tests::Rig,
@@ -9315,11 +9368,10 @@ mod tests {
             assert_eq!(observation(), before);
 
             phone.rig.bind_desktop().await;
-            let reply = phone.rig.request(SEAL, card.params).await;
-            assert_eq!(reply.header.ty, FrameType::Response);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&reply.body).unwrap(),
-                uniform_not_found()
+            refused(
+                phone.send(card.params, NOW).await,
+                "phone_not_registered",
+                "permanent",
             );
         }
 
@@ -13432,6 +13484,7 @@ mod tests {
             plan_tier_source: Option<&'a str>,
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
+            scopes: None,
             resource: None,
             org_id: None,
             token_ends_at_ms: None,
@@ -17344,7 +17397,8 @@ mod tests {
             ("anthropic", Some("oauth")),
             ("openai", Some("chatgpt")),
             ("google", Some("oauth")),
-            ("gmail", None),
+            ("google-workspace", Some("oauth")),
+            ("slack", Some("oauth")),
             ("xai", Some("oauth")),
             ("kimi", Some("oauth")),
             ("meta", Some("oauth")),
@@ -17873,6 +17927,7 @@ mod tests {
             (
                 id.to_string(),
                 RecordMeta {
+                    own_client: None,
                     resource: None,
                     incarnation: None,
                     plan_tier_observed_at_ms: None,

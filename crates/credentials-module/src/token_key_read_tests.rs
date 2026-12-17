@@ -193,7 +193,7 @@ async fn token_key_serves_verified_jwts_and_audits_each_read_path() {
     let scoped =
         |scope| serde_json::from_value(json!({"credential_id": ID, "scope": scope})).unwrap();
     let unscoped = serde_json::from_value(json!({"credential_id": ID})).unwrap();
-    let connector_version = crate::connectors::list(&store).unwrap()["version"].clone();
+    let connector_version = crate::connectors::list(&store, 0).unwrap().0["version"].clone();
     let reply = got(surface.get_scoped(&caller, &unscoped).await);
     verify_jwt(&reply, None, NOW);
     let debug = format!("{reply:?}");
@@ -263,7 +263,7 @@ async fn token_key_serves_verified_jwts_and_audits_each_read_path() {
     assert_eq!(store.meta(ID).unwrap().record_version, 1);
     assert_eq!(store.meta(ID).unwrap().token_ends_at_ms, None);
     assert_eq!(
-        crate::connectors::list(&store).unwrap()["version"],
+        crate::connectors::list(&store, 0).unwrap().0["version"],
         connector_version
     );
 

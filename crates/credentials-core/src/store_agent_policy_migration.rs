@@ -216,7 +216,7 @@ fn build_report(
     grant_id: &str,
 ) -> Result<Preview, StoreOpError> {
     let head = policy_head(tx).map_err(sql)?.ok_or_else(|| {
-        StoreOpError::Encode("policy_not_converged: no stored agent policy".into())
+        StoreOpError::Encode("policy_not_converged: no stored Fonso policy".into())
     })?;
     let fleet_policy = agent_policy_fleet_conn(tx).map_err(sql)?;
     let ready = fleet_policy.ready.as_ref();
@@ -309,7 +309,7 @@ fn stored_policy(conn: &Connection, version: i64) -> rusqlite::Result<AgentPolic
     )?;
     AgentPolicy::parse_canonical(&bytes).map_err(|error| {
         rusqlite::Error::ToSqlConversionFailure(
-            format!("stored agent policy is invalid: {error}").into(),
+            format!("stored Fonso policy is invalid: {error}").into(),
         )
     })
 }

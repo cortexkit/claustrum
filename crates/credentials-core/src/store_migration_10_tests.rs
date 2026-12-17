@@ -1090,6 +1090,60 @@ fn migration_60_preserves_existing_grants_and_admits_only_exact_installation_gra
 }
 
 #[test]
+fn migration_73_preserves_grants_and_admits_only_fixed_audience_account_identity() {
+    let (_root, store) = sqlite("account-identity-grants-upgrade", 73);
+    migrate_through_for_test(&store, 72).unwrap();
+    let insert = "INSERT INTO read_grants VALUES ('reserved', 'wernicke', ?1, ?2, ?3, 1234)";
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                insert,
+                params!["audience", "cortexkit-account", "account_token"],
+            )?;
+            conn.execute(
+                insert,
+                params!["exact", "opaque:fixture", "installation_token"],
+            )?;
+            assert!(conn
+                .execute(
+                    insert,
+                    params!["audience", "cortexkit-account", "account_identity"]
+                )
+                .is_err());
+            Ok(())
+        })
+        .unwrap();
+    let before = every_table_row(&store);
+    let before_columns = columns_of(&store, "read_grants");
+
+    migrate_through_for_test(&store, 73).unwrap();
+    assert_eq!(every_table_row(&store), before);
+    assert_eq!(columns_of(&store, "read_grants"), before_columns);
+    store
+        .with_conn(|conn| {
+            for (kind, selector, operation) in [
+                ("exact", "cortexkit-account", "account_identity"),
+                ("category", "cortexkit-account", "account_identity"),
+                ("audience", "cortexkit-runners", "account_identity"),
+                ("audience", "cortexkit-account", "read"),
+            ] {
+                assert!(conn
+                    .execute(insert, params![kind, selector, operation])
+                    .is_err());
+            }
+            assert_eq!(
+                conn.execute(
+                    insert,
+                    params!["audience", "cortexkit-account", "account_identity"]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row() {
     let (_root, sqlite) = sqlite("declarations-upgrade", 227);
     migrate_through_for_test(&sqlite, 44).unwrap();
@@ -1119,7 +1173,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     );
     let mut after = every_table_row(&store.store);
     remove_sync_additions(&mut after);
-    remove_fleet_record_additions(&mut after);
+    remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1149,6 +1203,16 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(after.remove(table), Some(vec![]));
     }
     for row in after.get_mut("credentials").unwrap() {
+        assert_eq!(
+            row.pop(),
+            Some(rusqlite::types::Value::Null),
+            "own-client fingerprint"
+        );
+        assert_eq!(
+            row.pop(),
+            Some(rusqlite::types::Value::Null),
+            "own-client scopes"
+        );
         assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "resource");
         assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
         for _ in [
@@ -1304,7 +1368,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         let mut after = every_table_row(&copy);
         remove_sync_additions(&mut after);
-        remove_fleet_record_additions(&mut after);
+        remove_fleet_record_and_charge_basis_additions(&mut after);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
         assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1324,6 +1388,12 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
+            assert_eq!(
+                row.pop(),
+                Some(Value::Null),
+                "{label}: own-client fingerprint"
+            );
+            assert_eq!(row.pop(), Some(Value::Null), "{label}: own-client scopes");
             assert_eq!(row.pop(), Some(Value::Null), "{label}: resource");
             assert_eq!(row.pop(), Some(Value::Integer(0)), "{label}");
             for _ in 0..3 {
@@ -1483,7 +1553,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
     remove_sync_additions(&mut after);
-    remove_fleet_record_additions(&mut after);
+    remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);
@@ -1556,7 +1626,7 @@ fn remove_sync_additions(tables: &mut TableRows) {
     }
 }
 
-fn remove_fleet_record_additions(tables: &mut TableRows) {
+fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
     use rusqlite::types::Value::{Integer, Null};
 
     assert_eq!(
@@ -1569,6 +1639,8 @@ fn remove_fleet_record_additions(tables: &mut TableRows) {
         "agent_policy_migration_refusals",
         "agent_policy_migration_withdrawals",
         "bot_grant_proposals",
+        "catalog_charge_basis_copy",
+        "credential_charge_basis",
         "grant_card_tombstones",
         "fleet_accepted_grants",
         "fleet_approver_key_removals",
@@ -2340,6 +2412,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         ("open", GrantOperation::Open),
         ("list", GrantOperation::List),
         ("installation_token", GrantOperation::InstallationToken),
+        ("account_identity", GrantOperation::AccountIdentity),
     ] {
         assert_eq!(text.parse::<GrantOperation>(), Ok(operation));
         assert_eq!(operation.as_str(), text);
@@ -2347,7 +2420,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
     assert_eq!(
             "other".parse::<GrantOperation>(),
             Err(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
                     .to_string()
             )
         );
@@ -2384,7 +2457,7 @@ fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
         .to_string();
     assert!(
             error.contains(
-                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation 'other' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
             ),
             "{error}"
         );
@@ -3006,6 +3079,8 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
             false
         ),
         column("resource", "TEXT", false, None, false),
+        column("own_client_scopes", "TEXT", false, None, false),
+        column("own_client_fingerprint", "TEXT", false, None, false),
     ]));
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

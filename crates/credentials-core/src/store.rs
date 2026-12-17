@@ -77,7 +77,7 @@ pub use sync::{
 mod sync_local;
 use sync::SyncName;
 
-const SYNC_SCHEMA_VERSION: u32 = 71;
+const SYNC_SCHEMA_VERSION: u32 = 74;
 
 #[path = "store_enrollment.rs"]
 mod enrollment;
@@ -89,8 +89,12 @@ pub mod admin_widening;
 #[path = "store_grants.rs"]
 mod grants;
 
+#[path = "store_charge_basis.rs"]
+mod charge_basis_store;
 #[path = "store_credentials.rs"]
 mod credentials;
+pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
+const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
@@ -160,7 +164,7 @@ pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
     list_meta_read_only_with_schema, listed_auth_read_only, restore_resurrection_read_only,
-    ListedAuth,
+    ListedAuth, OwnClientMetadata,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
@@ -263,6 +267,7 @@ pub const AGENT_POLICY_SCHEMA_VERSION: u32 = 51;
 pub const POLICY_ROOT_SCHEMA_VERSION: u32 = 52;
 /// Adds the inventory copy of an MCP OAuth resource URL.
 pub const MCP_RESOURCE_SCHEMA_VERSION: u32 = 68;
+const OWN_CLIENT_SCHEMA_VERSION: u32 = 72;
 /// Local fleet revokes, recovery pauses, and this computer's signing-key history.
 const FLEET_LOCAL_REVOKE_SCHEMA_VERSION: u32 = 69;
 /// Broker action requests, their approvals, and ordered issuance progress.
@@ -539,6 +544,8 @@ pub struct RecordMeta {
     pub gateway: Option<StoredGatewaySettings>,
     /// The exact resource of a generic MCP login, readable without a master key.
     pub resource: Option<String>,
+    /// Granted scopes and client-ID fingerprint for OAuth using the operator's own app.
+    pub own_client: Option<OwnClientMetadata>,
 }
 
 pub type DetectedPlanListing =
@@ -593,6 +600,9 @@ impl HomeWatchCandidate {
 ///
 /// `InstallationToken` permits only `credential.installation_token`, on the fixed
 /// CortexKit App credential. It does not grant ordinary credential reads.
+///
+/// `AccountIdentity` permits only `account.identity`. It does not permit minting
+/// account tokens, even when both grants use the same audience.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -607,9 +617,16 @@ pub enum GrantOperation {
     Seal,
     PolicyToken,
     InstallationToken,
+    AccountIdentity,
 }
 
+pub const ACCOUNT_IDENTITY_AUDIENCE: &str = "cortexkit-account";
+
 impl GrantOperation {
+    fn uses_audience(self) -> bool {
+        matches!(self, Self::AccountToken | Self::AccountIdentity)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -621,6 +638,7 @@ impl GrantOperation {
             Self::Seal => "seal",
             Self::PolicyToken => "policy_token",
             Self::InstallationToken => "installation_token",
+            Self::AccountIdentity => "account_identity",
         }
     }
 }
@@ -639,8 +657,9 @@ impl std::str::FromStr for GrantOperation {
             "seal" => Ok(Self::Seal),
             "policy_token" => Ok(Self::PolicyToken),
             "installation_token" => Ok(Self::InstallationToken),
+            "account_identity" => Ok(Self::AccountIdentity),
             _ => Err(format!(
-                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, policy_token, or installation_token)"
+                "unknown grant operation '{value}' (expected read, sign, open, list, deposit, account_token, seal, policy_token, installation_token, or account_identity)"
             )),
         }
     }
@@ -659,9 +678,23 @@ pub enum SelectorKind {
 }
 
 impl SelectorKind {
+    pub fn validate_selector(
+        self,
+        selector: &str,
+        operation: GrantOperation,
+    ) -> Result<(), String> {
+        self.validate_operation(operation)?;
+        if operation == GrantOperation::AccountIdentity && selector != ACCOUNT_IDENTITY_AUDIENCE {
+            return Err(format!(
+                "account_identity requires selector {ACCOUNT_IDENTITY_AUDIENCE}"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_operation(self, operation: GrantOperation) -> Result<(), String> {
-        if (self == Self::Audience) != (operation == GrantOperation::AccountToken) {
-            return Err("account_token requires selector-kind audience, and audience requires operation account_token".into());
+        if (self == Self::Audience) != operation.uses_audience() {
+            return Err("account_token and account_identity require selector-kind audience, and audience permits only those operations".into());
         }
         // A seal grant names one key. Migration 18 enforces the same rule in the schema,
         // so a row written around this check is refused by SQLite as well.
@@ -778,6 +811,8 @@ pub struct ScopedListRow {
     pub provider: Option<String>,
     /// MCP login audience, disclosed only where read or list covers the row.
     pub resource: Option<String>,
+    /// Granted scopes for Google Workspace or Slack, disclosed with read or list coverage.
+    pub scopes: Option<Vec<String>>,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
     pub incarnation: String,
@@ -844,6 +879,7 @@ pub struct ScopedInventorySnapshot {
     pub providers: Vec<RegisteredProvider>,
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
     pub conditions: BTreeMap<String, ScopedInventoryCondition>,
+    pub charge_basis: ChargeBasisInventory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -930,6 +966,12 @@ pub enum StoreOpError {
     AlreadyExists,
     /// An MCP login tried to use an id already bound to another resource.
     McpIdInUse,
+    OwnClientIdInUse,
+    OwnClientClientMismatch,
+    OwnClientAccountChanged,
+    OwnClientScopeNotGranted(Vec<String>),
+    OwnClientRefreshTokenMissing,
+    OwnClientIdentityMissing,
     /// A CAS overwrite's `expected_payload_hash` did not match the current record.
     CasMismatch,
     KindMismatch {
@@ -952,6 +994,7 @@ pub enum StoreOpError {
     },
     /// A tier is not a lowercase ASCII identifier of 1–32 characters.
     InvalidPlanTier,
+    ChargeBasisOverrideNotAllowed,
     /// An enrollment display name failed the shared person-facing label validation.
     InvalidDisplayName,
     /// A provider-id write broke one of the provider-id rules. `value` is the id the
@@ -1125,7 +1168,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
             StoreOpError::SecretLocalProgramsDisabled => f.write_str("secret_local_programs_disabled: secret.local_programs is off or unreadable; enable it with ck auth secret local-programs on"),
-            StoreOpError::SecretNameExists => f.write_str("name_exists: an agent secret already holds this name; delete it first"),
+            StoreOpError::SecretNameExists => f.write_str("name_exists: a Fonso secret already uses this name; delete it first"),
             // These three print the same `code/class: detail` text the daemon's admin
             // route answers with, so the online and offline `ck auth secret` paths agree.
             StoreOpError::SecretHomeElsewhere { home_member } => write!(
@@ -1171,13 +1214,19 @@ impl std::fmt::Display for StoreOpError {
                 stored_kind.as_str()
             ),
             StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
-            StoreOpError::McpIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
+            StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
+            StoreOpError::OwnClientClientMismatch => f.write_str("client_mismatch: use the same OAuth client"),
+            StoreOpError::OwnClientAccountChanged => f.write_str("account_changed: use a different credential id for another account"),
+            StoreOpError::OwnClientScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
+            StoreOpError::OwnClientRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
+            StoreOpError::OwnClientIdentityMissing => f.write_str("identity_missing: the provider did not return a usable account identity"),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => f.write_str("invalid_category_name"),
             StoreOpError::InvalidServiceName { service } => write!(f, "Provider service {service:?} is invalid; use a non-empty name without colons, whitespace, control characters, '|' or the reserved '-gw-' marker."),
             StoreOpError::ServiceInProviderCatalog { service } => write!(f, "Provider service {service:?} is in the fixed provider catalog and cannot be registered."),
             StoreOpError::InvalidDisplayName => f.write_str("invalid_params/permanent: invalid display_name"),
             StoreOpError::InvalidPlanTier => f.write_str("invalid_plan_tier/permanent: expected [a-z][a-z0-9_]{0,31} and an optional positive, exact-integer since_ms no later than now"),
+            StoreOpError::ChargeBasisOverrideNotAllowed => f.write_str("charge_basis_override_not_allowed/permanent: only saved API keys and gateways can have a charge basis override"),
             // Labelled fields, so a value that happens to spell a rule token (`count`)
             // cannot be read as a second rule.
             StoreOpError::InvalidProviderId { rule, value } => {
@@ -1313,13 +1362,21 @@ impl StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
-            StoreOpError::McpIdInUse => Some("id_in_use"),
+            StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
+            StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
+            StoreOpError::OwnClientAccountChanged => Some("account_changed"),
+            StoreOpError::OwnClientScopeNotGranted(_) => Some("scope_not_granted"),
+            StoreOpError::OwnClientRefreshTokenMissing => Some("refresh_token_missing"),
+            StoreOpError::OwnClientIdentityMissing => Some("identity_missing"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => Some("invalid_category_name"),
             StoreOpError::InvalidServiceName { .. } => Some("invalid_service_name"),
             StoreOpError::ServiceInProviderCatalog { .. } => Some("service_in_provider_catalog"),
             StoreOpError::InvalidDisplayName => Some("invalid_params"),
             StoreOpError::InvalidPlanTier => Some("invalid_plan_tier"),
+            StoreOpError::ChargeBasisOverrideNotAllowed => {
+                Some("charge_basis_override_not_allowed")
+            }
             StoreOpError::InvalidProviderId { .. } => Some("invalid_provider_id"),
             StoreOpError::InvalidGatewaySettings { .. } => Some("invalid_gateway_settings"),
             StoreOpError::GatewayFixed { .. } => Some("gateway_fixed"),
@@ -1471,6 +1528,7 @@ pub struct EncryptedStore {
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
     fenced_out: AtomicBool,
+    catalog_copy_confirmation: Mutex<Option<(u64, u64)>>,
     // How many times this process has turned login sharing on. Write notices
     // coalesce, so a quick off-then-on leaves the setting where it started; a
     // watcher compares this count instead and still sees the turn-on.
@@ -2132,6 +2190,7 @@ impl EncryptedStore {
             key_id,
             audit_key,
             fenced_out: AtomicBool::new(false),
+            catalog_copy_confirmation: Mutex::default(),
             login_sharing_enables: AtomicU64::new(0),
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]

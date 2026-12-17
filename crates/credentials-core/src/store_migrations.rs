@@ -1218,6 +1218,47 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: 70,
         statements: include_str!("agent_policy_migration.sql"),
     },
+    // Take the usual pre-migration store snapshot before deploying this schema.
+    Migration {
+        version: super::CHARGE_BASIS_SCHEMA_VERSION,
+        statements: "CREATE TABLE credential_charge_basis (\
+            credential_id TEXT NOT NULL PRIMARY KEY REFERENCES credentials(credential_id) ON DELETE CASCADE, \
+            incarnation TEXT NOT NULL, \
+            basis TEXT NOT NULL CHECK (basis IN ('metered_api', 'subscription_included'))\
+         ); \
+         CREATE TRIGGER credential_charge_basis_replace AFTER UPDATE OF incarnation ON credentials \
+            WHEN OLD.incarnation IS NOT NEW.incarnation BEGIN \
+                DELETE FROM credential_charge_basis WHERE credential_id = OLD.credential_id; \
+            END; \
+         CREATE TABLE catalog_charge_basis_copy (\
+            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1), \
+            rates_version INTEGER NOT NULL, fetched_at_ms INTEGER NOT NULL, timelines_json TEXT NOT NULL\
+         );",
+    },
+    Migration {
+        version: OWN_CLIENT_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN own_client_scopes TEXT; \
+                     ALTER TABLE credentials ADD COLUMN own_client_fingerprint TEXT;",
+    },
+    Migration {
+        version: 73,
+        statements: "CREATE TABLE read_grants_v73 (\
+            principal_kind TEXT NOT NULL CHECK (principal_kind IN ('reserved','enrolled')), \
+            principal_id TEXT NOT NULL, \
+            selector_kind TEXT NOT NULL CHECK (selector_kind IN ('exact','category','audience')), \
+            selector TEXT NOT NULL, \
+            operation TEXT NOT NULL CHECK (operation IN ('read','sign','open','list','deposit','account_token','seal','policy_token','installation_token','account_identity')), \
+            created_at_ms INTEGER NOT NULL, \
+            CHECK ((operation IN ('account_token','account_identity')) = (selector_kind = 'audience')), \
+            CHECK (operation != 'account_identity' OR selector = 'cortexkit-account'), \
+            CHECK (operation NOT IN ('seal','policy_token','installation_token') OR selector_kind = 'exact'), \
+            PRIMARY KEY (principal_kind, principal_id, selector_kind, selector, operation)\
+         ); \
+         INSERT INTO read_grants_v73 (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms) \
+             SELECT principal_kind, principal_id, selector_kind, selector, operation, created_at_ms FROM read_grants; \
+         DROP TABLE read_grants; \
+         ALTER TABLE read_grants_v73 RENAME TO read_grants;",
+    },
     // Take the pre-migration store snapshot before deploying this schema. The vault,
     // not SQL, seeds the items with its master key when it first opens this schema.
     Migration {

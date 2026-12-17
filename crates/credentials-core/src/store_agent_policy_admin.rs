@@ -83,7 +83,7 @@ fn github_rules_for_derivation(release: Option<&str>) -> Result<RuleSet, StoreOp
 }
 
 fn identity_agent_mismatch() -> StoreOpError {
-    refusal("policy_identity_agent_mismatch: a GitHub App is attested for a different agent")
+    refusal("policy_identity_agent_mismatch: a GitHub App is attested for a different Fonso")
 }
 
 fn identity_agrees_with_attestation(

@@ -89,7 +89,7 @@ impl Vault {
         let fixture = VaultFixture::new(&root, "data", &fingerprint, &callosum);
         let db = sqlite(&fixture.store_path());
         if legacy {
-            credentials_core::store::migrate_through_for_test(&db, 70).unwrap();
+            credentials_core::store::migrate_through_for_test(&db, 73).unwrap();
         } else {
             EncryptedStore::migrate(&db).unwrap();
         }

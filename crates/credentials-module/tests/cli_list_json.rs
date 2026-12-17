@@ -25,6 +25,8 @@ use credentials_core::store::EncryptedStore;
 mod common;
 use common::tmp_root;
 
+#[path = "support/charge_basis_samples.rs"]
+mod charge_basis_fixture;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
 
@@ -309,6 +311,115 @@ impl JsonVault {
         EncryptedStore::migrate(&store).unwrap();
         EncryptedStore::open(store, key).unwrap()
     }
+}
+
+#[test]
+fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
+    use credentials_core::{
+        audit::{AuditCtx, AuditOp},
+        charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines},
+        record::{CredentialKind, VaultRecord},
+    };
+    use serde_json::{json, Value};
+
+    let vault = JsonVault::new("charge-basis-list");
+    vault.bootstrap();
+    let key_id = "apikey:openai:charge-basis-override";
+    let record =
+        VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture".to_vec(), None);
+    {
+        let store = vault.store();
+        for (index, id, tier) in [
+            (1, key_id, None),
+            (2, "apikey:openai:charge-basis-plan", Some("plus")),
+            (3, "apikey:openai:charge-basis-method", None),
+            (4, "apikey:fixture-provider:charge-basis-unknown", None),
+        ] {
+            store.create(id, &record).unwrap();
+            store.force_credential_incarnation_for_test(id, &format!("{index:032x}"));
+            if let Some(tier) = tier {
+                store
+                    .set_plan_audited(id, Some(tier), AuditCtx::admin(AuditOp::SetPlan))
+                    .unwrap();
+            }
+        }
+    }
+    rusqlite::Connection::open(vault.data_dir.join("store.db"))
+        .unwrap()
+        .execute("UPDATE credential_plan_tiers SET observed_at_ms = 25", [])
+        .unwrap();
+    let set = vault.run(&["set-charge-basis", "--id", key_id, "--basis", "metered_api"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let status = |flags: &[&str]| {
+        let result = vault.run(flags);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let before: Value = serde_json::from_slice(&status(&["status", "--json"])).unwrap();
+    assert!(before.get("catalog_copy_rates_version").is_none());
+    {
+        let claim = |key: &str| CatalogClaim {
+            provider_id: "openai".into(),
+            key: key.into(),
+            basis: "subscription_included".into(),
+            established_at_ms: 1,
+            until_ms: None,
+        };
+        let store = vault.store();
+        store
+            .save_catalog_copy(&CatalogCopy {
+                rates_version: 7,
+                fetched_at_ms: 25,
+                timelines: CatalogTimelines::new(vec![claim("plus")], vec![claim("apikey")])
+                    .unwrap(),
+            })
+            .unwrap();
+    }
+    let list = status(&["list", "--json"]);
+    let listed: Value = serde_json::from_slice(&list).unwrap();
+    assert_eq!(
+        listed["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["charge_basis_source"].as_str())
+            .collect::<Vec<_>>(),
+        [None, Some("method"), Some("override"), Some("plan")]
+    );
+    charge_basis_fixture::pin_charge_basis_sample("cli.json", &list);
+    charge_basis_fixture::pin_charge_basis_v1_1_sample("cli.json", &list);
+
+    let stale: Value = serde_json::from_slice(&status(&["status", "--json"])).unwrap();
+    assert_eq!(
+        stale["status"], before["status"],
+        "staleness is not a vault degradation"
+    );
+    assert_eq!(stale["catalog_copy_rates_version"], 7);
+    assert_eq!(stale["catalog_copy_fetched_at_ms"], 25);
+    assert_eq!(stale["catalog_copy_confirmed_at_ms"], 25);
+    assert_eq!(stale["notices"], json!(["catalog_copy_stale"]));
+    assert!(String::from_utf8(status(&["status"]))
+        .unwrap()
+        .contains("notice: catalog_copy_stale"));
+
+    let clear = vault.run(&["set-charge-basis", "--id", key_id, "--clear"]);
+    assert!(
+        clear.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    let rows = vault.list_json();
+    let cleared = rows.iter().find(|row| row["id"] == key_id).unwrap();
+    assert_eq!(cleared["charge_basis_source"], "method");
+    assert_eq!(cleared["charge_basis"], "subscription_included");
 }
 
 /// Dropping the isolation from `cli()` would let a test that omits `--data-dir`

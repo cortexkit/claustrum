@@ -31,6 +31,12 @@ mod token_key_tests;
 #[path = "login_daemon_mcp.rs"]
 mod mcp_tests;
 
+#[path = "google_workspace_samples.rs"]
+mod workspace_samples;
+
+#[path = "slack_signin_samples.rs"]
+mod slack_signin_samples;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 
@@ -1587,12 +1593,15 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             media: None,
             device: None,
             account_id,
+            client_id: None,
+            client_secret: None,
+            scopes: None,
         }
         .resolve("test", &sessions)
     };
     let mut expected = std::collections::BTreeSet::new();
     for entry in LOGIN_PROVIDERS {
-        if let Ok((_, Selection::Browser(wire, _) | Selection::Device(wire, _))) =
+        if let Ok((_, Selection::Browser(wire, _, _) | Selection::Device(wire, _))) =
             start(entry.key, entry.default_id, None)
         {
             if wire.default_id == entry.default_id {
@@ -1655,6 +1664,8 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         ("canva", "Canva"),
         ("stripe", "Stripe"),
         ("vercel", "Vercel"),
+        ("google-workspace", "Google Workspace"),
+        ("slack", "Slack"),
         ("figma", "Figma"),
         ("supabase", "Supabase"),
     ] {
@@ -1667,12 +1678,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             })
         );
     }
-    for id in [
-        "oauth:google",
-        "antigravity:google",
-        "oauth:gmail",
-        "oauth:snowflake",
-    ] {
+    for id in ["oauth:google", "antigravity:google", "oauth:snowflake"] {
         assert!(!ids.contains(&id), "{id} must not be listed");
     }
     for proprietary in ["cursor", "devin", "snowflake", "digitalocean"] {

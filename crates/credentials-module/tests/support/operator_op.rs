@@ -22,6 +22,12 @@ use crate::operator_confirmation::{confirmed, refused, StandIn};
 #[path = "operator_op_bodies.rs"]
 mod bodies;
 
+#[path = "charge_basis_admin_samples.rs"]
+mod charge_basis_samples;
+
+#[path = "charge_basis_connectors_samples.rs"]
+mod charge_basis_connectors_samples;
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;

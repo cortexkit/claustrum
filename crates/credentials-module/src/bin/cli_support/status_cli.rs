@@ -136,6 +136,16 @@ fn request_inventory_report(
             credentials_core::admin_ops::attach_detected_plans(&mut result, &plans);
         }
     }
+    if let Ok(Some(copy)) = credentials_core::store::charge_basis_inventory_read_only(&db)
+        .map(|inventory| inventory.catalog)
+    {
+        credentials_core::charge_basis::CatalogCopyStatus::new(
+            &copy,
+            copy.fetched_at_ms,
+            charge_basis_now(),
+        )
+        .attach(&mut result);
+    }
     attach_inventory_creators(&mut result, &metas);
     credentials_core::admin_ops::attach_declared_grants(
         &mut result,
@@ -464,6 +474,8 @@ struct StatusJson<'a> {
     recovery_wrap: Option<&'a str>,
     fleet_recovery_key_id: Option<&'a str>,
     fleet_recovery_key_conflict: bool,
+    #[serde(flatten)]
+    catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
 }
 
 #[derive(serde::Serialize)]
@@ -499,6 +511,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         .as_ref()
         .and_then(|db| TerminalWidening::read(db).ok())
         .unwrap_or(TerminalWidening::Approve);
+    let catalog_copy =
+        <credentials_core::charge_basis::CatalogCopyStatus as serde::Deserialize>::deserialize(
+            &result,
+        )
+        .ok();
     if has_flag(args, "--json") {
         let report = StatusJson {
             status,
@@ -513,6 +530,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
             fleet_recovery_key_id,
             fleet_recovery_key_conflict,
+            catalog_copy,
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
@@ -522,6 +540,16 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     }
 
     println!("vault: {status} ({serving}/{total} serving)");
+    if let Some(copy) = catalog_copy {
+        println!(
+            "Model Catalog copy: rates_version={}, last confirmed {}s ago",
+            copy.catalog_copy_rates_version,
+            copy.catalog_copy_age_ms / 1_000
+        );
+        for notice in copy.notices {
+            println!("notice: {notice} (using the last good Model Catalog copy)");
+        }
+    }
     println!(
         "safety: voice and media keys {}; terminal access changes {}",
         media.as_str(),
@@ -944,6 +972,10 @@ fn inventory_json_rows(
     let rows = parse_inventory(result)?;
     let registered = credentials_core::store::registered_providers_read_only(&store_path(global))
         .map_err(CliError::Store)?;
+    let charge_basis =
+        credentials_core::store::charge_basis_inventory_read_only(&store_path(global))
+            .unwrap_or_default();
+    let now_ms = charge_basis_now();
     let methods = if rows.is_empty() {
         std::collections::BTreeMap::new()
     } else {
@@ -999,6 +1031,30 @@ fn inventory_json_rows(
                     "plan_tier_since_ms": entry.and_then(|row| row.get("plan_tier_since_ms")).cloned().unwrap_or(serde_json::Value::Null),
                     "creator": creator,
                 });
+                if let Some(metadata) = methods.get(id).filter(|metadata| {
+                    metadata.record_version == *version && metadata.incarnation.as_deref() == row["incarnation"].as_str()
+                }) {
+                    use credentials_core::{ListAuthMethod, store::RegisteredProvider};
+                    let provider_id = if metadata.auth_method == Some(ListAuthMethod::Gateway) {
+                        None
+                    } else {
+                        let adapter = match metadata.auth_method {
+                            Some(ListAuthMethod::Chatgpt | ListAuthMethod::Antigravity | ListAuthMethod::Oauth) => metadata.refresh_adapter.as_deref(),
+                            _ => None,
+                        };
+                        let catalog = credentials_core::catalog::inventory_provider(id, adapter);
+                        let extra = (!catalog.catalogued).then(|| RegisteredProvider::for_uncatalogued_id(&registered, id)).flatten();
+                        RegisteredProvider::fusiform_inventory_id(&catalog, extra)
+                    };
+                    if let Some(basis) = credentials_core::charge_basis::resolve(
+                        metadata.incarnation.as_deref().and_then(|incarnation| charge_basis.override_for(id, incarnation)),
+                        charge_basis.catalog.as_ref().map(|copy| &copy.timelines),
+                        provider_id, plan_tier, metadata.auth_method, now_ms,
+                    ) {
+                        row["charge_basis"] = serde_json::json!(basis.basis);
+                        row["charge_basis_source"] = serde_json::json!(basis.source);
+                    }
+                }
                 if let Some(resource) = methods.get(id).and_then(|entry| entry.resource.as_deref()) {
                     row["resource"] = serde_json::json!(resource);
                 }
@@ -1024,6 +1080,10 @@ fn inventory_json_rows(
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     Ok(out)
+}
+
+fn charge_basis_now() -> u64 {
+    chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
 /// Map each inventory id to its listed `auth_method`, derived without seeing a

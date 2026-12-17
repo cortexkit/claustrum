@@ -125,10 +125,11 @@ impl Gate {
 
 /// Review uses the supplied immutable base, not a newly resolved old configuration.
 fn review(request: ConfigReviewRequest) -> ConfigReviewReply {
-    let tuple = match user_input(&request.layers)
+    let tuple = match settings_input(&request.layers)
         .map_err(|()| "/login_sharing".to_owned())
-        .and_then(|input| settings::review_input(&input).map_err(|refusal| refusal.path))
-    {
+        .and_then(|input| {
+            settings::review_layers(&input.user, input.fleet).map_err(|refusal| refusal.path)
+        }) {
         Ok(tuple) => tuple,
         Err(path) => {
             let reason = format!("invalid value at {path}");
@@ -174,22 +175,41 @@ fn review(request: ConfigReviewRequest) -> ConfigReviewReply {
     ConfigReviewReply::new(fields, vec![])
 }
 
-fn user_input(layers: &[ConfigLayerSnapshot]) -> Result<Input, ()> {
-    if layers.len() > 1
-        || layers.iter().any(|l| {
-            l.layer != ConfigLayer::User
-                || l.module_id != credentials_core::MODULE_ID
-                || l.project_id.is_some()
-                || l.workspace_id.is_some()
-        })
-    {
-        return Err(());
+struct SettingsInput<'a> {
+    user: Input,
+    fleet: Option<&'a [u8]>,
+}
+
+fn settings_input(layers: &[ConfigLayerSnapshot]) -> Result<SettingsInput<'_>, ()> {
+    let mut user = None;
+    let mut fleet = None;
+    for snapshot in layers {
+        if snapshot.module_id != credentials_core::MODULE_ID
+            || snapshot.project_id.is_some()
+            || snapshot.workspace_id.is_some()
+        {
+            return Err(());
+        }
+        match snapshot.layer {
+            ConfigLayer::User if user.is_none() => user = Some(snapshot),
+            ConfigLayer::Fleet
+                if user.is_none()
+                    && fleet.is_none()
+                    && snapshot.path.is_none()
+                    && snapshot.proposal_id.is_none() =>
+            {
+                fleet = Some(snapshot);
+            }
+            _ => return Err(()),
+        }
     }
-    Ok(layers
-        .first()
-        .and_then(|l| l.bytes.clone())
-        .map(Input::Bytes)
-        .unwrap_or(Input::Missing))
+    Ok(SettingsInput {
+        user: user
+            .and_then(|snapshot| snapshot.bytes.clone())
+            .map(Input::Bytes)
+            .unwrap_or(Input::Missing),
+        fleet: fleet.and_then(|snapshot| snapshot.bytes.as_deref()),
+    })
 }
 
 struct Delivery {
@@ -281,8 +301,9 @@ impl Delivery {
         {
             return Err(vec!["invalid config view".into()]);
         }
-        let input = user_input(&view.layers).map_err(|_| vec!["invalid config layers".into()])?;
-        let tuple = match settings::review_input(&input) {
+        let input =
+            settings_input(&view.layers).map_err(|_| vec!["invalid config layers".into()])?;
+        let tuple = match settings::review_layers(&input.user, input.fleet) {
             Ok(tuple) => tuple,
             Err(refusal) => {
                 // An unreadable startup choice must not leave this computer sharing
@@ -291,8 +312,8 @@ impl Delivery {
                 if startup
                     && view.status == ConfigStatus::Unstamped
                     && view.attempt.is_none()
-                    && login_sharing::resolve(&input).value().is_none()
-                    && self.poll.apply_input(input).await.is_err()
+                    && login_sharing::resolve(&input.user).value().is_none()
+                    && self.poll.apply_input(input.user).await.is_err()
                 {
                     return Err(vec!["config apply failed".into()]);
                 }
@@ -307,7 +328,7 @@ impl Delivery {
             .await
             .map_err(|_| store_failure())?
             .map_err(|_| store_failure())?;
-        match self.poll.apply_input(input).await {
+        match self.poll.apply_input(input.user).await {
             Ok(true) => {}
             Ok(false) => return Err(vec!["invalid value at /login_sharing".into()]),
             Err(_) => return Err(vec!["config apply failed".into()]),

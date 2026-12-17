@@ -1,7 +1,6 @@
 //! OAuth for MCP servers with pinned or discovered metadata and dynamic client registration.
 
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Deserializer};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
@@ -221,20 +220,9 @@ impl ClientAuth {
                 let secret = client_secret
                     .filter(|secret| !secret.expose().trim().is_empty())
                     .ok_or(MissingClientSecret)?;
-                // RFC 6749 encodes each credential as a form value before Basic auth.
-                let secret: SecretString =
-                    url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
-                        .collect::<String>()
-                        .into();
-                let pair: SecretString = format!(
-                    "{}:{}",
-                    url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
-                    secret.expose(),
-                )
-                .into();
-                let mut header = String::from("Basic ");
-                STANDARD.encode_string(pair.expose().as_bytes(), &mut header);
-                Ok(TokenAuth::Basic(header.into()))
+                Ok(TokenAuth::Basic(crate::oauth_login::basic_client_auth(
+                    client_id, secret,
+                )))
             }
         }
     }

@@ -16,7 +16,7 @@ are easy to break. The consumer-facing wire surface is specified in
 
 | part | path | what it is |
 |---|---|---|
-| `claustrum-model` | `crates/claustrum-model` | Credential records, the canonical OAuth credential, the encryption envelope, credential ids, provider plan observations, and agent-secret formats and validation. No storage or network dependencies. |
+| `claustrum-model` | `crates/claustrum-model` | Credential records, the canonical OAuth credential, the encryption envelope, credential ids, provider plan observations, and formats and validation for secrets used by a Fonso (your long-lived AI partner). No storage or network dependencies. |
 | `claustrum-providers` | `crates/claustrum-providers` | Provider catalog, bounded refresh adapters, OAuth and device login flows, provider plan detection, HTTP transport, APNs provider-token minting and submission, and Bedrock. Depends on the model, not the store. |
 | `credentials-core` | `crates/credentials-core` | Custody logic, wire-agnostic: master-key resolution, the encrypted store and its migrations, the refresh engine, the audit chain, enrollment, Ed25519 signing, and X25519 KEM keys. It re-exports the model types and provider adapters and never speaks the supervisor protocol. |
 | `ck-claustrum` | `crates/credentials-module/src/main.rs` | The daemon. Registers with the supervisor as the reserved `claustrum` management surface and serves the read surface (`read_surface.rs`), the authenticated admin surface (`admin_surface.rs`) and the health probe. Per-connection rate limits live in `limiter.rs`. |

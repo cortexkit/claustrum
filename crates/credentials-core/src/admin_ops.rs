@@ -21,6 +21,7 @@ use crate::agent_policy::Binding;
 use crate::agent_secret::SecretPut;
 use crate::audit::AuditRecord;
 use crate::audit::{AuditCtx, AuditOp};
+use crate::charge_basis::ChargeBasis;
 use crate::federation::{MemberGrantOperation, MemberGrantSelector};
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
 use crate::store::module_secrets::{validate_module_secret_name, ModuleSecretOwner};
@@ -519,6 +520,19 @@ pub enum AdminOpBody {
             deserialize_with = "present_scope_value"
         )]
         since_ms: Option<serde_json::Value>,
+    },
+    #[serde(rename = "admin.set_charge_basis")]
+    SetChargeBasis {
+        v: u32,
+        credential_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_string"
+        )]
+        incarnation: Option<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        charge_basis: Option<ChargeBasis>,
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
@@ -1156,6 +1170,18 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("plan_tier", plan_tier)
                 .field("since_ms", since_ms)
                 .finish(),
+            AdminOpBody::SetChargeBasis {
+                v,
+                credential_id,
+                incarnation,
+                charge_basis,
+            } => f
+                .debug_struct("SetChargeBasis")
+                .field("v", v)
+                .field("credential_id", credential_id)
+                .field("incarnation", incarnation)
+                .field("charge_basis", charge_basis)
+                .finish(),
             AdminOpBody::ClearCondition { v, credential_id } => f
                 .debug_struct("ClearCondition")
                 .field("v", v)
@@ -1441,6 +1467,7 @@ impl AdminOpBody {
             | AdminOpBody::SetCategory { v, .. }
             | AdminOpBody::SetProviders { v, .. }
             | AdminOpBody::SetPlan { v, .. }
+            | AdminOpBody::SetChargeBasis { v, .. }
             | AdminOpBody::ClearCondition { v, .. }
             | AdminOpBody::SyncResolve { v, .. }
             | AdminOpBody::SyncClearCondition { v, .. }
@@ -1543,6 +1570,7 @@ impl AdminOpBody {
             | AdminOpBody::SetCategory { .. }
             | AdminOpBody::SetProviders { .. }
             | AdminOpBody::SetPlan { .. }
+            | AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::Reclassify { .. }
             | AdminOpBody::EnrollApprove { .. }
             | AdminOpBody::EnrollLabel { .. }
@@ -1648,6 +1676,7 @@ impl AdminOpBody {
                 credential_id: id, ..
             }
             | AdminOpBody::SetPlan { credential_id: id, .. }
+            | AdminOpBody::SetChargeBasis { credential_id: id, .. }
             | AdminOpBody::ClearCondition { credential_id: id, .. }
             | AdminOpBody::SetProviders {
                 credential_id: id, ..
@@ -1850,6 +1879,7 @@ impl AdminOpBody {
             AdminOpBody::SetCategory { .. } => "admin.set_category",
             AdminOpBody::SetProviders { .. } => "admin.set_providers",
             AdminOpBody::SetPlan { .. } => "admin.set_plan",
+            AdminOpBody::SetChargeBasis { .. } => "admin.set_charge_basis",
             AdminOpBody::ClearCondition { .. } => "admin.clear_condition",
             AdminOpBody::SyncResolve { .. } => "admin.sync_resolve",
             AdminOpBody::SyncClearCondition { .. } => "admin.sync_clear_condition",
@@ -1947,6 +1977,7 @@ impl AdminOpBody {
             | AdminOpBody::SetCategory { .. }
             | AdminOpBody::SetProviders { .. }
             | AdminOpBody::SetPlan { .. }
+            | AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::ClearCondition { .. }
             | AdminOpBody::SyncResolve { .. }
             | AdminOpBody::SyncClearCondition { .. }
@@ -2892,6 +2923,21 @@ fn apply_inner(
             )?;
             Ok(serde_json::json!({ "plan_tier": resulting }))
         }
+        AdminOpBody::SetChargeBasis {
+            credential_id,
+            incarnation,
+            charge_basis,
+            ..
+        } => {
+            store.set_charge_basis_approved(
+                &credential_id,
+                incarnation.as_deref(),
+                charge_basis,
+                AuditCtx::route_admin(AuditOp::SetChargeBasis, actor),
+                approval,
+            )?;
+            Ok(serde_json::json!({ "charge_basis": charge_basis }))
+        }
         AdminOpBody::ClearCondition { credential_id, .. } => {
             let cleared = store.clear_condition_audited(
                 &credential_id,
@@ -3596,6 +3642,7 @@ mod tests {
 
     fn inventory_meta() -> RecordMeta {
         RecordMeta {
+            own_client: None,
             resource: None,
             incarnation: Some("fixture-incarnation".into()),
             plan_tier_observed_at_ms: None,
@@ -3622,6 +3669,7 @@ mod tests {
             (
                 id.to_owned(),
                 RecordMeta {
+                    own_client: None,
                     resource: None,
                     state,
                     token_ends_at_ms: Some(end),
@@ -4458,6 +4506,17 @@ mod admin_schema_v2_tests {
                     credential_id: "id".into(),
                     plan_tier: Some("pro_200".into()),
                     since_ms: None,
+                },
+                v2,
+                Some("id"),
+            ),
+            (
+                "SetChargeBasis",
+                AdminOpBody::SetChargeBasis {
+                    v: v2,
+                    credential_id: "id".into(),
+                    incarnation: Some("incarnation".into()),
+                    charge_basis: Some(ChargeBasis::MeteredApi),
                 },
                 v2,
                 Some("id"),

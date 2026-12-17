@@ -66,7 +66,7 @@ impl DeviceClock for LoginClock {
     }
 }
 
-fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
+pub(super) fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
     #[cfg(all(debug_assertions, feature = "test-support"))]
     if let Some(path) = std::env::var_os("CK_AUTH_TEST_LOGIN_REPLIES") {
         return reply_replay::from_path(path.into());
@@ -201,7 +201,6 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("kimi", "Kimi Code"),
     ("meta", "Meta Muse (coding subscription)"),
     ("google", "Google Gemini CLI (Code Assist)"),
-    ("gmail", "Gmail (send as you)"),
     ("antigravity", "Antigravity (Gemini 3)"),
     ("cursor", "Cursor"),
     ("devin", "Devin"),
@@ -215,6 +214,7 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("vercel", "Vercel"),
     ("figma", "Figma"),
     ("supabase", "Supabase"),
+    ("slack", "Slack"),
 ];
 
 /// What the interactive flow decided beyond the provider: an id override (labeled
@@ -853,8 +853,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
 pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
-    // Gmail's client flags are refused for every other named provider before any
-    // provider-specific flag check, so the refusal never depends on the provider.
+    // Refuse own-client flags before entering another provider's login flow.
     if let Some(provider) = optional(args, "--provider") {
         google_login::validate_client_flags(args, &provider)?;
     }
@@ -921,6 +920,12 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         None => interactive.provider.clone(),
     };
     google_login::validate_client_flags(args, &provider)?;
+    let own_client = credentials_core::own_client::Provider::parse(&provider);
+    if own_client.is_none() && has_flag(args, "--json") {
+        return Err(CliError::Usage(
+            "login --json requires --provider google-workspace or slack".into(),
+        ));
+    }
 
     // Resolve the target credential id BEFORE routing so the dispatch can key on the
     // credential METHOD, not the bare provider name. openai/xai/google each name both
@@ -967,6 +972,10 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
     if let Some(choice) = other.as_ref().filter(|_| apikey_row.is_none()) {
         return cmd_other_api_key_login(global, args, choice);
+    }
+
+    if let Some(provider) = own_client {
+        return google_login::cmd_own_client(global, args, target_id, provider);
     }
 
     if !route_api_key && google_login::is_provider(&provider) {
@@ -1634,6 +1643,25 @@ mod login_regressions {
     }
 
     #[test]
+    fn charge_basis_help_and_verb_row_describe_the_override() {
+        let help = help_verb("set-charge-basis");
+        for member in [
+            "--id",
+            "--basis",
+            "--clear",
+            "metered_api",
+            "subscription_included",
+            "Careful and Locked",
+        ] {
+            assert!(help.contains(member), "missing {member}: {help}");
+        }
+        assert!(help.lines().all(|line| line.len() <= 80), "{help}");
+        assert!(usage_short()
+            .lines()
+            .any(|line| line.contains("set-charge-basis") && line.contains("charge basis")));
+    }
+
+    #[test]
     fn set_plan_since_parses_dates_offsets_and_epoch_milliseconds() {
         for value in [
             "2025-01-01",
@@ -1687,6 +1715,16 @@ mod login_regressions {
             assert!(rows.contains(&(key.into(), name.into(), id.into())));
             assert_eq!(default_login_id(key), id);
         }
+    }
+
+    #[test]
+    fn the_login_picker_offers_slack_own_client_sign_in() {
+        assert!(login_picker_rows().contains(&(
+            "slack".into(),
+            "Slack".into(),
+            "oauth:slack".into()
+        )));
+        assert_eq!(default_login_id("slack"), "oauth:slack");
     }
 
     #[test]

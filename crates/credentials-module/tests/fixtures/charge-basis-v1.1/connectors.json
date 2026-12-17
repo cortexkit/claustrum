@@ -1,0 +1,147 @@
+{
+  "result": {
+    "rows": [
+      {
+        "added_at_ms": 25,
+        "groups": [],
+        "id": "apikey:fixture-provider:charge-basis-unknown",
+        "incarnation": "00000000000000000000000000000004",
+        "kind": "api_key",
+        "label": "charge-basis-unknown",
+        "name": "apikey:fixture-provider:charge-basis-unknown",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 25,
+        "category": "ai_models",
+        "charge_basis": "metered_api",
+        "charge_basis_source": "method",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:charge-basis-method",
+        "incarnation": "00000000000000000000000000000003",
+        "kind": "api_key",
+        "label": "charge-basis-method",
+        "name": "OpenAI",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 25,
+        "category": "ai_models",
+        "charge_basis": "metered_api",
+        "charge_basis_source": "override",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:charge-basis-override",
+        "incarnation": "00000000000000000000000000000001",
+        "kind": "api_key",
+        "label": "charge-basis-override",
+        "name": "OpenAI",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 25,
+        "category": "ai_models",
+        "charge_basis": "subscription_included",
+        "charge_basis_source": "plan",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:charge-basis-plan",
+        "incarnation": "00000000000000000000000000000002",
+        "kind": "api_key",
+        "label": "charge-basis-plan",
+        "name": "OpenAI",
+        "permissions": [],
+        "plan": {
+          "name": "Plus",
+          "source": "operator",
+          "tier": "plus"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "added_at_ms": 25,
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [],
+        "home_computer": "fed-computer:22222222222222222222222222222222",
+        "id": "oauth:anthropic:charge-basis-copy",
+        "incarnation": "00000000000000000000000000000005",
+        "kind": "account",
+        "label": "charge-basis-copy",
+        "name": "Claude",
+        "permissions": [],
+        "plan": {
+          "name": "Pro",
+          "source": "detected",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          },
+          {
+            "state": "unknown",
+            "step": "home",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "d2b6cd2275fc3d0205b2ec8e1a72d12d0bf854e014c45eea5bb940dfcb913dd7",
+    "watch": true
+  }
+}

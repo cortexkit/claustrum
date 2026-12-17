@@ -484,6 +484,28 @@ pub(crate) enum FormClientAuth<'a> {
     Basic(&'a str),
 }
 
+pub(crate) fn basic_client_auth(
+    client_id: &str,
+    secret: &crate::secret::SecretString,
+) -> crate::secret::SecretString {
+    use crate::secret::SecretString;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    // RFC 6749 encodes each credential as a form value before Basic auth.
+    let secret: SecretString = url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
+        .collect::<String>()
+        .into();
+    let pair: SecretString = format!(
+        "{}:{}",
+        url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
+        secret.expose()
+    )
+    .into();
+    let mut header = String::from("Basic ");
+    STANDARD.encode_string(pair.expose().as_bytes(), &mut header);
+    header.into()
+}
+
 impl<'a> FormClientAuth<'a> {
     pub(crate) fn apply(
         self,
@@ -509,6 +531,38 @@ pub(crate) async fn exchange_authorization_code_form_with_client_auth(
     extra_body: &[(&str, &str)],
     now_ms: i64,
 ) -> Result<LoginTokens, LoginError> {
+    let parsed: FormExchangeResponseBody = exchange_form_response(
+        http,
+        token_url,
+        client_auth,
+        redirect_uri,
+        callback,
+        expected_state,
+        verifier,
+        extra_body,
+    )
+    .await?;
+    Ok(LoginTokens {
+        access_token: parsed.access_token,
+        refresh_token: parsed.refresh_token,
+        expires_at_ms: relative_expiry_ms(now_ms, parsed.expires_in),
+        id_token: parsed.id_token,
+        account: None,
+        organization: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn exchange_form_response<T: serde::de::DeserializeOwned>(
+    http: &dyn HttpTransport,
+    token_url: &str,
+    client_auth: FormClientAuth<'_>,
+    redirect_uri: &str,
+    callback: &Callback,
+    expected_state: &str,
+    verifier: &str,
+    extra_body: &[(&str, &str)],
+) -> Result<T, LoginError> {
     if !states_equal(&callback.state, expected_state) {
         return Err(LoginError::StateMismatch);
     }
@@ -533,16 +587,7 @@ pub(crate) async fn exchange_authorization_code_form_with_client_auth(
         )
         .await?;
 
-    let parsed: FormExchangeResponseBody = decode_exchange_response(resp)?;
-
-    Ok(LoginTokens {
-        access_token: parsed.access_token,
-        refresh_token: parsed.refresh_token,
-        expires_at_ms: relative_expiry_ms(now_ms, parsed.expires_in),
-        id_token: parsed.id_token,
-        account: None,
-        organization: None,
-    })
+    decode_exchange_response(resp)
 }
 
 /// Google's non-PKCE authorization-code exchange. Google requires the public

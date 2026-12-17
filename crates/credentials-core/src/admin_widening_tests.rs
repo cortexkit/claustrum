@@ -185,7 +185,7 @@ fn every_admin_variant_matches_the_widening_table() {
         .unwrap();
     let rows = [
         (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
-        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move"),
+        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move set_charge_basis"),
         (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
@@ -237,6 +237,7 @@ fn every_admin_variant_matches_the_widening_table() {
                 "sync_clear_condition" => {
                     fields = json!({"peer": "b".repeat(32), "reason": "handover_unavailable"});
                 }
+                "set_charge_basis" => fields["charge_basis"] = json!("subscription_included"),
                 "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
                 "secret_home_set" => fields["home"] = json!("self"),
                 "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {
@@ -286,6 +287,75 @@ fn every_admin_variant_matches_the_widening_table() {
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(tested, variants);
+}
+
+#[test]
+fn charge_basis_only_widens_when_the_new_value_is_subscription_included() {
+    let (_dir, store) = rig();
+    let id = "apikey:openai:billing-test";
+    for (basis, expected) in [
+        (Value::Null, WideningClass::Never),
+        (json!("metered_api"), WideningClass::Never),
+        (json!("subscription_included"), WideningClass::Always),
+    ] {
+        let body = op(
+            "set_charge_basis",
+            json!({"credential_id": id, "charge_basis": basis}),
+        );
+        assert_eq!(body.widening_class(), expected);
+        let plan = store.plan_admin_widening(&body, &[]);
+        if expected == WideningClass::Always {
+            let summary = plan.summary.unwrap();
+            for value in [id, "subscription_included", "for billing-test"] {
+                assert!(summary.contains(value), "{summary}");
+            }
+        } else {
+            assert!(plan.summary.is_none() && plan.effects.is_empty());
+        }
+    }
+}
+
+#[test]
+fn charge_basis_checks_offline_eligibility_before_asking_for_approval() {
+    use crate::{admin_approval::ApprovalContext, store::StoreOpError};
+    let (_dir, store) = rig();
+    let ineligible = "opaque:charge-basis-fixture";
+    store
+        .create(
+            ineligible,
+            &crate::VaultRecord::new_static(
+                CredentialKind::Opaque,
+                "fixture",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    store.create(KEY, &api_record()).unwrap();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    let audit_before = store.read_audit(None).unwrap().len();
+    let apply = |id| {
+        let body = op(
+            "set_charge_basis",
+            json!({"v": 2, "credential_id": id, "charge_basis": "subscription_included"}),
+        );
+        crate::admin_ops::apply(&store, body, "fixture", ApprovalContext::Offline)
+    };
+    assert!(matches!(
+        apply(ineligible),
+        Err(StoreOpError::ChargeBasisOverrideNotAllowed)
+    ));
+    assert!(matches!(
+        apply("opaque:charge-basis-missing"),
+        Err(StoreOpError::NotFound)
+    ));
+    assert!(matches!(
+        apply(KEY),
+        Err(StoreOpError::ApprovalRequiresVault)
+    ));
+    assert_eq!(store.read_audit(None).unwrap().len(), audit_before);
 }
 
 fn assert_unapproved_widening_is_refused(

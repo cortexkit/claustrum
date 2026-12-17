@@ -57,7 +57,8 @@ pub fn registered_refresh_adapters(
         Arc::new(openai::OpenAiAdapter::new()),
         // Google defaults to the public gemini-cli client and allows environment overrides.
         Arc::new(google::GoogleAdapter::new()),
-        Arc::new(google::GoogleAdapter::gmail()),
+        Arc::new(google::GoogleAdapter::workspace()),
+        Arc::new(crate::slack::SlackAdapter),
         Arc::new(snowflake::SnowflakeAdapter::new()),
         Arc::new(xai::XaiAdapter::new()),
         Arc::new(github_copilot::GithubCopilotAdapter::new()),
@@ -437,6 +438,12 @@ pub trait RefreshAdapter: Send + Sync {
 
     /// Whether this adapter can exchange refresh material for a fresh access token.
     fn can_refresh(&self) -> bool {
+        true
+    }
+
+    /// Whether this credential supports an exchange with this adapter.
+    /// Some providers issue both rotating and non-rotating access tokens.
+    fn can_refresh_credential(&self, _credential: &OAuthCredential) -> bool {
         true
     }
 

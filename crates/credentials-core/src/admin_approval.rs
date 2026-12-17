@@ -58,7 +58,7 @@ impl<'a> ApprovalGuard<'a> {
         self.flow_pins
     }
 
-    fn check(
+    pub(super) fn check(
         self,
         store: &EncryptedStore,
         tx: &Transaction<'_>,

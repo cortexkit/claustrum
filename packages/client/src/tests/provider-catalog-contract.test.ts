@@ -97,6 +97,22 @@ test('list_scoped decodes login hosts without static auth', () => {
   expect(decoded.rows.find((row) => row.id === login.id)!.hosts).toEqual(['api.anthropic.com'])
 })
 
+test('list_scoped decodes optional Google Workspace scopes and refuses malformed arrays', () => {
+  const reply = producerReply('descriptor_presence')
+  const row = reply.result.credentials[0]
+  const scopes = ['email', 'https://www.googleapis.com/auth/gmail.send', 'openid']
+  row.scopes = scopes
+  const decoded = decodeScopedInventory(reply, () => {})
+  expect(decoded.rows[0]!.scopes).toEqual(scopes)
+  expect(decoded.rows[1]!.scopes).toBeUndefined()
+  row.scopes = null
+  expect(decodeScopedInventory(reply, () => {}).rows[0]!.scopes).toBeUndefined()
+  for (const malformed of ['openid', ['openid', 9], {}]) {
+    row.scopes = malformed
+    expectBadInventoryRow(reply)
+  }
+})
+
 test('list_scoped keeps every recorded row with new or unknown auth schemes', () => {
   const reply = producerReply('descriptor_presence')
   const original = decodeScopedInventory(reply, () => {})

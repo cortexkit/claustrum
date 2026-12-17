@@ -22,9 +22,9 @@ use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA
 use credentials_core::agent_secret::{self, ValidationError};
 
 const BEARER: &str = "authorization_bearer";
-const NO_TABLES: &str = "no agent-secret tables yet";
-const NO_SECRETS: &str = "no agent secrets stored";
-const NO_SECRET_GRANTS: &str = "no agent-secret grants";
+const NO_TABLES: &str = "no Fonso secret tables yet";
+const NO_SECRETS: &str = "no Fonso secrets stored";
+const NO_SECRET_GRANTS: &str = "no Fonso secret grants";
 
 pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let Some((verb, rest)) = args.split_first() else {
@@ -175,7 +175,7 @@ pub fn help_text() -> &'static str {
       requests. revoke removes one grant. phone-gate turns the phone channel on or\n\
       off, or prints its state. multi-host on|off|status controls creation of\n\
       multi-rule, wildcard and multi-origin secrets. home set <member-id>|self\n\
-      names the vault that holds agent secrets, home unset clears it, and home\n\
+      names the vault that holds Fonso secrets, home unset clears it, and home\n\
       show prints it. local-programs on|off|status controls local secrets.\n\
       basic-auth on|off|status controls authorization_basic:<user> creation.\n\
       Keep basic-auth off until the phone can show Basic sign-in cards.\n\

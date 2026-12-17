@@ -131,8 +131,8 @@ There is exactly one writer at a time, always. What changes is **who** it is.
 When the daemon is running it holds the vault's single-writer lease, so the CLI cannot
 open the store directly. Instead the CLI sends the operation **to** the daemon over the
 route plane, and the daemon performs the write, serialized against any in-flight token
-refresh. This needs no downtime: re-logging in a provider while agents are reading
-credentials is safe.
+refresh. A Fonso (your long-lived AI partner) can keep reading credentials while
+you sign in to a provider again. No downtime is needed.
 
 Each operation is authenticated by a challenge-response MAC over the exact operation
 bytes, keyed from the **master key**, with a single-use nonce. A caller without the master
@@ -462,32 +462,67 @@ subscription also latches `needs_reauth`, but its `subscription_required` event 
 **repair the subscription first**; re-login alone cannot fix payment. A 429 or server
 outage is transient.
 
-**Gmail send.** Gmail uses **your own Google Cloud OAuth client**, not the public Gemini or
-Antigravity clients. Create an OAuth client of type **Desktop app** in your Google Cloud
-project and enable the **Gmail API**. Configure the consent screen for exactly these
-scopes: `https://www.googleapis.com/auth/gmail.send`, `openid` and `email`, and publish the
-app **In production**. Per
-[Google's OAuth documentation](https://developers.google.com/identity/protocols/oauth2#expiration),
-an external-user app in **Testing** gets refresh tokens that expire after 7 days unless it
-requests only basic identity scopes, and `gmail.send` is not exempt. Keep the client secret
-in a `0600` file, never a command argument:
+**Google Workspace MCP.** In Google's Workspace MCP setup instructions, choose
+**Personal** mode and create **your own Desktop app** OAuth client. This is
+separate from the public Gemini and Antigravity clients. Sign in once per Google
+account using the scopes the plugins need. Keep the Desktop client secret in a
+`0600` file, never a command argument:
 
 ```sh
-chmod 600 /secure/path/gmail-client-secret
-ck auth login --provider gmail --client-id YOUR_DESKTOP_CLIENT_ID --client-secret-file /secure/path/gmail-client-secret
-rm /secure/path/gmail-client-secret
-ck auth grant --principal reserved:<module> --selector-kind exact --selector oauth:gmail --operation read
+chmod 600 /secure/path/google-client-secret
+ck auth login --provider google-workspace --client-id YOUR_DESKTOP_CLIENT_ID \
+  --client-secret-file /secure/path/google-client-secret \
+  --scope https://www.googleapis.com/auth/gmail.send
 ```
 
-The file holds only the secret value (not the downloaded client JSON); trailing whitespace
-is stripped. The refresh token and client secret are sealed together. The flow requests
-offline access and consent, listens on `http://127.0.0.1:8086/oauth2callback`, and supports
-`--no-browser` / `--no-listener` with the full-URL paste fallback. Login refuses a missing
-refresh token or a missing userinfo email. Use `--id oauth:gmail:<label>` for a labeled
-account and grant that **exact** id. A Gmail record carries only the `gmail-native`
-category and no `serves` vendors: never grant a model category to a mailbox consumer or add
-`llm-provider` to a Gmail record. Reads return the short-lived access token only; the
-refresh token and client secret never leave the vault.
+The file holds only the secret value, not the downloaded client JSON. `-` reads the
+secret from stdin; keep the local loopback listener enabled (`--approve-on this`) so
+the callback does not need stdin as well. The vault seals the client and refresh token.
+Service Connections can use this login under its existing `connector` grant. A narrower
+grant can use `google-workspace-native` to cover only Workspace sign-ins. The vault
+lists the granted scopes, but only serves the short-lived access token, with the fixed
+Google MCP hosts. `oauth:google` remains the Gemini CLI sign-in.
+
+When a plugin needs another scope, sign in again to the **same** id with the added
+`--scope`. The vault requests consent for the whole union and keeps the original sign-in
+if any scope is unticked. Pick a different `--id oauth:google-workspace:<label>` for a
+different Google account. The same account must use the same Desktop client:
+
+- **CLI, vault daemon running:** give both client flags again and use the normal online
+  admin route. The CLI reads the previous scopes from non-secret local metadata.
+- **CLI, daemon stopped:** omit both flags to reuse the sealed Desktop client.
+- **Desktop:** the sign-in sheet reuses the saved client on re-consent; no restart or
+  client secret is needed.
+
+`--json` writes the outcome on stdout and browser instructions on stderr. No CLI outcome
+includes the client or tokens.
+
+**Slack MCP.** The official server is `https://mcp.slack.com/mcp`; the vault lists
+only `mcp.slack.com` as a destination for the Slack access token. Each person
+signs in using their own app; Slack does not register one for you during sign-in.
+
+1. Create an internal Slack app in the workspace you want to authorize.
+2. In the app settings, under **Agents**, turn on **Slack MCP Server**.
+3. Under **OAuth & Permissions**, add `http://localhost` and `http://127.0.0.1`
+   as redirect URLs. The vault uses an available loopback port and callback path.
+
+Use the Slack plugin's declared `connector.auth.scopes`, one `--scope` per value.
+For example, for a plugin requesting `search:read`:
+
+```sh
+chmod 600 /secure/path/slack-client-secret
+ck auth login --provider slack --client-id YOUR_SLACK_CLIENT_ID \
+  --client-secret-file /secure/path/slack-client-secret --scope search:read
+```
+
+The file contains only the client secret. Use `--client-secret-file -` with
+`--approve-on this` to read it from stdin. With an interactive terminal and no
+client flags, the CLI prompts for the app credentials on first sign-in.
+Desktop and CLI with the daemon stopped can reuse the sealed app on re-sign-in;
+CLI with the daemon running needs both client flags again. To add scopes, sign in
+to the same id; the vault asks for the new and previously granted scopes together.
+Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
+token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login
 
@@ -605,12 +640,12 @@ never writes or refreshes tokens. It opens the store read-only without a lease, 
 the daemon can keep running. The check needs the operator master key and network
 access to GitHub.
 
-### Create a GitHub App for an agent
+### Create a GitHub App for a Fonso
 
 Run `ck auth github-app create --agent <id>` on the computer running the vault.
-The agent must be live in Agents and Projects to create a new App.
+The Fonso must be live in Agents and Projects to create a new App.
 Approve the creation in a browser on that computer. Add `--org <login>` to
-create the App in an organization. The default name uses the agent's display
+create the App in an organization. The default name uses the Fonso's display
 name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
 overrides it. If GitHub says a name is taken, edit it on GitHub's page.
 
@@ -621,9 +656,9 @@ page and waits for GitHub to confirm the installation. `--no-browser` prints
 the creation link and the install link without opening them. Choose **Only select repositories** when
 installing. The App is hidden from other modules until this step finishes;
 `ck auth list` shows it as **waiting for install**. If the command times out or
-is interrupted, re-run the same command for the same agent. It won't create a
+is interrupted, re-run the same command for the same Fonso. It won't create a
 second App. It also records (or retries recording) the installed App as the
-agent's GitHub identity in Agents and Projects. A failure there does not undo the
+Fonso's GitHub identity in Agents and Projects. A failure there does not undo the
 installation, and a conflicting identity is not overwritten.
 
 With `--no-relay` (or when the account cannot use the relay), the App is created
@@ -655,10 +690,10 @@ ck auth github bindings app    --agent <agent> --app <slug>
 
 Review the complete old and new bindings, then confirm. The default is No.
 A move destination must already have a GitHub binding; give it its first
-repository through the usual one-tap approval, then move. Removing or moving an
-agent's last repository drops that binding. For an App change, install and
+repository through the usual one-tap approval, then move. Removing or moving a
+Fonso's last repository drops that binding. For an App change, install and
 store the replacement under `github_app:<slug>` first. It must not be bound or
-attested to another agent. Moves cannot make a binding span GitHub owners.
+attested to another Fonso. Moves cannot make a binding span GitHub owners.
 
 The CLI signs the next manifest and policy using the signing root and commits
 both, or neither, through the running vault or under the offline lease. If the
@@ -751,7 +786,7 @@ Dry-run remedies:
 |---|---|
 | `policy_not_converged`, `policy_rollout_pending` | Pair the newest manifest and finish rollout. Check `ck auth manifest list` and `ck auth policy list` for the ready, newest, and currently reported pairs; have computers report the paired version. |
 | `once_kind`, `permission_map`, `difference`, `no_group` | Review the named kind, action, permission maps or excluded group. Resolve the mismatch in policy before migration; do not broaden permissions just to get a passing dry run. |
-| `bot_missing`, `no_holder`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's agent as its recorded holder. |
+| `bot_missing`, `no_holder`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's Fonso as its recorded holder. |
 | `no_current_fleet`, `no_machine_id` | Set up the current fleet in Connected Devices. If the local machine id is missing, restart the vault module and check again. |
 | `inventory_not_empty` | Revoke every named `grant_id` and `row_key` **on this computer** in Permissions, then rerun the dry run. Paused rows also count; pausing is not removal. |
 | `rows_zero`, `rows_over_limit`, `row_duplicate`, `bytes_over_limit`, `payload_undecodable` | Verify there are distinct concrete repository bindings and that the batch fits 64 rows and 65,536 canonical bytes. The switch does not support splitting the batch. |
@@ -768,20 +803,21 @@ The [bot-grants switch producer samples](../crates/credentials-module/tests/fixt
 show dry-run, status and grant delivery replies from a test vault, without
 requiring a live migration to inspect their shapes.
 
-### Agent secrets: keys an agent uses without seeing them
+### Fonso secrets: keys a Fonso uses without seeing them
 
-Agent secrets are a separate record kind that no credential id, handle, credential grant
-or transfer can reach. An agent (AFT for an API key, Cerebellum for a login) asks the vault
-to *use* one; the vault hands back the key with the header, query or JSON-pointer location
-to put it in, or the username, password and time-based one-time code (TOTP) for a login.
-Agent-scoped material is released only to those two senders, and only under a secret
-grant approved on a paired phone. Basal flows can also use secrets under a phone-approved
-grant tied to the flow's version, code and installation, rather than an agent's scope.
+Fonso secrets are a separate record kind that no credential id, handle, credential grant
+or transfer can reach. On a Fonso's behalf, AFT asks the vault to *use* an API key,
+and Cerebellum asks to *use* a login. The vault hands back the key with the header,
+query or JSON-pointer location to put it in, or the username, password and time-based
+one-time code (TOTP) for a login. The vault releases material scoped to a Fonso only
+to those two senders, and only under a secret grant approved on a paired phone. Basal
+flows can also use secrets under a phone-approved grant tied to the flow's version,
+code and installation, rather than a Fonso's scope.
 Phone operations require both `ck auth federation mapping on` and
 `ck auth secret phone-gate on`; enable them only after the authenticated peer setup in
 [Federation setup and recovery](#federation-setup-and-recovery).
 
-Phone key registration, secret approvals (agent and flow), secret deletion and
+Phone key registration, secret approvals (Fonso and flow), secret deletion and
 manifest approvals require a verified production build of the phone app. A simulator or
 development build receives `phone_not_attested` (permanent), even if the phone's
 key was registered before. Nothing is written and no audit row is added. Listing,
@@ -827,7 +863,7 @@ tells the sending module where to put the key (`authorization_bearer`, `header:<
 
 Names are 1 to 64 bytes of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, and they
 are **create-only**: a second `put` of a name is refused, whether the existing row is
-active or `corrupt`, because silently replacing a record an agent already holds a grant to
+active or `corrupt`, because silently replacing a record a Fonso already holds a grant to
 is not a repair. Delete first, which is a separate audited act that also removes the
 record's grants and its pending approval requests.
 
@@ -835,17 +871,17 @@ record's grants and its pending approval requests.
 when the daemon is running (`admin.secret_put`, `admin.secret_delete`,
 `admin.secret_revoke_grant`) and under the single-writer lease when it is stopped. `list`
 and `grants` never touch the daemon: they open the store read-only, so they work with the
-vault serving and need no key. On a store whose schema predates the agent-secret migration
-they print `no agent-secret tables yet` and exit 0.
+vault serving and need no key. On a store whose schema predates support for Fonso secrets
+they print `no Fonso secret tables yet` and exit 0.
 
 `list` also prints each registered phone's keys as `current as of <time>`, `superseded` or
 `unobserved`. That is the **last observed** pairing — when a lookup saw a different pairing,
 or the device absent, the keys read `superseded` — and never a validity checked now, because
 `list` makes no callosum call.
 
-### Secret home: which vault holds the agent secrets
+### Secret home: which vault holds the Fonso secrets
 
-One vault holds every agent secret, every grant and every flow grant for the account.
+One vault holds every Fonso secret, every grant and every flow grant for the account.
 Other computers hold none. Each vault names that vault once:
 
 ```sh
@@ -872,7 +908,7 @@ A member callosum does not
 know is refused `member_not_paired`, and a lookup that fails is refused
 `callosum_unavailable`; an id is never stored unchecked. `set self` and `unset` are local
 writes and run offline. Setting another member is refused while this vault still holds
-any agent secret, grant, flow grant or pending request — the refusal names the counts
+any Fonso secret, grant, flow grant or pending request — the refusal names the counts
 (`secret_home_not_empty/permanent: agent_secrets=<n> grants=<n> flow_grants=<n>
 pending_requests=<n>; delete the secrets on this vault before naming another member as the
 home`). Delete the secrets first, which also removes their grants and pending requests;
@@ -994,7 +1030,7 @@ credential is stamped with at creation:
   Kimi for Coding (`apikey:kimi-for-coding`) is a separately managed live credential with no
   catalog row; its categories must be assigned explicitly rather than inferred from the catalog.
 - Login entries are `llm-provider`, except Snowflake (`data-warehouse`), DigitalOcean
-  (`cloud-infrastructure`), Devin (uncategorized), Gmail (`gmail-native` only), and
+  (`cloud-infrastructure`), Devin (uncategorized), Google Workspace (`connector`), and
   Notion, Linear, Atlassian, Canva, Stripe, Vercel, Figma and Supabase (`connector`).
 - New remote MCP static keys (`apikey:mcp-remote:<label>`) join `connector` by default.
   The service name is built in and cannot be registered with `ck auth provider set`.
@@ -1064,6 +1100,21 @@ tiers, the five-word `STATE VER CREDENTIAL CATEGORIES PROVIDERS` header is uncha
 Scripts should use `ck auth list --json` rather than parse the human table. It emits one
 versioned JSON inventory, sorted by id, with metadata but no payloads, handles or emails.
 
+### Charge basis for API keys and gateways
+
+Use `ck auth set-charge-basis --id <id> --basis metered_api` for pay-per-use
+billing, or `--basis subscription_included` when usage is covered by a plan.
+Use `--clear` instead of `--basis` to return to Model Catalog's rules. Only a
+saved API key or gateway can have an override. The vault drops the override if
+the credential is removed and created again.
+
+Marking a credential `subscription_included` lets apps skip spend checks. At
+Careful and Locked, the daemon waits for the computer's confirmation before
+making that change, including when requested from the trusted desktop.
+`metered_api` and `--clear` do not require that confirmation. In
+`ck auth list --json`, absent charge-basis fields mean the vault does not know how the
+credential is billed, not that usage is included.
+
 ---
 
 ## 5. Give a consumer access
@@ -1085,15 +1136,20 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait for your approval" at Careful and Locked.
 
-Change these user settings through setup or the Safety level picker, or use the
-[daemon's config approval workflow](#keep-this-computers-vault-separate). The vault
-records the values the daemon delivers through its config gate; it never reads these
-two settings directly from `claustrum.jsonc`. A hand edit not approved by the daemon
-does not change them. A refused, invalid or missing delivery does not lower a
-recorded setting. On an older daemon without the gate, setup and the picker cannot
-change either setting; the last recorded values (or the defaults on a fresh install)
-remain in force. If the vault is stopped, offline `ck auth` keeps using its recorded
-values until the vault starts and receives the new ones.
+Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
+each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
+the fleet value on that computer, and the app shows the setting as overridden. A local
+lowering still needs approval.
+
+Change these settings through setup or the Safety level picker, or use the
+[daemon's config approval workflow](#keep-this-computers-vault-separate) for local
+changes. The vault records the values the daemon delivers; it never reads these two
+settings directly from `claustrum.jsonc`. A hand edit not
+approved by the daemon does not change them. A refused, invalid or missing delivery
+does not lower a recorded setting. On an older daemon without the gate, setup and the
+picker cannot change either setting; the last recorded values (or the defaults on a
+fresh install) remain in force. If the vault is stopped, offline `ck auth` keeps using
+its recorded values until the vault starts and receives the new ones.
 
 `ck auth status` reports the same `safety:` line live or offline, for example:
 
@@ -1131,7 +1187,7 @@ not an approval card on the phone.
 | When an admin operation widens | Operations |
 |---|---|
 | Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets, retiring a manifest machine and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, initializing the policy root, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, importing or signing a manifest, signing an agent policy, pushing a signing approval, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, importing or signing a manifest, signing a Fonso policy, pushing a signing approval, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on one-tap approvals, multi-host secrets, Basic sign-in, local-program secrets, developer desktop approvals or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; committing a GitHub binding change other than removal; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
@@ -1438,7 +1494,7 @@ Limits to know:
   plugin that is still asking to enroll gets its access with its enrollment card,
   from the grants it proposed. Approval is for the plugin that was reviewed: if it is
   revoked and the name enrolled again before approval, the request fails.
-- **Only the secrets home approves.** A vault whose agent secrets live on another
+- **Only the secrets home approves.** A vault whose Fonso secrets live on another
   computer refuses desktop requests and approvals with `secret_home_elsewhere`,
   naming the home (`remote_setup_incomplete` while that setup is unfinished),
   because the phone's approval key is registered only on the home. Approve a plugin
@@ -1535,6 +1591,19 @@ For scripts, `ck auth status --json` prints one object on stdout: `status`, `ser
 `recovery_change_pending` (a boolean), `recovery_wrap` (`ok`, `missing`,
 or `unreadable` when a recovery key is kept, otherwise `null`),
 `fleet_recovery_key_id`, and `fleet_recovery_key_conflict`, in that order.
+
+If the vault has a saved Model Catalog copy, status also reports its
+`catalog_copy_rates_version` and `catalog_copy_age_ms`. JSON includes
+`catalog_copy_fetched_at_ms` and `catalog_copy_confirmed_at_ms`; age is measured
+from the last successful fetch or confirmation of the same version. After a
+vault restart or when read offline, the fetch time is used until the running
+vault confirms the version. More than 24 hours without a confirmation adds
+`catalog_copy_stale` (in JSON, a member of `notices`). This is not a degraded
+vault: it still uses the saved copy. Check that the Model Catalog module is
+running and answering. The vault fetches prices when the version changes or
+the last fetch is more than 24 hours old. A claim can come into effect without
+a version change. Once a fetch is due, a status reply alone does not confirm
+the copy; the prices fetch must succeed.
 
 When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
 reported by the other verified computers, if at least one reported and they all
@@ -1753,6 +1822,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `flow_pins_carried` | Carry approved flow pins to the new key in the replacement transaction. The target is the entry id; `payload_hash` is a keyed fingerprint over the old fingerprint, the new fingerprint, and the number of automations carried, with the three fields separated by newlines. |
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
+| `set_charge_basis` | Change or clear an API key or gateway billing override; records the old and new basis. |
 | `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |
@@ -1788,9 +1858,9 @@ remain visible in history and can still be verified; no new rows use this value.
 | `enroll.reissue` | Operator-reissue a replacement enrollment token. |
 | `category.migrate` | Record migration 10's audited category backfill. |
 | `approval` | Record an approver's approval of the exact artifact bytes identified by a hash. |
-| `broker_action_request` | Mint one pending broker action request. The target is the agent's GitHub App credential id (`github_app:<slug>`), the actor is `reserved:aft` or `reserved:plexus`, and `payload_hash` is the SHA-256 of the exact canonical statement bytes. No alarm, field value, context or stamp is recorded in the row. |
-| `broker_action_approve` | Record the first approval of a broker action request. The target is the agent's GitHub App credential id (`github_app:<slug>`), and `payload_hash` is the SHA-256 of the exact decoded envelope. The actor is `fed-phone:<fingerprint>/approver:fed-phone:<fingerprint>` or `desktop-development`, with no alarm. A retry does not append a row. |
-| `broker_action_issue` | Release one approved leg of a broker action. The target is the agent's GitHub App credential id (`github_app:<slug>`), the actor is the minting module (`reserved:aft` or `reserved:plexus`), and `payload_hash` is the leg's request SHA-256. The row and the leg's consumed state commit together, and the row's `alarm` column is empty. A refusal does not append a row or consume a leg. |
+| `broker_action_request` | Mint one pending broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is `reserved:aft` or `reserved:plexus`, and `payload_hash` is the SHA-256 of the exact canonical statement bytes. No alarm, field value, context or stamp is recorded in the row. |
+| `broker_action_approve` | Record the first approval of a broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), and `payload_hash` is the SHA-256 of the exact decoded envelope. The actor is `fed-phone:<fingerprint>/approver:fed-phone:<fingerprint>` or `desktop-development`, with no alarm. A retry does not append a row. |
+| `broker_action_issue` | Release one approved leg of a broker action. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is the minting module (`reserved:aft` or `reserved:plexus`), and `payload_hash` is the leg's request SHA-256. The row and the leg's consumed state commit together, and the row's `alarm` column is empty. A refusal does not append a row or consume a leg. |
 | `seal` | Record one `credential.seal` (auth-mode HPKE under a vault-held KEM key) before its ciphertext is returned; `payload_hash` is a keyed fingerprint of the plaintext. |
 | `remote_issue` | The home issued an access token to a member; durable dedup bounds this to one row per member, credential, home version and encrypted material. |
 | `transfer_out` | Commit a sealed outgoing transfer before delivery; resuming it adds no second row. |
@@ -1818,16 +1888,16 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
 | `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Missing means off; repeating the current setting writes no audit row. Keep it off until the phone can display Basic sign-in cards. |
-| `ssh_key_agent_allow` | Operator replaces a signing key's agent SSH targets; target is the credential id, payload is the keyed fingerprint of the resulting enrollment JSON. |
-| `ssh_key_agent_deny` | Operator clears agent SSH enrollment; target is the credential id, payload is the keyed fingerprint of JSON `null`. |
-| `secret_home_set` | Operator sets or clears `secrets.home_member`, the vault that holds agent secrets; no target, payload fields: the stored value (`self` or a member id), or empty when cleared. |
+| `ssh_key_agent_allow` | Operator replaces the destinations where Fonsos can use a signing key for SSH; target is the credential id, payload is the keyed fingerprint of the resulting enrollment JSON. |
+| `ssh_key_agent_deny` | Operator clears SSH enrollment for Fonsos; target is the credential id, payload is the keyed fingerprint of JSON `null`. |
+| `secret_home_set` | Operator sets or clears `secrets.home_member`, the vault that holds Fonso secrets; no target, payload fields: the stored value (`self` or a member id), or empty when cleared. |
 | `secret_phone_register` | Phone registers create-only keys for the current pairing; target `secret-phone\|<fp>`, payload fields: pairing id, deposit public key, approval public key. |
 | `secret_phone_replace` | A paired desktop replaces keys after proof moves to a new approval key; target `secret-phone\|<fp>`, payload fields: pairing id, old approval public key, new deposit public key, new approval public key. |
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
 | `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. |
 | `secret_grant_revoke` | Phone, Cingulate or operator removes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
-| `secret_grant_expire` | Vault sweeps an expired agent grant on an admitted agent use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
+| `secret_grant_expire` | Vault sweeps an expired Fonso grant on an admitted Fonso use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
 | `secret_first_release` | Sender module first exercises a grant; target `secret\|<name>`, payload fields: grant id, incarnation. The grant's `first_released` marker, not prunable diagnostics, deduplicates this transition. |
 | `secret_local_release` | Release a sudo password; target `secret\|<name>`, payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, and the asking member id when forwarded. |
 | `secret_ssh_sign` | Sign SSH userauth data with an enrolled key; target is the bare signing-key credential id. Payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, lowercase hex of the keyed payload fingerprint of the signed bytes, and the asking member id when forwarded. |
@@ -2120,10 +2190,10 @@ stop it before rerunning the command.
 or `recovery-key create --replace --discard-pending`.** Keep it stopped until
 the command finishes. An import or recovery command that needs the writer
 lease exits 3 if the vault holds it; the pending-change repair exits 46.
-While the module is stopped, agents that read their model logins from this vault
-can't run, so start it again as soon as the command finishes. An agent must never
+While the module is stopped, Fonsos that read their model logins from this vault
+can't run, so start it again as soon as the command finishes. A Fonso must never
 stop the vault in one step and plan to start it in a later one: once the vault is
-down, the agent may have no model left to run the start.
+down, the Fonso may have no model left to run the start.
 
 For example, with the default data directory, choose a new destination outside
 the vault directory for either command:
@@ -2479,7 +2549,7 @@ The `gh` routing-manifest root follows its own ceremony: see
 
 Startup also creates `kem:bus-seal:1` if absent. During setup, grant exact `read`
 to `reserved:callosum` to announce the public half, and exact `open` to
-`reserved:ckbus` for agent hand-offs and `reserved:engram` for move archives.
+`reserved:ckbus` for Fonso hand-offs and `reserved:engram` for move archives.
 Other grants and bearer-handle minting are refused with `fleet_key_reserved`.
 Senders seal locally to the announced X25519 public key, using the recipient
 module's required `info` prefix from [the wire contract](wire-contract-v1.md#10-credentialopen).
@@ -2491,8 +2561,8 @@ When using a new generation, repeat the exact grants for the new id.
 
 ### Manifest-binding rollout
 
-Upgrade manifest homes **before members**. The manifest home is the agent-secret
-home. An older home answers forwarded manifest calls with uniform `not_found`,
+Upgrade manifest homes **before members**. The manifest home is also the home for Fonso
+secrets. An older home answers forwarded manifest calls with uniform `not_found`,
 which a member's AFT cannot distinguish from an empty manifest store.
 
 After deploy, read Callosum's effective operations for the test Mac and confirm
@@ -2817,11 +2887,11 @@ After a re-pair or trust-backup restore, re-grant manual rows: old pairings do n
 Repair a home login on A, then poll B's `get_scoped`; remote status alone cannot observe
 the repair. A cached access token can remain usable for at most 300 s after grant revocation.
 
-For agent secrets, one vault is the home for the whole account. On each vault run
+For Fonso secrets, one vault is the home for the whole account. On each vault run
 `ck auth secret home show` to see the stored setting and the role it resolves to, and on
 every non-home vault run `ck auth secret home set <home-member>` (or `self` on the home).
 `set <member>` needs the running daemon and is refused for an unpaired member; it is
-refused with the blocking counts while the vault still holds agent secrets, grants, flow
+refused with the blocking counts while the vault still holds Fonso secrets, grants, flow
 grants or pending requests, and refused `secret_home_elsewhere` is what that vault's phone
 operations and `ck auth secret put` answer until the setting points at the home. On the
 home, each member computer needs the vault-sharing switch or a manual
@@ -2861,9 +2931,8 @@ ids. An already accepted identical envelope still deduplicates after either key 
 
 `ck auth grant` and `revoke-grant` accept `--selector-kind audience --selector
 cortexkit-runners --operation account_token` for reserved or enrolled principals.
-`account_token` is valid only with `audience`; `audience` is valid only with
-`account_token`. Selectors are exact, never wildcard or category coverage. For the
-first consumer:
+`account_token` is valid only with `audience`. Selectors are exact, never wildcard
+or category coverage. For the runner module `ck-motor`:
 
 ```sh
 ck auth grant --principal reserved:ck-motor --selector-kind audience --selector cortexkit-runners --operation account_token
@@ -2879,6 +2948,18 @@ login`; an `account_login_required` refusal means re-run that command. Service
 operator re-login. Periodic mints are in-memory only; first uses and mint refusals
 are trimmable `auth_events`, not repeated HMAC-chain appends. Full wire and retry
 semantics are in [the account-token wire contract](wire-contract-v1.md#12-account-worker-token-credentialaccount_token).
+
+### Account identity grant for the chat gateway
+
+To let Wernicke read only the account this computer is signed into, grant:
+
+```sh
+ck auth grant --principal reserved:wernicke --selector-kind audience --selector cortexkit-account --operation account_identity
+```
+
+This grants `account.identity`, not a worker token or signing authority. It is a
+local read and uses the same enrollment as `ck account login`. `ck auth grants`
+shows `account` in REACHES. Revoke with `ck auth revoke-grant` and the same tuple.
 
 ## Desktop confirmation
 
@@ -2925,8 +3006,8 @@ daemon is running, or the exclusive database writer lease when it is stopped.
 A same-value
 repeat writes nothing. `status` reads the store without taking the writer lease.
 
-While enabled, an Alfonso desktop build the daemon trusts can approve agent-secret,
-flow-secret and bot-repository manifest cards without a device-key signature or
+While enabled, an Alfonso desktop build the daemon trusts can approve cards for Fonso
+secrets, flow secrets and bot-repository manifests without a device-key signature or
 desktop-key registration. The daemon must stamp the route `alfonso-desktop`.
 An ordinary local route, scoped call or forwarded route cannot use the switch.
 The development desktop sends the phone's canonical envelope with a 32-zero

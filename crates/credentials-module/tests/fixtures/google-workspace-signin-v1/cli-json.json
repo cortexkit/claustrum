@@ -1,0 +1,1 @@
+{"account_id":"fixture-google-subject","email":"fixture@example.test","id":"oauth:google-workspace","replaced":true,"scopes":["email","https://www.googleapis.com/auth/calendar.events","https://www.googleapis.com/auth/gmail.send","openid"]}

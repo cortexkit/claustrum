@@ -1,0 +1,7 @@
+Use this URL in a browser signed into the Google account you want to authorize:
+
+  https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=fixture-desktop-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state
+
+Copy the FULL URL from the browser address bar and paste it here, then Enter:
+account: fixture@example.test
+logged in and stored oauth:google-workspace

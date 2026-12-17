@@ -3,6 +3,7 @@
 use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::github_app_store::managed_github_app_companion;
 use super::*;
+use crate::own_client::{self, Provider as OwnClientProvider};
 use crate::settings::MediaKeysForNewKeys;
 
 enum CreateCategories<'a> {
@@ -104,6 +105,87 @@ pub(super) fn write_mcp_resource(
                 crate::refresh_adapters::mcp::generic_record_resource(record)
             ],
         )?;
+    }
+    Ok(())
+}
+
+fn write_own_client_metadata(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    record: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? < OWN_CLIENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let scopes = own_client::granted_scopes(record)
+        .map(|scopes| serde_json::to_string(&scopes))
+        .transpose()
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let fingerprint = OwnClientProvider::for_record(record)
+        .and_then(|provider| provider.credential(record))
+        .and_then(|oauth| oauth.client_id.as_deref())
+        .map(metadata::own_client_fingerprint);
+    tx.execute(
+        "UPDATE credentials SET own_client_scopes = ?2, own_client_fingerprint = ?3 \
+         WHERE credential_id = ?1 AND (own_client_scopes IS NOT ?2 OR own_client_fingerprint IS NOT ?3)",
+        rusqlite::params![id, scopes, fingerprint],
+    )?;
+    Ok(())
+}
+
+fn merge_own_client_login(
+    incoming: &mut VaultRecord,
+    previous: Option<&VaultRecord>,
+) -> Result<(), StoreOpError> {
+    let Some(provider) = OwnClientProvider::for_record(incoming) else {
+        return Ok(());
+    };
+    let subject = incoming
+        .identity
+        .account_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(StoreOpError::OwnClientIdentityMissing)?;
+    let oauth = incoming
+        .oauth
+        .as_mut()
+        .ok_or(StoreOpError::OwnClientClientMismatch)?;
+    if oauth.client_id.as_ref().is_none_or(|s| s.trim().is_empty())
+        || oauth
+            .client_secret
+            .as_ref()
+            .is_none_or(|s| s.expose().trim().is_empty())
+    {
+        return Err(StoreOpError::OwnClientClientMismatch);
+    }
+    let mut required: Vec<_> = provider
+        .identity_scopes()
+        .iter()
+        .map(|s| (*s).into())
+        .collect();
+    if let Some(previous) = previous {
+        let old = provider
+            .credential(previous)
+            .ok_or(StoreOpError::OwnClientIdInUse)?;
+        if old.client_id != oauth.client_id || old.client_secret != oauth.client_secret {
+            return Err(StoreOpError::OwnClientClientMismatch);
+        }
+        if previous.identity.account_id.as_deref() != Some(subject) {
+            return Err(StoreOpError::OwnClientAccountChanged);
+        }
+        required.extend(old.scopes.iter().cloned());
+        if provider == OwnClientProvider::Workspace
+            && oauth.refresh_token.expose().trim().is_empty()
+        {
+            oauth.refresh_token = old.refresh_token.clone();
+        }
+    }
+    let missing = provider.missing_scopes(&required, &oauth.scopes);
+    if !missing.is_empty() {
+        return Err(StoreOpError::OwnClientScopeNotGranted(missing));
+    }
+    if provider == OwnClientProvider::Workspace && oauth.refresh_token.expose().trim().is_empty() {
+        return Err(StoreOpError::OwnClientRefreshTokenMissing);
     }
     Ok(())
 }
@@ -226,6 +308,34 @@ pub(super) fn retain_detected_plan(incoming: &mut VaultRecord, old: Option<&Vaul
 }
 
 impl EncryptedStore {
+    /// Reopen only the client fields needed to sign in again to this provider.
+    /// An expired or revoked login still needs its client for operator
+    /// repair, so this is not a consumer token read and does not change state.
+    pub fn own_client_login_client(
+        &self,
+        id: &str,
+        provider: OwnClientProvider,
+    ) -> Result<(String, crate::secret::SecretString), StoreOpError> {
+        let row: Option<(i64, Vec<u8>)> = self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        let (version, envelope) = row.ok_or(StoreOpError::NotFound)?;
+        let plaintext = open_credential_read_only(&self.key, id, version, &envelope)?;
+        let record = VaultRecord::decode(&plaintext).map_err(|_| StoreOpError::Quarantined)?;
+        let oauth = provider
+            .credential(&record)
+            .ok_or(StoreOpError::OwnClientIdInUse)?;
+        oauth
+            .client_id
+            .clone()
+            .zip(oauth.client_secret.clone())
+            .ok_or(StoreOpError::OwnClientClientMismatch)
+    }
     /// Model an out-of-band envelope rewrite while keeping the original row and its identity.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace_envelope_for_test(&self, id: &str, mut record: VaultRecord) {
@@ -605,6 +715,7 @@ impl EncryptedStore {
             }
         }
         validate_record_identity(&record)?;
+        merge_own_client_login(&mut record, None)?;
         record.record_version = 1;
         retain_detected_plan(&mut record, None);
         Ok(record)
@@ -799,6 +910,7 @@ impl EncryptedStore {
             if n > 0 {
                 write_token_end_tx(tx, credential_id, record)?;
                 write_mcp_resource(tx, credential_id, record)?;
+                write_own_client_metadata(tx, credential_id, record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -1031,6 +1143,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 write_mcp_resource(tx, credential_id, &record)?;
+                write_own_client_metadata(tx, credential_id, &record)?;
                 self.sync_local_finish_tx(tx, sync)?;
                 clear_plan_on_account_change_tx(
                     tx,
@@ -1175,6 +1288,14 @@ impl EncryptedStore {
                 .filter(|identity| identity.validate().is_ok())
                 .map(RecordIdentity::normalized);
             let mut sealed = incoming.clone();
+            if ctx.op == AuditOp::Login && OwnClientProvider::for_record(&sealed).is_some() {
+                let Some(previous) = existing_record.as_ref() else {
+                    return Ok(Err(StoreOpError::OwnClientIdInUse));
+                };
+                if let Err(error) = merge_own_client_login(&mut sealed, Some(previous)) {
+                    return Ok(Err(error));
+                }
+            }
             if preserve_existing_identity && sealed.identity.is_empty() {
                 if let Some(identity) = existing_identity.clone() {
                     if let (Some(retained_account_id), Some(incoming_account_id)) =
@@ -1223,6 +1344,7 @@ impl EncryptedStore {
                 }, approval.confirmed_flow_pins())?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
+                write_own_client_metadata(tx, credential_id, &sealed)?;
                 self.sync_local_finish_tx(tx, sync)?;
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(

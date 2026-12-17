@@ -121,13 +121,14 @@ fn params() -> AccountTokenParams {
 }
 struct Rig {
     surface: Arc<ReadSurface>,
+    admin: Arc<crate::admin_surface::AdminSurface>,
     store: Arc<EncryptedStore>,
     root: TestTempDir,
     http: Arc<Server>,
 }
 impl Rig {
     fn new(replies: Vec<Result<HttpResponse, RefreshError>>) -> Self {
-        let (old, store, _, root) = crate::tests::tmp_surface_with_store(171);
+        let (old, admin, store, _, root) = crate::tests::scoped_rig_with_db(171);
         let http = Server::new(replies);
         let mut surface = ReadSurface::new(
             Arc::clone(&old.engine),
@@ -171,6 +172,7 @@ impl Rig {
             .unwrap();
         let rig = Self {
             surface: Arc::new(surface),
+            admin,
             store,
             root,
             http,
@@ -195,6 +197,191 @@ impl Rig {
             )
             .await
     }
+}
+
+const IDENTITY_MODULE: &str = "wernicke";
+const IDENTITY_CHANNEL: u16 = 171;
+
+impl Rig {
+    fn identity_bind(&self, principal: Principal) {
+        self.admin.record_bind(IDENTITY_CHANNEL, principal);
+    }
+
+    fn identity_grant(&self, operation: GrantOperation) {
+        self.store
+            .create_read_grant_audited(
+                "reserved",
+                IDENTITY_MODULE,
+                SelectorKind::Audience,
+                ACCOUNT_IDENTITY_AUDIENCE,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+
+    async fn identity_route(&self, method: &str, params: Value) -> String {
+        crate::tests::scoped_route_reply_utf8(
+            &self.surface,
+            &self.admin,
+            IDENTITY_CHANNEL,
+            method,
+            params,
+        )
+        .await
+    }
+
+    async fn identity_reply(&self) -> String {
+        self.identity_route(crate::OP_ACCOUNT_IDENTITY, json!({}))
+            .await
+    }
+}
+
+fn identity_principal() -> Principal {
+    Principal::Reserved {
+        module_id: IDENTITY_MODULE.into(),
+    }
+}
+
+#[tokio::test]
+async fn account_identity_wire_samples() {
+    use sha2::{Digest, Sha256};
+
+    let no_grant = Rig::new(Vec::new());
+    no_grant.identity_bind(identity_principal());
+    let ungranted = no_grant.identity_reply().await;
+    no_grant.identity_grant(GrantOperation::AccountToken);
+    let token_only = no_grant.identity_reply().await;
+    assert_eq!(token_only, ungranted);
+    assert_eq!(
+        serde_json::from_str::<Value>(&ungranted).unwrap(),
+        json!({"result":{"error":{"class":"permanent","code":"not_found"}}})
+    );
+
+    let rig = Rig::new(Vec::new());
+    rig.identity_bind(identity_principal());
+    rig.identity_grant(GrantOperation::AccountIdentity);
+    let success = rig.identity_reply().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&success).unwrap(),
+        json!({"result":{"account":ACCOUNT}})
+    );
+    let token = rig
+        .identity_route(
+            crate::OP_ACCOUNT_TOKEN,
+            json!({"audience":ACCOUNT_IDENTITY_AUDIENCE}),
+        )
+        .await;
+    assert_eq!(
+        token, ungranted,
+        "an identity grant must not authorize minting for the same audience"
+    );
+    std::fs::remove_file(rig.root.join("machine.json")).unwrap();
+    let login_required = rig.identity_reply().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&login_required).unwrap(),
+        json!({"result":{"error":{"class":"auth_required","code":"account_login_required"}}})
+    );
+    assert!(rig.http.requests().is_empty());
+    assert!(no_grant.http.requests().is_empty());
+
+    let cases: Vec<_> = [
+        ("success", success),
+        ("account_login_required", login_required),
+        ("ungranted", ungranted),
+        ("account_token_only", token_only),
+    ]
+    .into_iter()
+    .map(|(name, reply)| {
+        json!({
+            "name": name,
+            "request": {"method": crate::OP_ACCOUNT_IDENTITY, "params": {}},
+            "reply": reply,
+        })
+    })
+    .collect();
+    let mut bytes = serde_json::to_vec_pretty(&json!({"cases": cases})).unwrap();
+    bytes.push(b'\n');
+
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/account-identity-v1");
+    let samples_path = dir.join("samples.json");
+    let sums_path = dir.join("SHA256SUMS");
+    let checksum = |samples: &[u8]| format!("{:x}  samples.json\n", Sha256::digest(samples));
+    if std::env::var_os("CK_EMIT_ACCOUNT_IDENTITY_SAMPLES").is_some() {
+        std::fs::write(samples_path, &bytes).unwrap();
+        std::fs::write(sums_path, checksum(&bytes)).unwrap();
+    } else {
+        let pinned = std::fs::read(samples_path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(sums_path).unwrap(),
+            checksum(&pinned)
+        );
+        assert_eq!(bytes, pinned, "account.identity reply bytes changed");
+    }
+}
+
+#[tokio::test]
+async fn account_identity_checks_the_live_machine_pointer_after_authorization() {
+    let rig = Rig::new(Vec::new());
+    rig.identity_bind(identity_principal());
+    rig.identity_grant(GrantOperation::AccountIdentity);
+    let path = rig.root.join("machine.json");
+    let machine: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let login =
+        json!({"result":{"error":{"class":"auth_required","code":"account_login_required"}}});
+    for (field, value) in [
+        ("account", json!("0IK00000000000000000000080")),
+        ("vault_key_id", json!("signing:ck-account-machine:42")),
+        ("public_key_hex", json!("00".repeat(32))),
+    ] {
+        let mut bad = machine.clone();
+        bad[field] = value;
+        rig.write_machine(bad);
+        assert_eq!(
+            serde_json::from_str::<Value>(&rig.identity_reply().await).unwrap(),
+            login,
+            "{field}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        rig.write_machine(machine.clone());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&rig.identity_reply().await).unwrap(),
+            login
+        );
+    }
+    rig.write_machine(machine);
+    for params in [
+        json!([]),
+        json!({"enrollment_token":"not-admitted"}),
+        json!({"account":"other"}),
+    ] {
+        let reply = rig.identity_route(crate::OP_ACCOUNT_IDENTITY, params).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap()["code"],
+            "invalid_params"
+        );
+    }
+    // Break the key lookup while leaving grant lookup intact.
+    rusqlite::Connection::open(rig.root.join("store.db"))
+        .unwrap()
+        .execute_batch("ALTER TABLE credentials RENAME COLUMN envelope TO unavailable_envelope;")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rig.identity_reply().await).unwrap(),
+        json!({"result":{"error":{"class":"transient","code":"store_error"}}})
+    );
+
+    rig.identity_bind(Principal::Direct);
+    assert_eq!(
+        serde_json::from_str::<Value>(&rig.identity_reply().await).unwrap(),
+        json!({"result":{"error":{"class":"permanent","code":"not_found"}}})
+    );
+    assert!(rig.http.requests().is_empty());
 }
 fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()

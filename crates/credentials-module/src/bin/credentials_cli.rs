@@ -58,8 +58,8 @@ mod module_secret_cli;
 mod provider_cli;
 
 use provider_cli::{
-    cmd_clear_condition, cmd_provider, cmd_provider_report, cmd_set_plan, cmd_set_providers,
-    finish_provider_deposit, print_missing_provider_note, provider_set_op,
+    cmd_clear_condition, cmd_provider, cmd_provider_report, cmd_set_charge_basis, cmd_set_plan,
+    cmd_set_providers, finish_provider_deposit, print_missing_provider_note, provider_set_op,
 };
 
 #[cfg(test)]
@@ -266,6 +266,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 enum CliError {
     PolicyMigrationNotReady,
     Usage(String),
+    OwnClient(credentials_core::own_client::Error),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
     /// the refused verb, because the remedy differs and a wrong one is worse than
     /// none: an operator told to retry with `--subc` on a verb that has no admin op
@@ -479,6 +480,7 @@ impl std::fmt::Display for CliError {
             CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
+            CliError::OwnClient(error) => write!(f, "{error}"),
             // NAME THE FIX, not just the cause. This refusal is the one moment a
             // caller is guaranteed to be reading, and the old text offered only
             // "stop the daemon" -- which is the WORSE of the two remedies and the
@@ -723,6 +725,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "set-providers" => cmd_set_providers(&global, &args),
         "provider" => cmd_provider(&global, &args, options),
         "set-plan" => cmd_set_plan(&global, &args),
+        "set-charge-basis" => cmd_set_charge_basis(&global, &args),
         "clear-condition" => cmd_clear_condition(&global, &args),
         "reclassify" => cmd_reclassify(&global, &args),
         "login" => cmd_login(&global, &args),
@@ -867,6 +870,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "set-category" => &["--set", "--add", "--remove"],
         "set-providers" => &["--id"],
         "set-plan" => &["--id", "--tier", "--since"],
+        "set-charge-basis" => &["--id", "--basis"],
         "clear-condition" => &["--id"],
         "login" => &[
             "--provider",
@@ -876,6 +880,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--id",
             "--client-id",
             "--client-secret-file",
+            "--scope",
             "--payload-file",
             "--account",
             "--account-id",
@@ -915,9 +920,15 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "sign" => &["--audit-seq"],
         "mint-kem-key" => &["--replace"],
         "import" => &["--replace", "--clear-identity"],
-        "set-identity" | "set-plan" => &["--clear"],
+        "set-identity" | "set-plan" | "set-charge-basis" => &["--clear"],
         "reclassify" => &["--from-registry", "--force"],
-        "login" => &["--replace", "--no-listener", "--no-browser", "--device"],
+        "login" => &[
+            "--replace",
+            "--no-listener",
+            "--no-browser",
+            "--device",
+            "--json",
+        ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],
         "grants" => &["--declared"],
@@ -942,7 +953,7 @@ fn is_repeatable_value_flag(command: &str, subcommand: &str, flag: &str) -> bool
             _,
             "--category" | "--provider-id" | "--gateway-header"
         ) | ("provider", "set", "--category" | "--provider-id" | "--host")
-            | ("login", _, "--provider-id")
+            | ("login", _, "--provider-id" | "--scope")
             | ("ssh-key", "allow", "--target")
             | ("secret", "put", "--rule" | "--origin" | "--target")
     )
@@ -1248,7 +1259,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth incl. MCP, device, keys; picker also enrolls gateways\n\
+           login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
        remove              permanently delete a credential\n\
         status              vault health, safety settings, recovery and inventory\n\
@@ -1265,7 +1276,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
             put                 store or generate a secret; enroll gateway keys\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
            public-key          show an existing Ed25519 signing key's public half\n\
-           ssh-key             allow or deny agent SSH use of a signing key\n\
+            ssh-key             allow or deny Fonsos' SSH use of a signing key\n\
            sign                sign payload bytes (use --audit-seq to include row seq)\n\
           mint-kem-key        generate and custody a new X25519 recipient key\n\
          import              import from opencode/pi/gemini-cli/antigravity\n\
@@ -1273,6 +1284,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          set-category        replace/add/remove authorization categories\n\
            set-providers       replace/add/remove catalog provider ids\n\
            set-plan            set/clear a subscription tier and optional start date\n\
+           set-charge-basis    set/clear the charge basis for an API key or gateway\n\
            clear-condition     clear a provider login condition\n\
           reclassify          apply registry category defaults atomically\n\
         mint-handle         mint a capability handle for a credential\n\
@@ -1294,7 +1306,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        member              grant another vault remote reads or deliveries\n\
        sync                show sync health or choose between duplicate keys\n\
          federation          member setup and config-file sharing status\n\
-           secret              agent secrets; phone, multi-host, basic-auth gates\n\
+           secret              Fonso secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
          recover             recover a vault from a local copy or an Engram backup\n\
@@ -1366,7 +1378,7 @@ fn help_verb(verb: &str) -> String {
         return recovery_cli::help_text(verb).into();
     }
     if verb == "github" {
-        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination agent (move)\n  --agent <agent>     agent whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
+        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination Fonso (move)\n  --agent <agent>     Fonso whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
     }
     if verb == "github bindings" || verb.starts_with("github bindings ") {
         return cli_support::github_bindings_cli::help_text(verb.strip_prefix("github bindings "));
@@ -1504,6 +1516,19 @@ fn help_verb(verb: &str) -> String {
              A bare date means midnight UTC. The start must be positive and not future.\n\
              --since requires --tier; omitting it clears any previous start date."
         }
+        "set-charge-basis" => {
+            "ck auth set-charge-basis --id <credential-id> (--basis <value> | --clear)\n\
+             \n\
+             \x20 --id <credential-id>  API key or gateway whose charge basis is edited\n\
+             \x20 --basis <value>       metered_api or subscription_included\n\
+             \x20 --clear               remove the override and use Model Catalog if known\n\
+             \n\
+             NOTES\n\
+             Choose exactly one of --basis and --clear. Only API keys and gateways can\n\
+             have an override. Plan-covered usage skips spend checks, so\n\
+             subscription_included requires confirmation at the Careful and Locked\n\
+             safety levels."
+        }
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\
              \n\
@@ -1530,6 +1555,8 @@ fn help_verb(verb: &str) -> String {
              \x20             [--no-listener] [--no-browser] [--device] [--payload-file <path>]\n\
              \x20             [--account-id <id>] [--approve-on this|other]\n\
              \x20             [--browser open|copy|show] [--resource <server-url>]\n\
+             \x20             [--client-id <id>] [--client-secret-file <path|->]\n\
+             \x20             [--scope <scope>]... [--json]\n\
              \n\
              \x20 --provider <name>      pick a provider; omit for an interactive picker of\n\
              \x20                        every provider\n\
@@ -1537,8 +1564,11 @@ fn help_verb(verb: &str) -> String {
              \x20                        match any id chosen in the interactive picker\n\
              \x20 --account <id>         required for Snowflake (id oauth:snowflake:<account>)\n\
              \x20 --provider-id <id>     add a catalog provider id after deposit (repeatable)\n\
-             \x20 --client-id <id>       gmail only: your Google Cloud Desktop OAuth client id\n\
-             \x20 --client-secret-file <path>  gmail only: read your client secret from a file\n\
+             \x20 --client-id <id>       your Google Workspace or Slack OAuth client id\n\
+             \x20 --client-secret-file <path|->  read that client secret from file or stdin (-)\n\
+             \x20 --scope <scope>        Google Workspace or Slack: request an OAuth scope\n\
+             \x20                        (repeatable); re-sign-in keeps existing scopes\n\
+             \x20 --json                 Google Workspace or Slack: JSON outcome on stdout\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
              \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\
              \x20 --approve-on this|other  choose where to approve a browser OAuth login;\n\
@@ -1565,6 +1595,11 @@ fn help_verb(verb: &str) -> String {
              No browser login opens a browser unless you choose it. Without a terminal,\n\
              pass --provider and optionally --approve-on and --browser; nothing is\n\
              prompted. github-copilot and kimi always use device authorization.\n\
+             \n\
+             Google Workspace and Slack prompt for their own OAuth client on first\n\
+             sign-in unless you give both flags. CLI re-consent while the daemon is\n\
+             running needs both flags. Desktop re-consent reuses the saved\n\
+             client. With --client-secret-file -, use a local loopback listener.\n\
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
               was stored unchecked, and why.\n\
@@ -1811,7 +1846,7 @@ fn help_verb(verb: &str) -> String {
              \x20 --member <member>    the other member (fed-computer:<32 hex>)\n\
              \x20 --operation <op>     remote_read (fetch access tokens for a login homed\n\
              \x20                      here), transfer_deliver (send transfers here) or\n\
-             \x20                      secret_use (forward agent-secret calls here)\n\
+             \x20                      secret_use (forward Fonso secret calls here)\n\
              \x20 --id <credential>    remote_read on one credential\n\
              \x20 --category <name>    remote_read on every credential in a category\n\
              \n\
@@ -2145,8 +2180,10 @@ fn help_verb(verb: &str) -> String {
              Requires a reserved principal and category browser-session selector; it\n\
              grants no read access. A module can replace only rows it created.\n\
              account_token: exchange a machine proof for one audience's worker token.\n\
-             It requires selector-kind audience; audience permits only account_token.\n\
-             Audience grants show token in REACHES, not a credential count.\n\
+             account_identity: read the account this computer is signed into, no token.\n\
+             Both require selector-kind audience; account_identity requires selector\n\
+             cortexkit-account. Only a reserved module can use the identity read.\n\
+             REACHES shows token or account, not a credential count, for these grants.\n\
              seal: seal messages in HPKE auth mode under one KEM key, which recipients\n\
              then attribute to that key. Exact selector only: a category grant would\n\
              extend that to keys added later. Every seal is audited. It grants no read,\n\
@@ -2181,7 +2218,9 @@ fn help_verb(verb: &str) -> String {
              Revocation is exact over principal, selector kind, selector, and operation.\n\
              Revoking list leaves any read grant on the same selector in place.\n\
              Operations: read, sign, open, list, deposit, account_token, seal,\n\
-             policy_token, installation_token. The last three require exact selectors."
+             policy_token, installation_token, account_identity. seal, policy_token and\n\
+             installation_token require exact selectors. account_identity requires\n\
+             selector-kind audience and selector cortexkit-account."
         }
         "reactivate" => {
             "ck auth reactivate --id <id>\n\
@@ -2418,7 +2457,9 @@ fn commit_login_admin(
     // them, and the default lands only on a credential that holds none.
     let ids = deposit_provider_ids(global, &id, explicit)?;
     let result = commit_login_deposit(global, op, preflighted_key, &id, &ids)?;
-    print_flow_pin_replacement(&result);
+    if !has_flag(args, "--json") {
+        print_flow_pin_replacement(&result);
+    }
     if ids.is_empty() {
         print_missing_provider_note(global, &id);
     }
@@ -2660,6 +2701,8 @@ fn provider_id_values(args: &[String]) -> Result<Vec<String>, CliError> {
                 | "--expires-ms"
                 | "--expected-hash"
                 | "--client-id"
+                | "--client-secret-file"
+                | "--scope"
                 | "--gateway-base-url"
                 | "--gateway-auth-header"
                 | "--gateway-auth-scheme"
@@ -4573,6 +4616,53 @@ mod deposit_cli_tests {
     }
 
     #[test]
+    fn account_identity_cli_grants_require_the_fixed_audience_and_are_revocable() {
+        let root = root("account-identity-grants");
+        assert!(help_verb("grant").contains("account_identity"));
+        assert!(help_verb("revoke-grant").contains("account_identity"));
+        let mut args = [
+            "grant",
+            "--principal",
+            "reserved:wernicke",
+            "--selector-kind",
+            "audience",
+            "--selector",
+            "cortexkit-account",
+            "--operation",
+            "account_identity",
+        ];
+        let granted = success(&root, &args);
+        assert!(granted.contains("reads the CortexKit account this computer is signed into"));
+        assert!(success(&root, &["grants"]).lines().any(|row| {
+            row.contains("wernicke")
+                && row.contains("audience")
+                && row.contains("cortexkit-account")
+                && row.split_whitespace().nth(5) == Some("account")
+        }));
+        for (kind, selector) in [
+            ("exact", "cortexkit-account"),
+            ("category", "cortexkit-account"),
+            ("audience", "cortexkit-runners"),
+        ] {
+            let mut invalid = args;
+            invalid[4] = kind;
+            invalid[6] = selector;
+            for verb in ["grant", "revoke-grant"] {
+                invalid[0] = verb;
+                let output = invoke(&root, &invalid);
+                assert!(!output.status.success(), "{verb} {kind}:{selector}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("account_identity require")
+                );
+            }
+        }
+        args[0] = "revoke-grant";
+        success(&root, &args);
+        assert!(success(&root, &["grants"]).contains("no grants"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn policy_token_cli_grants_require_an_exact_selector() {
         let root = root("policy-token-grants");
         for (kind, selector, reason) in [
@@ -4584,7 +4674,7 @@ mod deposit_cli_tests {
             (
                 "audience",
                 "cortexkit-runners",
-                "audience requires operation account_token",
+                "audience permits only those operations",
             ),
         ] {
             for verb in ["grant", "revoke-grant"] {
@@ -4663,7 +4753,7 @@ mod deposit_cli_tests {
                 assert!(!output.status.success(), "{verb} {kind}");
                 let stderr = String::from_utf8(output.stderr).unwrap();
                 let expected = if kind == "audience" {
-                    "error: account_token requires selector-kind audience, and audience requires operation account_token\n"
+                    "error: account_token and account_identity require selector-kind audience, and audience permits only those operations\n"
                 } else {
                     "error: seal requires selector-kind exact: it names one KEM key, never a category\n"
                 };

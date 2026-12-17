@@ -6846,8 +6846,10 @@ mod tests {
         let item = "11111111111111111111111111111111";
         let peer_time: i64 = store
             .with_raw_conn(|conn| {
+                // A minute after the local row, so the local item stays the earliest
+                // candidate and keeps serving whatever the clock resolution is.
                 conn.query_row(
-                    "SELECT created_at_ms + 1 FROM credentials WHERE credential_id=?1",
+                    "SELECT created_at_ms + 60000 FROM credentials WHERE credential_id=?1",
                     [DEPOSIT_COOKIE_ID],
                     |row| row.get(0),
                 )

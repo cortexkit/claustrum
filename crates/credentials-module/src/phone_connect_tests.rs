@@ -164,6 +164,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.2",
         "connect-flow-v1.3",
         "connect-flow-v1.4",
+        "connect-flow-v1.5",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -1707,8 +1708,8 @@ async fn connect_describe_own_client_sample_on_both_routes() {
     let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone()).await;
     let phone = paired_phone(&rig, DESCRIBE, &params, NOW + 1).await;
     let expected = json!({"providers":{
-        "google-workspace":{"connected":true,"display_name":"Google Workspace","mode":"browser"},
-        "slack":{"connected":false,"display_name":"Slack","mode":"browser"}
+        "google-workspace":{"client":"own","connected":true,"display_name":"Google Workspace","mode":"browser"},
+        "slack":{"client":"own","connected":false,"display_name":"Slack","mode":"browser"}
     }});
     for frame in [&desktop, &phone] {
         assert_eq!(frame.header.ty, FrameType::Response);
@@ -1720,13 +1721,20 @@ async fn connect_describe_own_client_sample_on_both_routes() {
             .find(|row| row["provider"] == id).unwrap();
         assert_eq!(expected["providers"][id]["display_name"], row["display_name"]);
     }
-    pin_sample("connect-flow-v1.4", "connect-describe.json", json!({
-        "method": DESCRIBE,
-        "cases": {
-            "desktop": record_sample(&params, &desktop),
-            "phone": record_sample(&params, &phone)
+    let cases = json!({
+        "desktop": record_sample(&params, &desktop),
+        "phone": record_sample(&params, &phone)
+    });
+    pin_sample("connect-flow-v1.5", "connect-describe.json", json!({"method": DESCRIBE, "cases": cases}));
+    // The v1.4 sample predates the `client` member, so it is pinned without it.
+    let mut legacy = cases;
+    for case in ["desktop", "phone"] {
+        for id in ["google-workspace", "slack"] {
+            let entry = legacy[case]["body"]["result"]["providers"][id].as_object_mut().unwrap();
+            assert_eq!(entry.remove("client"), Some(json!("own")));
         }
-    }));
+    }
+    pin_sample("connect-flow-v1.4", "connect-describe.json", json!({"method": DESCRIBE, "cases": legacy}));
 }
 
 async fn record_own_client_start(rig: &Rig, params: Value) -> Value {

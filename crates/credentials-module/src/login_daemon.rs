@@ -1317,6 +1317,9 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
         if resource_required {
             row["resource_required"] = json!(true);
         }
+        if entry.own_client {
+            row["client"] = json!("own");
+        }
         rows.push(row);
     }
     for entry in API_KEY_PROVIDERS {

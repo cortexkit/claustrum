@@ -601,6 +601,11 @@ pub struct LoginProvider {
     /// `--provider-id`. Profiles name defaults recognized by their consumers.
     /// Entries without a default store no provider id unless the operator gives one.
     pub default_provider_ids: &'static [&'static str],
+    /// The first sign-in to a new id needs the person's own OAuth app: they supply
+    /// its client id and secret, and the vault seals that client with the login.
+    /// Signing in again on an existing id reuses the sealed client. Sign-in lists
+    /// mark these entries `"client": "own"` so apps need not know provider names.
+    pub own_client: bool,
 }
 
 const fn mcp_login(
@@ -651,6 +656,7 @@ const fn mcp_login(
         serves: &[],
         hosts,
         default_provider_ids: provider_ids,
+        own_client: false,
     }
 }
 
@@ -682,6 +688,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[Anthropic],
         hosts: &["api.anthropic.com"],
         default_provider_ids: &["anthropic"],
+        own_client: false,
     },
     LoginProvider {
         key: "openai",
@@ -707,6 +714,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[OpenAI],
         hosts: &["chatgpt.com"],
         default_provider_ids: &["openai"],
+        own_client: false,
     },
     LoginProvider {
         key: "xai",
@@ -732,6 +740,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[XAI],
         hosts: &["api.x.ai"],
         default_provider_ids: &["xai"],
+        own_client: false,
     },
     LoginProvider {
         key: "github-copilot",
@@ -757,6 +766,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[OpenAI, Anthropic, Google, XAI],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "kimi",
@@ -782,6 +792,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[Moonshot],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "meta",
@@ -807,6 +818,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[Meta],
         hosts: &["api.meta.ai"],
         default_provider_ids: &["meta"],
+        own_client: false,
     },
     LoginProvider {
         key: "google",
@@ -832,6 +844,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[Google],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "google-workspace",
@@ -867,6 +880,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
             "tasksmcp.googleapis.com",
         ],
         default_provider_ids: &[],
+        own_client: true,
     },
     LoginProvider {
         key: "slack",
@@ -892,6 +906,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[],
         hosts: &["mcp.slack.com"],
         default_provider_ids: &[],
+        own_client: true,
     },
     LoginProvider {
         key: "antigravity",
@@ -920,6 +935,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
             "daily-cloudcode-pa.googleapis.com",
         ],
         default_provider_ids: &["google"],
+        own_client: false,
     },
     LoginProvider {
         key: "cursor",
@@ -945,6 +961,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[Anthropic, OpenAI, Google, XAI],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "devin",
@@ -970,6 +987,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "snowflake",
@@ -995,6 +1013,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     LoginProvider {
         key: "digitalocean",
@@ -1020,6 +1039,7 @@ pub const LOGIN_PROVIDERS: &[LoginProvider] = &[
         serves: &[],
         hosts: &[],
         default_provider_ids: &[],
+        own_client: false,
     },
     mcp_login("notion", "Notion", "connector", Some(refresh_adapters::mcp::NOTION), &[refresh_adapters::mcp::NOTION.host], &["notion"]),
     mcp_login("linear", "Linear", "connector", Some(refresh_adapters::mcp::LINEAR), &[refresh_adapters::mcp::LINEAR.host], &["linear"]),
@@ -1542,6 +1562,27 @@ mod media_tests;
 
 #[cfg(test)]
 mod tests {
+    /// Exactly the logins whose sign-in takes the person's client id and secret
+    /// declare `own_client`, so the sign-in lists mark nothing the start would not
+    /// ask a client for.
+    #[test]
+    fn own_client_marks_exactly_the_logins_that_take_the_persons_client() {
+        let marked: Vec<&str> = super::LOGIN_PROVIDERS
+            .iter()
+            .filter(|entry| entry.own_client)
+            .map(|entry| entry.key)
+            .collect();
+        assert_eq!(marked, ["google-workspace", "slack"]);
+        for entry in super::LOGIN_PROVIDERS {
+            assert_eq!(
+                entry.own_client,
+                crate::own_client::Provider::parse(entry.key).is_some(),
+                "{}",
+                entry.key
+            );
+        }
+    }
+
     #[test]
     fn mcp_remote_key_label_accepts_55_host_bytes_and_refuses_56() {
         for (host, valid) in [

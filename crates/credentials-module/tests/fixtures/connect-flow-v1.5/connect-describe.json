@@ -1,0 +1,59 @@
+{
+  "cases": {
+    "desktop": {
+      "body": {
+        "result": {
+          "providers": {
+            "google-workspace": {
+              "client": "own",
+              "connected": true,
+              "display_name": "Google Workspace",
+              "mode": "browser"
+            },
+            "slack": {
+              "client": "own",
+              "connected": false,
+              "display_name": "Slack",
+              "mode": "browser"
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "google-workspace",
+          "slack"
+        ]
+      }
+    },
+    "phone": {
+      "body": {
+        "result": {
+          "providers": {
+            "google-workspace": {
+              "client": "own",
+              "connected": true,
+              "display_name": "Google Workspace",
+              "mode": "browser"
+            },
+            "slack": {
+              "client": "own",
+              "connected": false,
+              "display_name": "Slack",
+              "mode": "browser"
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "google-workspace",
+          "slack"
+        ]
+      }
+    }
+  },
+  "method": "connect.describe"
+}

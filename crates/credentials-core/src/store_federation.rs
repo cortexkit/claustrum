@@ -2640,8 +2640,13 @@ impl EncryptedStore {
                 None => 1u64,
                 Some(_) if !acceptance.replace => return Ok(Err(StoreOpError::AlreadyExists)),
                 Some((current_version, incarnation, envelope_bytes)) => {
+                    // A transfer has no reviewed-set form, so a synced target keeps the
+                    // uniform `not_found` rather than asking for a client update.
                     if let Err(error) = self.prepare_person_sync_change_tx(tx, SyncName::Credential(id), None)? {
-                        return Ok(Err(error));
+                        return Ok(Err(match error {
+                            StoreOpError::SyncChangeOutdated => StoreOpError::SyncChangeStale,
+                            error => error,
+                        }));
                     }
                     let current = match Self::check_replacement_kind(
                         &self.key,

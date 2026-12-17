@@ -18,6 +18,9 @@ pub const FLOW_STATEMENT_V2_TAG: &[u8] = b"ck-secret-flow-statement/v2";
 pub const FLOW_STATEMENT_V3_TAG: &[u8] = b"ck-secret-flow-statement/v3";
 pub const DELETE_STATEMENT_TAG: &[u8] = b"ck-secret-delete-statement/v1";
 pub const SYNC_DELETE_STATEMENT_TAG: &str = "ck-secret-delete-statement/v2";
+/// Fixed text for `statement_outdated`, shared by every surface that returns the code.
+pub const STATEMENT_OUTDATED_MESSAGE: &str =
+    "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again.";
 pub const USE_ENVELOPE_TAG: &[u8] = b"ck-secret-use-envelope/v1";
 pub const MAX_SECRET_NAME_BYTES: usize = 64;
 pub const SECRET_RECORD_VERSION: u64 = 1;
@@ -48,6 +51,9 @@ pub enum SecretError {
     LimitExceeded,
     NotFound,
     SyncConflictUnresolved,
+    /// A delete statement in the form that predates reviewed sync sets named a
+    /// synced secret. Nothing changed; the app must be updated to review the set.
+    StatementOutdated,
     Ambiguous,
     PairingUnavailable,
     PhoneNotAttested,
@@ -81,6 +87,7 @@ impl SecretError {
             Self::LimitExceeded => "limit_exceeded",
             Self::NotFound => "not_found",
             Self::SyncConflictUnresolved => "sync_conflict_unresolved",
+            Self::StatementOutdated => "statement_outdated",
             Self::Ambiguous => "ambiguous",
             Self::PairingUnavailable => "pairing_unavailable",
             Self::PhoneNotAttested => "phone_not_attested",
@@ -120,6 +127,10 @@ impl SecretError {
         if self == Self::PolicyFrozen {
             return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
                 "message":"bot permissions are moving to grants; finish or cancel the move first"}});
+        }
+        if self == Self::StatementOutdated {
+            return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
+                "message":STATEMENT_OUTDATED_MESSAGE}});
         }
         serde_json::json!({"error":{"code":self.code(),"class":self.class()}})
     }

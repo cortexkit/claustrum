@@ -1778,6 +1778,7 @@ secret_error_golden! {
     LimitExceeded => "limit_exceeded", "context_overflow", "result error";
     NotFound => "not_found", "permanent", "result error";
     SyncConflictUnresolved => "sync_conflict_unresolved", "permanent", "result error";
+    StatementOutdated => "statement_outdated", "permanent", "result error";
     Ambiguous => "ambiguous", "permanent", "result error";
     PairingUnavailable => "pairing_unavailable", "transient", "result error";
     PhoneNotAttested => "phone_not_attested", "permanent", "result error";
@@ -1854,6 +1855,9 @@ async fn secret_error_codes_are_golden_and_match_the_doc_table() {
         let expected = if error == credentials_core::agent_secret::SecretError::PolicyFrozen {
             json!({"error":{"code":code,"class":class,
                 "message":"bot permissions are moving to grants; finish or cancel the move first"}})
+        } else if error == credentials_core::agent_secret::SecretError::StatementOutdated {
+            json!({"error":{"code":code,"class":class,
+                "message":"This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."}})
         } else {
             json!({"error":{"code":code,"class":class}})
         };

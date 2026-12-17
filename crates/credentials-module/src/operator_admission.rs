@@ -289,7 +289,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             ("store_error", "transient")
         }
         E::NotFound => ("not_found", "permanent"),
-        E::SyncChangeStale | E::SyncConflictUnresolved { .. } => unreachable!("typed sync refusal"),
+        E::SyncChangeStale | E::SyncChangeOutdated | E::SyncConflictUnresolved { .. } => {
+            unreachable!("typed sync refusal")
+        }
         E::AlreadyExists => ("exists", "permanent"),
         E::McpIdInUse | E::OwnClientIdInUse => ("id_in_use", "permanent"),
         E::OwnClientClientMismatch => ("client_mismatch", "permanent"),
@@ -376,6 +378,7 @@ fn refusal(code: &str, class: &str) -> Value {
         "sync_conflict_unresolved" => {
             "Resolve the different synced values before making this change."
         }
+        "statement_outdated" => credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE,
         "fenced" => "Another process took over the vault.",
         "corrupt" => "The vault could not read the credential.",
         "needs_reauth" => "Sign in again to use this credential.",

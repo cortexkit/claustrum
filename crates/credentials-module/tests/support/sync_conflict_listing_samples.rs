@@ -378,6 +378,46 @@ fn change_snapshot(rig: &Rig) -> (i64, i64, i64, impl Eq + std::fmt::Debug) {
 
 #[tokio::test]
 async fn sync_change_sets_real_handlers_refuse_stale_sets_and_emit_samples() {
+    let mut cases = change_set_cases().await;
+    pin_change_set_sample("sync-change-sets-v1.1", "changes.json", &cases, true);
+
+    // The published v1 recording predates `statement_outdated`: project the
+    // request without `items` back to the `not_found` it recorded, after checking
+    // that this is the only case the projection changes.
+    let error = &mut cases["missing"]["response"]["result"]["error"];
+    assert_eq!(
+        *error,
+        json!({"class":"permanent","code":"statement_outdated",
+            "message":credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE})
+    );
+    *error = json!({"class":"permanent","code":"not_found",
+        "message":"The requested item was not found."});
+    assert!(cases.as_object_mut().unwrap().remove("unknown").is_some());
+    pin_change_set_sample("sync-change-sets-v1", "changes.json", &cases, false);
+}
+
+/// Compare a change-set recording with its pinned file. `emit` lets
+/// `CK_EMIT_SYNC_CHANGE_SET_FIXTURES` rewrite it; published legacy folders are
+/// compare-only so a recording run cannot change them.
+pub(super) fn pin_change_set_sample(folder: &str, name: &str, cases: &Value, emit: bool) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(folder)
+        .join(name);
+    let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
+    if emit && std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+        fs::write(path, bytes).unwrap();
+    } else {
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes.as_bytes(),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+async fn change_set_cases() -> Value {
     let mut cases = json!({});
     for case in ["missing", "added", "raised", "conflict"] {
         let rig = empty_rig(case);
@@ -415,12 +455,45 @@ async fn sync_change_sets_real_handlers_refuse_stale_sets_and_emit_samples() {
         }
         let before = change_snapshot(&rig);
         let lists = live_listings(&rig).await;
-        let reply = request(&rig, "operator.op", op.clone()).await;
-        let code = if case == "conflict" {
-            "sync_conflict_unresolved"
-        } else {
-            "not_found"
+        let code = match case {
+            "conflict" => "sync_conflict_unresolved",
+            "missing" => "statement_outdated",
+            _ => "not_found",
         };
+        if case == "missing" {
+            // Admission comes first: an unstamped route and a signed request with
+            // a wrong tag keep their own refusals for the synced name.
+            rig.bind(EPOCH, Principal::Direct, None, None).await;
+            let unstamped = rig.request("operator.op", op.clone()).await;
+            assert_operator_carrier_required(unstamped.header.ty, &unstamped.body, "operator.op");
+            rig.bind_desktop().await;
+            let mut forged = rig.signed_admin_params(&op).await;
+            forged["tag_hex"] = json!("0".repeat(64));
+            let forged = rig.request(OP_ADMIN_OP, forged).await;
+            assert_eq!(forged.header.ty, FrameType::Error);
+            assert!(
+                !String::from_utf8_lossy(&forged.body).contains("statement_outdated"),
+                "{}",
+                String::from_utf8_lossy(&forged.body)
+            );
+            assert_eq!(change_snapshot(&rig), before);
+            // A signed secret delete without `items` gets the same code.
+            let secret_delete = json!({"op":"admin.secret_delete","v":2,"name":SECRET_NAME});
+            let refused = rig
+                .request(OP_ADMIN_OP, rig.signed_admin_params(&secret_delete).await)
+                .await;
+            let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+            assert_eq!(refused["code"], "admin_refused");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("statement_outdated/permanent"),
+                "{refused}"
+            );
+            assert_eq!(change_snapshot(&rig), before);
+        }
+        let reply = request(&rig, "operator.op", op.clone()).await;
         assert_eq!(reply["result"]["error"]["code"], code);
         assert_eq!(reply["result"]["error"]["class"], "permanent");
         assert_eq!(change_snapshot(&rig), before);
@@ -456,20 +529,16 @@ async fn sync_change_sets_real_handlers_refuse_stale_sets_and_emit_samples() {
             if case == "missing" {
                 cases["delete"] = exchange(OP_ADMIN_OP, op, removed);
                 assert_eq!(change_snapshot(&rig).0, 1);
+                // Once removed, the same request without a set is an unknown name.
+                let unknown = json!({"op":"admin.remove","v":1,"id":KEY_ID});
+                let reply = request(&rig, "operator.op", unknown.clone()).await;
+                assert_eq!(reply["result"]["error"]["code"], "not_found");
+                cases["unknown"] = exchange("operator.op", unknown, reply);
             }
         }
     }
     assert_no_material(&cases.to_string());
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-change-sets-v1");
-    let bytes = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
-    if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
-        fs::write(dir.join("changes.json"), bytes).unwrap();
-    } else {
-        assert_eq!(
-            fs::read(dir.join("changes.json")).unwrap(),
-            bytes.as_bytes()
-        );
-    }
+    cases
 }
 
 #[tokio::test]
@@ -504,9 +573,11 @@ async fn sync_change_sets_start_requiring_review_when_the_computer_box_is_known(
     assert_eq!(row["sync"]["items"][0]["in_use"], true);
     op["provider_ids"] = json!(["after-box"]);
     let before = change_snapshot(&rig);
+    // The same request without `items` now targets a synced name: it is the form
+    // that predates reviewed sets, so the client is told to update.
     assert_eq!(
         request(&rig, "operator.op", op.clone()).await["result"]["error"]["code"],
-        "not_found"
+        "statement_outdated"
     );
     assert_eq!(change_snapshot(&rig), before);
     assert_eq!(rig.store.provider_ids(KEY_ID).unwrap(), ["before-box"]);

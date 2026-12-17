@@ -983,7 +983,7 @@ mod secret_home_vectors {
         rig.db().execute("UPDATE secret_phone_observations SET observed_at_ms=0 WHERE fingerprint=?1", [PHONE_FP]).unwrap();
         let audit = rig.store.audit_tip().unwrap();
         let refusal = phone_delete(&rig, &batch).await;
-        assert_eq!(refusal, json!({"error":{"code":"not_found","class":"permanent"}}));
+        assert_eq!(refusal, credentials_core::agent_secret::SecretError::StatementOutdated.body());
         assert_delete_counts(&rig, (2, 1, 3, 0));
         assert_eq!(rig.store.audit_tip().unwrap(), audit);
         let observed_at_ms: i64 = rig.db().query_row("SELECT observed_at_ms FROM secret_phone_observations WHERE fingerprint=?1", [PHONE_FP], |r| r.get(0)).unwrap();
@@ -993,6 +993,23 @@ mod secret_home_vectors {
             [], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
         assert_eq!((notes, retired), (0, 0));
+
+        // Admission is checked first: an unattested build or a signature from
+        // another key keeps its own refusal for the same synced batch.
+        let unattested = secret_phone::serve_with_lookup(Arc::clone(&rig.store), PHONE_FP, None, secret_phone::DELETE_OP, &batch,
+            tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE, async { Some(paired_devices()) }).await;
+        let secret_phone::PhoneAnswer::Reply(unattested) = unattested else { panic!("expected a phone reply") };
+        assert_eq!(unattested, credentials_core::agent_secret::SecretError::PhoneNotAttested.body());
+        let mut forged = batch.clone();
+        {
+            use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+            let bytes = URL_SAFE_NO_PAD.decode(batch["envelope_b64url"].as_str().unwrap()).unwrap();
+            let signature: Signature = SigningKey::from_slice(&[22; 32]).unwrap().sign(&bytes);
+            forged["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()));
+        }
+        let forged = phone_delete(&rig, &forged).await;
+        assert_eq!(forged, credentials_core::agent_secret::SecretError::ApprovalInvalid.body());
+        assert_delete_counts(&rig, (2, 1, 3, 0));
 
         let unsynced_reply = phone_delete(&rig, &signed_phone_delete(unsynced_envelope)).await;
         assert_eq!(unsynced_reply["results"][0]["outcome"], "granted");
@@ -1012,13 +1029,61 @@ mod secret_home_vectors {
         statement["secret"]["incarnation"] = json!(DESKTOP_INCARNATION);
         statement["items"][0]["item_id"] = json!("11111111111111111111111111111111");
         let case = json!({"presigned_v1_mixed_batch":{"response":refusal},"v2_statement":statement});
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-change-sets-v1/phone.json");
-        let bytes = format!("{}\n", serde_json::to_string_pretty(&case).unwrap());
-        if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+        pin_phone_change_set("sync-change-sets-v1.1", &case, true);
+        // The published v1 recording predates `statement_outdated` and keeps the
+        // `not_found` it recorded for this batch.
+        let mut legacy = case;
+        let response = &mut legacy["presigned_v1_mixed_batch"]["response"];
+        assert_eq!(response["error"]["code"], "statement_outdated");
+        *response = credentials_core::agent_secret::SecretError::NotFound.body();
+        pin_phone_change_set("sync-change-sets-v1", &legacy, false);
+    }
+
+    /// `emit` lets `CK_EMIT_SYNC_CHANGE_SET_FIXTURES` rewrite the file; the
+    /// published v1 folder is compare-only.
+    fn pin_phone_change_set(folder: &str, case: &serde_json::Value, emit: bool) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(folder).join("phone.json");
+        let bytes = format!("{}\n", serde_json::to_string_pretty(case).unwrap());
+        if emit && std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
             std::fs::write(path, bytes).unwrap();
         } else {
-            assert_eq!(std::fs::read(path).unwrap(), bytes.as_bytes());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes(), "{}", path.display());
         }
+    }
+
+    #[tokio::test]
+    async fn sync_change_sets_desktop_v1_delete_after_box_asks_for_an_update() {
+        use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+        let rig = Rig::new(240).await;
+        let request = result(&desktop_delete_setup(&rig).await);
+        let sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let list = json!({"kind":"list","generation":"1","items":[],"notes":[],
+            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        assert_eq!(rig.store.apply_verified_sync_list(&SyncReadContext {
+            fingerprint:sender, stream_key:"fixture", writer_box:sender, own_box:"cccccccccccccccccccccccccccccccc", generation:1,
+        }, &serde_json::to_vec(&list).unwrap()).unwrap(), SyncApplyOutcome::Applied);
+        let params = unsigned_commit(&delete_envelope(&request));
+
+        // With development approvals off the route refuses before the statement.
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, params.clone()).await;
+        assert_uniform_refusal(&reply);
+        assert_delete_counts(&rig, (1, 1, 1, 0));
+
+        enable_dev_delete(&rig);
+        let audit_with_switch = rig.store.read_audit(None).unwrap();
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, params).await;
+        assert_eq!(result(&reply), credentials_core::agent_secret::SecretError::StatementOutdated.body());
+        assert_delete_counts(&rig, (1, 1, 1, 0));
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit_with_switch);
+
+        // A fresh request issues the reviewed v2 statement, which deletes the secret.
+        let fresh = result(&rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, json!({"name":DESKTOP_SECRET_NAME})).await);
+        let statement: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD.decode(fresh["statement_b64url"].as_str().unwrap()).unwrap(),
+        ).unwrap();
+        assert_eq!(statement["v"], "ck-secret-delete-statement/v2");
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, unsigned_commit(&delete_envelope(&fresh))).await;
+        assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
     }
 
     #[tokio::test]

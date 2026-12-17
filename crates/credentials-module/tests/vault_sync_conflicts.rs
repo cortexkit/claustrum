@@ -1242,8 +1242,18 @@ async fn failed_and_noop_transactions_do_not_move_sync_or_row_state_and_retry_on
         FROM agent_secrets WHERE name=?1", [name]).unwrap(), 1);
     assert_eq!(b.sql.execute("INSERT INTO secret_pending_requests (request_id, request_kind, secret_name, incarnation,
         member_id, statement_bytes, statement_sha256, request_expires_at_ms)
-        SELECT 'req', 'delete', name, incarnation, 'member', x'00', 'hash', 0
-        FROM agent_secrets WHERE name=?1", [name]).unwrap(), 1);
+        SELECT 'delete', 'delete', name, incarnation, 'member', x'00', 'hash', ?2
+        FROM agent_secrets WHERE name=?1
+        UNION ALL
+        SELECT 'approve', 'approve', name, incarnation, 'member', x'00', 'hash', ?2
+        FROM agent_secrets WHERE name=?1", params![name, expiry]).unwrap(), 2);
+    let pending_delete = || {
+        b.sql.query_row(
+        "SELECT request_kind, incarnation FROM secret_pending_requests WHERE request_id='delete'", [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).unwrap()
+    };
+    let old_delete = pending_delete();
     let tables = [
         "credentials",
         "agent_secrets",
@@ -1310,10 +1320,9 @@ async fn failed_and_noop_transactions_do_not_move_sync_or_row_state_and_retry_on
     assert_eq!(b.floor(a), 2);
     assert_eq!(b.store.get(NAME).unwrap().expires_at_ms, Some(expiry + 1));
     assert!(table_rows(b, "credential_token_ends").is_empty());
-    assert!(
-        table_rows(b, "secret_grants").is_empty()
-            && table_rows(b, "secret_pending_requests").is_empty()
-    );
+    assert!(table_rows(b, "secret_grants").is_empty());
+    assert_eq!(table_rows(b, "secret_pending_requests").len(), 1);
+    assert_eq!(pending_delete(), old_delete);
     assert_eq!(
         table_rows(b, "audit_log").len(),
         before.last().unwrap().len() + 2

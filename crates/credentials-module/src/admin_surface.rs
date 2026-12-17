@@ -1294,10 +1294,12 @@ impl AdminSurface {
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
                 incarnation,
+                items,
                 ..
             } = &op
             {
                 if op.widening_class() != WideningClass::Never {
+                    store.check_credential_sync_change(credential_id, items.as_deref())?;
                     store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
                 }
             }
@@ -3772,6 +3774,7 @@ mod tests {
                     credential_id: id.to_owned(),
                     plan_tier: tier.map(str::to_owned),
                     since_ms: None,
+                    items: None,
                 }
                 .to_bytes()
                 .unwrap(),

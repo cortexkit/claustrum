@@ -358,7 +358,41 @@ pub(super) fn write_plan_tier_in_tx(
     if old.as_deref() == tier && old_since == since_ms {
         return Ok(());
     }
-    if old.as_deref() == tier {
+    write_plan_row_tx(
+        tx,
+        tables,
+        id,
+        old.as_deref(),
+        (tier, since_ms),
+        schema_version,
+    )?;
+    append_audit_tx(
+        tx,
+        audit_key,
+        &AuditRecord {
+            op: AuditOp::SetPlan,
+            credential_id: Some(format!(
+                "plan:{id}|{}|{}",
+                old.as_deref().unwrap_or(""),
+                tier.unwrap_or("")
+            )),
+            payload_hash: None,
+            actor: ctx.actor.to_owned(),
+            alarm: ctx.alarm,
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn write_plan_row_tx(
+    tx: &rusqlite::Transaction,
+    tables: MetadataTables,
+    id: &str,
+    old_tier: Option<&str>,
+    (tier, since_ms): (Option<&str>, Option<i64>),
+    schema_version: u32,
+) -> rusqlite::Result<()> {
+    if old_tier == tier {
         // A date edit changes the assertion, not when the vault first saw its tier.
         tx.execute(
             &format!(
@@ -400,21 +434,6 @@ pub(super) fn write_plan_tier_in_tx(
             }
         }
     }
-    append_audit_tx(
-        tx,
-        audit_key,
-        &AuditRecord {
-            op: AuditOp::SetPlan,
-            credential_id: Some(format!(
-                "plan:{id}|{}|{}",
-                old.as_deref().unwrap_or(""),
-                tier.unwrap_or("")
-            )),
-            payload_hash: None,
-            actor: ctx.actor.to_owned(),
-            alarm: ctx.alarm,
-        },
-    )?;
     Ok(())
 }
 

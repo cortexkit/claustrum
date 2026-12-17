@@ -46,6 +46,7 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
         incarnation: None,
         charge_basis: Some(ChargeBasis::MeteredApi),
         allowance: None,
+        items: None,
     }, "fixture", ApprovalContext::Exempt).unwrap();
 
     rig.bind(1, reserved("charge-basis-reader"));
@@ -126,6 +127,7 @@ async fn charge_basis_sample_scoped_chain_uses_saved_claims_and_wakes_on_changes
         incarnation: None,
         charge_basis: None,
         allowance: None,
+        items: None,
     }, "fixture", ApprovalContext::Exempt).unwrap();
     let mut cleared_notice = rig.notice(1, 1, 4).await;
     cleared_notice["epoch"] = initial_notice["epoch"].clone();

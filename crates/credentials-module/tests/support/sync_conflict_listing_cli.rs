@@ -66,6 +66,47 @@ fn sync_change_sets_cli_warns_and_sends_reviewed_items_without_a_flag() {
 }
 
 #[test]
+fn synced_billing_metadata_cli_sends_reviewed_items_for_each_verb() {
+    let vault = GrantCliVault::new("sync-billing-cli");
+    vault.bootstrap();
+    apply_copy(&open_leased_store(&vault.data_dir, &vault.key_path), 0);
+    for args in [
+        &[
+            "set-plan",
+            "--id",
+            KEY_ID,
+            "--tier",
+            "plus",
+            "--since",
+            "2025-01-01",
+        ][..],
+        &[
+            "set-charge-basis",
+            "--id",
+            KEY_ID,
+            "--basis",
+            "metered_api",
+            "--allowance",
+            "5.00",
+            "--unit",
+            "usd",
+        ],
+        &["set-charge-basis", "--id", KEY_ID, "--clear"],
+        &["set-plan", "--id", KEY_ID, "--clear"],
+    ] {
+        let output = vault.run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("This change replaces the value on all your computers.")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn sync_change_sets_cli_login_warns_once_across_two_guarded_writes() {
     let vault = GrantCliVault::new("sync-change-sets-cli-login");
     vault.bootstrap();

@@ -362,6 +362,370 @@ fn reviewed(row: &Value) -> Value {
         .collect::<Vec<_>>())
 }
 
+const BILLING_KEY: &str = "apikey:openai:sync-billing";
+const OWNER_BOX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const RECEIVER_BOX: &str = "cccccccccccccccccccccccccccccccc";
+const LATER_BOX: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn billing_list(owner: &str, version: u64, value: Value) -> Value {
+    let (item_id, created_at_ms) = if owner == OWNER_BOX {
+        ("11111111111111111111111111111111", FIRST_MS)
+    } else {
+        ("22222222222222222222222222222222", FIRST_MS + 1000)
+    };
+    json!({
+        "kind":"list", "generation":version.to_string(), "items":[{
+            "item_id":item_id, "owner":owner, "name":{"domain":"credential","id":BILLING_KEY},
+            "version":version, "created_at_ms":created_at_ms, "value":value
+        }], "notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
+    })
+}
+
+fn apply_billing_list(rig: &Rig, own_box: &str, writer_box: &str, list: &Value) {
+    assert_eq!(
+        rig.store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: writer_box,
+                    stream_key: "fixture",
+                    writer_box,
+                    own_box,
+                    generation: list["generation"].as_str().unwrap().parse().unwrap(),
+                },
+                &serde_json::to_vec(list).unwrap(),
+            )
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+}
+
+fn billing_items(rig: &Rig) -> Value {
+    json!(rig
+        .store
+        .sync_items_for("credential", BILLING_KEY)
+        .unwrap()
+        .unwrap())
+}
+
+fn billing_value(rig: &Rig, version: u64) -> Value {
+    let items = billing_items(rig);
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["version"], version);
+    let item_id = items[0]["item_id"].as_str().unwrap();
+    let sealed_value = parity_sync_value(rig, item_id).expect("owned billing item");
+    serde_json::from_slice(sealed_value.expose()).unwrap()
+}
+
+fn set_billing_plan(tier: Option<&str>, since: Option<u64>) -> Value {
+    let mut op = json!({"op":"admin.set_plan","v":2,"credential_id":BILLING_KEY,"plan_tier":tier});
+    if let Some(since) = since {
+        op["since_ms"] = json!(since);
+    }
+    op
+}
+
+fn set_billing_basis(basis: Option<&str>, allowance: Option<&str>) -> Value {
+    let version = if allowance.is_some() { 3 } else { 2 };
+    let mut op = json!({"op":"admin.set_charge_basis","v":version,"credential_id":BILLING_KEY,"charge_basis":basis});
+    if let Some(amount) = allowance {
+        op["allowance"] = json!({"amount":amount,"unit":"usd"});
+    }
+    op
+}
+
+async fn signed_billing_change(rig: &Rig, mut op: Value, expected: Value) {
+    op["items"] = billing_items(rig);
+    let reply = request(rig, OP_ADMIN_OP, rig.signed_admin_params(&op).await).await;
+    assert_eq!(reply, json!({"result":expected}));
+}
+
+async fn billing_scoped_listing(rig: &Rig) -> Value {
+    let reader = "sync-billing-reader";
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            reader,
+            credentials_core::SelectorKind::Exact,
+            BILLING_KEY,
+            GrantOperation::List,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    rig.bind(EPOCH, reserved(reader), None, None).await;
+    request(rig, OP_LIST_SCOPED, json!({})).await
+}
+
+fn pin_billing_incarnation(rig: &Rig) {
+    rig.db()
+        .execute(
+            "UPDATE credentials SET incarnation = ?1, created_at_ms = ?2 WHERE credential_id = ?3",
+            rusqlite::params!["ffeeddccbbaa99887766554433221100", FIRST_MS, BILLING_KEY],
+        )
+        .unwrap();
+}
+
+fn pin_billing_observation(rig: &Rig) {
+    rig.db()
+        .execute(
+            "UPDATE credential_plan_tiers SET observed_at_ms = ?1 WHERE credential_id = ?2",
+            rusqlite::params![FIRST_MS, BILLING_KEY],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn synced_billing_metadata_reaches_receivers_and_the_earliest_copy_wins() {
+    let sender = empty_rig("billing-sender");
+    sender.bind_desktop().await;
+    let mut empty = billing_list(RECEIVER_BOX, 1, Value::Null);
+    empty["items"] = json!([]);
+    apply_billing_list(&sender, OWNER_BOX, RECEIVER_BOX, &empty);
+    sender
+        .store
+        .create(
+            BILLING_KEY,
+            &VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "fixture",
+                b"public-sample".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let bare_value = billing_value(&sender, 1);
+    assert!(bare_value.get("plan").is_none());
+    assert!(bare_value.get("charge_basis").is_none());
+
+    signed_billing_change(
+        &sender,
+        set_billing_plan(Some("plus"), Some(10)),
+        json!({"plan_tier":"plus"}),
+    )
+    .await;
+    signed_billing_change(
+        &sender,
+        set_billing_basis(Some("metered_api"), Some("5.00")),
+        json!({"charge_basis":"metered_api","allowance":{"amount":"5.00","unit":"usd"}}),
+    )
+    .await;
+    let value = billing_value(&sender, 3);
+    assert_eq!(value["plan"], json!({"plan_tier":"plus","since_ms":10}));
+    assert_eq!(
+        value["charge_basis"],
+        json!({"basis":"metered_api","allowance":{"amount":"5.00","unit":"usd"}})
+    );
+    let outgoing = billing_list(OWNER_BOX, 3, value.clone());
+
+    let receiver = empty_rig("billing-receiver");
+    apply_billing_list(
+        &receiver,
+        RECEIVER_BOX,
+        OWNER_BOX,
+        &billing_list(OWNER_BOX, 1, bare_value.clone()),
+    );
+    pin_billing_incarnation(&receiver);
+    apply_billing_list(&receiver, RECEIVER_BOX, OWNER_BOX, &outgoing);
+    pin_billing_observation(&receiver);
+    let listing = billing_scoped_listing(&receiver).await;
+    let row = &listing["result"]["credentials"][0];
+    assert_eq!(row["id"], BILLING_KEY);
+    assert_eq!(row["plan_tier"], "plus");
+    assert_eq!(row["plan_tier_source"], "operator");
+    assert_eq!(row["plan_tier_since_ms"], 10);
+    assert_eq!(row["charge_basis_source"], "override");
+    assert_eq!(row["charge_basis"], "metered_api");
+    assert_eq!(
+        row["charge_allowance"],
+        json!({"amount":"5.00","unit":"usd"})
+    );
+
+    let merge = empty_rig("billing-merge");
+    apply_billing_list(
+        &merge,
+        RECEIVER_BOX,
+        LATER_BOX,
+        &billing_list(LATER_BOX, 1, bare_value.clone()),
+    );
+    pin_billing_incarnation(&merge);
+    let mut later = value;
+    later["plan"] = json!({"plan_tier":"pro","since_ms":20});
+    later["charge_basis"] = json!({"basis":"subscription_included"});
+    let later_list = billing_list(LATER_BOX, 2, later);
+    apply_billing_list(&merge, RECEIVER_BOX, LATER_BOX, &later_list);
+    apply_billing_list(&merge, RECEIVER_BOX, OWNER_BOX, &outgoing);
+    pin_billing_observation(&merge);
+    merge.bind_desktop().await;
+    let inventory = request(&merge, "connectors.list", json!({})).await;
+    let merged = &inventory["result"]["rows"][0];
+    assert!(merged.get("sync_conflict").is_none());
+    assert_eq!(merged["sync"]["items"][0]["in_use"], true);
+    assert_eq!(merged["sync"]["items"][1]["in_use"], false);
+    let merge_listing = billing_scoped_listing(&merge).await;
+    let merged_row = &merge_listing["result"]["credentials"][0];
+    for field in [
+        "plan_tier",
+        "plan_tier_since_ms",
+        "charge_basis",
+        "charge_allowance",
+    ] {
+        assert_eq!(merged_row[field], row[field], "{field}");
+    }
+    pin_samples(
+        "sync-conflict-listing-v1.3",
+        &json!({
+            "sync_list":outgoing,
+            "receiver":row,
+            "duplicate_merge":{"later_copy":later_list,"inventory":merged["sync"],"receiver":merged_row},
+        }),
+    );
+
+    for (version, op, result) in [
+        (
+            4,
+            set_billing_plan(Some("plus"), Some(11)),
+            json!({"plan_tier":"plus"}),
+        ),
+        (
+            5,
+            set_billing_basis(Some("metered_api"), Some("4.00")),
+            json!({"charge_basis":"metered_api","allowance":{"amount":"4.00","unit":"usd"}}),
+        ),
+        (6, set_billing_plan(None, None), json!({"plan_tier":null})),
+        (
+            7,
+            set_billing_basis(None, None),
+            json!({"charge_basis":null}),
+        ),
+    ] {
+        signed_billing_change(&sender, op.clone(), result.clone()).await;
+        // Repeating the same intent is not another version of the sync item.
+        signed_billing_change(&sender, op, result).await;
+        let next = billing_value(&sender, version);
+        apply_billing_list(
+            &receiver,
+            RECEIVER_BOX,
+            OWNER_BOX,
+            &billing_list(OWNER_BOX, version, next),
+        );
+        let listing = request(&receiver, OP_LIST_SCOPED, json!({})).await;
+        let row = &listing["result"]["credentials"][0];
+        if version <= 5 {
+            assert_eq!(row["plan_tier_since_ms"], 11);
+            assert_eq!(row["plan_tier_observed_at_ms"], FIRST_MS);
+        } else {
+            assert!(row.get("plan_tier").is_none());
+        }
+        match version {
+            4 => assert_eq!(row["charge_allowance"]["amount"], "5.00"),
+            5 | 6 => assert_eq!(row["charge_allowance"]["amount"], "4.00"),
+            _ => {
+                assert!(row.get("charge_allowance").is_none());
+                assert_ne!(row["charge_basis_source"], "override");
+            }
+        }
+    }
+    assert_eq!(billing_value(&sender, 7), bare_value);
+}
+
+#[tokio::test]
+async fn synced_billing_metadata_requires_review_on_both_admin_carriers() {
+    let mut cases = json!({});
+    for (name, mut op, expected, field) in [
+        (
+            "plan",
+            set_billing_plan(Some("plus"), Some(10)),
+            json!({"plan_tier":"plus"}),
+            "plan",
+        ),
+        (
+            "basis",
+            set_billing_basis(Some("subscription_included"), None),
+            json!({"charge_basis":"subscription_included"}),
+            "charge_basis",
+        ),
+        (
+            "allowance",
+            set_billing_basis(Some("metered_api"), Some("5.00")),
+            json!({"charge_basis":"metered_api","allowance":{"amount":"5.00","unit":"usd"}}),
+            "charge_basis",
+        ),
+    ] {
+        let rig = empty_rig(name);
+        rig.bind_desktop().await;
+        let value =
+            json!({"kind":"api_key","payload":STANDARD.encode(b"public-sample"),"provider_ids":[]});
+        apply_billing_list(
+            &rig,
+            RECEIVER_BOX,
+            OWNER_BOX,
+            &billing_list(OWNER_BOX, 1, value.clone()),
+        );
+        let old_items = billing_items(&rig);
+        apply_billing_list(
+            &rig,
+            RECEIVER_BOX,
+            OWNER_BOX,
+            &billing_list(OWNER_BOX, 2, value),
+        );
+        let before = change_snapshot(&rig);
+        for (items, code) in [(None, "statement_outdated"), (Some(old_items), "not_found")] {
+            let mut attempted = op.clone();
+            if let Some(items) = items {
+                attempted["items"] = items;
+            }
+            let reply = request(&rig, "operator.op", attempted.clone()).await;
+            assert_eq!(reply["result"]["error"]["code"], code);
+            assert_eq!(reply["result"]["error"]["class"], "permanent");
+            let signed = rig
+                .request(OP_ADMIN_OP, rig.signed_admin_params(&attempted).await)
+                .await;
+            assert_eq!(signed.header.ty, FrameType::Error);
+            let signed: Value = serde_json::from_slice(&signed.body).unwrap();
+            assert_eq!(signed["code"], "admin_refused");
+            assert!(signed["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{code}/permanent")));
+            assert_eq!(change_snapshot(&rig), before);
+            cases[name][code] = exchange("operator.op", attempted, reply);
+        }
+        let mut malformed = op.clone();
+        malformed["items"] = json!([]);
+        let reply = request(&rig, "operator.op", malformed).await;
+        assert_eq!(reply["result"]["error"]["code"], "invalid_params");
+        assert_eq!(change_snapshot(&rig), before);
+
+        op["items"] = billing_items(&rig);
+        assert_eq!(
+            request(&rig, "operator.op", op).await,
+            json!({"result":expected})
+        );
+        assert_eq!(change_snapshot(&rig).0, 1, "the peer version was replaced");
+        assert_ne!(
+            billing_items(&rig)[0]["item_id"],
+            "11111111111111111111111111111111"
+        );
+        assert!(billing_value(&rig, 1).get(field).is_some());
+    }
+    assert_no_material(&cases.to_string());
+    pin_change_set_sample("sync-change-sets-v1.2", "billing.json", &cases, true);
+    let sums = format!(
+        "{:x}  billing.json\n",
+        Sha256::digest(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&cases).unwrap()
+        ))
+    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sync-change-sets-v1.2/SHA256SUMS");
+    if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
+        fs::write(path, sums).unwrap();
+    } else {
+        assert_eq!(fs::read(path).unwrap(), sums.as_bytes());
+    }
+}
+
 fn change_snapshot(rig: &Rig) -> (i64, i64, i64, impl Eq + std::fmt::Debug) {
     let (notes, retired, owned) = rig
         .db()

@@ -62,6 +62,7 @@ pub(super) fn cmd_set_plan(global: &GlobalArgs, args: &[String]) -> Result<(), C
             credential_id: id.clone(),
             plan_tier: tier,
             since_ms: since_ms.map(serde_json::Value::from),
+            items: None,
         },
     )?;
     let tier = match reply.get("plan_tier") {
@@ -130,6 +131,7 @@ pub(super) fn cmd_set_charge_basis(global: &GlobalArgs, args: &[String]) -> Resu
             incarnation: None,
             charge_basis,
             allowance: allowance.clone(),
+            items: None,
         },
     )?;
     if reply.get("charge_basis") != Some(&serde_json::json!(charge_basis))

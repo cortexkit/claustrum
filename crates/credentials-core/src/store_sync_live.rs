@@ -22,6 +22,8 @@ struct CredentialFields<'a> {
     categories: Option<Vec<String>>,
     provider_ids: Vec<String>,
     gateway: Option<crate::gateway::GatewaySettings>,
+    plan: Option<SyncPlan>,
+    charge_basis: Option<charge_basis_store::SyncChargeBasis>,
     refresh_adapter: Option<serde::de::IgnoredAny>,
     oauth: Option<serde::de::IgnoredAny>,
     #[serde(default)]
@@ -29,6 +31,20 @@ struct CredentialFields<'a> {
     #[serde(default)]
     operator_sign: bool,
     agent_ssh: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(in crate::store) struct SyncPlan {
+    pub(in crate::store) plan_tier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::store) since_ms: Option<i64>,
+}
+
+fn plan_parts(plan: Option<&SyncPlan>) -> (Option<&str>, Option<i64>) {
+    plan.map_or((None, None), |plan| {
+        (Some(plan.plan_tier.as_str()), plan.since_ms)
+    })
 }
 
 #[derive(Deserialize)]
@@ -46,6 +62,8 @@ pub(super) struct CredentialValue {
     categories: Option<Vec<String>>,
     provider_ids: Vec<String>,
     gateway: Option<crate::gateway::GatewaySettings>,
+    plan: Option<SyncPlan>,
+    charge_basis: Option<charge_basis_store::SyncChargeBasis>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -111,6 +129,20 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                 || fields.provider_ids.len() > crate::provider_ids::MAX_PROVIDER_IDS_PER_CREDENTIAL
                 || !fields.provider_ids.windows(2).all(|pair| pair[0] < pair[1])
                 || crate::provider_ids::check_provider_ids(&fields.provider_ids).is_err()
+                || fields.plan.as_ref().is_some_and(|plan| {
+                    // Acceptance must not depend on the receiver's clock.
+                    !crate::plan_tier::valid_plan_tier(&plan.plan_tier)
+                        || plan.since_ms.is_some_and(|since| {
+                            !u64::try_from(since).is_ok_and(|since| {
+                                crate::plan_tier::valid_plan_tier_since_ms(since, u64::MAX)
+                            })
+                        })
+                })
+                || fields.charge_basis.as_ref().is_some_and(|setting| {
+                    record.kind != CredentialKind::ApiKey
+                        || (setting.allowance.is_some()
+                            && setting.basis != crate::charge_basis::ChargeBasis::MeteredApi)
+                })
             {
                 return None;
             }
@@ -136,6 +168,8 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                 categories: fields.categories,
                 provider_ids: fields.provider_ids,
                 gateway: fields.gateway,
+                plan: fields.plan,
+                charge_basis: fields.charge_basis,
             })))
         }
         Domain::Secret => {
@@ -558,8 +592,8 @@ pub(in crate::store) fn inventory_from_snapshot(
 }
 
 impl EncryptedStore {
-    /// Advisory check for a login session. Completing the session repeats this
-    /// comparison under the writer, after the person has provided the key.
+    /// Check a reviewed set before collecting key material or asking for approval.
+    /// The applying transaction checks the set again before writing.
     pub fn check_credential_sync_change(
         &self,
         id: &str,
@@ -1158,6 +1192,8 @@ impl EncryptedStore {
                 && old.label == next.label
                 && old.provider_ids == next.provider_ids
                 && old.gateway == next.gateway
+                && old.plan == next.plan
+                && old.charge_basis == next.charge_basis
             {
                 return Ok(false);
             }
@@ -1253,6 +1289,28 @@ impl EncryptedStore {
                 "INSERT INTO credential_gateway_settings (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json)
                  SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials WHERE credential_id = ?1",
                 params![id, gateway.base_url, gateway.auth.header, gateway.auth.scheme, headers.as_str()],
+            )?;
+        }
+        let old_plan = plan_parts(existing.and_then(|old| old.plan.as_ref()));
+        let next_plan = plan_parts(next.plan.as_ref());
+        if old_plan != next_plan {
+            metadata::write_plan_row_tx(
+                tx,
+                MetadataTables::Local,
+                id,
+                old_plan.0,
+                next_plan,
+                read_schema_version(tx)?,
+            )?;
+        }
+        if existing.and_then(|old| old.charge_basis.as_ref()) != next.charge_basis.as_ref() {
+            charge_basis_store::write_charge_setting_tx(
+                tx,
+                id,
+                next.charge_basis.as_ref().map(|setting| setting.basis),
+                next.charge_basis
+                    .as_ref()
+                    .and_then(|setting| setting.allowance.as_ref()),
             )?;
         }
         Ok(true)

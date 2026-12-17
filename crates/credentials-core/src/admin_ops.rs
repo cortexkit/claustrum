@@ -560,6 +560,12 @@ pub enum AdminOpBody {
             deserialize_with = "present_scope_value"
         )]
         since_ms: Option<serde_json::Value>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     #[serde(rename = "admin.set_charge_basis")]
     SetChargeBasis {
@@ -579,6 +585,12 @@ pub enum AdminOpBody {
             deserialize_with = "present_scope_value"
         )]
         allowance: Option<serde_json::Value>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
@@ -1243,6 +1255,7 @@ impl std::fmt::Debug for AdminOpBody {
                 credential_id,
                 plan_tier,
                 since_ms,
+                ..
             } => f
                 .debug_struct("SetPlan")
                 .field("v", v)
@@ -1256,6 +1269,7 @@ impl std::fmt::Debug for AdminOpBody {
                 incarnation,
                 charge_basis,
                 allowance,
+                ..
             } => f
                 .debug_struct("SetChargeBasis")
                 .field("v", v)
@@ -2318,6 +2332,16 @@ impl AdminOpBody {
                 credential_id: id,
                 items,
                 ..
+            }
+            | SetPlan {
+                credential_id: id,
+                items,
+                ..
+            }
+            | SetChargeBasis {
+                credential_id: id,
+                items,
+                ..
             } => Some(("credential", id, items)),
             SecretDelete { name, items, .. } => Some(("secret", name, items)),
             _ => None,
@@ -2333,6 +2357,8 @@ impl AdminOpBody {
             | Remove { items, .. }
             | SetCategory { items, .. }
             | SetProviders { items, .. }
+            | SetPlan { items, .. }
+            | SetChargeBasis { items, .. }
             | SecretDelete { items, .. } => items.as_deref(),
             _ => None,
         };
@@ -3104,16 +3130,18 @@ fn apply_inner(
             credential_id,
             plan_tier,
             since_ms,
+            items,
             ..
         } => {
             let since_ms = since_ms
                 .map(|value| value.as_u64().ok_or(StoreOpError::InvalidPlanTier))
                 .transpose()?;
-            let resulting = store.set_plan_since_audited(
+            let resulting = store.set_plan_since_reviewed(
                 &credential_id,
                 plan_tier.as_deref(),
                 since_ms,
                 AuditCtx::route_admin(AuditOp::SetPlan, actor),
+                crate::store::SyncChangeReview::Person(items.as_deref()),
             )?;
             Ok(serde_json::json!({ "plan_tier": resulting }))
         }
@@ -3121,15 +3149,16 @@ fn apply_inner(
             credential_id,
             incarnation,
             charge_basis,
+            items,
             ..
         } => {
             store.set_charge_basis_approved(
                 &credential_id,
                 incarnation.as_deref(),
-                charge_basis,
-                allowance.as_ref(),
+                (charge_basis, allowance.as_ref()),
                 AuditCtx::route_admin(AuditOp::SetChargeBasis, actor),
                 approval,
+                crate::store::SyncChangeReview::Person(items.as_deref()),
             )?;
             let mut reply = serde_json::json!({ "charge_basis": charge_basis });
             if let Some(allowance) = allowance {
@@ -4737,6 +4766,7 @@ mod admin_schema_v2_tests {
                     credential_id: "id".into(),
                     plan_tier: Some("pro_200".into()),
                     since_ms: None,
+                    items: None,
                 },
                 v2,
                 Some("id"),
@@ -4749,6 +4779,7 @@ mod admin_schema_v2_tests {
                     incarnation: Some("incarnation".into()),
                     charge_basis: Some(ChargeBasis::MeteredApi),
                     allowance: None,
+                    items: None,
                 },
                 v2,
                 Some("id"),

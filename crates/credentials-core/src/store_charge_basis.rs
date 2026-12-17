@@ -1,5 +1,15 @@
 use super::*;
 use crate::charge_basis::{CatalogCopy, ChargeAllowance, ChargeBasis, ResolvedChargeBasis};
+use rusqlite::{Connection, Transaction};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SyncChargeBasis {
+    pub(super) basis: ChargeBasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) allowance: Option<ChargeAllowance>,
+}
 
 struct ChargeOverride {
     incarnation: String,
@@ -130,6 +140,54 @@ pub(super) fn previous_allowance(
          WHERE b.credential_id = ?1 AND (?2 IS NULL OR b.incarnation = ?2) AND b.basis = 'metered_api'",
         rusqlite::params![id, expected], |row| read_allowance(row, 0),
     ).optional()?.flatten())
+}
+
+pub(super) fn sync_charge_setting(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<SyncChargeBasis>> {
+    let columns = if read_schema_version(conn)? >= CHARGE_ALLOWANCE_SCHEMA_VERSION {
+        "b.allowance_amount, b.allowance_unit"
+    } else {
+        "NULL, NULL"
+    };
+    conn.query_row(
+        &format!(
+            "SELECT b.basis, {columns} FROM credential_charge_basis b
+          JOIN credentials c ON c.credential_id = b.credential_id AND c.incarnation = b.incarnation
+          WHERE b.credential_id = ?1"
+        ),
+        [id],
+        |row| {
+            let basis = ChargeBasis::from_wire(&row.get::<_, String>(0)?)
+                .ok_or_else(|| rusqlite_err("invalid stored charge basis"))?;
+            Ok(SyncChargeBasis {
+                basis,
+                allowance: read_allowance(row, 1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub(super) fn write_charge_setting_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    basis: Option<ChargeBasis>,
+    allowance: Option<&ChargeAllowance>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM credential_charge_basis WHERE credential_id = ?1",
+        [id],
+    )?;
+    if let Some(basis) = basis {
+        tx.execute(
+            "INSERT INTO credential_charge_basis (credential_id, incarnation, basis, allowance_amount, allowance_unit)
+             SELECT credential_id, incarnation, ?2, ?3, ?4 FROM credentials WHERE credential_id = ?1",
+            rusqlite::params![id, basis.as_str(), allowance.map(ChargeAllowance::amount), allowance.map(ChargeAllowance::unit)],
+        )?;
+    }
+    Ok(())
 }
 
 fn audit_setting(basis: Option<&str>, allowance: Option<&ChargeAllowance>) -> String {
@@ -286,12 +344,16 @@ impl EncryptedStore {
         &self,
         id: &str,
         expected: Option<&str>,
-        basis: Option<ChargeBasis>,
-        allowance: Option<&ChargeAllowance>,
+        setting: (Option<ChargeBasis>, Option<&ChargeAllowance>),
         ctx: AuditCtx<'_>,
         approval: admin_approval::ApprovalGuard<'_>,
+        review: SyncChangeReview<'_>,
     ) -> Result<(), StoreOpError> {
+        let (basis, allowance) = setting;
         self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = review.prepare(self, tx, SyncName::Credential(id))? {
+                return Ok(Err(error));
+            }
             // A key can be replaced while the person is answering the prompt.
             let incarnation = match charge_basis_target(tx, &self.key, id, expected)? {
                 Ok(incarnation) => incarnation,
@@ -306,19 +368,13 @@ impl EncryptedStore {
                 rusqlite::params![id, incarnation], |row| Ok((row.get::<_, String>(0)?, read_allowance(row, 1)?)),
             ).optional()?;
             let (old_basis, old_allowance) = old.as_ref().map_or((None, None), |(basis, allowance)| (Some(basis.as_str()), allowance.as_ref()));
-            let basis = basis.map(ChargeBasis::as_str);
-            if old_basis == basis && old_allowance == allowance {
+            if old_basis == basis.map(ChargeBasis::as_str) && old_allowance == allowance {
                 return Ok(Ok(()));
             }
-            tx.execute("DELETE FROM credential_charge_basis WHERE credential_id = ?1", [id])?;
-            if let Some(basis) = basis {
-                tx.execute(
-                    "INSERT INTO credential_charge_basis (credential_id, incarnation, basis, allowance_amount, allowance_unit) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![id, incarnation, basis, allowance.map(ChargeAllowance::amount), allowance.map(ChargeAllowance::unit)],
-                )?;
-            }
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(id))?;
+            write_charge_setting_tx(tx, id, basis, allowance)?;
             let old = audit_setting(old_basis, old_allowance);
-            let new = audit_setting(basis, allowance);
+            let new = audit_setting(basis.map(ChargeBasis::as_str), allowance);
             append_audit_tx(tx, &self.audit_key, &AuditRecord {
                 op: AuditOp::SetChargeBasis,
                 credential_id: Some(format!("charge_basis:{id}|{old}|{new}")),
@@ -326,6 +382,7 @@ impl EncryptedStore {
                 actor: ctx.actor.to_owned(),
                 alarm: ctx.alarm,
             })?;
+            self.sync_local_finish_tx(tx, sync)?;
             Ok(Ok(()))
         })
     }

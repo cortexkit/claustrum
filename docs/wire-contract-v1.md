@@ -1577,6 +1577,7 @@ hash. `SHA256SUMS` pins both the bundles and the standalone response bodies. Wit
 ### `admin.set_plan`
 
 Gate 2, the operator master-key transcript HMAC, authorizes this v2 admin operation.
+Trusted Desktop can also submit it through `operator.op`.
 Modules and enrolled consumers cannot write tiers. Set and clear request bodies:
 
 ```json
@@ -1591,6 +1592,10 @@ effective again. A tier must match `[a-z][a-z0-9_]{0,31}`: lowercase ASCII, 1–
 starting with a letter. Syntax is checked before credential lookup. Bad syntax refuses
 with permanent `invalid_plan_tier`; an unknown credential refuses with `credential not
 found`, including a clear. Refusals change neither metadata nor audit.
+
+For a synced name, send the reviewed `items` set when setting or clearing the
+plan. See [Changing a synced name](#changing-a-synced-name) for the set and
+the missing- and stale-set refusals. An unsynced name does not require `items`.
 
 Optional `since_ms` applies only to a tier set in the same operation. It must be a
 positive integer no greater than 9007199254740991 (the exact JSON-integer bound)
@@ -1609,8 +1614,9 @@ Only actual tier/date transitions write an HMAC audit row with op `set_plan` and
 parse by splitting off the **last two** `|` delimiters. Automatic account-change clears
 remove the date with the override. A date-only edit retains the same old/new tier
 in this target; the audit format does not embed timestamps. Automatic clears
-use the replacement actor and the same audit format. Manual tier edits never open or
-re-seal the envelope, and never change provider ids or authorization categories.
+use the actor that replaced the credential and the same audit format. A manual tier edit does not
+rewrite the local credential envelope or change provider ids or authorization
+categories. Sync reads the record to publish the edited item.
 
 ### `admin.set_charge_basis`
 
@@ -1628,6 +1634,9 @@ single-writer lease. Send `charge_basis` explicitly, including `null` to clear:
 `connectors.list` row it showed, so a deletion or replacement before the write
 cannot apply the override to a different key. With no incarnation (as in the
 CLI), the operation addresses the row by id alone.
+
+Both versions require the reviewed `items` set on a synced name, including for
+clears and allowance-only changes. See [Changing a synced name](#changing-a-synced-name).
 
 V3 accepts `allowance` only with `metered_api`. The setting replaces the previous
 one: v2 and v3 requests without `allowance` clear any old allowance. A v3 allowance
@@ -3666,6 +3675,15 @@ pending requests.
 | `categories?` | Sorted, distinct category names. When absent, the reader applies its own [default categories for a local create](../crates/credentials-core/src/store_registered_providers.rs#L200-L216) of that credential; `[]` explicitly means no categories, not defaults. |
 | `provider_ids` | Sorted, distinct stored routing provider ids, present as `[]` when there are none. |
 | `gateway?` | Stored `{base_url, auth: {header, scheme}, headers: [{name, value}]}` when configured, with normalized settings and headers sorted by name. `base_url` is only inside `gateway`. The existing remote-read and transfer rules for gateways are unchanged. |
+| `plan?` | The operator assertion `{plan_tier, since_ms?}` from [`admin.set_plan`](#adminset_plan). `since_ms` is the supplied start date in epoch milliseconds, not an observation time. |
+| `charge_basis?` | The operator override `{basis, allowance?}` from [`admin.set_charge_basis`](#adminset_charge_basis). `basis` is `metered_api` or `subscription_included`. Only `metered_api` can carry the monthly `allowance: {amount, unit}`; only API keys and gateways can carry the override. |
+
+Absent `plan` or `charge_basis` means that no override is set. Changing or
+clearing either setting is an item edit even when the payload is unchanged.
+Receivers apply both settings in the same transaction as the credential; an
+absent setting clears the corresponding stored override. A plan start date
+uses the positive exact JSON-integer range; the receiver does not compare it
+with its own clock. See the [recorded sync value and receiver row](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.3/).
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
@@ -3679,7 +3697,7 @@ credential replacement is in place and updates the token-end projection in the
 same transaction.
 
 Local-only fields include row incarnation, `record_version`, `source`,
-`created_by`, `identity`, `detected_plan` and
+`created_by`, `identity`, the operator plan's observation time, `detected_plan` and
 `detected_plan_tier_observed_at_ms`. They are not item value members. A row
 created by sync uses source `sync` and creator `sync:<owner machine id>` where
 applicable, with no observations. Replacement keeps the row's source and
@@ -3705,9 +3723,11 @@ item values nor their digests appear. This member is independent of
 `sync_conflict`, which keeps its existing shape and ordering.
 
 For one name, the equality projection is kind, scope and material for a
-secret, or kind and payload for a credential. One group does not make a
-duplicate. When more than one group is live, the vault serves the earliest
-item (least `created_at_ms`, then least `item_id`). An existing authorized
+secret, or kind and payload for a credential. Equal copies merge without a
+choice; the earliest copy's metadata wins, including its plan, charge basis and
+allowance. This can discard an edit made independently to an equal copy. When
+more than one group is live, the vault serves the earliest item (least
+`created_at_ms`, then least `item_id`). An existing authorized
 inventory row for the name may add `sync_conflict: {candidates: [...]}`; the
 member is omitted when there is no duplicate. Readers also accept listings
 from vaults that do not send this member. There is no new inventory or visibility
@@ -3796,14 +3816,15 @@ except a change accepts **1** to 256 unique IDs in ascending order. Do not send
 an empty array or `null`. Show that the change reaches all the person's computers.
 
 This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
-`admin.set_providers`, replacement modes of `admin.store` and
+`admin.set_providers`, `admin.set_plan`, `admin.set_charge_basis` (v2 and v3),
+replacement modes of `admin.store` and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
 set themselves. Create-only operations (`admin.secret_put`, phone secret deposit,
 `key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
 Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
-not projected into sync (such as state, identity and plan) is not part of this rule.
+not projected into sync (such as state, identity and detected plan) is not part of this rule.
 
 | Refusal | When |
 |---|---|
@@ -3829,7 +3850,8 @@ existing refusal. A request without `items` for a name that is not synced works
 as before. A sealed transfer with `--replace` has no reviewed form and keeps
 `not_found`.
 
-See the [real handler exchanges](../crates/credentials-module/tests/fixtures/sync-change-sets-v1.1/).
+See the [real handler exchanges](../crates/credentials-module/tests/fixtures/sync-change-sets-v1.1/)
+and the [review refusals for plan, basis and allowance](../crates/credentials-module/tests/fixtures/sync-change-sets-v1.2/).
 The original [v1 recordings](../crates/credentials-module/tests/fixtures/sync-change-sets-v1/)
 are unchanged and show the earlier `not_found` for a request without `items`.
 
@@ -10085,9 +10107,9 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.remove` | 1 | `id`, `items` for a synced name |
 | `admin.logout` | 1 | `id` |
 | `admin.reactivate` | 1 | `id` |
-| `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms` |
-| `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?` |
-| `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?` |
+| `admin.set_plan` | 2 | `credential_id`, optional `plan_tier`, optional `since_ms`, `items?` |
+| `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?`, `items?` |
+| `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?`, `items?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |

@@ -8,37 +8,49 @@ pub(super) const KEY_ID: &str = "apikey:sync-listing";
 pub(super) const SECRET_NAME: &str = "sync-listing-secret";
 pub(super) const FIRST_MS: i64 = 1_700_000_000_000;
 pub(super) const SECOND_MS: i64 = FIRST_MS + 1000;
+pub(super) const THIRD_MS: i64 = SECOND_MS + 1000;
 const FIRST_OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SECOND_OWNER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const KEY_ITEMS: [&str; 2] = [
+pub(super) const THIRD_OWNER: &str = "dddddddddddddddddddddddddddddddd";
+pub(super) const THIRD_ITEM: &str = "55555555555555555555555555555555";
+const KEY_ITEMS: [&str; 3] = [
     "11111111111111111111111111111111",
     "22222222222222222222222222222222",
+    THIRD_ITEM,
 ];
 const SECRET_ITEMS: [&str; 2] = [
     "33333333333333333333333333333333",
     "44444444444444444444444444444444",
 ];
-const KEY_VALUES: [&[u8]; 2] = [b"fixture-key-first-canary", b"fixture-key-second-canary"];
+const KEY_VALUES: [&[u8]; 3] = [
+    b"fixture-key-first-canary",
+    b"fixture-key-second-canary",
+    b"fixture-key-third-canary",
+];
 const SECRET_VALUES: [&[u8]; 2] = [
     b"fixture-secret-first-canary",
     b"fixture-secret-second-canary",
 ];
 
 pub(super) fn apply_copy(store: &EncryptedStore, copy: usize) {
-    let owner = [FIRST_OWNER, SECOND_OWNER][copy];
-    let created_at_ms = [FIRST_MS, SECOND_MS][copy];
-    let material = SecretMaterial::ApiKey(SECRET_VALUES[copy].to_vec().into());
-    let frame = deposit_plaintext(&material);
+    let owner = [FIRST_OWNER, SECOND_OWNER, THIRD_OWNER][copy];
+    let created_at_ms = [FIRST_MS, SECOND_MS, THIRD_MS][copy];
+    let mut items = vec![json!({"item_id":KEY_ITEMS[copy], "owner":owner,
+        "name":{"domain":"credential","id":KEY_ID}, "version":1,"created_at_ms":created_at_ms,
+        "value":{"kind":"api_key","payload":STANDARD.encode(KEY_VALUES[copy]),"provider_ids":[]}
+    })];
+    if let Some(value) = SECRET_VALUES.get(copy) {
+        let material = SecretMaterial::ApiKey(value.to_vec().into());
+        let frame = deposit_plaintext(&material);
+        items.push(json!({"item_id":SECRET_ITEMS[copy], "owner":owner,
+            "name":{"domain":"secret","id":SECRET_NAME}, "version":1,"created_at_ms":created_at_ms,
+            "value":{"kind":"agent_api_key","scope":{"host":"x.test","path_prefix":"/demo","location":"authorization_bearer"},
+                "material":STANDARD.encode(frame.expose())}
+        }));
+    }
     let list = json!({
-        "kind":"list", "generation":"1", "items":[
-            {"item_id":KEY_ITEMS[copy], "owner":owner, "name":{"domain":"credential","id":KEY_ID},
-             "version":1,"created_at_ms":created_at_ms,
-             "value":{"kind":"api_key","payload":STANDARD.encode(KEY_VALUES[copy]),"provider_ids":[]}},
-            {"item_id":SECRET_ITEMS[copy], "owner":owner, "name":{"domain":"secret","id":SECRET_NAME},
-             "version":1,"created_at_ms":created_at_ms,
-             "value":{"kind":"agent_api_key","scope":{"host":"x.test","path_prefix":"/demo","location":"authorization_bearer"},
-                      "material":STANDARD.encode(frame.expose())}}
-        ], "notes":[], "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
+        "kind":"list", "generation":"1", "items":items, "notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
     });
     assert_eq!(
         store
@@ -58,10 +70,14 @@ pub(super) fn apply_copy(store: &EncryptedStore, copy: usize) {
 }
 
 pub(super) fn expected_conflict(secret: bool) -> Value {
-    let ids = if secret { SECRET_ITEMS } else { KEY_ITEMS };
+    let ids = if secret {
+        &SECRET_ITEMS[..]
+    } else {
+        &KEY_ITEMS[..2]
+    };
     json!({"candidates":[
-        {"item_id":ids[0],"owner":FIRST_OWNER,"created_at_ms":FIRST_MS,"in_use":true},
-        {"item_id":ids[1],"owner":SECOND_OWNER,"created_at_ms":SECOND_MS}
+        {"item_id":ids[0],"version":1,"owner":FIRST_OWNER,"created_at_ms":FIRST_MS,"in_use":true},
+        {"item_id":ids[1],"version":1,"owner":SECOND_OWNER,"created_at_ms":SECOND_MS}
     ]})
 }
 

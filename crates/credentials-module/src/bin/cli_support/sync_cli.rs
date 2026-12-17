@@ -4,16 +4,35 @@ use super::super::{
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1},
     federation::is_lower_hex_16_bytes,
-    store::{StoreOpError, SyncResolve, SyncStatus, SYNC_HANDOVER_UNAVAILABLE},
+    store::{
+        StoreOpError, SyncResolve, SyncResolveCandidate, SyncStatus, SYNC_HANDOVER_UNAVAILABLE,
+    },
 };
 
 pub(crate) fn flag_spec(verb: &str) -> FlagSpec {
     match verb {
         "status" => (&[], &["--json"]),
-        "resolve" => (&["--id", "--keep"], &[]),
+        "resolve" => (&["--id", "--keep", "--candidates"], &[]),
         "clear" => (&["--peer", "--reason"], &[]),
         _ => (&[], &[]),
     }
+}
+
+fn candidate(pair: &str) -> Option<SyncResolveCandidate> {
+    let (item_id, version) = pair.split_once(':')?;
+    if !version.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(SyncResolveCandidate {
+        item_id: item_id.into(),
+        version: version.parse().ok()?,
+    })
+}
+
+fn invalid_pick() -> CliError {
+    CliError::Usage(
+        "invalid_params: expected a sync selector, lowercase hex item id, and optional sorted id:version pairs".into(),
+    )
 }
 
 fn operation(args: &[String], opts: &ParsedOptions) -> Result<Option<AdminOpBody>, CliError> {
@@ -24,17 +43,21 @@ fn operation(args: &[String], opts: &ParsedOptions) -> Result<Option<AdminOpBody
             let pick = SyncResolve {
                 id: opts.required("--id")?,
                 keep: opts.required("--keep")?,
+                candidates: opts
+                    .optional("--candidates")
+                    .map(|pairs| {
+                        pairs
+                            .split(',')
+                            .map(candidate)
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(invalid_pick)
+                    })
+                    .transpose()?,
             };
             if !pick.is_valid() {
-                return Err(CliError::Usage(
-                    "invalid_params: expected a sync selector and a lowercase hex item id".into(),
-                ));
+                return Err(invalid_pick());
             }
-            Ok(Some(AdminOpBody::SyncResolve {
-                v,
-                id: pick.id,
-                keep: pick.keep,
-            }))
+            Ok(Some(pick.into()))
         }
         Some("clear") => {
             let peer = opts.required("--peer")?;

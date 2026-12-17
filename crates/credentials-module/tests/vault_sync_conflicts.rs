@@ -615,6 +615,7 @@ async fn concurrent_picks_survive_in_both_arrival_orders_and_an_edit_resolves_th
                     &SyncResolve {
                         id: format!("credential:{NAME}"),
                         keep: keep.clone(),
+                        candidates: None,
                     },
                     "fixture",
                 )
@@ -905,6 +906,7 @@ async fn rotated_vault_reopens_its_frozen_list_and_duplicate_without_the_old_key
             &SyncResolve {
                 id: format!("credential:{NAME}"),
                 keep: pick.item_id,
+                candidates: None,
             },
             "fixture",
         )

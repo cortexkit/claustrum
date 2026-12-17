@@ -1245,6 +1245,7 @@ async fn sync_removal_preserves_an_equal_owned_item_or_keeps_a_different_candida
                     &SyncResolve {
                         id: format!("credential:{KEY}"),
                         keep: a_item.clone(),
+                        candidates: None,
                     },
                     "operator",
                 )

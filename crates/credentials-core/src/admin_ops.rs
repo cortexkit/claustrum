@@ -537,7 +537,17 @@ pub enum AdminOpBody {
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
     #[serde(rename = "admin.sync_resolve")]
-    SyncResolve { v: u32, id: String, keep: String },
+    SyncResolve {
+        v: u32,
+        id: String,
+        keep: String,
+        #[serde(
+            default,
+            deserialize_with = "present_scope_value",
+            skip_serializing_if = "Option::is_none"
+        )]
+        candidates: Option<serde_json::Value>,
+    },
     #[serde(rename = "admin.sync_clear_condition")]
     SyncClearCondition {
         v: u32,
@@ -758,6 +768,17 @@ pub enum AdminOpBody {
     /// `ck auth member list`.
     #[serde(rename = "admin.member_list")]
     MemberList { v: u32 },
+}
+
+impl From<crate::store::SyncResolve> for AdminOpBody {
+    fn from(pick: crate::store::SyncResolve) -> Self {
+        Self::SyncResolve {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: pick.id,
+            keep: pick.keep,
+            candidates: pick.candidates.map(|pairs| serde_json::json!(pairs)),
+        }
+    }
 }
 
 /// Redacted `Debug`, hand-written rather than derived, and NOT only because of the
@@ -2945,9 +2966,25 @@ fn apply_inner(
             )?;
             Ok(serde_json::json!({ "cleared": cleared }))
         }
-        AdminOpBody::SyncResolve { id, keep, .. } => {
+        AdminOpBody::SyncResolve {
+            id,
+            keep,
+            candidates,
+            ..
+        } => {
+            let candidates = candidates
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| crate::store::SyncResolve::invalid_params())?;
             store
-                .resolve_sync_candidate(&crate::store::SyncResolve { id, keep }, actor)
+                .resolve_sync_candidate(
+                    &crate::store::SyncResolve {
+                        id,
+                        keep,
+                        candidates,
+                    },
+                    actor,
+                )
                 .map_err(|error| match error {
                     StoreOpError::NotFound => {
                         StoreOpError::Encode("not_found: no live sync candidate".into())
@@ -4536,6 +4573,7 @@ mod admin_schema_v2_tests {
                     v: v1,
                     id: "credential:opaque:example".into(),
                     keep: "a".repeat(32),
+                    candidates: None,
                 },
                 v1,
                 Some("opaque:example"),

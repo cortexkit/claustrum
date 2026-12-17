@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::sync_conflict_fixture::{
-    apply_copy, assert_no_material, expected_conflict, FIRST_MS, KEY_ID, SECRET_NAME,
+    apply_copy, assert_no_material, expected_conflict, FIRST_MS, KEY_ID, SECRET_NAME, THIRD_ITEM,
+    THIRD_MS, THIRD_OWNER,
 };
 use super::*;
 
-fn empty_rig() -> Rig {
-    let root = TestTempDir::new(format!("ck-sync-listing-{}", std::process::id()));
+fn empty_rig(case: &str) -> Rig {
+    let root = TestTempDir::new(format!("ck-sync-listing-{case}-{}", std::process::id()));
     let db_path = root.join("store.db");
     let sqlite = open_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
@@ -70,7 +71,52 @@ fn pin_key_row_metadata(rig: &Rig) {
 
 #[tokio::test]
 async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
-    let rig = empty_rig();
+    pin_samples("sync-conflict-listing-v1", &resolve_samples(false).await);
+}
+
+#[tokio::test]
+async fn sync_conflict_listing_desktop_routes_emit_v1_1_samples() {
+    let mut cases = resolve_samples(true).await;
+    let rig = empty_rig("v1.1-stale");
+    rig.bind_desktop().await;
+    apply_copy(&rig.store, 0);
+    pin_key_row_metadata(&rig);
+    apply_copy(&rig.store, 1);
+    let (_, shown) = listings(&rig).await;
+    assert_eq!(shown, cases["duplicates"][1]["response"]);
+    let params = cases["resolve"][1]["request"]["params"].clone();
+
+    apply_copy(&rig.store, 2);
+    let before = listings(&rig).await;
+    let audit = rig.store.audit_tip().unwrap();
+    let refusal = request(&rig, "sync.resolve", params.clone()).await;
+    assert_eq!(refusal["result"]["error"]["code"], "not_found");
+    assert_eq!(refusal["result"]["error"]["class"], "permanent");
+    let missing = request(
+        &rig,
+        "sync.resolve",
+        json!({"id":params["id"],"keep":"f".repeat(32)}),
+    )
+    .await;
+    assert_eq!(refusal, missing);
+    let (secret, key) = listings(&rig).await;
+    assert_eq!((&secret, &key), (&before.0, &before.1));
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    let mut expected = expected_conflict(false);
+    expected["candidates"].as_array_mut().unwrap().push(json!({
+        "item_id":THIRD_ITEM,"version":1,"owner":THIRD_OWNER,"created_at_ms":THIRD_MS
+    }));
+    assert_eq!(key["result"]["rows"][0]["sync_conflict"], expected);
+
+    cases["stale_resolve"] = json!({
+        "resolve": exchange("sync.resolve", params, refusal),
+        "listed_after_refusal": exchange("connectors.list", json!({}), key)
+    });
+    pin_samples("sync-conflict-listing-v1.1", &cases);
+}
+
+async fn resolve_samples(include_candidates: bool) -> Value {
+    let rig = empty_rig(if include_candidates { "v1.1" } else { "v1" });
     rig.bind_desktop().await;
     apply_copy(&rig.store, 0);
     pin_key_row_metadata(&rig);
@@ -84,7 +130,7 @@ async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
     assert!(signed_status(&rig).await.get("sync_conflict").is_none());
 
     apply_copy(&rig.store, 1);
-    let (mut duplicate_secret, duplicate_key) = listings(&rig).await;
+    let (mut duplicate_secret, mut duplicate_key) = listings(&rig).await;
     let secret_conflict = &duplicate_secret["result"]["secrets"][0]["sync_conflict"];
     let key_conflict = &duplicate_key["result"]["rows"][0]["sync_conflict"];
     assert_eq!(secret_conflict, &expected_conflict(true));
@@ -107,7 +153,27 @@ async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
         (format!("secret:{SECRET_NAME}"), secret_conflict),
         (format!("credential:{KEY_ID}"), key_conflict),
     ] {
-        let params = json!({"id":id,"keep":conflict["candidates"][1]["item_id"]});
+        let mut params = json!({"id":id,"keep":conflict["candidates"][1]["item_id"]});
+        if include_candidates {
+            let mut pairs: Vec<_> = conflict["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|candidate| {
+                    (
+                        candidate["item_id"].as_str().unwrap(),
+                        &candidate["version"],
+                    )
+                })
+                .collect();
+            pairs.sort_unstable_by_key(|&(id, _)| id);
+            params["candidates"] = Value::Array(
+                pairs
+                    .into_iter()
+                    .map(|(item_id, version)| json!({"item_id":item_id,"version":version}))
+                    .collect(),
+            );
+        }
         let reply = request(&rig, "sync.resolve", params.clone()).await;
         assert_eq!(reply, json!({"result":{"status":"resolved"}}));
         resolve.push(exchange("sync.resolve", params, reply));
@@ -133,7 +199,21 @@ async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
     *before = json!("00112233445566778899aabbccddeeff");
     *after = json!("00ffeeddccbbaa998877665544332211");
 
-    let cases = json!({
+    if !include_candidates {
+        // Project the older row shape and its inventory hash for the v1 recordings.
+        for conflict in [
+            &mut duplicate_secret["result"]["secrets"][0]["sync_conflict"],
+            &mut duplicate_key["result"]["rows"][0]["sync_conflict"],
+        ] {
+            for candidate in conflict["candidates"].as_array_mut().unwrap() {
+                candidate.as_object_mut().unwrap().remove("version");
+            }
+        }
+        let rows = serde_json::to_vec(&duplicate_key["result"]["rows"]).unwrap();
+        duplicate_key["result"]["version"] = json!(format!("{:x}", Sha256::digest(rows)));
+    }
+
+    json!({
         "duplicates":[
             exchange("secret.list", json!({}), duplicate_secret),
             exchange("connectors.list", json!({}), duplicate_key)
@@ -143,17 +223,17 @@ async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
             exchange("secret.list", json!({}), resolved_secret),
             exchange("connectors.list", json!({}), resolved_key)
         ]
-    });
-    pin_samples(&cases);
+    })
 }
 
 fn exchange(method: &str, params: Value, response: Value) -> Value {
     json!({"request":{"method":method,"params":params},"response":response})
 }
 
-fn pin_samples(cases: &Value) {
-    let dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sync-conflict-listing-v1");
+fn pin_samples(versioned_dir: &str, cases: &Value) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(versioned_dir);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!("{:x}  cases.json\n", Sha256::digest(bytes.as_bytes()));
     for (name, contents) in [("cases.json", bytes), ("SHA256SUMS", sums)] {

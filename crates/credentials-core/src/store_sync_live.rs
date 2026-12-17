@@ -195,6 +195,7 @@ pub(super) fn open_owned_value(
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SyncCandidate {
     pub item_id: String,
+    pub version: u64,
     pub owner: String,
     pub created_at_ms: i64,
     #[serde(default, skip_serializing_if = "not_in_use")]
@@ -462,6 +463,7 @@ pub(in crate::store) fn conflicts_from_snapshot(
                     .map(|candidate| SyncCandidate {
                         in_use: candidate.id == *backing,
                         item_id: candidate.id,
+                        version: candidate.version,
                         owner: candidate.owner.to_owned(),
                         created_at_ms: candidate.created_at_ms,
                     })

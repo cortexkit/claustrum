@@ -3,14 +3,34 @@
 use super::{apply::ItemName, live::ApplyRow, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+
+const MAX_SYNC_RESOLVE_CANDIDATES: usize = 256;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncResolveCandidate {
+    pub item_id: String,
+    pub version: u64,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncResolve {
     pub id: String,
     pub keep: String,
+    #[serde(default, deserialize_with = "present_candidates")]
+    pub candidates: Option<Vec<SyncResolveCandidate>>,
+}
+
+fn present_candidates<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<SyncResolveCandidate>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 impl SyncResolve {
@@ -27,8 +47,28 @@ impl SyncResolve {
         }
     }
 
+    fn validated_name(&self) -> Option<SyncName<'_>> {
+        self.name().filter(|_| {
+            is_lower_hex_16_bytes(&self.keep)
+                && self.candidates.as_ref().is_none_or(|candidates| {
+                    (2..=MAX_SYNC_RESOLVE_CANDIDATES).contains(&candidates.len())
+                        && candidates
+                            .iter()
+                            .all(|c| apply::address(&c.item_id, c.version))
+                        && candidates
+                            .windows(2)
+                            .all(|pair| pair[0].item_id < pair[1].item_id)
+                        && candidates.iter().any(|c| c.item_id == self.keep)
+                })
+        })
+    }
+
     pub fn is_valid(&self) -> bool {
-        is_lower_hex_16_bytes(&self.keep) && self.name().is_some()
+        self.validated_name().is_some()
+    }
+
+    pub(crate) fn invalid_params() -> StoreOpError {
+        StoreOpError::Encode("invalid_params: invalid sync candidate selector or item id".into())
     }
 }
 
@@ -39,13 +79,8 @@ impl EncryptedStore {
         actor: &str,
     ) -> Result<(), StoreOpError> {
         let name = pick
-            .name()
-            .filter(|_| is_lower_hex_16_bytes(&pick.keep))
-            .ok_or_else(|| {
-                StoreOpError::Encode(
-                    "invalid_params: invalid sync candidate selector or item id".into(),
-                )
-            })?;
+            .validated_name()
+            .ok_or_else(SyncResolve::invalid_params)?;
         let (domain, id) = name.parts();
         let name = ItemName {
             domain: match name {
@@ -62,6 +97,14 @@ impl EncryptedStore {
             let Some(kept) = candidates.iter().find(|candidate| candidate.id == pick.keep) else {
                 return Ok(Err(StoreOpError::NotFound));
             };
+            if let Some(expected) = &pick.candidates {
+                // Compare per-id versions; an edit can raise a version without changing the id.
+                let mut actual: Vec<_> = candidates.iter().map(|c| (c.id.as_str(), c.version)).collect();
+                actual.sort_unstable();
+                if !actual.into_iter().eq(expected.iter().map(|c| (c.item_id.as_str(), c.version))) {
+                    return Ok(Err(StoreOpError::NotFound));
+                }
+            }
             let current = sync_local::row_value(tx, &self.key, name.as_name())?;
             if matches!(current, sync_local::RowValue::Ineligible) {
                 return Ok(Err(StoreOpError::NotFound));

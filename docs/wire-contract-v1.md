@@ -3668,17 +3668,20 @@ item (least `created_at_ms`, then least `item_id`). An existing authorized
 inventory row for the name may add `sync_conflict: {candidates: [...]}`; the
 member is omitted when there is no duplicate. Readers also accept listings
 from vaults that do not send this member. There is no new inventory or visibility
-grant. Each candidate carries `item_id`, `owner` and `created_at_ms`.
+grant. Each candidate carries `item_id`, its current `version`, `owner` and
+`created_at_ms`. `version` is the same integer as on a sync item: 1 through
+`2^53−1`.
 Exactly one, the item being served, also carries `in_use: true`; other
 candidates omit `in_use`. List every live candidate, including the one being
-served. Candidate values, versions, and value digests are never listed.
+served. Candidate values and value digests are never listed.
 
 The member appears on `result.secrets[]` for the [trusted desktop
 `secret.list`](#secretlist), on `result.rows[]` for [`connectors.list`](#16-vault-connectors-connectorslist-connectorswatch),
 and on `result.credentials[]` for authenticated `admin.status` (including
 [`operator.op`](#20-operatorop--desktop-vault-operations)). `ck auth list --json`
 passes it through on `credentials[]`. The human `ck auth list` and `ck auth secret list`
-print the candidates under the existing row. See the [desktop exchanges](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1/).
+print the candidates under the existing row. See the [desktop exchanges](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.1/)
+and the [original exchanges without a candidate set](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1/).
 
 For example, the following is the optional member on an inventory row, not a
 standalone listing response:
@@ -3687,20 +3690,31 @@ standalone listing response:
 {
   "sync_conflict": {
     "candidates": [
-      {"item_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","owner":"11111111111111111111111111111111","created_at_ms":1700000000000,"in_use":true},
-      {"item_id":"cccccccccccccccccccccccccccccccc","owner":"22222222222222222222222222222222","created_at_ms":1700000001000}
+      {"item_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":1,"owner":"11111111111111111111111111111111","created_at_ms":1700000000000,"in_use":true},
+      {"item_id":"cccccccccccccccccccccccccccccccc","version":2,"owner":"22222222222222222222222222222222","created_at_ms":1700000001000}
     ]
   }
 }
 ```
 
 `sync.resolve` is a mutation on the existing trusted desktop operator carrier
-(see [§ 20](#20-operatorop--desktop-vault-operations)). It accepts exactly
-`{id, keep}`: `id` is `secret:<name>` or `credential:<id>` and `keep` is the
-candidate's `item_id`. Success is `Response.result: {"status":"resolved"}`.
-The vault checks that the id is still a live candidate of that name in the
-write transaction. Resolving is an edit with the kept value: raise the kept
-item if owned, or create an owned item if not. When a version cannot rise, or
+(see [§ 20](#20-operatorop--desktop-vault-operations)). It accepts `{id, keep}`
+and an optional `candidates` array: `id` is `secret:<name>` or `credential:<id>`
+and `keep` is the chosen candidate's `item_id`. `candidates` contains 2 to 256
+`{item_id, version}` pairs with unique ids in ascending lexicographic order,
+including `keep`. Each item id is 32 lowercase hex digits, and each version is
+an integer from 1 through `2^53−1`. The cap applies only to the request, not the
+listing; each candidate represents a computer's version, so a real listing is
+expected to stay well below the cap. Desktop should always send the full set
+of ids and versions it showed, sorted by item id rather than display order.
+
+Success is `Response.result: {"status":"resolved"}`. In the write transaction,
+the vault checks that `keep` is still live for that name and, if `candidates`
+is present, that the ids and versions match the full current live set. An edit
+can raise a version without changing the item id, so an id match alone is not
+enough. Without `candidates`, only the chosen item is checked. Resolving is an
+edit with the kept value: raise the kept item if owned, or create an owned item
+if not. When a version cannot rise, or
 the kept item existed before the current recovery mode (from startup or bucket
 reset until the startup check finishes), retire the owned id and create a new
 one instead. Retire the other owned items and write exact-version notes for all
@@ -3710,20 +3724,18 @@ peer. The resolve never writes an item owned by someone else.
 | Refusal | Where | When |
 |---|---|---|
 | `operator_carrier_required` | Classless route `Error` (§ 20) | The route lacks the required trusted operator carrier, before parameters or candidates are inspected. |
-| `not_found` / `permanent` | `Response.result.error` | No such live candidate of that name; stale and wrong-name picks are indistinguishable and write nothing. |
+| `invalid_params` | Classless transport Error (§ 1a); signed `admin.op` uses `admin_refused` with `invalid_params/permanent` in the message | Invalid selector, `keep`, or `candidates`. |
+| `not_found` / `permanent` | `Response.result.error`; signed `admin.op` uses `admin_refused` with `not_found/permanent` in the message | No such live candidate of that name, or a candidate id or version changed. These refusals are indistinguishable and write nothing. |
 
-A malformed request, including an invalid selector or a `keep` that is not 32
-lowercase hex digits, receives the classless transport `invalid_params` `Error`
-frame from § 1a, not a result error.
-
-The local operator command `ck auth sync resolve --id <selector> --keep <item_id>`
+The local operator command
+`ck auth sync resolve --id <selector> --keep <item_id> [--candidates <id:version,...>]`
 uses the same validation, transaction, and usual CLI exit codes for permanent
 refusals.
 
 Example request parameters and complete success response body:
 
 ```json
-{"id":"credential:opaque:example","keep":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"id":"credential:opaque:example","keep":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","candidates":[{"item_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":1},{"item_id":"cccccccccccccccccccccccccccccccc","version":2}]}
 ```
 
 ```json
@@ -9902,11 +9914,12 @@ These bodies go through the signed `admin.op` challenge, not through
 
 | `op` | Other members | Success `result` |
 |---|---|---|
-| `admin.sync_resolve` | `id`, `keep` as on desktop `sync.resolve` | `{"status":"resolved"}` |
+| `admin.sync_resolve` | `id`, `keep`, optional `candidates` (`{item_id, version}` pairs) as on desktop `sync.resolve` | `{"status":"resolved"}` |
 | `admin.sync_clear_condition` | `peer` (32 lowercase hex fingerprint), `reason` (`handover_unavailable` only) | `{"cleared":true}` or `{"cleared":false}` if already inactive or absent |
 
-Malformed selectors, item ids, fingerprints and reasons are `invalid_params`
-permanent admin refusals. A stale or wrong-name pick is `not_found` permanent.
+Malformed selectors, item ids, candidate arrays, fingerprints and reasons are
+`invalid_params` permanent admin refusals. A stale or wrong-name pick, or a
+changed candidate id or version, is `not_found` permanent.
 Acknowledgment clears the current hand-over condition but keeps its counter
 and does not clear an unreadable retained list.
 

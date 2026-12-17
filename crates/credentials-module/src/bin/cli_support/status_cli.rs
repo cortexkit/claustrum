@@ -939,8 +939,9 @@ pub(super) fn print_sync_conflict(
         .map(|candidate| {
             let in_use = if candidate.in_use { ", in use" } else { "" };
             format!(
-                "{} ({} at {} UTC{in_use})",
+                "{}:{} ({} at {} UTC{in_use})",
                 candidate.item_id,
+                candidate.version,
                 candidate.owner,
                 format_ts_ms(candidate.created_at_ms)
             )

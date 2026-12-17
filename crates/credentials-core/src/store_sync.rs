@@ -12,7 +12,7 @@ mod handover;
 pub(super) mod live;
 #[path = "store_sync_resolve.rs"]
 mod resolve;
-pub use resolve::SyncResolve;
+pub use resolve::{SyncResolve, SyncResolveCandidate};
 #[path = "store_sync_status.rs"]
 mod status;
 pub use status::{SyncHeldRow, SyncPeerStatus, SyncStatus, SYNC_HANDOVER_UNAVAILABLE};

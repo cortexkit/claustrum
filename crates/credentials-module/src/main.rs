@@ -3137,8 +3137,7 @@ async fn serve_operator(
     let result = if method == OP_OPERATOR_OP {
         operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
     } else if method == federation::sync_resolve::OP {
-        // The trusted bind is independent of the body, which must contain
-        // exactly the two selector fields and has no bearer form.
+        // The trusted bind is independent of the body; there is no bearer form.
         let Some(bind) =
             operator_admission::admitted_bind(bind, &routes.0, header, &serde_json::Value::Null)
         else {
@@ -3151,7 +3150,7 @@ async fn serve_operator(
                 header.epoch,
                 header.corr,
                 "invalid_params",
-                "expected a sync selector and a lowercase hex item id",
+                "expected a sync selector, lowercase hex item id, and optional sorted item id/version pairs",
             )?;
             return send_live_operator_frame(writer, header, routes, frame).await;
         };

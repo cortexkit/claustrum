@@ -1496,12 +1496,89 @@ async fn sync_resolve_requires_the_desktop_carrier_before_inspecting_params() {
 }
 
 #[tokio::test]
-async fn sync_resolve_desktop_keeps_the_requested_copy() {
+async fn sync_resolve_rejects_malformed_candidates_on_each_carrier() {
+    let desktop = Rig::new(vec![]);
+    desktop.bind_desktop().await;
+    let signed = Rig::new(vec![]);
+    signed.bind(EPOCH, Principal::Direct, None, None).await;
+    let keep = "a".repeat(32);
+    let other = "b".repeat(32);
+    let pair = |id: &str, version: u64| json!({"item_id":id,"version":version});
+    for candidates in [
+        json!([pair(&other, 1), pair(&"c".repeat(32), 1)]),
+        json!([pair(&keep, 1), pair(&keep, 2)]),
+        json!([pair(&keep, 1), pair(&"z".repeat(32), 1)]),
+        json!([pair(&"B".repeat(32), 1), pair(&keep, 1)]),
+        json!([pair(&other, 1), pair(&keep, 1)]),
+        json!([pair(&keep, 1), pair(&other, 0)]),
+        json!([pair(&keep, 1), pair(&other, 9_007_199_254_740_992)]),
+        json!([pair(&keep, 1), {"item_id":other}]),
+        json!([pair(&keep, 1), {"item_id":other,"version":"1"}]),
+        json!([pair(&keep, 1), {"item_id":other,"version":1,"extra":true}]),
+        json!([keep, other]),
+        json!(null),
+        json!(keep),
+    ] {
+        let mut params =
+            json!({"id":"credential:opaque:example","keep":keep,"candidates":candidates});
+        let invalid = desktop.request("sync.resolve", params.clone()).await;
+        assert_eq!(invalid.header.ty, FrameType::Error, "{params}");
+        let body: Value = serde_json::from_slice(&invalid.body).unwrap();
+        assert_eq!(body["code"], "invalid_params", "{params}");
+        assert!(body.get("class").is_none());
+
+        params["op"] = json!("admin.sync_resolve");
+        params["v"] = json!(1);
+        let invalid = signed
+            .request(OP_ADMIN_OP, signed.signed_admin_params(&params).await)
+            .await;
+        assert_eq!(invalid.header.ty, FrameType::Error, "{params}");
+        let body: Value = serde_json::from_slice(&invalid.body).unwrap();
+        assert_eq!(body["code"], "admin_refused", "{params}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("invalid_params/permanent"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sync_resolve_candidate_count_accepts_2_and_256_refuses_1_and_257() {
+    let desktop = Rig::new(vec![]);
+    desktop.bind_desktop().await;
+    for (count, valid) in [(1, false), (2, true), (256, true), (257, false)] {
+        let pairs: Vec<_> = (0..count)
+            .map(|id| json!({"item_id":format!("{id:032x}"),"version":9_007_199_254_740_991_u64}))
+            .collect();
+        let reply = desktop
+            .request(
+                "sync.resolve",
+                json!({
+                    "id":"credential:opaque:example", "keep":pairs[0]["item_id"], "candidates":pairs
+                }),
+            )
+            .await;
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        if valid {
+            assert_eq!(reply.header.ty, FrameType::Response, "{count}");
+            assert_eq!(body["result"]["error"]["code"], "not_found");
+        } else {
+            assert_eq!(reply.header.ty, FrameType::Error, "{count}");
+            assert_eq!(body["code"], "invalid_params");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_resolve_signed_admin_checks_candidates_and_keeps_the_requested_copy() {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
 
     let rig = Rig::new(vec![]);
-    rig.bind_desktop().await;
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
     let own_box = "c".repeat(32);
     let id = "opaque:example";
     for (writer, item, value) in [('a', '1', b"first"), ('b', '2', b"other")] {
@@ -1525,11 +1602,24 @@ async fn sync_resolve_desktop_keeps_the_requested_copy() {
             .unwrap();
         assert_eq!(outcome, SyncApplyOutcome::Applied);
     }
+    let mut op = json!({"op":"admin.sync_resolve","v":1,"id":"credential:opaque:example",
+    "keep":"2".repeat(32),"candidates":[
+        {"item_id":"1".repeat(32),"version":1}, {"item_id":"2".repeat(32),"version":2}
+    ]});
+    let stale = rig
+        .request(OP_ADMIN_OP, rig.signed_admin_params(&op).await)
+        .await;
+    assert_eq!(stale.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&stale.body).unwrap();
+    assert_eq!(body["code"], "admin_refused");
+    assert!(body["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("not_found/permanent"));
+
+    op["candidates"][1]["version"] = json!(1);
     let reply = rig
-        .request(
-            "sync.resolve",
-            json!({"id":"credential:opaque:example","keep":"2".repeat(32)}),
-        )
+        .request(OP_ADMIN_OP, rig.signed_admin_params(&op).await)
         .await;
     assert_eq!(reply.header.ty, FrameType::Response);
     assert_eq!(

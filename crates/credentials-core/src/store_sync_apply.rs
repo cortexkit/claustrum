@@ -199,7 +199,7 @@ pub(super) fn generation(text: &str) -> Option<u64> {
     (n.to_string() == text).then_some(n)
 }
 
-fn address(id: &str, version: u64) -> bool {
+pub(super) fn address(id: &str, version: u64) -> bool {
     is_lower_hex_16_bytes(id) && (1..=MAX_ITEM_VERSION).contains(&version)
 }
 
@@ -905,6 +905,7 @@ mod tests {
     use crate::store::{
         sync_local::tests::{count, item_meta},
         taxonomy_tests::rig,
+        SyncResolveCandidate,
     };
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde_json::{json, Value};
@@ -1194,6 +1195,7 @@ mod tests {
         let pick = |id: &str, keep: &str| SyncResolve {
             id: format!("credential:{id}"),
             keep: keep.into(),
+            candidates: None,
         };
         let audit = store.read_audit(None).unwrap();
         for bad in [pick(OTHER, Y), pick(ID, Z)] {
@@ -1221,6 +1223,126 @@ mod tests {
         ));
     }
 
+    fn resolve_candidates(items: &[(&str, u64)]) -> Vec<SyncResolveCandidate> {
+        let mut candidates: Vec<_> = items
+            .iter()
+            .map(|&(item_id, version)| SyncResolveCandidate {
+                item_id: item_id.into(),
+                version,
+            })
+            .collect();
+        candidates.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+        candidates
+    }
+
+    #[test]
+    fn sync_resolve_changed_set_refuses_before_retiring_or_writing_notes() {
+        let (_root, store) = rig("sync-resolve-changed-set", 81);
+        store
+            .create(ID, &crate::store::taxonomy_tests::api_record())
+            .unwrap();
+        let own = text(&store, "SELECT item_id FROM sync_owned_items");
+        let ids = || {
+            let mut ids: Vec<_> = store
+                .sync_conflict_for("credential", ID)
+                .unwrap()
+                .unwrap()
+                .candidates
+                .into_iter()
+                .map(|candidate| candidate.item_id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let receive_copy = |writer, item, value| {
+            let copy = list(1, &[credential(item, writer, ID, 1, value)], &[]);
+            assert_eq!(receive(&store, writer, 1, &copy), SyncApplyOutcome::Applied);
+        };
+        receive_copy(A, Y, b"alpha");
+        let shown = resolve_candidates(&[(&own, 1), (Y, 1)]);
+        assert_eq!(
+            ids(),
+            shown
+                .iter()
+                .map(|candidate| candidate.item_id.clone())
+                .collect::<Vec<_>>()
+        );
+        receive_copy(B, X, b"bravo");
+        let mut all = vec![X.to_owned(), Y.to_owned(), own.clone()];
+        all.sort_unstable();
+        let audit = store.audit_tip().unwrap();
+
+        let mut pick = SyncResolve {
+            id: format!("credential:{ID}"),
+            keep: Y.into(),
+            candidates: None,
+        };
+        for expected in [shown, resolve_candidates(&[(&own, 1), (Y, 1), (Z, 1)])] {
+            pick.candidates = Some(expected);
+            assert!(matches!(
+                store.resolve_sync_candidate(&pick, "test"),
+                Err(StoreOpError::NotFound)
+            ));
+            assert_eq!(store.audit_tip().unwrap(), audit);
+            assert_eq!(count(&store, "sync_retired_items"), 0);
+            assert_eq!(count(&store, "sync_replace_notes"), 0);
+            assert_eq!(text(&store, "SELECT item_id FROM sync_owned_items"), own);
+            assert_eq!(ids(), all);
+        }
+
+        pick.candidates = Some(resolve_candidates(&[(&own, 1), (X, 1), (Y, 1)]));
+        store.resolve_sync_candidate(&pick, "test").unwrap();
+        payload(&store, ID, b"alpha");
+        assert_eq!(count(&store, "sync_retired_items"), 1);
+        assert_eq!(count(&store, "sync_replace_notes"), 2);
+        assert!(store.sync_conflict_for("credential", ID).unwrap().is_none());
+    }
+
+    #[test]
+    fn sync_resolve_in_place_edit_refuses_without_writes() {
+        let (_root, store) = rig("sync-resolve-in-place-edit", 82);
+        let receive_copy = |writer, item, version, value: &[u8]| {
+            let copy = list(
+                version,
+                &[credential(item, writer, ID, version, value)],
+                &[],
+            );
+            assert_eq!(
+                receive(&store, writer, version, &copy),
+                SyncApplyOutcome::Applied
+            );
+        };
+        receive_copy(A, X, 1, b"first");
+        receive_copy(B, Y, 1, b"other");
+        let listed = || store.sync_conflict_for("credential", ID).unwrap().unwrap();
+        let before_edit = listed();
+        let mut pick = SyncResolve {
+            id: format!("credential:{ID}"),
+            keep: Y.into(),
+            candidates: Some(resolve_candidates(&[(X, 1), (Y, 1)])),
+        };
+        receive_copy(B, Y, 2, b"edited");
+        let mut expected = before_edit;
+        expected.candidates[1].version = 2;
+        assert_eq!(listed(), expected);
+        let audit = store.audit_tip().unwrap();
+
+        assert!(matches!(
+            store.resolve_sync_candidate(&pick, "test"),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(store.audit_tip().unwrap(), audit);
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert_eq!(count(&store, "sync_retired_items"), 0);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!(listed(), expected);
+        payload(&store, ID, b"first");
+
+        pick.candidates = Some(resolve_candidates(&[(X, 1), (Y, 2)]));
+        store.resolve_sync_candidate(&pick, "test").unwrap();
+        payload(&store, ID, b"edited");
+    }
+
     #[test]
     fn sync_resolve_raises_an_owned_pick_only_if_its_recovery_allows_it() {
         for (seed, recovering) in [(74, false), (75, true)] {
@@ -1239,6 +1361,7 @@ mod tests {
                     &SyncResolve {
                         id: format!("credential:{ID}"),
                         keep: own.clone(),
+                        candidates: None,
                     },
                     "test",
                 )
@@ -1794,8 +1917,8 @@ mod tests {
             serde_json::to_value(store.sync_conflict_for("credential", ID).unwrap().unwrap())
                 .unwrap(),
             json!({"candidates":[
-                {"item_id": X,"owner": A,"created_at_ms": 10,"in_use": true},
-                {"item_id": Y,"owner": B,"created_at_ms": 10}
+                {"item_id": X,"version":1,"owner": A,"created_at_ms": 10,"in_use": true},
+                {"item_id": Y,"version":1,"owner": B,"created_at_ms": 10}
             ]})
         );
         payload(&store, ID, b"same");

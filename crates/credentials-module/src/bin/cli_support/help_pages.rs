@@ -98,8 +98,8 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
             "  --json  print the status as JSON\n\nNOTES\nShows generations, counts, and conditions, never key or secret values.",
         ),
         "sync resolve" => (
-            " --id <selector> --keep <item_id>",
-            "  --id <selector>   secret:<name> or credential:<id>\n  --keep <item_id>  a live candidate's 32-character lowercase hex id\n\nNOTES\nUse the item id from the duplicate listing, not the owning computer's id.\nThis edits the key or secret to keep the chosen value.",
+            " --id <selector> --keep <item_id>\n                     [--candidates <id:version,...>]",
+            "  --id <selector>                   secret:<name> or credential:<id>\n  --keep <item_id>                  the chosen 32-character lowercase hex id\n  --candidates <id:version,...>     all shown pairs, sorted by item id\n\nNOTES\nUse the item id from the duplicate listing, not the owning computer's id.\nThis edits the key or secret to keep the chosen value. With --candidates,\nresolve refuses if any item or version changed since the listing.",
         ),
         "sync clear" => (
             " --peer <fingerprint> --reason handover_unavailable",

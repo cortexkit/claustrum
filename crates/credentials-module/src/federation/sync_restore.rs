@@ -73,52 +73,47 @@ pub(super) async fn check(
     let (store, views, connections) = (Arc::clone(store), views.clone(), connections.clone());
     let (hybrid_id, fleet_key) = (identity.hybrid_id.clone(), identity.fleet_key);
     let result = store_work(move || {
-        views
-            .with_current(|| {
-                if !matches!(connections.has_changed(), Ok(false)) {
-                    return Ok(SyncRestoreOutcome::Retry);
-                }
-                let feedback = rounds
-                    .iter()
-                    .map(|round| {
-                        round
-                            .incoming
-                            .as_ref()
-                            .and_then(|entry| round.peer.open(&store, &own_box, &hybrid_id, entry))
-                            .map(|incoming| incoming.restore_feedback(&store))
-                            .transpose()
-                            .map(Option::flatten)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let observations = rounds
-                    .iter()
-                    .zip(&feedback)
-                    .map(|(round, facts)| {
-                        let peer = &round.peer;
-                        let observed = round.outgoing.as_ref().and_then(|entry| {
-                            outgoing_generation(
-                                &own_box,
-                                (&peer.box_id, &peer.public),
-                                &fleet_key,
-                                entry,
-                            )
-                        });
-                        SyncAbandonPeer {
-                            fingerprint: &peer.fingerprint,
-                            stream_key: &peer.stream_key,
-                            writer_box: &peer.box_id,
-                            observed_own_generation: observed.map(|g| g.get() as u64),
-                            feedback: facts.as_ref(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let _connection = connections.borrow();
-                if !matches!(connections.has_changed(), Ok(false)) {
-                    return Ok(SyncRestoreOutcome::Retry);
-                }
-                store.check_sync_restore(&own_box, recovery.as_deref(), &observations)
+        if !views.current() || !matches!(connections.has_changed(), Ok(false)) {
+            return Ok(SyncRestoreOutcome::Retry);
+        }
+        let feedback = rounds
+            .iter()
+            .map(|round| {
+                round
+                    .incoming
+                    .as_ref()
+                    .and_then(|entry| round.peer.open(&store, &own_box, &hybrid_id, entry))
+                    .map(|incoming| incoming.restore_feedback(&store))
+                    .transpose()
+                    .map(Option::flatten)
             })
-            .unwrap_or(Ok(SyncRestoreOutcome::Retry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let observations = rounds
+            .iter()
+            .zip(&feedback)
+            .map(|(round, facts)| {
+                let peer = &round.peer;
+                let observed = round.outgoing.as_ref().and_then(|entry| {
+                    outgoing_generation(&own_box, (&peer.box_id, &peer.public), &fleet_key, entry)
+                });
+                SyncAbandonPeer {
+                    fingerprint: &peer.fingerprint,
+                    stream_key: &peer.stream_key,
+                    writer_box: &peer.box_id,
+                    observed_own_generation: observed.map(|g| g.get() as u64),
+                    feedback: facts.as_ref(),
+                }
+            })
+            .collect::<Vec<_>>();
+        // Like both sync views, the connection view is read only once the store
+        // writer is held, and kept until the decision commits.
+        let mut hold = views.hold();
+        let mut _connection = None;
+        store.check_sync_restore(&own_box, recovery.as_deref(), &observations, || {
+            let current = hold.check();
+            _connection = Some(connections.borrow());
+            current && matches!(connections.has_changed(), Ok(false))
+        })
     })
     .await
     .map_err(|_| ())?;

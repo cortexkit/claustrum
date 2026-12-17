@@ -248,8 +248,9 @@ impl Incoming<'_> {
     pub(super) fn apply(
         &self,
         store: &EncryptedStore,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<Option<SyncApplyOutcome>, StoreOpError> {
-        store.apply_current_sync_list(&self.ctx, self.plaintext.as_ref())
+        store.apply_current_sync_list(&self.ctx, self.plaintext.as_ref(), still_current)
     }
 
     pub(super) fn restore_feedback(

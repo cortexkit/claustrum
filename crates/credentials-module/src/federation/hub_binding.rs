@@ -205,13 +205,14 @@ pub(crate) async fn run_binding_feed(
 }
 
 fn replace_if_changed(joined: &watch::Sender<Option<HubBindings>>, current: Option<HubBindings>) {
-    joined.send_if_modified(|prior| {
-        if *prior == current {
-            return false;
-        }
-        *prior = current;
-        true
-    });
+    // `send_if_modified` takes the write lock even when nothing changes. Store
+    // writers read this view while holding the SQLite writer, so a needless
+    // write lock makes them wait for every reader; compare under a read first.
+    // This task is the only sender, so the view cannot change in between.
+    if *joined.borrow() == current {
+        return;
+    }
+    joined.send_replace(current);
 }
 
 fn machine_id(peer: &Value) -> Option<&str> {

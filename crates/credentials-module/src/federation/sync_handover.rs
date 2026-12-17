@@ -59,15 +59,13 @@ pub(super) async fn finish_removals(
         {
             let (store, views) = (Arc::clone(store), views.clone());
             store_work(move || {
-                views
-                    .with_current(|| {
-                        store.record_sync_transport_condition(
-                            &target.fingerprint,
-                            &target.stream_key,
-                            SyncTransportCondition::RemovalTargetUnavailable,
-                        )
-                    })
-                    .unwrap_or(Ok(()))
+                let mut hold = views.hold();
+                store.record_sync_transport_condition(
+                    &target.fingerprint,
+                    &target.stream_key,
+                    SyncTransportCondition::RemovalTargetUnavailable,
+                    || hold.check(),
+                )
             })
             .await
             .map_err(|_| ())?;
@@ -94,9 +92,8 @@ async fn finish_one(
             own_box.to_owned(),
         );
         let confirmed = store_work(move || {
-            views
-                .with_current(|| store.confirm_sync_removal(&own_box, &target))
-                .unwrap_or(Ok(false))
+            let mut hold = views.hold();
+            store.confirm_sync_removal(&own_box, &target, || hold.check())
         })
         .await
         .map_err(|_| ())?;
@@ -129,9 +126,8 @@ async fn finish_one(
             own_box.to_owned(),
         );
         store_work(move || {
-            views
-                .with_current(|| store.reserve_sync_removal_end(&own_box, &target, observed))
-                .unwrap_or(Ok(None))
+            let mut hold = views.hold();
+            store.reserve_sync_removal_end(&own_box, &target, observed, || hold.check())
         })
         .await
         .map_err(|_| ())?

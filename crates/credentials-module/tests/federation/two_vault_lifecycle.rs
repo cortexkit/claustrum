@@ -159,6 +159,48 @@ async fn wait_for_store<T>(
     .ok()
 }
 
+/// How long one test may run, teardown included, before it is reported as hung.
+/// Every wait inside a test has its own smaller budget; this one only fires when
+/// those cannot, because a synchronous call has blocked the test's runtime thread.
+const TEST_HANG_GUARD: Duration = Duration::from_secs(120);
+
+/// Run one test on its own thread and current-thread runtime, the same shape as
+/// `#[tokio::test]`, and fail it with a message if it has not finished in time.
+///
+/// Dropping the runtime waits for every store job it started, so a store job
+/// that never returns would hang the test after its own wait had already
+/// panicked, and the test harness would never print that panic.
+fn within_hang_guard<F: std::future::Future<Output = ()>>(
+    name: &'static str,
+    steps: impl FnOnce() -> F + Send + 'static,
+) {
+    let (finished, done) = std::sync::mpsc::channel();
+    let test = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime");
+            runtime.block_on(steps());
+            drop(runtime);
+            let _ = finished.send(());
+        })
+        .expect("test thread");
+    match done.recv_timeout(TEST_HANG_GUARD) {
+        Ok(()) => test.join().expect("test thread"),
+        // The test panicked, and its runtime has shut down.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match test.join() {
+            Ok(()) => unreachable!("the test thread ended without finishing"),
+            Err(panic) => std::panic::resume_unwind(panic),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+            "{name} did not finish within {TEST_HANG_GUARD:?}, teardown included: \
+             its runtime thread or one of its store jobs is blocked"
+        ),
+    }
+}
+
 async fn prepare(
     root: &Path,
     fingerprint: &str,
@@ -249,8 +291,15 @@ fn login(org: &str) -> VaultRecord {
     row
 }
 
-#[tokio::test]
-async fn publishes_login_updates_and_ended_preserves_manual_copies() {
+#[test]
+fn publishes_login_updates_and_ended_preserves_manual_copies() {
+    within_hang_guard(
+        stringify!(publishes_login_updates_and_ended_preserves_manual_copies),
+        publishes_login_updates_and_ended_preserves_manual_copies_steps,
+    );
+}
+
+async fn publishes_login_updates_and_ended_preserves_manual_copies_steps() {
     let rig = Rig::new("hub-entries-ended").await;
     let original = rig.wait_for_login("original", PAIR).await;
     let generation = || {
@@ -302,8 +351,15 @@ async fn publishes_login_updates_and_ended_preserves_manual_copies() {
     assert_eq!(rig.member.remote_record(MANUAL).unwrap(), Some(manual));
 }
 
-#[tokio::test]
-async fn outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_copy() {
+#[test]
+fn outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_copy() {
+    within_hang_guard(
+        stringify!(outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_copy),
+        outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_copy_steps,
+    );
+}
+
+async fn outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_copy_steps() {
     let rig = Rig::new("hub-entries-outage").await;
     let original = rig.wait_for_login("original", PAIR).await;
     let version = rig.home.list_hub_login_targets().unwrap()[0].generation;
@@ -338,8 +394,15 @@ async fn outage_and_replacement_catch_up_and_an_empty_bucket_reset_keeps_the_cop
     );
 }
 
-#[tokio::test]
-async fn re_pair_replaces_the_previous_automatic_copy() {
+#[test]
+fn re_pair_replaces_the_previous_automatic_copy() {
+    within_hang_guard(
+        stringify!(re_pair_replaces_the_previous_automatic_copy),
+        re_pair_replaces_the_previous_automatic_copy_steps,
+    );
+}
+
+async fn re_pair_replaces_the_previous_automatic_copy_steps() {
     let rig = Rig::new("hub-entries-re-pair").await;
     let original = rig.wait_for_login("original", PAIR).await;
     rig.re_pair().await;
@@ -348,8 +411,15 @@ async fn re_pair_replaces_the_previous_automatic_copy() {
     assert_eq!(rig.member.list_remote_records().unwrap(), [replacement]);
 }
 
-#[tokio::test]
-async fn signed_member_manifest_report_becomes_readiness_on_the_home() {
+#[test]
+fn signed_member_manifest_report_becomes_readiness_on_the_home() {
+    within_hang_guard(
+        stringify!(signed_member_manifest_report_becomes_readiness_on_the_home),
+        signed_member_manifest_report_becomes_readiness_on_the_home_steps,
+    );
+}
+
+async fn signed_member_manifest_report_becomes_readiness_on_the_home_steps() {
     let rig = Rig::new("hub-entries-manifest").await;
     rig.wait_for_login("original", PAIR).await;
     rig.home
@@ -390,8 +460,15 @@ async fn signed_member_manifest_report_becomes_readiness_on_the_home() {
     assert_eq!(member.version, Some(28));
 }
 
-#[tokio::test]
-async fn a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachable() {
+#[test]
+fn a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachable() {
+    within_hang_guard(
+        stringify!(a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachable),
+        a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachable_steps,
+    );
+}
+
+async fn a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachable_steps() {
     let mut rig = Rig::new("hub-entries-cold-unpair").await;
     rig.wait_for_login("original", PAIR).await;
     let manual = rig

@@ -34,14 +34,17 @@ impl EncryptedStore {
         })?)
     }
 
+    /// `still_current` runs once the write fence is held and before anything is
+    /// written; returning false confirms nothing. It must not access the store.
     pub fn confirm_sync_removal(
         &self,
         own_box: &str,
         target: &SyncRemovalTarget,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<bool, StoreOpError> {
         let (confirmed, _) = self.fenced_write_after_commit(
             |tx| {
-                if !super::transport::ready_for_items(tx, own_box)? {
+                if !still_current() || !super::transport::ready_for_items(tx, own_box)? {
                     return Ok((false, Vec::new()));
                 }
                 if tx.execute(
@@ -70,14 +73,17 @@ impl EncryptedStore {
     }
 
     /// Reserve an end marker for an already confirmed removal, not a list.
+    /// `still_current` runs once the write fence is held; returning false
+    /// reserves nothing. It must not access the store.
     pub fn reserve_sync_removal_end(
         &self,
         own_box: &str,
         target: &SyncRemovalTarget,
         observed: Option<HubGeneration>,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<Option<HubGeneration>, StoreOpError> {
         Ok(self.fenced_write(|tx| {
-            if !super::transport::ready_for_items(tx, own_box)? { return Ok(None); }
+            if !still_current() || !super::transport::ready_for_items(tx, own_box)? { return Ok(None); }
             let Some(written) = tx.query_row(
                 "SELECT written_generation FROM sync_peers
                  WHERE fingerprint = ?1 AND stream_key = ?2 AND box = ?3 AND removed = 1 AND removal_ended = 0",
@@ -332,7 +338,7 @@ mod tests {
             box_id: PEER,
             key: &public,
         };
-        store.record_verified_sync_target(&target).unwrap();
+        store.record_verified_sync_target(&target, || true).unwrap();
         let snapshot = || {
             store
                 .prepare_sync_write(&target, OWN, &public.key_id(), true, false)
@@ -344,13 +350,13 @@ mod tests {
         assert!(store.reserve_sync_write(&target, OWN, &reserved).unwrap());
 
         let former = store.sync_removal_targets().unwrap().pop().unwrap();
-        assert!(store.confirm_sync_removal(OWN, &former).unwrap());
+        assert!(store.confirm_sync_removal(OWN, &former, || true).unwrap());
         let end = store
-            .reserve_sync_removal_end(OWN, &former, None)
+            .reserve_sync_removal_end(OWN, &former, None, || true)
             .unwrap()
             .unwrap();
         store.finish_sync_removal_end(&former, Some(end)).unwrap();
-        store.record_verified_sync_target(&target).unwrap();
+        store.record_verified_sync_target(&target, || true).unwrap();
         let first = snapshot();
         assert!(first.is_empty_abandon());
         assert_eq!(Some(first.generation()), end.checked_next());

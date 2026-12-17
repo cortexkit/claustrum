@@ -1062,17 +1062,17 @@ mod tests {
         receive_with_acks(&store, B, 1, &[], ack);
         receive_with_acks(&store, B, 2, &[], &[]);
         assert!(!store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 1);
 
         receive_with_acks(&store, B, 3, &[], ack);
         assert!(!store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 1);
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
     }
@@ -1093,7 +1093,7 @@ mod tests {
         let deletion_count = count(&store, "sync_deletion_memory");
 
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
         assert_eq!((feedback(&store, A), feedback(&store, B)), before);
@@ -1111,13 +1111,13 @@ mod tests {
         receive_with_acks(&store, A, 2, &[credential(X, A, ID, 1, b"peer")], ack);
         receive_with_acks(&store, B, 1, &[], ack);
         assert!(!store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 1);
 
         receive_with_acks(&store, A, 3, &[credential(X, A, ID, 2, b"newer")], ack);
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
         payload(&store, ID, b"newer");
@@ -1137,11 +1137,11 @@ mod tests {
             .into_iter()
             .find(|t| t.fingerprint == A)
             .unwrap();
-        assert!(store.confirm_sync_removal(HERE, &target).unwrap());
+        assert!(store.confirm_sync_removal(HERE, &target, || true).unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 2);
 
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS[1..], |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS[1..], |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 1);
         assert_eq!(text(&store, "SELECT item_id FROM sync_replace_notes"), X);
@@ -1155,13 +1155,13 @@ mod tests {
         receive_with_acks(&store, A, 2, &[], ack);
         assert_eq!(count(&store, "sync_peers"), 1);
         assert!(!store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |fp, _, _| fp == A, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 1);
 
         receive_with_acks(&store, B, 1, &[], ack);
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
     }
@@ -1173,10 +1173,10 @@ mod tests {
         receive_with_acks(&store, A, 2, &[], &[note]);
         receive_with_acks(&store, B, 1, &[], &[]);
         assert!(!store
-            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true)
+            .prepare_sync_publish(&NOTE_RECIPIENTS, |_, _, _| true, || true)
             .unwrap());
         assert!(store
-            .prepare_sync_publish(&NOTE_RECIPIENTS[..1], |fp, _, _| fp == A)
+            .prepare_sync_publish(&NOTE_RECIPIENTS[..1], |fp, _, _| fp == A, || true)
             .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
     }
@@ -1383,7 +1383,7 @@ mod tests {
         let initial = list(1, &[credential(X, A, ID, 1, b"not-status-output")], &[]);
         assert_eq!(receive(&store, A, 1, &initial), SyncApplyOutcome::Applied);
         store
-            .record_sync_status_bindings(vec![(A.into(), "pair".into(), A.into())])
+            .record_sync_status_bindings(vec![(A.into(), "pair".into(), A.into())], || true)
             .unwrap();
         let status = || SyncStatus::read(&root.join("store.db"), &store.key).unwrap();
         assert_eq!(status().peers[0].bound, Some(true));
@@ -1392,7 +1392,9 @@ mod tests {
             receive(&store, A, 2, &invalid),
             SyncApplyOutcome::Rejected(_)
         ));
-        store.record_sync_status_bindings(Vec::new()).unwrap();
+        store
+            .record_sync_status_bindings(Vec::new(), || true)
+            .unwrap();
         store
             .fenced_write(|tx| {
                 set_active_once(tx, A, "pair", SYNC_HANDOVER_UNAVAILABLE)?;
@@ -1499,6 +1501,7 @@ mod tests {
                 generation,
             },
             &serde_json::to_vec(list).unwrap(),
+            || true,
         )
     }
 
@@ -1664,7 +1667,9 @@ mod tests {
             .unwrap();
         let targets = store.sync_removal_targets().unwrap();
         assert_eq!(targets.len(), 1);
-        assert!(store.confirm_sync_removal(HERE, &targets[0]).unwrap());
+        assert!(store
+            .confirm_sync_removal(HERE, &targets[0], || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_replace_notes"), 0);
         assert_eq!(count(&store, "sync_owned_items"), 0);
         payload(&store, OTHER, b"untouched");
@@ -1876,7 +1881,9 @@ mod tests {
             receive(&store, A, 1, &message(1, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], current_peer).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(
             text(&store, "SELECT label FROM sync_credential_labels"),
             "earlier"
@@ -1890,14 +1897,20 @@ mod tests {
             receive(&store, A, 3, &message(3, false)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], current_peer).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 1);
         assert_eq!(
             receive(&store, A, 4, &message(4, true)),
             SyncApplyOutcome::Applied
         );
-        assert!(!store.prepare_sync_publish(&[], |_, _, _| false).unwrap());
-        assert!(store.prepare_sync_publish(&[], current_peer).unwrap());
+        assert!(!store
+            .prepare_sync_publish(&[], |_, _, _| false, || true)
+            .unwrap());
+        assert!(store
+            .prepare_sync_publish(&[], current_peer, || true)
+            .unwrap());
         assert_eq!(count(&store, "sync_owned_items"), 0);
         assert_eq!(
             text(&store, "SELECT item_id FROM sync_retired_items"),

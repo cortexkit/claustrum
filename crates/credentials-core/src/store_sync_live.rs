@@ -650,12 +650,19 @@ impl EncryptedStore {
     /// replace notes. The publisher supplies every bound, listed recipient and
     /// separately checks which streams have a current verified list. A stale
     /// acknowledgement alone cannot authorize a drop.
+    ///
+    /// `still_current` runs once the write fence is held and before anything is
+    /// written; returning false changes nothing. It must not access the store.
     pub fn prepare_sync_publish(
         &self,
         recipients: &[(&str, &str, &str)],
         is_current_peer: impl Fn(&str, &str, &str) -> bool,
+        still_current: impl FnOnce() -> bool,
     ) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| {
+            if !still_current() {
+                return Ok(false);
+            }
             let Some(own_box) = own_box(tx)? else {
                 return Ok(false);
             };

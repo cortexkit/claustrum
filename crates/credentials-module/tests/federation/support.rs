@@ -647,6 +647,8 @@ pub struct SharedCallosumStandIn {
     state: Arc<Mutex<StandInState>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     join: Option<std::thread::JoinHandle<()>>,
+    // Disconnects when the stand-in thread exits; see the `Drop` impl.
+    exited: Mutex<std::sync::mpsc::Receiver<()>>,
     port: u16,
 }
 
@@ -925,9 +927,12 @@ impl SharedCallosumStandIn {
         let ledger = Arc::new(Mutex::new(Vec::new()));
         let state = Arc::new(Mutex::new(StandInState::default()));
         let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (exiting, exited) = std::sync::mpsc::channel::<()>();
         let thread_ledger = Arc::clone(&ledger);
         let thread_state = Arc::clone(&state);
         let join = std::thread::spawn(move || {
+            // Dropped after the runtime below, when this thread is done.
+            let _exiting = exiting;
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -963,6 +968,7 @@ impl SharedCallosumStandIn {
             state,
             stop: Some(stop),
             join: Some(join),
+            exited: Mutex::new(exited),
             port,
         }
     }
@@ -1139,8 +1145,23 @@ impl Drop for SharedCallosumStandIn {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        let Some(join) = self.join.take() else {
+            return;
+        };
+        // The stand-in thread drops its sender as it exits, so a disconnect
+        // means the join below returns at once. A thread that never exits
+        // would otherwise hang the test in teardown with no message.
+        let exited = self.exited.lock().unwrap_or_else(|e| e.into_inner());
+        match exited.recv_timeout(COMMAND_HANG_GUARD) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // A second panic during unwinding would abort the whole test binary.
+                if !std::thread::panicking() {
+                    panic!("the Callosum stand-in did not stop within {COMMAND_HANG_GUARD:?}");
+                }
+            }
+            _ => {
+                let _ = join.join();
+            }
         }
     }
 }

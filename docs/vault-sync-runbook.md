@@ -90,7 +90,10 @@ stream without treating its generation as evidence of a restored backup.
 ## Choose between duplicates
 
 If two computers create or edit the same name before they see each other's
-changes, different values can remain live. Until you choose, the vault serves
+changes, different values can remain live. After a removed computer's values
+are handed over or a backup is restored, one computer can also own several
+different values of the same name; the vault keeps them all until you choose.
+Until you choose, the vault serves
 the earliest candidate by creation time, breaking ties by item id. Look under
 the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
 `ck auth secret list` for secrets and `ck auth list` for credentials. The

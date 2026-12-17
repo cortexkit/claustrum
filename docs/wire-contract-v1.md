@@ -3528,7 +3528,10 @@ omitted for an ordinary note. It remains meaningful even when the item made
 during hand-over has been dropped or when the hand-over made only a note. The
 list carries only the writer's own items. Omission from the owner's latest
 valid list deletes the omitted item; no vault publishes or raises another
-owner's item. A note or local deletion memory can suppress a retained item
+owner's item. There is one writer per item id, not per name: after a hand-over
+or restore, one vault can own and publish several live items of the same name
+with different values, and they stay candidates until an edit or a resolve.
+A note or local deletion memory can suppress a retained item
 without changing the original owner's list.
 
 `for_you` contains **only feedback about the recipient**. All five members
@@ -3704,8 +3707,9 @@ and `keep` is the chosen candidate's `item_id`. `candidates` contains 2 to 256
 `{item_id, version}` pairs with unique ids in ascending lexicographic order,
 including `keep`. Each item id is 32 lowercase hex digits, and each version is
 an integer from 1 through `2^53−1`. The cap applies only to the request, not the
-listing; each candidate represents a computer's version, so a real listing is
-expected to stay well below the cap. Desktop should always send the full set
+listing; each candidate is a distinct live value, so a real listing is
+expected to stay well below the cap. Several candidates can have the same
+`owner`, so identify them by item id and version, never by owner. Desktop should always send the full set
 of ids and versions it showed, sorted by item id rather than display order.
 
 Success is `Response.result: {"status":"resolved"}`. In the write transaction,

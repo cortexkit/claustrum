@@ -126,6 +126,10 @@ def linux_checks(crates):
         packages = [arg for crate in crates for arg in ("-p", crate)]
         features = ["--features", FEATURES] if {"credentials-core", "credentials-module"} & set(crates) else []
         run("changed-crate clippy", ["cargo", "clippy", "--locked", *packages, *features, "--all-targets", "--", "-D", "warnings"])
+    # Test targets activate the self dev-dependency's test-support feature.
+    run("vault release warnings (default features)", ["cargo", "clippy", "--locked", "--release", "-p",
+        "credentials-module", "--lib", "--bins", "--no-deps", "--", "-D", "warnings"])
+    if crates:
         run("changed-crate tests", ["cargo", "test", "--locked", *packages, *features], tests=True)
     cargo = ["cargo", "test", "--locked", "--workspace", "--features", FEATURES]
     listed = run("cross-seat test registration", cargo + ["--bin", "ck-claustrum", "--", "--list"])

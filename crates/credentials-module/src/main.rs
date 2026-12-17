@@ -45,6 +45,13 @@ mod data_home;
 mod desktop_confirm;
 mod engram_catalog;
 mod error_class;
+
+// The daemon starts the sync workers when it has a hub connection.
+macro_rules! sync_worker_modules {
+    ($($visibility:vis mod $name:ident;)*) => {
+        $($visibility mod $name;)*
+    };
+}
 mod federation;
 mod fleet_ops;
 mod github_installations;

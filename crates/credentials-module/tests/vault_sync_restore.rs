@@ -595,7 +595,9 @@ async fn a_late_older_handover_loses_even_if_the_newer_handover_was_only_a_note(
                 Some((a.box_id.clone(), original.id.clone(), 2))
             );
         }
-        assert!(c.floor(a) < a.delivered(c));
+        // The restarted A writes C's entry on its own schedule; waiting for the
+        // abandon on B says nothing about it, so wait for A's newer delivery.
+        until(|| c.floor(a) < a.delivered(c)).await;
         b.stop();
         let b_address = format!("{}.key", b.box_id);
         let b_key = capture(&mesh.hub, &b_address).await;

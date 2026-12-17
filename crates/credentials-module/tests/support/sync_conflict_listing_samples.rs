@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
 use sha2::{Digest, Sha256};
 
 use super::sync_conflict_fixture::{
@@ -71,13 +73,23 @@ fn pin_key_row_metadata(rig: &Rig) {
 
 #[tokio::test]
 async fn sync_conflict_listing_desktop_routes_emit_pinned_samples() {
-    pin_samples("sync-conflict-listing-v1", &resolve_samples(false).await);
+    pin_samples(
+        "sync-conflict-listing-v1",
+        &resolve_samples(false, "v1").await,
+    );
 }
 
 #[tokio::test]
 async fn sync_conflict_listing_desktop_routes_emit_v1_1_samples() {
-    let mut cases = resolve_samples(true).await;
-    let rig = empty_rig("v1.1-stale");
+    pin_samples(
+        "sync-conflict-listing-v1.1",
+        &versioned_samples("v1.1").await,
+    );
+}
+
+async fn versioned_samples(version: &str) -> Value {
+    let mut cases = resolve_samples(true, version).await;
+    let rig = empty_rig(&format!("{version}-stale"));
     rig.bind_desktop().await;
     apply_copy(&rig.store, 0);
     pin_key_row_metadata(&rig);
@@ -112,11 +124,85 @@ async fn sync_conflict_listing_desktop_routes_emit_v1_1_samples() {
         "resolve": exchange("sync.resolve", params, refusal),
         "listed_after_refusal": exchange("connectors.list", json!({}), key)
     });
-    pin_samples("sync-conflict-listing-v1.1", &cases);
+    cases
 }
 
-async fn resolve_samples(include_candidates: bool) -> Value {
-    let rig = empty_rig(if include_candidates { "v1.1" } else { "v1" });
+#[tokio::test]
+async fn sync_conflict_listing_desktop_routes_emit_v1_2_samples() {
+    let mut cases = versioned_samples("v1.2").await;
+    let rig = empty_rig("v1.2-edited");
+    rig.bind_desktop().await;
+    apply_copy(&rig.store, 0);
+    pin_key_row_metadata(&rig);
+    apply_copy(&rig.store, 1);
+    let (_, listed) = listings(&rig).await;
+    assert_eq!(listed, cases["duplicates"][1]["response"]);
+    let params = cases["resolve"][1]["request"]["params"].clone();
+    let owner = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let item_id = "22222222222222222222222222222222";
+    let list = json!({
+        "kind":"list", "generation":"2", "items":[{
+            "item_id":item_id, "owner":owner,
+            "name":{"domain":"credential","id":KEY_ID}, "version":2,
+            "created_at_ms":FIRST_MS + 1000,
+            "value":{"kind":"api_key","payload":STANDARD.encode(b"fixture-key-edited-canary"),"provider_ids":[]}
+        }], "notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
+    });
+    assert_eq!(
+        rig.store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: owner,
+                    stream_key: "fixture",
+                    writer_box: owner,
+                    own_box: "cccccccccccccccccccccccccccccccc",
+                    generation: 2
+                },
+                &serde_json::to_vec(&list).unwrap()
+            )
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+    let before = listings(&rig).await;
+    let audit = rig.store.audit_tip().unwrap();
+    let counts = || {
+        let db = rig.db();
+        [
+            "sync_owned_items",
+            "sync_retired_items",
+            "sync_replace_notes",
+        ]
+        .map(|table| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        })
+    };
+    let before_counts = counts();
+    let refusal = request(&rig, "sync.resolve", params.clone()).await;
+    assert_eq!(refusal["result"]["error"]["code"], "not_found");
+    assert_eq!(refusal["result"]["error"]["class"], "permanent");
+    let after = listings(&rig).await;
+    assert_eq!(after, before);
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert_eq!(counts(), before_counts);
+    let mut expected = expected_conflict(false);
+    expected["candidates"][1]["version"] = json!(2);
+    assert_eq!(after.1["result"]["rows"][0]["sync_conflict"], expected);
+    assert_no_material(&after.1.to_string());
+    cases["edited_resolve"] = json!({
+        "listed_before_edit": exchange("connectors.list", json!({}), listed),
+        "edited_candidate": {"item_id":item_id, "version":2},
+        "resolve": exchange("sync.resolve", params, refusal),
+        "listed_after_refusal": exchange("connectors.list", json!({}), after.1)
+    });
+    pin_samples("sync-conflict-listing-v1.2", &cases);
+}
+
+async fn resolve_samples(include_candidates: bool, version: &str) -> Value {
+    let rig = empty_rig(version);
     rig.bind_desktop().await;
     apply_copy(&rig.store, 0);
     pin_key_row_metadata(&rig);

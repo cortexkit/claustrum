@@ -3683,7 +3683,7 @@ The member appears on `result.secrets[]` for the [trusted desktop
 and on `result.credentials[]` for authenticated `admin.status` (including
 [`operator.op`](#20-operatorop--desktop-vault-operations)). `ck auth list --json`
 passes it through on `credentials[]`. The human `ck auth list` and `ck auth secret list`
-print the candidates under the existing row. See the [desktop exchanges](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.1/)
+print the candidates under the existing row. See the [desktop exchanges](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.2/)
 and the [original exchanges without a candidate set](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1/).
 
 For example, the following is the optional member on an inventory row, not a

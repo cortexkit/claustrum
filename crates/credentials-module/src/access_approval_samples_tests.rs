@@ -1788,6 +1788,11 @@ async fn login_cases(s: &mut Samples) -> Value {
                 )
             )
         });
+    // The published samples also predate the `client` member that marks sign-ins
+    // needing the person's own OAuth app; live login tests pin it.
+    for row in historical["providers"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("client");
+    }
     let catalog_with_gateway = s.cases.last().unwrap().clone();
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
     historical

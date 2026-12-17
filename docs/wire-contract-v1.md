@@ -4447,6 +4447,10 @@ The display name and mode (`browser`, `device` or `key`) come from
 `login.providers`. If both a sign-in and key row share an id, the key row wins.
 `fields` appears only for multi-field rows and uses the same objects as
 `login.providers`. An id with no listed row gets only `{"unknown":true}`.
+`client` is copied from the chosen row: `"own"` means a first sign-in to a new id
+needs the person's own OAuth app client ID and secret, and re-consent (signing in
+again on an existing id) omits them and reuses the saved client. The member is
+absent for every other provider; ignore values you do not know.
 `connected` counts active, local `api_key`, `token_key` or `oauth` records with
 that catalog key; remote copies, gateways, uncatalogued records and inactive
 records do not count. A non-token record at a reserved `tokenkey:` id does not
@@ -6032,6 +6036,7 @@ Store Connect is the exception to the `login.start` rule and uses
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
+| `client?` | `"own"` when the sign-in uses the person's own OAuth app (today `google-workspace` and `slack`). A first sign-in to a new id needs their client ID and secret, sent as `login.start`'s `client_id` and `client_secret`. Re-consent, signing in again on an existing id with `replace: true`, omits both and reuses the saved client. Absent for every other row. Ignore values you do not know. |
 
 When `media_choice` is present, offer a voice-and-media choice defaulting to off
 and send the answer as `media` in `login.start` or `key.create`, as appropriate
@@ -6073,6 +6078,7 @@ id, including for labeled ids.
 Historical samples of both reply shapes, recorded from the handlers, are in
 `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`
 (§ 20a). `login-providers.gateway.json` records the reply with the optional member.
+These samples predate the `client` member and omit it.
 
 ## 16b. Browse and clone from the CortexKit GitHub App
 

@@ -36,6 +36,9 @@ pub(crate) fn reply(
                     {
                         value["fields"] = row["fields"].clone();
                     }
+                    if let Some(client) = row.get("client") {
+                        value["client"] = client.clone();
+                    }
                     value
                 }
                 None => json!({"unknown":true}),

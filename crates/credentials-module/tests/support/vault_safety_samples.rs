@@ -6,6 +6,18 @@ const SERVICE: &str = "fixture-media-service";
 const KEY_PLACEHOLDER: &str = "<api-key>";
 const INCARNATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+/// The published v1 samples predate the `client` member that marks sign-ins needing
+/// the person's own OAuth app, so it is projected out to keep them as published.
+/// The live catalog tests pin the member itself.
+fn published_v1_rows(mut reply: Value) -> Value {
+    let mut marked = 0;
+    for row in reply["body"]["result"]["providers"].as_array_mut().unwrap() {
+        marked += usize::from(row.as_object_mut().unwrap().remove("client").is_some());
+    }
+    assert_eq!(marked, 2, "google-workspace and slack carry the mark");
+    reply
+}
+
 async fn capture_login(rig: &Rig, label: &str, media: bool) -> Value {
     let credential_id = format!("apikey:openai:{label}");
     let params = json!({"provider":"openai", "id":credential_id, "replace":false, "media":media});
@@ -70,11 +82,11 @@ async fn vault_safety_settings_samples_are_producer_generated_and_pinned() {
         ..sample_hooks()
     });
     bind_desktop(&rig).await;
-    let automatic = sample(&raw_reply(&rig, "login.providers", json!({})).await);
+    let automatic = published_v1_rows(sample(&raw_reply(&rig, "login.providers", json!({})).await));
     rig.store
         .record_safety_raises(SafetySettings::STRICT)
         .unwrap();
-    let ask = sample(&raw_reply(&rig, "login.providers", json!({})).await);
+    let ask = published_v1_rows(sample(&raw_reply(&rig, "login.providers", json!({})).await));
 
     rig.store
         .set_registered_provider_audited(

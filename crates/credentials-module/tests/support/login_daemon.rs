@@ -1670,13 +1670,15 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         ("supabase", "Supabase"),
     ] {
         let id = format!("oauth:{provider}");
-        assert_eq!(
-            row(&id),
-            json!({
-                "id": id, "provider": provider, "display_name": name,
-                "mode": "browser", "device_option": false, "account_id": "none",
-            })
-        );
+        let mut expected = json!({
+            "id": id, "provider": provider, "display_name": name,
+            "mode": "browser", "device_option": false, "account_id": "none",
+        });
+        // Only these two sign-ins take the person's own OAuth client.
+        if matches!(provider, "google-workspace" | "slack") {
+            expected["client"] = json!("own");
+        }
+        assert_eq!(row(&id), expected);
     }
     for id in ["oauth:google", "antigravity:google", "oauth:snowflake"] {
         assert!(!ids.contains(&id), "{id} must not be listed");
@@ -1710,8 +1712,18 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             expected.push("resource_required");
             assert_eq!(row["resource_required"], true);
         }
+        if matches!(row["provider"].as_str(), Some("google-workspace" | "slack")) {
+            expected.push("client");
+            expected.sort_unstable();
+        }
         assert_eq!(keys, expected);
     }
+    let own_client: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.get("client").is_some())
+        .map(|row| row["provider"].as_str().unwrap())
+        .collect();
+    assert_eq!(own_client, ["google-workspace", "slack"]);
     // The prompted row is listed, and starting it still needs the account id.
     error(
         &call(

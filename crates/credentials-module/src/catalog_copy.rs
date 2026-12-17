@@ -9,7 +9,8 @@ use credentials_core::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::federation::{management_surface, OutboundClient, RouteCall};
+use crate::federation::{OutboundClient, RouteCall};
+use subc_protocol::RouteTarget;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const CALL_DEADLINE: Duration = Duration::from_secs(2);
@@ -346,6 +347,19 @@ where
     Ok(())
 }
 
+/// Model Catalog serves `catalog.status` and `plan.prices` on its tool-provider
+/// role; it declares no management surface, so the daemon refuses a route opened
+/// to one before the call reaches the module.
+fn catalog_call(method: &str, params: Value) -> RouteCall {
+    RouteCall {
+        target: RouteTarget::ToolProvider {
+            module_id: "fusiform".to_owned(),
+        },
+        prelude: None,
+        request: json!({"method": method, "params": params}),
+    }
+}
+
 pub(crate) fn spawn(
     store: Arc<EncryptedStore>,
     client: OutboundClient,
@@ -356,22 +370,39 @@ pub(crate) fn spawn(
         let mut in_outage = false;
         loop {
             cadence.tick().await;
+            let last_error = std::sync::Mutex::new(None::<String>);
             let result = poll_once(&store, |method, params| {
-                client.call(
-                    "fusiform-plan-prices",
-                    RouteCall {
-                        target: management_surface("fusiform"),
-                        prelude: None,
-                        request: json!({"method": method, "params": params}),
-                    },
-                    CALL_DEADLINE,
-                )
+                let client = &client;
+                let last_error = &last_error;
+                async move {
+                    client
+                        .call(
+                            "fusiform-plan-prices",
+                            catalog_call(method, params),
+                            CALL_DEADLINE,
+                        )
+                        .await
+                        .inspect_err(|error| {
+                            // Route and module refusals carry daemon or module text, never
+                            // a credential, so the detail is safe to log.
+                            *last_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(format!("{error:?}"));
+                        })
+                }
             })
             .await;
-            if let Err(reason) = result {
-                if !in_outage {
-                    tracing::warn!(target: "claustrum.catalog", reason, "Model Catalog unavailable; retaining saved charge basis claims");
+            let detail = last_error
+                .into_inner()
+                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_default();
+            match &result {
+                Err(reason) if !in_outage => {
+                    tracing::warn!(target: "claustrum.catalog", reason, detail, "Model Catalog unavailable; retaining saved charge basis claims");
                 }
+                Ok(()) if in_outage => {
+                    tracing::info!(target: "claustrum.catalog", "Model Catalog reachable again; charge basis copy is current");
+                }
+                _ => {}
             }
             // Wait for the next cadence even on failure; no retry spins on an absent module.
             in_outage = result.is_err();
@@ -382,6 +413,19 @@ pub(crate) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_calls_open_model_catalogs_tool_provider_role() {
+        let call = catalog_call("catalog.status", json!({"polls": 0}));
+        assert!(matches!(
+            &call.target,
+            RouteTarget::ToolProvider { module_id } if module_id == "fusiform"
+        ));
+        assert_eq!(
+            call.request,
+            json!({"method": "catalog.status", "params": {"polls": 0}})
+        );
+    }
 
     #[test]
     fn charge_basis_accepts_live_and_golden_model_catalog_replies() {

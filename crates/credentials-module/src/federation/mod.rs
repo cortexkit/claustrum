@@ -48,14 +48,16 @@ pub mod manifest_watch_ingress;
 pub mod outbound;
 pub mod remote_read;
 pub mod sharing;
-mod sync_handover;
-mod sync_reader;
+sync_worker_modules! {
+    mod sync_handover;
+    mod sync_reader;
+    mod sync_restore;
+    pub(crate) mod sync_writer;
+}
 #[allow(dead_code, reason = "the daemon registers the trusted desktop route")]
 pub(crate) mod sync_resolve;
-mod sync_restore;
 #[allow(dead_code, reason = "the daemon reports sync health")]
 pub(crate) mod sync_status;
-pub(crate) mod sync_writer;
 pub mod transfer;
 
 pub use ingress::{

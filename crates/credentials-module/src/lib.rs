@@ -10,6 +10,13 @@
 //! surface.
 #![forbid(unsafe_code)]
 
+// Only the hub test harness starts sync workers from this library.
+macro_rules! sync_worker_modules {
+    ($($visibility:vis mod $name:ident;)*) => {
+        $(#[cfg(feature = "test-support")] $visibility mod $name;)*
+    };
+}
+
 #[cfg(not(test))]
 mod account_token_mint;
 #[allow(dead_code)] // The daemon binary owns the confirmation dispatcher.

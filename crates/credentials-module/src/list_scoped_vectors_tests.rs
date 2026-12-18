@@ -1012,7 +1012,7 @@ fn chatgpt_person_record(person: Option<&str>) -> VaultRecord {
             access_token: access.clone().into(),
             refresh_token: "synthetic-chatgpt-refresh".to_owned().into(),
             expires_at_ms: Some(4_102_444_800_000),
-            token_url: "https://auth.openai.com/oauth/token".into(),
+            token_url: credentials_core::refresh_adapters::openai::TOKEN_URL.into(),
             client_id: None,
             client_secret: None,
             scopes: Vec::new(),

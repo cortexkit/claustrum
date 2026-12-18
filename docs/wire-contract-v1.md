@@ -831,8 +831,8 @@ For a category not in the table, show the raw category name unchanged.
 
 `credential.get` returns the opaque payload as a JSON array of byte integers, plus
 `expires_at_ms` and `record_version`, plus non-secret metadata where the vault has it
-(`credential_id`, `account_id`, `email`, `org_name`, `person_id` and `org_id` for
-Claude logins, and `project_id` for `antigravity`).
+(`credential_id`, `account_id`, `email`, `org_name`, `person_id` for Claude and ChatGPT
+logins, `org_id` for Claude logins, and `project_id` for `antigravity`).
 Use `credential_id` only to verify a handle-to-manifest binding, never to route: it is an
 operator-chosen label. Account routing pools on `account_id` (with the refresh adapter from
 `list_scoped`), never on `record_version`: that bumps on every token refresh, so a key that

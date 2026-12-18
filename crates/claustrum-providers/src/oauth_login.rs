@@ -671,12 +671,18 @@ pub fn access_token_expiry_ms(token: &str) -> Option<i64> {
 
 pub use claustrum_model::oauth::decode_jwt_claims;
 
+fn chatgpt_auth_claims_from_jwt(jwt: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    decode_jwt_claims(jwt)?
+        .get("https://api.openai.com/auth")?
+        .as_object()
+        .cloned()
+}
+
 /// Read the ChatGPT account id out of one JWT's claims: the claim path is
 /// `"https://api.openai.com/auth"."chatgpt_account_id"` (verified against the official
 /// Codex CLI's token_data.rs). `None` when the token does not carry it.
 fn chatgpt_account_id_from_jwt(jwt: &str) -> Option<String> {
-    decode_jwt_claims(jwt)?
-        .get("https://api.openai.com/auth")?
+    chatgpt_auth_claims_from_jwt(jwt)?
         .get("chatgpt_account_id")?
         .as_str()
         .map(str::to_string)
@@ -699,13 +705,7 @@ pub enum ChatgptPersonIdError {
 /// person. The caller adds its credential id to diagnostics, which never belong here
 /// because this crate has no logging dependency.
 fn chatgpt_person_id_from_jwt(jwt: &str) -> Result<Option<String>, ChatgptPersonIdError> {
-    let Some(claims) = decode_jwt_claims(jwt) else {
-        return Ok(None);
-    };
-    let Some(auth) = claims
-        .get("https://api.openai.com/auth")
-        .and_then(serde_json::Value::as_object)
-    else {
+    let Some(auth) = chatgpt_auth_claims_from_jwt(jwt) else {
         return Ok(None);
     };
     let claim = |name| auth.get(name).and_then(serde_json::Value::as_str);

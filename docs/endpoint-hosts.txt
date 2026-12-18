@@ -1386,6 +1386,7 @@ crates/credentials-module/src/github_app_admin_tests.rs INLINE_003 account.corte
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_004 hooks.cortexkit.io
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_005 hooks.cortexkit.io
 crates/credentials-module/src/github_installations_tests.rs INLINE_001 hooks.cortexkit.io
+crates/credentials-module/src/list_scoped_vectors_tests.rs INLINE_001 api.openai.com
 crates/credentials-module/src/phone_connect_tests.rs INLINE_001 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_002 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_003 mcp.notion.com

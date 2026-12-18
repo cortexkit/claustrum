@@ -337,6 +337,8 @@ impl Worker {
         let mut state = self.hub.connection_state();
         let mut backoff = Backoff::default();
         let mut permission = PermissionRetry::default();
+        // A failed round retries quietly; log the first failure and the recovery.
+        let mut round_failed = false;
         loop {
             self.progress.reconnected();
             let mut bucket = match self.hub.watch_bucket(SYNC_BUCKET).await {
@@ -364,6 +366,9 @@ impl Worker {
                     dirty = false;
                     match self.reconcile().await {
                         Ok(again) => {
+                            if std::mem::take(&mut round_failed) {
+                                tracing::info!(target: "federation", "vault sync round recovered");
+                            }
                             backoff.reset();
                             permission.restored();
                             retry = None;
@@ -373,7 +378,10 @@ impl Worker {
                             let delay = permission.refused(subject);
                             retry = Some((tokio::time::Instant::now() + delay, true));
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            if !std::mem::replace(&mut round_failed, true) {
+                                tracing::warn!(target: "federation", error = ?error, "vault sync round failed; retrying");
+                            }
                             retry = Some((
                                 tokio::time::Instant::now() + backoff.next_delay(),
                                 false,

@@ -10,7 +10,7 @@
 //! - for a signed envelope, the fleet key book: a `device_fingerprint` it does not know is
 //!   `approval_key_unknown`; a removed or unreconciled key, or a registration generation
 //!   other than the one recorded when the request was filed (or none recorded), is
-//!   `pairing_revoked`; then a signature that does not verify is today's `approval_invalid`;
+//!   `pairing_revoked`; then a signature that does not verify is a whole-reply `approval_invalid`;
 //! - a duration or coverage that only a signed fleet record can grant: `mode_unsupported`.
 //!
 //! Delete envelopes take none of these checks; they stay on the per-vault registered key.

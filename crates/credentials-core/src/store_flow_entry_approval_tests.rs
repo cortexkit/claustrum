@@ -2109,7 +2109,7 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
         &call("anthropic", "/v1"),
         &provider("anthropic", Some("new-key")),
     );
-    // A connection statement keeps today's bytes in fleet mode and takes no mode comparison.
+    // A connection statement carries no `mode` member in fleet mode and takes no mode comparison.
     let statement: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
             .decode(connect["statement_b64url"].as_str().unwrap())

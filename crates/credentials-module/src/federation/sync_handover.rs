@@ -9,7 +9,7 @@ use super::{
     hub_binding::{HubBindings, HubMember},
     hub_manifest_reporter::{pem, store_work},
     sync_reader::{outgoing_generation, seal_to},
-    sync_writer::{write_entry, Identity, Views, SYNC_BUCKET},
+    sync_writer::{write_entry, Identity, SyncError, Views, SYNC_BUCKET},
 };
 
 fn absent(bindings: &HubBindings, target: &SyncRemovalTarget) -> bool {
@@ -24,7 +24,7 @@ pub(super) async fn finish_removals(
     hub: &dyn Hub,
     views: &Views,
     identity: &Identity,
-) -> Result<bool, ()> {
+) -> Result<bool, SyncError> {
     let (Some(bindings), Some(pairings)) = (views.binding_view(), views.pairing_view()) else {
         return Ok(false);
     };
@@ -32,7 +32,7 @@ pub(super) async fn finish_removals(
         let store = Arc::clone(store);
         store_work(move || store.sync_removal_targets())
             .await
-            .map_err(|_| ())?
+            .map_err(|_| SyncError::Other)?
     };
     let mut former_boxes = BTreeMap::<_, usize>::new();
     for target in &targets {
@@ -68,7 +68,7 @@ pub(super) async fn finish_removals(
                 )
             })
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| SyncError::Other)?;
             continue;
         }
         again |= finish_one(store, hub, views, identity, Arc::new(target)).await?;
@@ -82,7 +82,7 @@ async fn finish_one(
     views: &Views,
     identity: &Identity,
     target: Arc<SyncRemovalTarget>,
-) -> Result<bool, ()> {
+) -> Result<bool, SyncError> {
     let own_box = hub.box_id();
     {
         let (store, target, views, own_box) = (
@@ -96,7 +96,7 @@ async fn finish_one(
             store.confirm_sync_removal(&own_box, &target, || hold.check())
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         if !confirmed {
             return Ok(false);
         }
@@ -105,11 +105,11 @@ async fn finish_one(
         let store = Arc::clone(store);
         store_work(move || store.finish_sync_removal_end(&target, None))
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| SyncError::Other)?;
         return Ok(true);
     };
     let name = format!("{own_box}.{}", target.box_id);
-    let prior = hub.entry(SYNC_BUCKET, &name).await.map_err(|_| ())?;
+    let prior = hub.entry(SYNC_BUCKET, &name).await.map_err(SyncError::from)?;
     let observed = prior.as_ref().and_then(|entry| {
         outgoing_generation(
             own_box,
@@ -130,7 +130,7 @@ async fn finish_one(
             store.reserve_sync_removal_end(&own_box, &target, observed, || hold.check())
         })
         .await
-        .map_err(|_| ())?
+        .map_err(|_| SyncError::Other)?
     };
     let Some(generation) = generation else {
         return Ok(false);
@@ -140,18 +140,18 @@ async fn finish_one(
         (&target.box_id, public),
         generation,
         br#"{"kind":"ended"}"#,
-        pem(&identity.signer.record).map_err(|_| ())?,
+        pem(&identity.signer.record).map_err(|_| SyncError::Other)?,
     )
-    .map_err(|_| ())?;
+    .map_err(|_| SyncError::Other)?;
     if !views.current() {
         return Ok(true);
     }
     write_entry(hub, &name, prior.as_ref(), bytes)
         .await
-        .map_err(|_| ())?;
+        .map_err(SyncError::from)?;
     let store = Arc::clone(store);
     store_work(move || store.finish_sync_removal_end(&target, Some(generation)))
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
     Ok(true)
 }

@@ -9,7 +9,7 @@ use credentials_core::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::federation::{OutboundClient, RouteCall};
+use crate::federation::{OutboundClient, OutboundError, RouteCall};
 use subc_protocol::RouteTarget;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -362,53 +362,101 @@ fn catalog_call(tool: &str, arguments: Value) -> RouteCall {
     }
 }
 
+struct PollOutcome {
+    result: Result<(), &'static str>,
+    detail: String,
+    permanent_route_refusal: bool,
+}
+
+fn permanent_route_refusal(error: &OutboundError) -> bool {
+    match error {
+        OutboundError::Refused { code, .. } => {
+            // These daemon route-open refusals are permanent until another module
+            // provides the role, even though they are not Callosum federation codes.
+            matches!(code.as_str(), "target_unavailable" | "role_not_provided")
+                || !error.is_transient()
+        }
+        _ => false,
+    }
+}
+
+async fn run_polls<F>(mut poll: impl FnMut() -> F)
+where
+    F: Future<Output = PollOutcome>,
+{
+    let mut cadence = tokio::time::interval(POLL_INTERVAL);
+    cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut permanent_delay = POLL_INTERVAL;
+    let mut in_outage = false;
+    loop {
+        cadence.tick().await;
+        let outcome = poll().await;
+        match &outcome.result {
+            Err(reason) if !in_outage => {
+                tracing::warn!(target: "claustrum.catalog", reason, detail = outcome.detail, "Model Catalog unavailable; retaining saved charge basis claims");
+            }
+            Ok(()) if in_outage => {
+                tracing::info!(target: "claustrum.catalog", "Model Catalog reachable again; charge basis copy is current");
+            }
+            _ => {}
+        }
+        if outcome.permanent_route_refusal {
+            // The daemon has definitively refused this route. Stretch only the
+            // next poll; transient calls keep the ordinary one-minute cadence.
+            cadence.reset_after(permanent_delay);
+            permanent_delay = (permanent_delay * 2).min(Duration::from_secs(600));
+        } else if outcome.result.is_ok() {
+            permanent_delay = POLL_INTERVAL;
+            cadence.reset_after(POLL_INTERVAL);
+        }
+        in_outage = outcome.result.is_err();
+    }
+}
+
 pub(crate) fn spawn(
     store: Arc<EncryptedStore>,
     client: OutboundClient,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut cadence = tokio::time::interval(POLL_INTERVAL);
-        cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut in_outage = false;
-        loop {
-            cadence.tick().await;
-            let last_error = std::sync::Mutex::new(None::<String>);
-            let result = poll_once(&store, |method, params| {
-                let client = &client;
-                let last_error = &last_error;
-                async move {
-                    client
-                        .call(
-                            "fusiform-plan-prices",
-                            catalog_call(method, params),
-                            CALL_DEADLINE,
-                        )
-                        .await
-                        .inspect_err(|error| {
-                            // Route and module refusals carry daemon or module text, never
-                            // a credential, so the detail is safe to log.
-                            *last_error.lock().unwrap_or_else(|p| p.into_inner()) =
-                                Some(format!("{error:?}"));
-                        })
+        run_polls(move || {
+            let store = Arc::clone(&store);
+            let client = client.clone();
+            async move {
+                let last_error = Arc::new(std::sync::Mutex::new(None::<(String, bool)>));
+                let result = poll_once(&store, |method, params| {
+                    let client = client.clone();
+                    let last_error = Arc::clone(&last_error);
+                    async move {
+                        client
+                            .call(
+                                "fusiform-plan-prices",
+                                catalog_call(method, params),
+                                CALL_DEADLINE,
+                            )
+                            .await
+                            .inspect_err(|error| {
+                                // Route and module refusals carry daemon or module text, never
+                                // a credential, so the detail is safe to log.
+                                let permanent_route_refusal = permanent_route_refusal(error);
+                                *last_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    Some((format!("{error:?}"), permanent_route_refusal));
+                            })
+                    }
+                })
+                .await;
+                let (detail, permanent_route_refusal) = last_error
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                    .unwrap_or_default();
+                PollOutcome {
+                    result,
+                    detail,
+                    permanent_route_refusal,
                 }
-            })
-            .await;
-            let detail = last_error
-                .into_inner()
-                .unwrap_or_else(|p| p.into_inner())
-                .unwrap_or_default();
-            match &result {
-                Err(reason) if !in_outage => {
-                    tracing::warn!(target: "claustrum.catalog", reason, detail, "Model Catalog unavailable; retaining saved charge basis claims");
-                }
-                Ok(()) if in_outage => {
-                    tracing::info!(target: "claustrum.catalog", "Model Catalog reachable again; charge basis copy is current");
-                }
-                _ => {}
             }
-            // Wait for the next cadence even on failure; no retry spins on an absent module.
-            in_outage = result.is_err();
-        }
+        })
+        .await
     })
 }
 
@@ -614,5 +662,83 @@ mod tests {
             CatalogCopyStatus::new(&saved, confirmed_at_ms, next_refetch).notices,
             ["catalog_copy_stale"]
         );
+    }
+}
+
+#[cfg(test)]
+mod permanent_retry_tests {
+    use super::*;
+
+    #[test]
+    fn only_permanent_daemon_route_refusals_extend_the_poll_delay() {
+        for code in [
+            "target_unavailable",
+            "role_not_provided",
+            "fed_unknown_module",
+        ] {
+            assert!(permanent_route_refusal(&OutboundError::Refused {
+                code: code.into(),
+                message: "fixture".into(),
+            }));
+        }
+        assert!(!permanent_route_refusal(&OutboundError::Refused {
+            code: "route_busy".into(),
+            message: "fixture".into(),
+        }));
+        assert!(!permanent_route_refusal(&OutboundError::ModuleRefused {
+            code: "target_unavailable".into(),
+            message: "fixture".into(),
+            refusal: None,
+        }));
+        assert!(!permanent_route_refusal(&OutboundError::Unavailable(
+            "fixture".into()
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permanent_route_refusals_double_to_ten_minutes_and_success_resets() {
+        use std::{collections::VecDeque, sync::Mutex};
+        use tokio::sync::mpsc;
+
+        let refused = || PollOutcome {
+            result: Err("catalog.status unavailable"),
+            detail: "Refused { code: \"target_unavailable\" }".into(),
+            permanent_route_refusal: true,
+        };
+        let mut scripted = VecDeque::new();
+        scripted.extend((0..7).map(|_| refused()));
+        scripted.push_back(PollOutcome {
+            result: Ok(()),
+            detail: String::new(),
+            permanent_route_refusal: false,
+        });
+        scripted.push_back(refused());
+        let scripted = Arc::new(Mutex::new(scripted));
+        let (attempted, mut attempts) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_polls(move || {
+            let outcome = scripted.lock().unwrap().pop_front().unwrap();
+            attempted.send(()).unwrap();
+            std::future::ready(outcome)
+        }));
+
+        attempts.recv().await.unwrap();
+        for seconds in [60, 120, 240, 480, 600, 600] {
+            tokio::time::advance(Duration::from_secs(seconds - 1)).await;
+            assert!(attempts.try_recv().is_err(), "poll ran before {seconds}s");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            attempts.recv().await.unwrap();
+        }
+
+        // The successful eighth poll follows the capped delay. The refusal after
+        // it must start again at the ordinary 60-second poll interval.
+        tokio::time::advance(Duration::from_secs(600)).await;
+        attempts.recv().await.unwrap();
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(attempts.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        attempts.recv().await.unwrap();
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
     }
 }

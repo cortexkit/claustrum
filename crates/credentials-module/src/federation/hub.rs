@@ -84,14 +84,18 @@ pub(crate) enum HubEvent {
 pub(crate) enum HubError {
     Unavailable,
     Conflict,
+    PermissionDenied { subject: &'static str },
 }
 
 impl fmt::Display for HubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Unavailable => "hub unavailable",
-            Self::Conflict => "hub revision conflict",
-        })
+        match self {
+            Self::Unavailable => f.write_str("hub unavailable"),
+            Self::Conflict => f.write_str("hub revision conflict"),
+            Self::PermissionDenied { subject } => {
+                write!(f, "hub permission denied for {subject}")
+            }
+        }
     }
 }
 

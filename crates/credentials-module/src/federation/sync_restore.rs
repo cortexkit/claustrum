@@ -15,7 +15,7 @@ use super::{
     hub_manifest_reporter::{pem, store_work, SigningKey},
     ingress::decode_public_key_hex,
     sync_reader::{outgoing_generation, VerifiedPeer},
-    sync_writer::{Identity, RoundPeer, Views, SYNC_BUCKET},
+    sync_writer::{Identity, RoundPeer, SyncError, Views, SYNC_BUCKET},
 };
 
 pub(super) enum Check {
@@ -40,7 +40,7 @@ pub(super) async fn check(
     identity: &Identity,
     recovery: Option<String>,
     peers: &[RoundPeer],
-) -> Result<Check, ()> {
+) -> Result<Check, SyncError> {
     let active = peers.iter().filter(|round| round.active);
     let own_box = hub.box_id().to_owned();
     for round in active.clone() {
@@ -48,7 +48,7 @@ pub(super) async fn check(
         let key = hub
             .entry(SYNC_BUCKET, &format!("{}.key", peer.box_id))
             .await
-            .map_err(|_| ())?;
+            .map_err(SyncError::from)?;
         if key
             .as_ref()
             .and_then(|entry| VerifiedPeer::verify(&round.binding, entry))
@@ -57,12 +57,12 @@ pub(super) async fn check(
             || hub
                 .entry(SYNC_BUCKET, &format!("{}.{own_box}", peer.box_id))
                 .await
-                .map_err(|_| ())?
+                .map_err(SyncError::from)?
                 != round.incoming
             || hub
                 .entry(SYNC_BUCKET, &format!("{own_box}.{}", peer.box_id))
                 .await
-                .map_err(|_| ())?
+                .map_err(SyncError::from)?
                 != round.outgoing
         {
             return Ok(Check::Retry);
@@ -116,7 +116,7 @@ pub(super) async fn check(
         })
     })
     .await
-    .map_err(|_| ())?;
+    .map_err(|_| SyncError::Other)?;
     Ok(match result {
         SyncRestoreOutcome::Current => Check::Current,
         SyncRestoreOutcome::Retry

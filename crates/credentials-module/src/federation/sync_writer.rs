@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use cortexkit_bus_client::ConnectionState;
@@ -237,6 +238,51 @@ impl Progress {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum SyncError {
+    Hub(HubError),
+    Other,
+}
+
+impl From<HubError> for SyncError {
+    fn from(error: HubError) -> Self {
+        Self::Hub(error)
+    }
+}
+
+struct PermissionRetry {
+    next_seconds: u64,
+    refused_subject: Option<&'static str>,
+}
+
+impl Default for PermissionRetry {
+    fn default() -> Self {
+        Self {
+            next_seconds: 30,
+            refused_subject: None,
+        }
+    }
+}
+
+impl PermissionRetry {
+    fn refused(&mut self, subject: &'static str) -> Duration {
+        let delay = Duration::from_secs(self.next_seconds);
+        if self.refused_subject.is_none() {
+            tracing::warn!(target: "federation", subject, retry_seconds = self.next_seconds, "hub synced-items bucket permission refused; backing off");
+        }
+        self.refused_subject = Some(subject);
+        self.next_seconds = (self.next_seconds * 2).min(600);
+        delay
+    }
+
+    fn restored(&mut self) {
+        if let Some(subject) = self.refused_subject.take() {
+            tracing::info!(target: "federation", subject, "hub synced-items bucket access restored");
+        }
+        self.next_seconds = 30;
+    }
+}
+
 struct Worker {
     store: Arc<EncryptedStore>,
     hub: Arc<dyn Hub>,
@@ -290,14 +336,26 @@ impl Worker {
         let mut connections = self.hub.connection_changes();
         let mut state = self.hub.connection_state();
         let mut backoff = Backoff::default();
+        let mut permission = PermissionRetry::default();
         loop {
             self.progress.reconnected();
-            let Ok(mut bucket) = self.hub.watch_bucket(SYNC_BUCKET).await else {
-                tokio::select! {
-                    result = connections.changed() => if result.is_err() { return },
-                    _ = tokio::time::sleep(backoff.next_delay()) => {},
+            let mut bucket = match self.hub.watch_bucket(SYNC_BUCKET).await {
+                Ok(bucket) => bucket,
+                Err(HubError::PermissionDenied { subject }) => {
+                    let delay = permission.refused(subject);
+                    tokio::select! {
+                        result = connections.changed() => if result.is_err() { return },
+                        _ = tokio::time::sleep(delay) => {},
+                    }
+                    continue;
                 }
-                continue;
+                Err(_) => {
+                    tokio::select! {
+                        result = connections.changed() => if result.is_err() { return },
+                        _ = tokio::time::sleep(backoff.next_delay()) => {},
+                    }
+                    continue;
+                }
             };
             let mut dirty = true;
             let mut retry = None;
@@ -307,12 +365,23 @@ impl Worker {
                     match self.reconcile().await {
                         Ok(again) => {
                             backoff.reset();
+                            permission.restored();
                             retry = None;
                             dirty = again;
                         }
-                        Err(()) => retry = Some(tokio::time::Instant::now() + backoff.next_delay()),
+                        Err(SyncError::Hub(HubError::PermissionDenied { subject })) => {
+                            let delay = permission.refused(subject);
+                            retry = Some((tokio::time::Instant::now() + delay, true));
+                        }
+                        Err(_) => {
+                            retry = Some((
+                                tokio::time::Instant::now() + backoff.next_delay(),
+                                false,
+                            ));
+                        }
                     }
                 }
+                let permission_retry = retry.as_ref().is_some_and(|(_, permission)| *permission);
                 let wake = tokio::select! {
                     biased;
                     result = connections.changed() => if result.is_ok() { Wake::Reconnect } else { Wake::Stop },
@@ -320,27 +389,38 @@ impl Worker {
                         if !result { state = None; }
                         if result { Wake::Reconnect } else { Wake::Again }
                     }
-                    result = self.views.bindings.changed() => if result.is_ok() { dirty = true; Wake::Again } else { Wake::Stop },
-                    result = self.views.pairings.changed() => if result.is_ok() { dirty = true; Wake::Again } else { Wake::Stop },
+                    result = self.views.bindings.changed() => {
+                        if result.is_ok() {
+                            if !permission_retry { dirty = true; }
+                            Wake::Again
+                        } else { Wake::Stop }
+                    },
+                    result = self.views.pairings.changed() => {
+                        if result.is_ok() {
+                            if !permission_retry { dirty = true; }
+                            Wake::Again
+                        } else { Wake::Stop }
+                    },
                     result = writes.changed() => {
                         if retry.is_none() { dirty = true; }
                         if result.is_ok() { Wake::Again } else { Wake::Stop }
                     },
                     event = bucket.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
-                            if entry.key.ends_with(".key") || entry.key.ends_with(&prefix) { dirty = true; }
+                            if !permission_retry && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; }
                             Wake::Again
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == SYNC_BUCKET => {
                             self.progress.reset_pending = true;
                             self.progress.reconnected();
-                            dirty = true;
+                            if !permission_retry { dirty = true; }
                             Wake::Again
                         }
                         Some(Ok(_)) => Wake::Again,
                         _ => Wake::Reconnect,
                     },
-                    _ = async { tokio::time::sleep_until(retry.expect("retry is scheduled")).await }, if retry.is_some() => {
+                    _ = async { tokio::time::sleep_until(retry.expect("retry is scheduled").0).await }, if retry.is_some() => {
+                        retry = None;
                         dirty = true;
                         Wake::Again
                     },
@@ -378,7 +458,7 @@ impl Worker {
         .await
     }
 
-    async fn record_delivery(&mut self) -> Result<(), ()> {
+    async fn record_delivery(&mut self) -> Result<(), SyncError> {
         let Some(delivery) = self.progress.delivery.clone() else {
             return Ok(());
         };
@@ -388,19 +468,19 @@ impl Worker {
             store.record_sync_delivery(&delivery.peer.target(), &own_box, &delivery.write)
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         self.progress.delivery = None;
         Ok(())
     }
 
-    async fn reconcile(&mut self) -> Result<bool, ()> {
+    async fn reconcile(&mut self) -> Result<bool, SyncError> {
         self.record_delivery().await?;
         let connections = self.hub.connection_changes();
         if self.progress.reset_pending {
             let store = Arc::clone(&self.store);
             store_work(move || store.sync_recovery_token(true))
                 .await
-                .map_err(|_| ())?;
+                .map_err(|_| SyncError::Other)?;
             self.progress.reset_pending = false;
         }
         let candidates = self.views.sample();
@@ -422,7 +502,7 @@ impl Worker {
                     })
                     .collect()
             });
-        let Some(identity) = self.own_identity().await.map_err(|_| ())? else {
+        let Some(identity) = self.own_identity().await.map_err(|_| SyncError::Other)? else {
             return Ok(false);
         };
         let store = Arc::clone(&self.store);
@@ -437,7 +517,7 @@ impl Worker {
             ))
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         if self.progress.key_entry != identity.key_entry {
             self.progress.key_entry.clone_from(&identity.key_entry);
             self.progress.reconnected();
@@ -449,7 +529,7 @@ impl Worker {
                 &identity.key_entry,
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(SyncError::from)?;
         }
         let mut peers = Vec::new();
         let mut recipients = Vec::new();
@@ -470,7 +550,7 @@ impl Worker {
                 .hub
                 .entry(SYNC_BUCKET, &format!("{}.key", binding.box_id))
                 .await
-                .map_err(|_| ())?;
+                .map_err(SyncError::from)?;
             let Some(peer) = key
                 .as_ref()
                 .and_then(|entry| VerifiedPeer::verify(&binding, entry))
@@ -486,7 +566,7 @@ impl Worker {
                         &format!("{}.{}", peer.box_id, self.hub.box_id()),
                     )
                     .await
-                    .map_err(|_| ())?
+                    .map_err(SyncError::from)?
             } else {
                 None
             };
@@ -497,7 +577,7 @@ impl Worker {
                         &format!("{}.{}", self.hub.box_id(), peer.box_id),
                     )
                     .await
-                    .map_err(|_| ())?
+                    .map_err(SyncError::from)?
             } else {
                 None
             };
@@ -526,7 +606,7 @@ impl Worker {
             Ok(())
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         let mut ready = false;
         if enabled && self.views.binding_view().is_some() && self.views.pairing_view().is_some() {
             match sync_restore::check(
@@ -550,7 +630,7 @@ impl Worker {
                     let own_box = self.hub.box_id().to_owned();
                     ready = store_work(move || store.sync_transport_ready(&own_box))
                         .await
-                        .map_err(|_| ())?;
+                        .map_err(|_| SyncError::Other)?;
                 }
                 sync_restore::Check::Blocked => {}
             }
@@ -617,7 +697,7 @@ impl Worker {
                 Ok(())
             })
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| SyncError::Other)?;
         }
         // Keep delivery and receipt on the same task. A reply acknowledging
         // the first empty abandon list cannot commit before its delivery does.
@@ -641,7 +721,7 @@ impl Worker {
         Ok(again)
     }
 
-    async fn key_unverified(&self, binding: &HubBinding) -> Result<(), ()> {
+    async fn key_unverified(&self, binding: &HubBinding) -> Result<(), SyncError> {
         let Some(fingerprint) = binding
             .member_id
             .strip_prefix("fed-computer:")
@@ -662,10 +742,10 @@ impl Worker {
             )
         })
         .await
-        .map_err(|_| ())
+        .map_err(|_| SyncError::Other)
     }
 
-    async fn publish(&mut self, identity: &Identity, round: &RoundPeer) -> Result<bool, ()> {
+    async fn publish(&mut self, identity: &Identity, round: &RoundPeer) -> Result<bool, SyncError> {
         let id = round.peer.stream();
         let force = !self.progress.advertised.contains_key(&id);
         let store = Arc::clone(&self.store);
@@ -707,7 +787,7 @@ impl Worker {
             Ok(Some((Arc::new(Delivery { peer, write }), bytes)))
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         let Some((delivery, bytes)) = planned else {
             return Ok(false);
         };
@@ -717,7 +797,7 @@ impl Worker {
             .hub
             .entry(SYNC_BUCKET, &format!("{}.key", round.peer.box_id))
             .await
-            .map_err(|_| ())?;
+            .map_err(SyncError::from)?;
         if current_key
             .as_ref()
             .and_then(|entry| VerifiedPeer::verify(&round.binding, entry))
@@ -728,7 +808,11 @@ impl Worker {
             return Ok(true);
         }
         let name = format!("{}.{}", self.hub.box_id(), round.peer.box_id);
-        let prior = self.hub.entry(SYNC_BUCKET, &name).await.map_err(|_| ())?;
+        let prior = self
+            .hub
+            .entry(SYNC_BUCKET, &name)
+            .await
+            .map_err(SyncError::from)?;
         if round.active && prior != round.outgoing {
             // Do not overwrite outgoing restore evidence that arrived after
             // the lifecycle check sampled the entry.
@@ -756,7 +840,7 @@ impl Worker {
             store.reserve_sync_write(&reserved.peer.target(), &own_box, &reserved.write)
         })
         .await
-        .map_err(|_| ())? else {
+        .map_err(|_| SyncError::Other)? else {
             return Ok(false);
         };
         if !self.views.current() {
@@ -764,7 +848,7 @@ impl Worker {
         }
         write_entry(self.hub.as_ref(), &name, prior.as_ref(), bytes)
             .await
-            .map_err(|_| ())?;
+            .map_err(SyncError::from)?;
         let empty_abandon = delivery.write.is_empty_abandon();
         self.progress.delivery = Some(delivery);
         self.progress
@@ -774,7 +858,7 @@ impl Worker {
         Ok(empty_abandon)
     }
 
-    async fn receive(&mut self, identity: &Identity, mut round: RoundPeer) -> Result<bool, ()> {
+    async fn receive(&mut self, identity: &Identity, mut round: RoundPeer) -> Result<bool, SyncError> {
         let Some(entry) = round.incoming.take() else {
             return Ok(false);
         };
@@ -789,7 +873,7 @@ impl Worker {
             .hub
             .entry(SYNC_BUCKET, &format!("{}.key", round.peer.box_id))
             .await
-            .map_err(|_| ())?;
+            .map_err(SyncError::from)?;
         if current_key
             .as_ref()
             .and_then(|e| VerifiedPeer::verify(&round.binding, e))
@@ -803,7 +887,7 @@ impl Worker {
             .hub
             .entry(SYNC_BUCKET, &entry.key)
             .await
-            .map_err(|_| ())?
+            .map_err(SyncError::from)?
             .as_ref()
             != Some(&entry)
         {
@@ -841,7 +925,7 @@ impl Worker {
             }))
         })
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| SyncError::Other)?;
         let Some(accepted) = accepted else {
             return Ok(false);
         };
@@ -954,7 +1038,7 @@ mod tests {
         );
     }
 
-    fn signing_pem(seed: u8) -> String {
+    pub(super) fn signing_pem(seed: u8) -> String {
         let mut der = vec![
             0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
         ];
@@ -972,7 +1056,7 @@ mod tests {
         .unwrap()
     }
 
-    fn vault(dir: &TestTempDir, name: &str, signer: &str) -> Arc<EncryptedStore> {
+    pub(super) fn vault(dir: &TestTempDir, name: &str, signer: &str) -> Arc<EncryptedStore> {
         let home = dir.join(name);
         std::fs::create_dir(&home).unwrap();
         let path = home.join("store.db");
@@ -1629,5 +1713,335 @@ mod tests {
             .restore_feedback(&b)
             .unwrap()
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod permission_retry_tests {
+    use credentials_core::test_support::TestTempDir;
+    use tokio::sync::mpsc;
+    use tracing::instrument::WithSubscriber;
+
+    use super::{tests::vault, *};
+    use crate::federation::hub::HubWatch;
+
+    const SUBJECT: &str = "$JS.hub.API.STREAM.INFO.KV_vault-synced-items";
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Attempt {
+        Watch(usize),
+        Read(usize),
+    }
+
+    #[derive(Default)]
+    struct ScriptedState {
+        watch_error: Option<HubError>,
+        read_error: Option<HubError>,
+        watches: usize,
+        reads: usize,
+    }
+
+    struct ScriptedHub {
+        state: Arc<Mutex<ScriptedState>>,
+        connections: watch::Sender<u64>,
+        attempts: mpsc::UnboundedSender<Attempt>,
+    }
+
+    impl ScriptedHub {
+        fn new(
+            watch_error: Option<HubError>,
+            read_error: Option<HubError>,
+        ) -> (Arc<Self>, mpsc::UnboundedReceiver<Attempt>) {
+            let (connections, _) = watch::channel(0);
+            let (attempts, received) = mpsc::unbounded_channel();
+            (
+                Arc::new(Self {
+                    state: Arc::new(Mutex::new(ScriptedState {
+                        watch_error,
+                        read_error,
+                        ..ScriptedState::default()
+                    })),
+                    connections,
+                    attempts,
+                }),
+                received,
+            )
+        }
+
+        fn set_read_error(&self, error: Option<HubError>) {
+            self.state.lock().unwrap().read_error = error;
+        }
+
+        fn reconnect(&self) {
+            self.connections.send_modify(|generation| *generation += 1);
+        }
+    }
+
+    struct IdleWatch;
+
+    #[async_trait::async_trait]
+    impl HubWatch for IdleWatch {
+        async fn next(&mut self) -> Option<Result<HubEvent, HubError>> {
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Hub for ScriptedHub {
+        fn box_id(&self) -> &str {
+            "11111111111111111111111111111111"
+        }
+
+        fn connection_changes(&self) -> watch::Receiver<u64> {
+            self.connections.subscribe()
+        }
+
+        async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
+            assert_eq!(bucket, SYNC_BUCKET);
+            let (attempt, error) = {
+                let mut state = self.state.lock().unwrap();
+                state.watches += 1;
+                (state.watches, state.watch_error)
+            };
+            self.attempts.send(Attempt::Watch(attempt)).unwrap();
+            if let Some(error) = error {
+                return Err(error);
+            }
+            Ok(Box::new(IdleWatch))
+        }
+
+        async fn entry(&self, bucket: &str, _: &str) -> Result<Option<HubEntry>, HubError> {
+            assert_eq!(bucket, SYNC_BUCKET);
+            let (attempt, error) = {
+                let mut state = self.state.lock().unwrap();
+                state.reads += 1;
+                (state.reads, state.read_error)
+            };
+            self.attempts.send(Attempt::Read(attempt)).unwrap();
+            error.map_or(Ok(None), Err)
+        }
+
+        async fn create(&self, _: &str, _: &str, _: Vec<u8>) -> Result<u64, HubError> {
+            Ok(1)
+        }
+
+        async fn update(
+            &self,
+            _: &str,
+            _: &str,
+            _: Vec<u8>,
+            _: u64,
+        ) -> Result<u64, HubError> {
+            Ok(1)
+        }
+    }
+
+    struct Rig {
+        worker: Worker,
+        _bindings: watch::Sender<Option<HubBindings>>,
+        _pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+    }
+
+    impl Rig {
+        fn new(dir: &TestTempDir, hub: Arc<ScriptedHub>) -> Self {
+            let (bindings, bound) = watch::channel(None);
+            let (pairings, paired) = watch::channel(None);
+            let transport: Arc<dyn Hub> = hub;
+            Self {
+                worker: Worker {
+                    store: vault(dir, "permission-retry", &super::tests::signing_pem(41)),
+                    hub: transport,
+                    views: Views {
+                        bindings: bound,
+                        pairings: paired,
+                    },
+                    keys: Arc::default(),
+                    progress: Progress::default(),
+                },
+                _bindings: bindings,
+                _pairings: pairings,
+            }
+        }
+
+        async fn run(self) {
+            self.worker.run().await;
+        }
+    }
+
+    #[derive(Clone)]
+    struct Capture {
+        logs: Arc<Mutex<Vec<(String, String)>>>,
+        signaled: mpsc::UnboundedSender<()>,
+    }
+
+    impl Capture {
+        fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
+            let (signaled, signals) = mpsc::unbounded_channel();
+            (
+                Self {
+                    logs: Arc::default(),
+                    signaled,
+                },
+                signals,
+            )
+        }
+
+        fn count(&self, level: &str) -> usize {
+            self.logs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(seen, _)| seen == level)
+                .count()
+        }
+    }
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if !event
+                .metadata()
+                .module_path()
+                .is_some_and(|path| path.ends_with("federation::sync_writer"))
+            {
+                return;
+            }
+            struct Fields(String);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push_str(&format!("{}={value:?};", field.name()));
+                }
+
+                fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+                    self.0.push_str(&format!("{}={value};", field.name()));
+                }
+
+                fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                    self.0.push_str(&format!("{}={value};", field.name()));
+                }
+            }
+            let mut fields = Fields(String::new());
+            event.record(&mut fields);
+            self.logs
+                .lock()
+                .unwrap()
+                .push((event.metadata().level().to_string(), fields.0));
+            let _ = self.signaled.send(());
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn refused() -> HubError {
+        HubError::PermissionDenied { subject: SUBJECT }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permission_refusals_warn_once_and_double_to_ten_minutes() {
+        let dir = TestTempDir::new("sync-permission-backoff");
+        let (hub, mut attempts) = ScriptedHub::new(Some(refused()), None);
+        let rig = Rig::new(&dir, hub);
+        let (capture, mut signals) = Capture::new();
+        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+
+        assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
+        signals.recv().await.unwrap();
+        assert_eq!(capture.count("WARN"), 1);
+        let warning = capture.logs.lock().unwrap()[0].1.clone();
+        assert!(warning.contains(SUBJECT));
+        assert!(warning.contains("retry_seconds=30"));
+
+        for (attempt, seconds) in (2..).zip([30, 60, 120, 240, 480, 600, 600]) {
+            tokio::time::advance(Duration::from_secs(seconds - 1)).await;
+            assert!(attempts.try_recv().is_err(), "retry ran before {seconds}s");
+            assert!(signals.try_recv().is_err(), "repeated refusal logged");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(attempts.recv().await, Some(Attempt::Watch(attempt)));
+        }
+        assert_eq!(capture.count("WARN"), 1);
+        assert_eq!(capture.count("INFO"), 0);
+        assert_eq!(capture.count("ERROR"), 0);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restored_reads_log_once_and_reset_the_permission_delay() {
+        let dir = TestTempDir::new("sync-permission-restored");
+        let (hub, mut attempts) = ScriptedHub::new(None, Some(refused()));
+        let rig = Rig::new(&dir, Arc::clone(&hub));
+        let (capture, mut signals) = Capture::new();
+        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+
+        assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(1)));
+        signals.recv().await.unwrap();
+        assert_eq!(capture.count("WARN"), 1);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(2)));
+        assert!(signals.try_recv().is_err());
+
+        hub.set_read_error(None);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(3)));
+        signals.recv().await.unwrap();
+        assert_eq!(capture.count("INFO"), 1);
+        assert!(capture.logs.lock().unwrap()[1]
+            .1
+            .contains("hub synced-items bucket access restored"));
+
+        // A later outage is a new episode: its first warning names 30 seconds,
+        // not the 120-second delay that preceded the successful read.
+        hub.set_read_error(Some(refused()));
+        hub.reconnect();
+        assert_eq!(attempts.recv().await, Some(Attempt::Watch(2)));
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
+        signals.recv().await.unwrap();
+        assert_eq!(capture.count("WARN"), 2);
+        assert!(capture.logs.lock().unwrap()[2]
+            .1
+            .contains("retry_seconds=30"));
+        assert_eq!(capture.count("INFO"), 1);
+        assert_eq!(capture.count("ERROR"), 0);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_watch_keeps_the_existing_backoff_and_stays_unlogged() {
+        let dir = TestTempDir::new("sync-unavailable-backoff");
+        let (hub, mut attempts) = ScriptedHub::new(Some(HubError::Unavailable), None);
+        let rig = Rig::new(&dir, hub);
+        let (capture, mut signals) = Capture::new();
+        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+
+        assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
+        for (attempt, seconds) in (2..).zip([1, 2, 4]) {
+            tokio::time::advance(Duration::from_secs(seconds - 1)).await;
+            assert!(attempts.try_recv().is_err());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(attempts.recv().await, Some(Attempt::Watch(attempt)));
+        }
+        assert!(signals.try_recv().is_err());
+        assert_eq!(capture.count("WARN"), 0);
+        assert_eq!(capture.count("INFO"), 0);
+        assert_eq!(capture.count("ERROR"), 0);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
     }
 }

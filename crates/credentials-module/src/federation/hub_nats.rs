@@ -24,6 +24,9 @@ use crate::federation::hub::{
 
 const MIN_HUB_OUTAGE_FOR_DEGRADED: Duration = Duration::from_secs(60);
 const MIN_HUB_MOVE_FOR_DEGRADED: Duration = Duration::from_secs(15 * 60);
+const SYNC_BUCKET_INFO_SUBJECT: &str = "$JS.hub.API.STREAM.INFO.KV_vault-synced-items";
+const SYNC_BUCKET_PERMISSION_REFUSAL: &str =
+    "Permissions Violation for Publish to \"$JS.hub.API.STREAM.INFO.KV_vault-synced-items\"";
 
 #[derive(Clone, Copy)]
 pub enum HubHealthStatus {
@@ -205,7 +208,27 @@ impl NatsHub {
             .map_err(|_| HubError::Unavailable)?
             .get_key_value(bucket)
             .await
-            .map_err(|_| HubError::Unavailable)
+            .map_err(|error| map_nats_error_message(&error.to_string()))
+    }
+}
+
+fn map_client_error(error: Error) -> HubError {
+    match error {
+        Error::Nats(message) => map_nats_error_message(&message),
+        _ => HubError::Unavailable,
+    }
+}
+
+fn map_nats_error_message(message: &str) -> HubError {
+    // bus-client 0.5.4 and async-nats 0.50 expose this refusal only as display
+    // text, without a typed permission error or subject field. Match the full
+    // server text for this one subject so every other refusal stays unavailable.
+    if message.contains(SYNC_BUCKET_PERMISSION_REFUSAL) {
+        HubError::PermissionDenied {
+            subject: SYNC_BUCKET_INFO_SUBJECT,
+        }
+    } else {
+        HubError::Unavailable
     }
 }
 
@@ -235,7 +258,7 @@ impl Hub for NatsHub {
             .client
             .watch_bucket(bucket)
             .await
-            .map_err(|_| HubError::Unavailable)?;
+            .map_err(map_client_error)?;
         Ok(Box::new(NatsWatch(Some(watch))))
     }
 
@@ -305,8 +328,9 @@ fn map_watch_item(item: Result<BucketItem, Error>) -> Result<HubEvent, HubError>
             operation: HubOperation::Delete,
         })),
         Ok(BucketItem::CaughtUp) => Ok(HubEvent::CaughtUp),
+        Ok(_) => Err(HubError::Unavailable),
         Err(Error::BucketReset { bucket }) => Ok(HubEvent::BucketReset { bucket }),
-        _ => Err(HubError::Unavailable),
+        Err(error) => Err(map_client_error(error)),
     }
 }
 
@@ -614,6 +638,35 @@ mod tests {
         let report = refresh_report(&surface, &hub);
         assert_eq!(report["status"], "ok");
         assert_eq!(report["metrics"]["hub"], "moving");
+    }
+
+    #[test]
+    fn synced_bucket_permission_matching_requires_the_exact_refusal_and_subject() {
+        let expected = HubError::PermissionDenied {
+            subject: SYNC_BUCKET_INFO_SUBJECT,
+        };
+        assert_eq!(
+            map_nats_error_message(SYNC_BUCKET_PERMISSION_REFUSAL),
+            expected
+        );
+        assert_eq!(
+            map_client_error(Error::Nats(format!(
+                "request failed: {SYNC_BUCKET_PERMISSION_REFUSAL}"
+            ))),
+            expected
+        );
+        for message in [
+            "Permissions Violation for Publish to \"$JS.hub.API.STREAM.INFO.KV_other\"",
+            "Permissions Violation for Subscribe to \"$JS.hub.API.STREAM.INFO.KV_vault-synced-items\"",
+            "permissions violation for Publish to \"$JS.hub.API.STREAM.INFO.KV_vault-synced-items\"",
+            "hub unavailable",
+        ] {
+            assert_eq!(map_nats_error_message(message), HubError::Unavailable);
+        }
+        assert_eq!(
+            map_client_error(Error::Reply("unrelated refusal")),
+            HubError::Unavailable
+        );
     }
 
     #[test]

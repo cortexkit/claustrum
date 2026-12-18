@@ -402,6 +402,15 @@ impl FleetRecordTransaction<'_, '_> {
         self.tx.execute(sql, params)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_preparation_active(&self, id: &str) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT active FROM secret_prepared_records WHERE record_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+    }
+
     pub(crate) fn current_fleet(&self) -> rusqlite::Result<String> {
         Ok(self
             .tx

@@ -52,6 +52,49 @@ fn signed_preparation(built: &BuiltSecretPermission, signer: &SigningKey) -> (Re
     )
 }
 
+fn assert_preparation_state(
+    store: &EncryptedStore,
+    built: &BuiltSecretPermission,
+    flow: Option<&SecretFlowApproval>,
+    now: u64,
+    active: bool,
+) {
+    let key = RecordKey {
+        id: built.record_id.clone(),
+        digest: built.record_digest.clone(),
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(
+                tx.test_preparation_active(&key.id)?,
+                active,
+                "persisted preparation active bit"
+            );
+            assert_eq!(
+                tx.prepared_secret(
+                    &key,
+                    &built.record_bytes,
+                    &built.payload_digest,
+                    &built.payload_bytes,
+                    now
+                )?
+                .is_some(),
+                active,
+                "exact preparation lookup"
+            );
+            if let Some(call) = flow {
+                let previous = tx.previous_flow_preparation(&call.flow.install_id, &call.name)?;
+                assert_eq!(
+                    previous.map(|(_, record)| record.record_id),
+                    active.then(|| key.id.clone()),
+                    "flow repeat-request lookup"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[tokio::test]
 async fn flow_preparation_survives_restart_replaces_only_its_binding_and_can_be_cancelled() {
     let (_dir, descriptor, store) = secret_rig();
@@ -174,6 +217,21 @@ async fn prepared_and_accepted_incarnations_do_not_follow_delete_and_recreate() 
     let outstanding = guard
         .prepare_secret_permission(&store, 3, SecretPreparation::FlowSecret(&call))
         .unwrap();
+    let agent = guard
+        .prepare_secret_permission(
+            &store,
+            3,
+            SecretPreparation::Agent {
+                name: &call.name,
+                agent_id: AGENT,
+                duration: AgentPermissionDuration::Hour,
+                request_id: "old-incarnation",
+                generation: 1,
+            },
+        )
+        .unwrap();
+    assert_preparation_state(&store, &outstanding, Some(&call), 3, true);
+    assert_preparation_state(&store, &agent, None, 3, true);
     let (_, bytes) = signed_preparation(&outstanding, &signer);
     store
         .secret_operator_delete_audited(&call.name, "operator")
@@ -182,6 +240,13 @@ async fn prepared_and_accepted_incarnations_do_not_follow_delete_and_recreate() 
     store.with_fleet_record_transaction(|tx| tx.test_execute(
         "UPDATE agent_secrets SET incarnation = '00000000000000000000000000000002' WHERE name = ?1", [&call.name],
     )).unwrap();
+    assert_preparation_state(&store, &outstanding, Some(&call), 4, false);
+    assert_preparation_state(&store, &agent, None, 4, false);
+    let repeated = guard
+        .prepare_secret_permission(&store, 4, SecretPreparation::FlowSecret(&call))
+        .unwrap();
+    assert_ne!(repeated.record_id, outstanding.record_id);
+    assert_preparation_state(&store, &repeated, Some(&call), 4, true);
     assert_answer(
         deliver(&guard, &store, &bytes, 4, &book, &reports).await,
         ResultState::Refused,
@@ -380,6 +445,43 @@ async fn credential_replacement_checks_the_fingerprint_as_well_as_the_incarnatio
         .is_none());
 }
 
+#[test]
+fn replacing_credential_clears_preparation_before_the_next_request() {
+    let (_dir, _, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let (call, provider) = saved_key_call();
+    store
+        .create(provider.default_id, &saved_key(b"first-fixture"))
+        .unwrap();
+    let prepare = |now| {
+        guard
+            .prepare_secret_permission(
+                &store,
+                now,
+                SecretPreparation::FlowCredential {
+                    call: &call,
+                    credential_id: provider.default_id,
+                    provider: provider.key,
+                },
+            )
+            .unwrap()
+    };
+    let original = prepare(1);
+    assert_preparation_state(&store, &original, Some(&call), 1, true);
+
+    store
+        .overwrite_unconditional_audited(
+            provider.default_id,
+            &saved_key(b"different-fixture"),
+            crate::audit::AuditCtx::admin(crate::AuditOp::Overwrite),
+        )
+        .unwrap();
+    assert_preparation_state(&store, &original, Some(&call), 2, false);
+    let repeated = prepare(2);
+    assert_ne!(repeated.record_id, original.record_id);
+    assert_preparation_state(&store, &repeated, Some(&call), 2, true);
+}
+
 #[tokio::test]
 async fn provider_location_drift_invalidates_before_any_container_arrives() {
     let (_dir, _, store) = secret_rig();
@@ -457,6 +559,7 @@ async fn committed_connection_invalidates_the_preparation_with_the_same_binding_
     let prepared = guard
         .prepare_secret_permission(&store, 1, SecretPreparation::FlowSecret(&call))
         .unwrap();
+    assert_preparation_state(&store, &prepared, Some(&call), 1, true);
     let (_, bytes) = signed_preparation(&prepared, &signer);
 
     let (connection, provider) = saved_key_call();
@@ -499,6 +602,7 @@ async fn committed_connection_invalidates_the_preparation_with_the_same_binding_
     };
     let response = store.commit_desktop_approval(plan, || 3).unwrap();
     assert_eq!(response["results"][0]["outcome"], "granted");
+    assert_preparation_state(&store, &prepared, Some(&call), 4, false);
     assert_answer(
         deliver(&guard, &store, &bytes, 4, &book, &reports).await,
         ResultState::Refused,

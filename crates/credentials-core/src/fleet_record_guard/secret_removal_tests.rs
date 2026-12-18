@@ -10,23 +10,23 @@ use crate::store::fleet_records::PendingLocalRevoke;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 const OTHER_INC: &str = "00000000000000000000000000000002";
-const INSTALL: &str = "install-one";
+pub(super) const INSTALL: &str = "install-one";
 
-fn versioned(name: &str, version: u64) -> SecretFlowApproval {
+pub(super) fn versioned(name: &str, version: u64) -> SecretFlowApproval {
     let mut call = flow_call();
     call.name = name.into();
     call.flow.version = version;
     call
 }
 
-fn signer_book(signer: &SigningKey) -> Book<'static> {
+pub(super) fn signer_book(signer: &SigningKey) -> Book<'static> {
     Book {
         keys: vec![public(signer, None)],
         calls: Box::leak(Box::new(Cell::new(0))),
     }
 }
 
-fn put_other_secret(store: &EncryptedStore) {
+pub(super) fn put_other_secret(store: &EncryptedStore) {
     store.with_fleet_record_transaction(|tx| tx.test_execute(
         "INSERT INTO agent_secrets
          (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
@@ -35,7 +35,7 @@ fn put_other_secret(store: &EncryptedStore) {
     )).unwrap();
 }
 
-fn prepare_flow(
+pub(super) fn prepare_flow(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
     call: &SecretFlowApproval,
@@ -44,7 +44,7 @@ fn prepare_flow(
     guard.prepare_secret_permission(store, now, SecretPreparation::FlowSecret(call))
 }
 
-async fn apply_flow(
+pub(super) async fn apply_flow(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
     call: &SecretFlowApproval,
@@ -69,7 +69,7 @@ async fn apply_flow(
 }
 
 /// The accepted records that could serve the flow `call` at `now`.
-fn serving(
+pub(super) fn serving(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
     call: &SecretFlowApproval,
@@ -113,7 +113,7 @@ fn whole(grant_id: &str) -> Cancel {
 }
 
 /// Local revoke intents as (grant id, row key, state).
-fn local_intents(store: &EncryptedStore) -> Vec<(String, Option<String>, String)> {
+pub(super) fn local_intents(store: &EncryptedStore) -> Vec<(String, Option<String>, String)> {
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_query_rows(
@@ -126,7 +126,9 @@ fn local_intents(store: &EncryptedStore) -> Vec<(String, Option<String>, String)
 }
 
 /// Off-target removal intents as (target, grant id, row key, completed).
-fn off_target_intents(store: &EncryptedStore) -> Vec<(String, String, Option<String>, bool)> {
+pub(super) fn off_target_intents(
+    store: &EncryptedStore,
+) -> Vec<(String, String, Option<String>, bool)> {
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_query_rows(
@@ -139,7 +141,7 @@ fn off_target_intents(store: &EncryptedStore) -> Vec<(String, String, Option<Str
         .unwrap()
 }
 
-fn local_removals(store: &EncryptedStore) -> i64 {
+pub(super) fn local_removals(store: &EncryptedStore) -> i64 {
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_query("SELECT count(*) FROM fleet_local_removals", [], |r| {

@@ -7,6 +7,8 @@ use serde_json::json;
 
 #[path = "flow_binding_tests.rs"]
 mod flow_binding_tests;
+#[path = "install_revoke_tests.rs"]
+mod install_revoke_tests;
 #[path = "off_target_tests.rs"]
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]

@@ -533,7 +533,7 @@ async fn a_destination_edit_retires_the_preparation_even_when_reverted() {
     }
 }
 
-fn trust_local_desktop(store: &EncryptedStore) {
+pub(super) fn trust_local_desktop(store: &EncryptedStore) {
     use crate::audit::AuditCtx;
     store
         .set_federation_self_member_audited(
@@ -549,7 +549,7 @@ fn trust_local_desktop(store: &EncryptedStore) {
         .unwrap();
 }
 
-fn file_connection(
+pub(super) fn file_connection(
     guard: &FleetRecordGuard,
     store: &EncryptedStore,
     now: i64,
@@ -569,7 +569,7 @@ fn file_connection(
 }
 
 /// Commit a filed connection statement through the local trusted Desktop.
-fn commit_connection(store: &EncryptedStore, filed: &Value, now: u64) -> Value {
+pub(super) fn commit_connection(store: &EncryptedStore, filed: &Value, now: u64) -> Value {
     use crate::agent_secret::{ApprovalEnvelope, ApprovalItem, USE_ENVELOPE_TAG};
     use crate::store::{DesktopApprovalCheck, DesktopApprovalOp};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -604,7 +604,7 @@ fn commit_connection(store: &EncryptedStore, filed: &Value, now: u64) -> Value {
         .unwrap()
 }
 
-fn rows(store: &EncryptedStore, table: &str) -> i64 {
+pub(super) fn rows(store: &EncryptedStore, table: &str) -> i64 {
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_query(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))

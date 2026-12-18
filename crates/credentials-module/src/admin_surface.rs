@@ -3481,9 +3481,9 @@ mod tests {
                 Some("unsupported admin op schema version/variant pairing 1"),
             ),
             (
-                3,
+                4,
                 StoreMode::Create,
-                Some("unsupported admin op schema version/variant pairing 3"),
+                Some("unsupported admin op schema version/variant pairing 4"),
             ),
             (
                 2,

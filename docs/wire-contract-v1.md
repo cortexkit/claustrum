@@ -10868,7 +10868,10 @@ they do not store a credential or change the prior one on replacement:
 | `account_changed` | permanent | The Google `sub` differs from the one already bound to this id; use another id for the other account. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
-show start, progress, refusals, inventory and CLI output.
+show start, progress, refusals, inventory and CLI output. The [own-client start
+samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
+pin the exact trusted-desktop request parameters beside the start replies and
+terminal events.
 The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
 show verified and unverified identity in the connector reader's listing.
 
@@ -10895,7 +10898,10 @@ access token has no expiry and the vault does not attempt to refresh it. With
 rotation, revoked, expired, or invalid refresh tokens latch `needs_reauth`.
 
 The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-signin-v1/README.md)
-show start, progress, refusals, inventory and CLI output.
+show start, progress, refusals, inventory and CLI output. The [own-client start
+samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
+pin the exact trusted-desktop request parameters beside the start replies and
+terminal events.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything

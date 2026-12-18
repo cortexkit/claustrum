@@ -1065,7 +1065,7 @@ fn delete_secret_rows(
     Ok(())
 }
 
-fn envelope_audit(
+pub(super) fn envelope_audit(
     tx: &rusqlite::Transaction<'_>,
     key: &[u8; 32],
     op: AuditOp,

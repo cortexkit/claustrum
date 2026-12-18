@@ -308,7 +308,7 @@ impl EncryptedStore {
                 migration_card_answer(tx, answer, now)?;
             }
             for record in agent_cards {
-                super::store_agent_secrets::fleet_agent_cards::observe_feed_record(tx, record)?;
+                super::store_agent_secrets::fleet_agent_cards::observe_feed_record(tx, record, now)?;
             }
             if cursor != since {
                 let changed = tx.execute(

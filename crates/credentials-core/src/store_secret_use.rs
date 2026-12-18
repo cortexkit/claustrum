@@ -3,6 +3,7 @@ use crate::agent_secret::{
     AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
     MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
+use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -494,6 +495,7 @@ impl EncryptedStore {
             }
             phone::sweep(tx, &self.audit_key, now)?;
             let Some(grant) = choose_grant(tx, &call, asking_member, &record.incarnation, now)? else {
+                // A fleet SSH card producer can use this validated enrollment and fingerprint.
                 return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -795,6 +797,43 @@ impl EncryptedStore {
             )?;
         }
         Ok(())
+    }
+
+    /// Fleet local grants belong to the original asking scope, not its mapped parent.
+    fn release_fleet_local_grant(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        call: &SecretUse,
+        asking: &AskingScope,
+        record: &Record,
+        now: i64,
+    ) -> rusqlite::Result<Option<SecretUseOutcome>> {
+        let local_use = match &call.target {
+            agent_secret::UseTarget::LocalProgram(local) => Some(local.members().to_string()),
+            _ => None,
+        };
+        let grant = tx.query_row(
+            "SELECT grant_id, duration, first_released FROM secret_grants
+              WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
+                AND asking_member_id = '' AND coverage = 'scope'
+                AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
+                AND settlement_destination = ?7 AND local_use IS ?8
+                AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
+              ORDER BY (duration = 'once'), CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
+                granted_at_ms, grant_id LIMIT 1",
+            rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
+                asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?],
+            |r| Ok(Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }),
+        ).optional()?;
+        let Some(grant) = grant else {
+            return Ok(None);
+        };
+        let reply = release(record, now).map_err(|_| rusqlite_err("secret release failed"))?;
+        self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
+        Ok(Some(SecretUseOutcome {
+            reply,
+            last_use: None,
+        }))
     }
 
     /// [`Self::secret_use_from`] for a call a paired computer forwarded, whose release
@@ -1114,6 +1153,9 @@ fn choose_grant(
     incarnation: &str,
     now: i64,
 ) -> rusqlite::Result<Option<Grant>> {
+    if permission_mode_is_fleet(conn)? {
+        return Ok(None);
+    }
     let mut stmt=conn.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR expires_at_ms>?3) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id")?;
     let rows = stmt.query_map(
         rusqlite::params![incarnation, call.name, now, asking_member],
@@ -1332,6 +1374,13 @@ fn pending(
     fingerprint: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
+    // Fleet cards are filed by the fleet approval path. SSH has no fleet card producer yet.
+    if permission_mode_is_fleet(tx)? {
+        return Ok(Ok(SecretUseOutcome {
+            reply: json!({"status":"approval_required"}),
+            last_use: None,
+        }));
+    }
     let member = match phone::self_member(tx) {
         Ok(member) => member,
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),

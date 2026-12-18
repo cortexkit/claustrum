@@ -523,6 +523,15 @@ impl EncryptedStore {
             Ok(v) => v,
             Err(_) => return Ok(false),
         };
+        // The legacy commit path cannot create agent or local-program grants after the switch.
+        // Connection, flow and delete statements do not bind the secret-use mode.
+        if let Some(statement_mode) = agent_secret::use_statement_mode(&statement) {
+            if statement_mode != agent_secret::UseStatementMode::Forwarded
+                || crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)?
+            {
+                return Ok(false);
+            }
+        }
         if p.consumed
             || now >= p.expiry
             || p.digest != item.statement_sha256
@@ -1429,6 +1438,56 @@ mod v2_approval_tests {
         fn request(store: &EncryptedStore, call: &SecretSshSign) -> Value {
             store.secret_ssh_sign(call, || V2_NOW).unwrap().reply
         }
+
+        #[test]
+        fn local_ssh_forwarded_statement_stays_v1_and_fleet_uses_no_legacy_grant_or_card() {
+            let (_root, store) = setup("ssh-fleet-mode");
+            let call = ssh(&store, "ssh deploy@ssh.test", "deploy", "ssh.test", 22);
+            let legacy = request(&store, &call);
+            let bytes = URL_SAFE_NO_PAD
+                .decode(legacy["statement_b64url"].as_str().unwrap())
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                agent_secret::use_statement_mode(&value),
+                Some(agent_secret::UseStatementMode::Forwarded)
+            );
+            assert_eq!(value["v"], "ck-secret-local-use-statement/v1");
+            assert_eq!(value["durations"], json!(["once", "hour", "session"]));
+            assert!(value.get("mode").is_none());
+            assert_eq!(
+                v2_approve(&store, &legacy, "once")["results"][0]["outcome"],
+                "granted"
+            );
+
+            // A request already on the forwarded path can cross the switch before it gets
+            // the writer fence. Even a leftover valid legacy grant cannot sign in fleet mode.
+            store
+                .fenced_write(|tx| {
+                    tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+                })
+                .unwrap();
+            for command in ["ssh deploy@ssh.test", "ssh another-command"] {
+                let call = ssh(&store, command, "deploy", "ssh.test", 22);
+                assert_eq!(
+                    request(&store, &call),
+                    json!({"status":"approval_required"})
+                );
+            }
+            assert_eq!(count(&store, "SELECT count(*) FROM secret_grants"), 1);
+            assert_eq!(
+                count(
+                    &store,
+                    "SELECT count(*) FROM secret_pending_requests WHERE consumed=0"
+                ),
+                0
+            );
+            assert_eq!(
+                count(&store, "SELECT count(*) FROM secret_filed_requests"),
+                0
+            );
+        }
+
         fn signed_envelope(requests: &[Value], duration: &str) -> (Vec<u8>, Vec<u8>) {
             let envelope = v2_envelope(requests.iter().map(v2_item).collect(), duration, V2_NOW);
             let bytes = serde_json::to_vec(&envelope).unwrap();

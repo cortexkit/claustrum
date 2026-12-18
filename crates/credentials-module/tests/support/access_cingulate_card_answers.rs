@@ -13,6 +13,9 @@ use credentials_core::{
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 
+#[path = "access_cingulate_fleet_local.rs"]
+mod fleet_local;
+
 struct IgnoreReports;
 
 impl ReportSink for IgnoreReports {
@@ -177,21 +180,28 @@ impl Answers {
     }
 
     fn keys(&self) -> FleetKeyBook {
+        self.keys_at(Some(1), 20)
+    }
+
+    fn keys_at(&self, fleet_since_ms: Option<u64>, observed_at_ms: u64) -> FleetKeyBook {
         KeyBookSnapshot {
             devices: DeviceSnapshot {
-                devices: vec![DeviceObservation {
-                    device_fingerprint: "00000000000000000000000000000009".into(),
-                    pairing_id: "fixture-pairing".into(),
-                    approval_key_fingerprint: self.fingerprint(),
-                    approval_public_key: Some(public_key(&self.device)),
-                    fleet_records: true,
-                    fleet_since_ms: 1,
-                }],
+                devices: fleet_since_ms
+                    .map(|fleet_since_ms| DeviceObservation {
+                        device_fingerprint: "00000000000000000000000000000009".into(),
+                        pairing_id: "fixture-pairing".into(),
+                        approval_key_fingerprint: self.fingerprint(),
+                        approval_public_key: Some(public_key(&self.device)),
+                        fleet_records: true,
+                        fleet_since_ms,
+                    })
+                    .into_iter()
+                    .collect(),
                 self_app: None,
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],
-            observed_at_ms: 20,
+            observed_at_ms,
         }
         .reconcile(&self.f.rig.store, &self.guard)
         .unwrap()

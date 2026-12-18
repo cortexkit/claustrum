@@ -25,6 +25,30 @@ pub const MAX_LOCAL_EXPECTS_BYTES: usize = 512;
 pub const MAX_SSH_CARD_KEY_ID_BYTES: usize = 256;
 pub const MAX_SSH_USERAUTH_BYTES: usize = 8192;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseStatementMode {
+    Forwarded,
+    Fleet,
+}
+
+/// Only secret-use statements bind the vault mode. Flow, connection and delete
+/// statements have their own tags and are not classified as forwarded use.
+pub fn use_statement_mode(statement: &serde_json::Value) -> Option<UseStatementMode> {
+    match (statement["v"].as_str()?, statement.get("mode")) {
+        (
+            "ck-secret-use-statement/v1"
+            | USE_STATEMENT_V2
+            | USE_STATEMENT_V3
+            | LOCAL_USE_STATEMENT,
+            None,
+        ) => Some(UseStatementMode::Forwarded),
+        (USE_STATEMENT_FLEET | LOCAL_USE_STATEMENT_FLEET, Some(mode)) if mode == "fleet" => {
+            Some(UseStatementMode::Fleet)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LocalUseKind {
     Sudo {

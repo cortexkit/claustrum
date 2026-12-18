@@ -190,6 +190,11 @@ impl EncryptedStore {
                         })));
                     }
                     if let Some(asking_scope) = asking_scope {
+                        if let Some(outcome) =
+                            self.release_fleet_local_grant(raw, call, asking_scope, &record, now)?
+                        {
+                            return Ok(Ok(FleetAgentUse::Released(outcome)));
+                        }
                         if let Err(error) = super::super::fleet_agent_cards::prepare(
                             raw,
                             &records,

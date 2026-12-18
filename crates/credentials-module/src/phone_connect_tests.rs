@@ -941,6 +941,28 @@ async fn connect_flow_pending_grant_conflict_sample() {
 }
 
 #[tokio::test]
+async fn connect_flow_statement_keeps_forwarded_bytes_in_fleet_mode() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    let (ask, _) = shared_flow_requests();
+    let reply = request_shared_flow(&rig, &ask);
+    let (forwarded_bytes, mut forwarded) = shared_flow_statement(&ask, &reply);
+    assert_connect_statement(&forwarded, &ask);
+    assert!(forwarded.get("mode").is_none());
+    assert_eq!(serde_json::to_vec(&forwarded).unwrap(), forwarded_bytes);
+
+    db(&rig).execute_batch(
+        "BEGIN; UPDATE secret_permission_state SET mode='fleet';
+         UPDATE flow_entry_requests SET consumed=1; COMMIT;",
+    ).unwrap();
+    let fresh = request_shared_flow(&rig, &ask);
+    let (fleet_bytes, fleet) = shared_flow_statement(&ask, &fresh);
+    assert_ne!(fresh["request_id"], reply["request_id"]);
+    assert_eq!(credentials_core::agent_secret::use_statement_mode(&fleet), None);
+    forwarded["request_id"] = fresh["request_id"].clone();
+    assert_eq!(fleet_bytes, serde_json::to_vec(&forwarded).unwrap());
+}
+
+#[tokio::test]
 async fn connect_flow_shared_ref_requested_before_deposit_releases_both() {
     let (rig, _) = setup(true, true, confirmed()).await;
     bind_shared_flow_route(&rig).await;

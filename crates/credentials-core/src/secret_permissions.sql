@@ -5,6 +5,10 @@ CREATE TABLE secret_permission_state (
 );
 INSERT INTO secret_permission_state (singleton) VALUES (1);
 
+ALTER TABLE secret_grants ADD COLUMN session_epoch INTEGER
+    CHECK (session_epoch IS NULL OR (typeof(session_epoch) = 'integer' AND session_epoch >= 0));
+ALTER TABLE secret_grants ADD COLUMN settlement_destination TEXT;
+
 -- Prepared records bind exact signed inputs to the subject and destination reviewed here.
 CREATE TABLE secret_prepared_records (
     record_id TEXT NOT NULL PRIMARY KEY,
@@ -127,7 +131,7 @@ BEGIN
     UPDATE secret_pending_requests SET consumed = 1 WHERE request_id = OLD.request_id;
 END;
 
--- An in-place destination edit must consume the old request even if the destination is restored.
+-- A destination edit ends the affected cards and local grants, even if the edit is reverted.
 CREATE TRIGGER secret_agent_card_destination_changed AFTER UPDATE ON agent_secrets
 WHEN OLD.incarnation IS NOT NEW.incarnation OR OLD.kind IS NOT NEW.kind
     OR OLD.host IS NOT NEW.host OR OLD.path_prefix IS NOT NEW.path_prefix
@@ -136,6 +140,8 @@ WHEN OLD.incarnation IS NOT NEW.incarnation OR OLD.kind IS NOT NEW.kind
 BEGIN
     UPDATE secret_agent_cards SET active = 0
         WHERE secret_name = OLD.name AND incarnation = OLD.incarnation AND active = 1;
+    DELETE FROM secret_grants WHERE secret_name = OLD.name AND incarnation = OLD.incarnation
+        AND settlement_destination IS NOT NULL;
 END;
 
 -- Sync can replace a destination by deleting the old row and creating a new incarnation.
@@ -295,9 +301,27 @@ CREATE TABLE secret_switch_run_records (
 ALTER TABLE fleet_counted_device_keys ADD COLUMN registration_generation INTEGER NOT NULL DEFAULT 0
     CHECK (typeof(registration_generation) = 'integer' AND registration_generation >= 0);
 
-ALTER TABLE secret_grants ADD COLUMN session_epoch INTEGER
-    CHECK (session_epoch IS NULL OR (typeof(session_epoch) = 'integer' AND session_epoch >= 0));
-ALTER TABLE secret_grants ADD COLUMN settlement_destination TEXT;
+-- An answer is valid only for the device's pairing period at filing. A repeated observation
+-- does not start a new period; a recorded removal or a later registration does.
+CREATE TRIGGER secret_device_generation_removed AFTER INSERT ON fleet_approver_key_removals
+BEGIN
+    UPDATE fleet_counted_device_keys SET registration_generation = registration_generation + 1
+        WHERE fingerprint = NEW.fingerprint;
+END;
+
+CREATE TRIGGER secret_device_generation_removed_again AFTER UPDATE ON fleet_approver_key_removals
+WHEN NEW.removed_at_ms > OLD.removed_at_ms OR NEW.fleet_since_ms > OLD.fleet_since_ms
+BEGIN
+    UPDATE fleet_counted_device_keys SET registration_generation = registration_generation + 1
+        WHERE fingerprint = NEW.fingerprint;
+END;
+
+CREATE TRIGGER secret_device_generation_registered AFTER UPDATE OF fleet_since_ms ON fleet_counted_device_keys
+WHEN NEW.fleet_since_ms > OLD.fleet_since_ms
+BEGIN
+    UPDATE fleet_counted_device_keys SET registration_generation = registration_generation + 1
+        WHERE fingerprint = NEW.fingerprint;
+END;
 
 -- Retired agent and program grants remain recoverable without appearing in live queries.
 CREATE TABLE retired_secret_grants (

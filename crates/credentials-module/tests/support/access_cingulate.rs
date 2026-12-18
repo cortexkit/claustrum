@@ -171,7 +171,7 @@ const FLEET_AGENT_CARD_CAPABILITIES: &[&str] = &[
     "secret-use-statement-fleet/v1",
 ];
 
-fn fleet_agent_card_seed(f: &Fixture) {
+fn seed_review_key(f: &Fixture) {
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
     f.rig
         .store
@@ -198,6 +198,10 @@ fn fleet_agent_card_seed(f: &Fixture) {
             "fixture",
         )
         .unwrap();
+}
+
+fn fleet_agent_card_seed(f: &Fixture) {
+    seed_review_key(f);
     f.rig.db().execute_batch(&format!(
         "UPDATE secret_permission_state SET mode='fleet';
          INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','{MIGRATION_FLEET}',0);"
@@ -224,18 +228,32 @@ fn fleet_agent_card_head(scope: &str, epoch: u64) -> subc_protocol::scope::Scope
 }
 
 fn fleet_agent_card_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now: i64) {
+    assert!(review_key_use(f, stamp, coverage, now) == json!({"status":"approval_required"}));
+}
+
+fn review_key_params(stamp: impl serde::Serialize, coverage: &str) -> Value {
+    json!({"name":"review-key","stamp":stamp,"coverage":coverage,
+        "target":{"scheme":"https","host":"x.test","path":"/repos/a"}})
+}
+
+fn review_key_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now: i64) -> Value {
+    fleet_use_reply(f, &review_key_params(stamp, coverage), now)
+}
+
+fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_on_machine(
         &f.rig.store,
         Some(MIGRATION_MACHINE),
         Some(&subc_protocol::Principal::Reserved {
             module_id: "aft".into(),
         }),
-        &json!({"name":"review-key","stamp":stamp,"coverage":coverage,
-            "target":{"scheme":"https","host":"x.test","path":"/repos/a"}}),
+        params,
         || now,
     );
-    assert!(matches!(answer, crate::secret_use::UseAnswer::Reply(reply)
-        if reply == json!({"status":"approval_required"})));
+    let crate::secret_use::UseAnswer::Reply(reply) = answer else {
+        panic!("expected a secret.use reply");
+    };
+    reply
 }
 
 async fn fleet_agent_card_pass(f: &Fixture, ack: &mut Option<i64>) {
@@ -523,15 +541,8 @@ async fn fleet_agent_card_lost_old_id_is_recovered_once_on_generation_change() {
     assert_eq!(f.requests(WITHDRAW).len(), 1);
 }
 
-#[tokio::test]
-async fn fleet_agent_card_local_identities_and_destination_revert_stay_independent() {
+fn seed_sudo(f: &Fixture) {
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
-    use subc_protocol::{
-        scope::{ParentState, ScopeAttributes, ScopeKind, ScopeParent, ScopeStamp},
-        Principal,
-    };
-    let f = Fixture::new().await;
-    fleet_agent_card_seed(&f);
     f.rig
         .store
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
@@ -561,6 +572,25 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
             "fixture",
         )
         .unwrap();
+}
+
+fn sudo_params(stamp: impl serde::Serialize, command: &str) -> Value {
+    json!({"name":"sudo","stamp":stamp,"target":{
+        "program":"sudo","use":"sudo_password","target":{"user":"root"},
+        "command":command,"workdir":"/home/alice","purpose":"fixture",
+        "expects":"prompt","undoable":"no"
+    }})
+}
+
+#[tokio::test]
+async fn fleet_agent_card_local_identities_and_destination_revert_stay_independent() {
+    use subc_protocol::{
+        scope::{ParentState, ScopeAttributes, ScopeKind, ScopeParent, ScopeStamp},
+        Principal,
+    };
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    seed_sudo(&f);
     let now = wall_now_ms();
     let owner = Principal::Reserved {
         module_id: "prefrontal".into(),
@@ -580,21 +610,10 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
     fleet_agent_card_use(&f, child("W2", ScopeKind::Worker), "scope", now);
     fleet_agent_card_use(&f, child("E", ScopeKind::Ephemeral), "scope", now);
     for command in ["printf first", "printf second"] {
-        let answer = crate::secret_use::serve_on_machine(
-            &f.rig.store,
-            Some(MIGRATION_MACHINE),
-            Some(&Principal::Reserved {
-                module_id: "aft".into(),
-            }),
-            &json!({"name":"sudo","stamp":head,"target":{
-                "program":"sudo","use":"sudo_password","target":{"user":"root"},
-                "command":command,"workdir":"/home/alice","purpose":"fixture",
-                "expects":"prompt","undoable":"no"
-            }}),
-            || now,
+        assert_eq!(
+            fleet_use_reply(&f, &sudo_params(&head, command), now),
+            json!({"status":"approval_required"})
         );
-        assert!(matches!(answer, crate::secret_use::UseAnswer::Reply(reply)
-            if reply == json!({"status":"approval_required"})));
     }
     f.answer(
         FILINGS,

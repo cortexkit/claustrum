@@ -1701,10 +1701,10 @@ mark removes the unsent owned item in the same transaction, with no replace or
 delete note. These rules also apply when
 setting the mark with `ck auth put --replace`.
 
-This operation does not unpublish a key. The hub bucket is not yet live as the
-mark is introduced, so an existing key on a vault that has not reserved a send
-can still be marked. Once a vault may have sent a list, create a per-computer key
-with `ck auth put --this-computer-only` instead. If the local row is backed only
+This operation does not unpublish a key. An existing key can be marked only while
+this vault has never sent its list of synced items to the shared hub, the store
+every computer's vault reads synced items from. Once a vault may have sent its
+list, create a per-computer key with `ck auth put --this-computer-only` instead. If the local row is backed only
 by another computer, marking keeps the current value, discards the retained
 peer items for the name, and sends no replace or delete note. This does not
 change the owning computer's key or its sync with any other computer.

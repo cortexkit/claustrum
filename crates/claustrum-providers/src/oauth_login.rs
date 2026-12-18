@@ -691,6 +691,8 @@ fn chatgpt_account_id_from_jwt(jwt: &str) -> Option<String> {
 /// Why a ChatGPT token cannot establish a person without guessing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatgptPersonIdError {
+    /// A user id is not a nonempty bounded ASCII provider identity.
+    InvalidUserId,
     /// `chatgpt_user_id` and its fallback `user_id` disagree.
     UserIdsDiffer,
     /// `chatgpt_account_user_id` is not the exact person/workspace pair.
@@ -711,6 +713,13 @@ fn chatgpt_person_id_from_jwt(jwt: &str) -> Result<Option<String>, ChatgptPerson
     let claim = |name| auth.get(name).and_then(serde_json::Value::as_str);
     let chatgpt_user_id = claim("chatgpt_user_id");
     let user_id = claim("user_id");
+    if [chatgpt_user_id, user_id]
+        .into_iter()
+        .flatten()
+        .any(|id| !claustrum_model::record::is_valid_org_id(id))
+    {
+        return Err(ChatgptPersonIdError::InvalidUserId);
+    }
     if chatgpt_user_id
         .zip(user_id)
         .is_some_and(|(preferred, fallback)| preferred != fallback)
@@ -1389,6 +1398,23 @@ mod tests {
             person_id_for_adapter("openai", &access),
             Ok(Some("person-fallback-synthetic".into()))
         );
+    }
+
+    #[test]
+    fn person_id_for_adapter_refuses_empty_overlong_and_malformed_user_ids() {
+        for invalid in ["", "a/b", "person\n", "é", &"a".repeat(129)] {
+            let access = fake_jwt(&serde_json::json!({
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": invalid,
+                    "chatgpt_account_id": "workspace-synthetic-1"
+                }
+            }));
+            assert_eq!(
+                person_id_for_adapter("openai", &access),
+                Err(ChatgptPersonIdError::InvalidUserId),
+                "an invalid person id must not reach clients"
+            );
+        }
     }
 
     #[test]

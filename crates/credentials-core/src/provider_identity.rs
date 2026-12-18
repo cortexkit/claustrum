@@ -6,16 +6,36 @@
 
 use crate::oauth_login::ChatgptPersonIdError;
 use crate::record::VaultRecord;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
-/// Extract a person id from the token being served, with one credential-scoped WARN
-/// when contradictory ChatGPT claims make the person unknowable.
+/// Remember the highest version warned for each credential. One entry per credential
+/// gives process-lifetime deduplication without retaining every historical version;
+/// eviction could otherwise let an older credential version repeat its warning.
+fn should_warn_about_person(credential_id: &str, record_version: u64) -> bool {
+    static WARNED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let warned = WARNED.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut warned = warned.lock().unwrap_or_else(|error| error.into_inner());
+    if warned
+        .get(credential_id)
+        .is_some_and(|highest| record_version <= *highest)
+    {
+        return false;
+    }
+    warned.insert(credential_id.to_owned(), record_version);
+    true
+}
+
+/// Extract a person id from the token being served, with one credential/version-scoped
+/// WARN when contradictory ChatGPT claims make the person unknowable.
 pub fn person_id_for_adapter(
     credential_id: &str,
+    record_version: u64,
     adapter: &str,
     access_token: &str,
 ) -> Result<Option<String>, ChatgptPersonIdError> {
     let result = crate::oauth_login::person_id_for_adapter(adapter, access_token);
-    if result.is_err() {
+    if result.is_err() && should_warn_about_person(credential_id, record_version) {
         tracing::warn!(
             target: "claustrum.identity",
             credential_id = %credential_id,
@@ -42,7 +62,12 @@ pub fn person_id_for_record(credential_id: &str, record: &VaultRecord) -> Option
     let Some(oauth) = record.oauth.as_ref() else {
         return record.identity.person_id.clone();
     };
-    match person_id_for_adapter(credential_id, "openai", oauth.access_token.expose()) {
+    match person_id_for_adapter(
+        credential_id,
+        record.record_version,
+        "openai",
+        oauth.access_token.expose(),
+    ) {
         Ok(Some(person)) => Some(person),
         Ok(None) => record.identity.person_id.clone(),
         Err(_) => None,
@@ -85,7 +110,7 @@ mod tests {
 
     #[test]
     fn each_inconsistent_claim_guard_logs_one_warn_without_claim_values() {
-        for (auth, expected, sentinels) in [
+        for (index, (auth, expected, sentinels)) in [
             (
                 serde_json::json!({
                     "chatgpt_user_id": "synthetic-person-a",
@@ -104,13 +129,21 @@ mod tests {
                 ChatgptPersonIdError::AccountUserIdMismatch,
                 ["synthetic-person-c", "synthetic-workspace"],
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let logs = Logs::default();
             let token = jwt(auth);
             {
                 let _capture = tracing::subscriber::set_default(logs.clone());
                 assert_eq!(
-                    person_id_for_adapter("chatgpt:openai:synthetic-log", "openai", &token),
+                    person_id_for_adapter(
+                        "chatgpt:openai:synthetic-log",
+                        index as u64 + 1,
+                        "openai",
+                        &token,
+                    ),
                     Err(expected)
                 );
             }
@@ -123,6 +156,55 @@ mod tests {
                 assert!(!events[0].contains(sentinel), "claim value reached a log");
             }
         }
+    }
+
+    #[test]
+    fn person_warning_is_deduped_per_credential_and_record_version() {
+        let token = jwt(serde_json::json!({
+            "chatgpt_user_id": "synthetic/person",
+            "chatgpt_account_id": "synthetic-workspace"
+        }));
+        let mut record = VaultRecord::new_oauth(
+            "test",
+            "openai",
+            crate::oauth::OAuthCredential {
+                access_token: token.into(),
+                refresh_token: "synthetic-refresh".to_string().into(),
+                expires_at_ms: None,
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                scopes: Vec::new(),
+            },
+            b"synthetic-access".to_vec(),
+        );
+        record.record_version = 71;
+        let id = "chatgpt:openai:dedup-synthetic";
+        let logs = Logs::default();
+        {
+            let _capture = tracing::subscriber::set_default(logs.clone());
+            assert_eq!(person_id_for_record(id, &record), None);
+            assert_eq!(logs.0.lock().unwrap().len(), 1);
+            assert_eq!(person_id_for_record(id, &record), None);
+            assert_eq!(
+                logs.0.lock().unwrap().len(),
+                1,
+                "reading the same version again must not repeat the WARN"
+            );
+            record.record_version = 72;
+            assert_eq!(person_id_for_record(id, &record), None);
+            assert_eq!(logs.0.lock().unwrap().len(), 2);
+            record.record_version = 71;
+            assert_eq!(person_id_for_record(id, &record), None);
+        }
+        let events = logs.0.lock().unwrap();
+        assert_eq!(events.len(), 2, "a new record version permits one new WARN");
+        assert!(events
+            .iter()
+            .all(|event| event.starts_with("WARN ") && event.contains(id)));
+        assert!(events
+            .iter()
+            .all(|event| !event.contains("synthetic/person")));
     }
 
     #[test]

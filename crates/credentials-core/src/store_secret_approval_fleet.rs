@@ -7,6 +7,9 @@
 //!   another issuer in `member_id`: `wrong_computer`;
 //! - secret-use statements of both modes in one envelope: `mixed_mode`;
 //! - a secret-use statement filed in `"forwarded"` mode: `mode_changed`;
+//! - today's flow statement for an agent secret, or a credential statement for a saved key
+//!   not issued in `"fleet"`: the whole reply is today's `invalid_params`, because those items
+//!   are approved only as signed records in Automations' install card;
 //! - for a signed envelope, the fleet key book: a `device_fingerprint` it does not know is
 //!   `approval_key_unknown`; a removed or unreconciled key, or a registration generation
 //!   other than the one recorded when the request was filed (or none recorded), is
@@ -229,6 +232,11 @@ pub(super) fn envelope_check(
     if modes.contains(&UseStatementMode::Forwarded) {
         return Ok(Err(Refusal::Code(MODE_CHANGED)));
     }
+    for item in &resolved {
+        if is_superseded_flow_statement(conn, item)? {
+            return Ok(Err(Refusal::Error(SecretError::InvalidParams)));
+        }
+    }
     if let Some((bytes, signature)) = signed {
         if let Err(refusal) = device_check(conn, envelope, &resolved, bytes, signature, verified)? {
             return Ok(Err(refusal));
@@ -241,6 +249,29 @@ pub(super) fn envelope_check(
         return Ok(Err(Refusal::Code(MODE_UNSUPPORTED)));
     }
     Ok(Ok(()))
+}
+
+/// Whether an item answers today's flow statement for an agent secret, or today's credential
+/// statement for a saved key. In `"fleet"` those items are approved only as signed records in
+/// Automations' install card, so such an answer is refused as malformed. A credential
+/// statement issued in `"fleet"` is a connection item's (a connection that was bound after it
+/// was first requested) and keeps today's commit.
+fn is_superseded_flow_statement(conn: &Connection, item: &Resolved<'_>) -> rusqlite::Result<bool> {
+    let query = match item.filed {
+        Filed::Pending => {
+            "SELECT flow_id IS NOT NULL FROM secret_pending_requests WHERE request_id = ?1"
+        }
+        Filed::Entry => {
+            "SELECT connect_ref IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM secret_filed_requests f WHERE f.request_id = ?1 AND f.mode = 'fleet')
+               FROM flow_entry_requests WHERE request_id = ?1"
+        }
+        Filed::Card | Filed::Retained => return Ok(false),
+    };
+    Ok(conn
+        .query_row(query, [item.request_id], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// Record a statement `secret.request_flow_approval` issues in `"fleet"` mode as filed, with

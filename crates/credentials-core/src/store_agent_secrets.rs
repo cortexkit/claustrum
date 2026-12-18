@@ -30,7 +30,10 @@ pub(super) use approval::delete_synced_secret_rows_tx;
 mod entry_approval;
 #[path = "store_fleet_agent_cards.rs"]
 pub(super) mod fleet_agent_cards;
-pub use entry_approval::EntryApprovalSelector;
+pub use entry_approval::{
+    flow_install_grants_declared, EntryApprovalSelector, FleetFlowApproval,
+    FLOW_INSTALL_GRANTS_FEATURE, MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
+};
 #[path = "store_credential_permissions.rs"]
 mod credential_permissions;
 #[path = "store_secret_use.rs"]

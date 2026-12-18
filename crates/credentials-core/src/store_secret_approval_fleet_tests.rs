@@ -389,6 +389,45 @@ fn a_forwarded_answer_after_the_switch_is_mode_changed_and_a_lost_reply_stays_re
 }
 
 #[test]
+fn a_flow_statement_filed_before_the_switch_is_refused_as_invalid_params() {
+    let (_root, store) = setup("fleet-approve-old-flow-statement");
+    let flow = agent_secret::SecretFlowApproval {
+        name: "key".into(),
+        flow: agent_secret::FlowIdentity {
+            flow_id: "watcher".into(),
+            version: 1,
+            code_hash: "0a".repeat(32),
+            install_id: "install-one".into(),
+        },
+        target: agent_secret::UseTarget::ApiKey {
+            scheme: "https".into(),
+            query: None,
+            host: "x.test".into(),
+            port: 443,
+            path: "/repos/a".into(),
+        },
+        methods: Some(vec!["GET".into()]),
+    };
+    let filed = store
+        .secret_request_flow_approval(&flow, || NOW)
+        .unwrap()
+        .reply;
+    assert_eq!(filed["status"], "approval_required");
+    switch_to_fleet(&store);
+    // In fleet mode an agent secret reaches a flow only as a signed record in Automations'
+    // install card, so today's flow statement is no longer an answer.
+    assert_eq!(
+        submit(
+            &store,
+            envelope(vec![item(&filed)], "version", &key_fp(&consent())),
+            &consent()
+        ),
+        Err(SecretError::InvalidParams)
+    );
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_flow_grants"), 0);
+}
+
+#[test]
 fn forwarded_and_fleet_statements_in_one_envelope_are_mixed_mode() {
     let (_root, store) = setup("fleet-approve-mixed");
     let forwarded = store.secret_use(&call("worker"), || NOW).unwrap().reply;

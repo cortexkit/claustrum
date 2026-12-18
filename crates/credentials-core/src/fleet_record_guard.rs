@@ -23,6 +23,7 @@ use crate::{EncryptedStore, StoreOpError};
 mod delivery;
 mod dispatch;
 mod effect;
+mod fixed_ids;
 mod inventory;
 mod keybook;
 mod off_target;
@@ -32,7 +33,9 @@ mod secret_delivery;
 pub(crate) mod secret_permission;
 mod secret_preparation;
 mod secret_release;
-pub use secret_preparation::{FleetSecretUse, SecretPreparation};
+#[cfg(any(test, feature = "test-support"))]
+pub use fixed_ids::with_fixed_ids;
+pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub use inventory::{

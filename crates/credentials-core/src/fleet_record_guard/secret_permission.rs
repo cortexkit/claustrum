@@ -73,9 +73,7 @@ impl FleetRecordGuard {
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
     ) -> Result<BuiltSecretPermission, SecretError> {
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).map_err(|_| SecretError::StoreError)?;
-        let record_id = format!("{:032x}", u128::from_be_bytes(random));
+        let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
         let window_end = issued_at_ms

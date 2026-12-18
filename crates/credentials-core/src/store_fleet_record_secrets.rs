@@ -437,6 +437,40 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
+    /// The request id a flow preparation's reply names, assigned the first time a reply is
+    /// built for it, so a repeat request returns the same id while the preparation is
+    /// active. `None` when `record_id` is not a flow preparation.
+    pub(crate) fn flow_preparation_request_id(
+        &self,
+        record_id: &str,
+        fresh: impl FnOnce() -> Option<String>,
+    ) -> rusqlite::Result<Option<String>> {
+        let current: Option<Option<String>> = self
+            .tx
+            .query_row(
+                "SELECT request_id FROM secret_prepared_records
+                 WHERE record_id = ?1 AND flow_install_id IS NOT NULL",
+                [record_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match current {
+            None => Ok(None),
+            Some(Some(id)) => Ok(Some(id)),
+            Some(None) => {
+                let Some(id) = fresh() else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                self.tx.execute(
+                    "UPDATE secret_prepared_records SET request_id = ?2
+                     WHERE record_id = ?1 AND flow_install_id IS NOT NULL AND request_id IS NULL",
+                    params![record_id, id],
+                )?;
+                Ok(Some(id))
+            }
+        }
+    }
+
     pub(crate) fn previous_flow_preparation(
         &self,
         install_id: &str,

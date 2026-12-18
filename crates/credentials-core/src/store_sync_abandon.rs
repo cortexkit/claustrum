@@ -633,7 +633,7 @@ mod tests {
         };
         for fp in [B, C] {
             store
-                .record_verified_sync_target(&target(fp), || true)
+                .record_verified_sync_target(&target(fp), None, || true)
                 .unwrap();
         }
         let maximum = i64::MAX as u64;

@@ -15,7 +15,8 @@ use super::{
 };
 use crate::store::fleet_records::{
     secret_switch::{changed_grant_ids, BaselineRecord, SwitchBaseline, SwitchItem, SwitchPlan},
-    FleetRecordTransaction, SecretSwitchRefusal, SwitchInventoryEntry, SwitchRole, VerifiedHead,
+    FleetRecordTransaction, SecretSwitchDataStep, SecretSwitchRefusal, SwitchInventoryEntry,
+    SwitchRole, VerifiedHead,
 };
 use crate::{EncryptedStore, StoreOpError};
 
@@ -318,5 +319,59 @@ impl FleetRecordGuard {
                 role_changed: false,
             })
         })
+    }
+
+    /// Commit a prepared secrets switch run: the only write of this vault's mode, which never
+    /// goes back. Call it from the operator route only, after Gate 2 and the operator's
+    /// confirmation of the run `prepare_secret_switch` returned.
+    ///
+    /// In one transaction it:
+    /// - refuses `already_switched` when the mode is already `"fleet"`, writing nothing;
+    /// - runs [`Self::check_secret_switch_baseline`]: a changed role or fleet, a run that is no
+    ///   longer open, a changed inventory or a prepared record no longer held refuses
+    ///   `inventory_changed`;
+    /// - writes the mode `"fleet"`, which stops forwarding secret requests;
+    /// - moves every `secret_grants` and `secret_flow_grants` row, and every `flow_entry_grants`
+    ///   row except connection items, into the retired-row tables, so the next use of a
+    ///   retired permission asks anew until a re-approval record applies;
+    /// - consumes every request filed while forwarding (agent, sudo, delete, flow, saved-key
+    ///   and connection statements), keeping each statement as a filed request in mode
+    ///   `"forwarded"`, so a late answer mints nothing and reads back `mode_changed`, and a
+    ///   pending delete needs a fresh review;
+    /// - marks the run committed: from then on the card filing pass files its re-approval card
+    ///   (if it has one) until filed, settled or past its earliest record deadline, and
+    ///   catch-up waits for the next `fleet.records_caught_up` receipt, both resuming from
+    ///   the store after a crash. Read their state with `secret_switch_card_status` and
+    ///   `secret_catch_up_status`.
+    ///
+    /// A refusal commits nothing. After an `inventory_changed` refusal this call also
+    /// discards the run's prepared records and clears its baseline, in a transaction of its
+    /// own, so the caller does nothing more: a rerun starts again from preflight and a fresh
+    /// preparation. `now` is the commit time in milliseconds.
+    pub fn commit_secret_switch(
+        &self,
+        store: &EncryptedStore,
+        run_id: &str,
+        now: u64,
+    ) -> Result<Result<SecretSwitchDataStep, SecretSwitchRefusal>, StoreOpError> {
+        let outcome = store.with_fleet_record_transaction_at(
+            || now,
+            |tx, now| {
+                if tx.permission_mode_is_fleet()? {
+                    return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
+                }
+                if let Err(refusal) = self.check_secret_switch_baseline(tx, run_id, now)? {
+                    return Ok(Err(refusal));
+                }
+                tx.secret_switch_data_step(run_id, now).map(Ok)
+            },
+        )?;
+        if matches!(outcome, Err(SecretSwitchRefusal::InventoryChanged { .. })) {
+            store.with_fleet_record_transaction_at(
+                || now,
+                |tx, now| tx.reset_open_secret_switch_runs(now),
+            )?;
+        }
+        Ok(outcome)
     }
 }

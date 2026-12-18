@@ -813,3 +813,6 @@ fn an_unfiled_switch_card_expires_at_its_earliest_record_deadline() {
     let status = store.secret_switch_card_status().unwrap().unwrap();
     assert_eq!((status.state.as_str(), status.batch), ("expired", false));
 }
+
+#[path = "secret_switch_commit_tests.rs"]
+mod commit_tests;

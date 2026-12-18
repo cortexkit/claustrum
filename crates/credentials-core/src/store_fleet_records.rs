@@ -41,6 +41,7 @@ pub use off_target::InertSecretListing;
 pub use secret_catch_up::SecretCatchUpStatus;
 pub use secret_switch::{
     card::{SecretSwitchCardAttempt, SecretSwitchCardStatus},
+    commit::SecretSwitchDataStep,
     LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,
     SwitchRole, VerifiedHead,
 };

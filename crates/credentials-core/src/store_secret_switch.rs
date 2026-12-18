@@ -29,6 +29,8 @@ use crate::CredentialKind;
 
 #[path = "store_secret_switch_card.rs"]
 pub(crate) mod card;
+#[path = "store_secret_switch_commit.rs"]
+pub(crate) mod commit;
 
 /// A head that Agents and Projects' `agent.fleet_identity` lists as live. The vault cannot
 /// read the registry, so the switch command reads it and passes the heads in.

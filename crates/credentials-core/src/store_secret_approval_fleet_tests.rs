@@ -748,3 +748,6 @@ fn the_trusted_desktop_claims_the_current_generation_unsigned_once() {
     );
     assert_eq!(grants(&store), 1);
 }
+
+#[path = "store_secret_switch_commit_tests.rs"]
+mod switch_commit;

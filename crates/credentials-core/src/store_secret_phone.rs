@@ -436,12 +436,15 @@ impl EncryptedStore {
 
     /// The module admits only the trusted desktop bind. Neither operation
     /// needs a phone observation, but both must check the home in the writer.
+    /// After the switch to fleet permissions every vault serves both, whatever its home.
     pub fn secret_desktop_list(&self, clock: impl FnOnce() -> i64) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
+            if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+                if let Some(refusal) =
+                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
             let mut reply = self.secret_list_tx(tx, clock())?;
             let mut inventory =
@@ -600,12 +603,8 @@ impl EncryptedStore {
             let role = super::operator::secret_home_role_conn(tx);
             let discovering_remote_home = matches!(op, PhoneOperation::Home)
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
-            // Once this vault uses fleet permissions a secret delete runs on every vault and the
-            // secret sync carries it to the others, and a grant removal becomes a signed revoke
-            // for the grant's computer, so the secrets home no longer refuses either.
-            let any_vault_removal = matches!(op, PhoneOperation::DeleteRequest { .. } | PhoneOperation::DeleteCommit { .. } | PhoneOperation::Revoke { .. })
-                && super::removal::removal_on_any_vault(tx)?;
-            let role_refusal = if discovering_remote_home || any_vault_removal { None } else { role.phone_deposit_refusal() };
+            let served_on_any_vault = served_on_any_vault(tx, op)?;
+            let role_refusal = if discovering_remote_home || served_on_any_vault { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
             if check_app_proof && role_refusal.is_none() {
                 // Refuse unproven signing operations and delete statement requests
@@ -636,8 +635,10 @@ impl EncryptedStore {
             if matches!(op, PhoneOperation::Home) {
                 return Ok(super::operator::secret_home_reply_conn(tx));
             }
-            // A vault whose secrets live on another member's vault serves no phone op, so
-            // a stray phone profile cannot build a second Secrets page here. The refusal
+            // Before the switch to fleet permissions, a vault whose secrets live on another
+            // member's vault serves no phone op (`served_on_any_vault` names what it serves
+            // after the switch), so a stray phone profile cannot build a second Secrets page
+            // here. The refusal
             // names the home and comes before the registration check, so even a phone
             // that never registered here learns where to go. `phone_deposit_refusal`
             // holds the refusal for every phone op, not only deposits. `SecretError`
@@ -755,7 +756,8 @@ impl EncryptedStore {
             return Ok(Err(SecretError::SecretLocalProgramsDisabled));
         }
         // The caller has already refused the deposit when this vault is not where the
-        // secrets live, in this same transaction.
+        // secrets live, in this same transaction. After the switch to fleet permissions
+        // every vault takes deposits, and the secret sync copies them to the others.
         // All deposit checks use this transaction, including key and member reads. Reading
         // either through a public store method would reacquire the connection lock.
         let prepared = (|| {
@@ -912,6 +914,39 @@ fn registered_approval_key(
         Some(_) => Err(SecretError::ApprovalKeyUnproven),
         None => Err(SecretError::PhoneNotRegistered),
     })
+}
+
+/// Whether the phone serves `op` on this vault whatever `secrets.home_member` names, read in
+/// the caller's transaction. Once this vault uses fleet permissions there is no secrets home:
+/// every computer serves its own Secrets page (phone registration, the list, adding a secret
+/// or a key, and the Budgets labels from `connect.describe`) and plugin `access.approve`. A
+/// secret delete runs on every vault and the secret sync carries it to the others, and a
+/// grant removal becomes a signed revoke for the grant's computer. Secret, manifest and
+/// broker-action approvals stay with the role checks. Before the switch every op keeps them.
+fn served_on_any_vault(conn: &rusqlite::Connection, op: &PhoneOperation) -> rusqlite::Result<bool> {
+    let page_op = matches!(
+        op,
+        PhoneOperation::Register { .. }
+            | PhoneOperation::DepositKeys
+            | PhoneOperation::Deposit(_)
+            | PhoneOperation::KeyDeposit(_)
+            | PhoneOperation::ConnectedProviders(..)
+            | PhoneOperation::List
+            | PhoneOperation::AccessApprove { .. }
+    );
+    let removal = matches!(
+        op,
+        PhoneOperation::DeleteRequest { .. }
+            | PhoneOperation::DeleteCommit { .. }
+            | PhoneOperation::Revoke { .. }
+    );
+    if page_op {
+        return crate::store::fleet_records::secrets::permission_mode_is_fleet(conn);
+    }
+    if removal {
+        return super::removal::removal_on_any_vault(conn);
+    }
+    Ok(false)
 }
 
 pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
@@ -1157,6 +1192,10 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 #[path = "store_secret_phone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_secret_fleet_page_tests.rs"]
+mod fleet_page_tests;
 
 #[cfg(test)]
 mod sync_tests {

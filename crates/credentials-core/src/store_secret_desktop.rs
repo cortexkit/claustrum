@@ -233,10 +233,12 @@ fn desktop_computer(
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
-    // Once this vault uses fleet permissions a secret delete runs on every vault and the
-    // secret sync carries it to the others, so the secrets home no longer refuses it.
-    if matches!(op, DesktopApprovalOp::Delete)
-        && super::removal::removal_on_any_vault(conn).map_err(|_| Err(SecretError::StoreError))?
+    // Once this vault uses fleet permissions there is no secrets home: a secret delete runs
+    // on every vault and the secret sync carries it to the others, and every vault files and
+    // answers its own plugin access requests, so the role no longer refuses either.
+    if matches!(op, DesktopApprovalOp::Delete | DesktopApprovalOp::Access)
+        && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)
+            .map_err(|_| Err(SecretError::StoreError))?
     {
         return phone::self_member(conn).map_err(Err);
     }
@@ -654,8 +656,13 @@ impl EncryptedStore {
             if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
                 return Ok(Err(SecretError::NotFound));
             }
-            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
-                return Ok(refusal);
+            // After the switch to fleet permissions every vault answers its own plugin
+            // access requests, whatever its secrets home.
+            if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
             self.access_approval_tx(
                 tx,

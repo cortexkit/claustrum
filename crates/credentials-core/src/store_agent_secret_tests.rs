@@ -26,9 +26,9 @@ fn insert_secret(store: &EncryptedStore, name: &str, incarnation: &str) {
 }
 
 #[test]
-fn secret_migrations_create_exactly_eight_secret_tables() {
+fn secret_migrations_create_the_pinned_secret_tables() {
     let (_root, store) = rig("secret-schema", 50);
-    assert_eq!(newest_migration_version(), 76);
+    assert_eq!(newest_migration_version(), 77);
     let tables = store.store.with_conn(|conn| {
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'agent_secrets' OR name LIKE 'secret_%') ORDER BY name")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -39,13 +39,23 @@ fn secret_migrations_create_exactly_eight_secret_tables() {
         [
             "agent_secrets",
             "secret_approval_replies",
+            "secret_decline_cooldowns",
             "secret_deposit_tombstones",
+            "secret_filed_request_generations",
+            "secret_filed_requests",
             "secret_flow_grants",
             "secret_grants",
+            "secret_head_stamps",
+            "secret_pending_answers",
             "secret_pending_requests",
+            "secret_permission_state",
             "secret_phone_keys",
             "secret_phone_observations",
-            "secret_release_receipts"
+            "secret_prepared_cancellations",
+            "secret_prepared_records",
+            "secret_release_receipts",
+            "secret_switch_run_records",
+            "secret_switch_runs",
         ]
     );
     insert_secret(&store, "Example", "00000000000000000000000000000000");

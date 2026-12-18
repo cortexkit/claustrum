@@ -246,7 +246,7 @@ mod tests {
         assert!(store.store.with_conn(ids).unwrap().is_empty());
         EncryptedStore::migrate(&store.store).unwrap();
         store.store.with_conn(|conn| {
-            assert_eq!(read_schema_version(conn)?, 76);
+            assert_eq!(read_schema_version(conn)?, newest_migration_version());
             let mut rows = conn.prepare("SELECT credential_id, this_computer_only FROM credentials ORDER BY credential_id")?;
             let actual = rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -26,6 +26,10 @@ const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const AGENT: &str = "agent_example_a";
 
 fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+    rig_at_schema(None)
+}
+
+fn rig_at_schema(version: Option<u32>) -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = format!(
         "apply-core-{}-{}",
@@ -49,7 +53,10 @@ fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     };
     let sqlite = open_sqlite(&storage).unwrap();
     let master = MasterKey::from_bytes([61; 32]);
-    EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+    match version {
+        Some(version) => crate::store::migrate_through_for_test(&sqlite, version).unwrap(),
+        None => EncryptedStore::migrate_with_key(&sqlite, &master).unwrap(),
+    }
     let store = EncryptedStore::open(sqlite, master).unwrap();
     (dir, storage, store)
 }

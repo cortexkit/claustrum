@@ -340,7 +340,8 @@ fn put_counted(store: &EncryptedStore, key: &[u8], since: u64, is_local: bool) {
     store
         .with_fleet_record_transaction(|tx| {
             tx.tx.execute(
-                "INSERT INTO fleet_counted_device_keys VALUES (?1, ?2, ?3, ?4, 'counting', NULL)",
+                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state)
+                 VALUES (?1, ?2, ?3, ?4, 'counting')",
                 params![fingerprint(key), key, sql_i64(since)?, is_local],
             )?;
             Ok(())

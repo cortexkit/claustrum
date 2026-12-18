@@ -399,9 +399,7 @@ impl Carrier {
             let _serial = carrier.serial.lock().await;
             last_rechecked = now_ms();
             // A committed card answer changes the store, which wakes this loop.
-            answers_waiting = carrier
-                .settle_card_answers(&surface, client.as_ref())
-                .await;
+            answers_waiting = carrier.settle_card_answers(&surface, client.as_ref()).await;
             recheck_failed = !carrier.recheck(&surface, client.as_ref(), trigger).await;
         }
     }

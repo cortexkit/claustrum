@@ -21,6 +21,9 @@ use credentials_core::{
 };
 use tokio::sync::Barrier;
 
+#[path = "access_cingulate_card_answers.rs"]
+mod card_answers;
+
 const KEY: &str = "desktop-request_1";
 const FILINGS: &str = "consent.request";
 const ANSWERS: &str = "consent.answers";
@@ -361,11 +364,23 @@ fn fleet_agent_card_claim_lost_reply(f: &Fixture, now: i64) -> (String, Value) {
     (id, claim.body)
 }
 
+/// A well-formed record-backed answer: alternative A, with its exact container signed by a
+/// fixture device. The vault still grants nothing until the guard accepts that container.
 fn fleet_agent_card_answer(body: &Value, id: &str) -> Value {
     let grant = &body["grant"];
     let chosen = decoded_card_field(&grant["alternatives"][0]["record_b64url"]);
+    let container = credentials_core::test_support::fleet_records::sign_filed_grant(
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(grant["alternatives"][0]["record_b64url"].as_str().unwrap())
+            .unwrap(),
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(grant["alternatives"][0]["payload_b64url"].as_str().unwrap())
+            .unwrap(),
+        &p256::ecdsa::SigningKey::from_bytes((&[9; 32]).into()).unwrap(),
+    );
     json!({"kind":"grant","grant":grant,"state":"answered","elicitation_id":id,
-        "answered_choice_id":format!("grant:{}",chosen["id"].as_str().unwrap())})
+        "answered_choice_id":format!("grant:{}",chosen["id"].as_str().unwrap()),
+        "grant_container_b64url":BASE64_URL_SAFE_NO_PAD.encode(container)})
 }
 
 #[tokio::test]
@@ -408,7 +423,8 @@ async fn fleet_agent_card_lost_reply_and_answer_before_delivery_do_not_refile_or
             },
         )
         .unwrap();
-    assert_eq!(counts, (1, 0, 0, 0));
+    // The answer waits for the guard's acceptance of its container; it grants nothing.
+    assert_eq!(counts, (1, 0, 0, 1));
 }
 
 #[tokio::test]

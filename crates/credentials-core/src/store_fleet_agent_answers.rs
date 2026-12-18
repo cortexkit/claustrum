@@ -130,8 +130,7 @@ fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
 
 /// A decline signs nothing. On a head card it also suppresses new cards for the same
 /// computer, agent, secret and incarnation until the declined records could no longer be
-/// delivered. A local-only card keeps today's handling: the request ends and the next call
-/// files anew.
+/// delivered. A local-only card's request just ends, and the next call files a new one.
 fn decline(tx: &Transaction<'_>, card: &Card) -> rusqlite::Result<()> {
     if let Some(agent) = &card.head_agent_id {
         let until: Option<i64> = tx.query_row(
@@ -296,8 +295,16 @@ fn local_answer(
         return Ok(None);
     }
     let (Some(envelope), Some(signature)) = (
-        decoded(record, "secret_use_envelope_b64url", MAX_ANSWER_ENVELOPE_BYTES),
-        decoded(record, "secret_use_signature_b64url", MAX_ANSWER_SIGNATURE_BYTES),
+        decoded(
+            record,
+            "secret_use_envelope_b64url",
+            MAX_ANSWER_ENVELOPE_BYTES,
+        ),
+        decoded(
+            record,
+            "secret_use_signature_b64url",
+            MAX_ANSWER_SIGNATURE_BYTES,
+        ),
     ) else {
         return Ok(None);
     };
@@ -394,8 +401,9 @@ fn device_verified(
     Ok(verify_approval_signature(bytes, signature, &device.public_key).is_ok())
 }
 
-/// The local grant a verified answer creates. A local program's grant carries the members
-/// of the use it reviewed, as today's local path does.
+/// The local grant a verified answer creates. A local program's grant also stores the
+/// members of the reviewed use (program, target, command and so on), as approvals through
+/// `secret.approve` do.
 fn local_use(card: &Card, statement: &Value) -> Option<Option<String>> {
     if !card.local_program {
         return Some(None);

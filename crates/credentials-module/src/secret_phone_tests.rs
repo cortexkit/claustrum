@@ -1151,13 +1151,18 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
         "host":"x.test", "location":"authorization_bearer",
         "enc_b64url":URL_SAFE_NO_PAD.encode(enc), "ciphertext_b64url":URL_SAFE_NO_PAD.encode(ciphertext),
     });
-    let elsewhere = json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}});
+    let elsewhere =
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}});
     for (method, params) in [
         ("secret.phone_keys_register", &register),
         ("secret.list", &json!({})),
         ("secret.deposit", &deposit),
     ] {
-        assert_eq!(manifest_phone(&store, method, params).await, elsewhere, "{method}");
+        assert_eq!(
+            manifest_phone(&store, method, params).await,
+            elsewhere,
+            "{method}"
+        );
     }
 
     conn.execute("UPDATE secret_permission_state SET mode='fleet'", [])

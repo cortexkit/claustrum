@@ -659,8 +659,7 @@ impl EncryptedStore {
             // After the switch to fleet permissions every vault answers its own plugin
             // access requests, whatever its secrets home.
             if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
-                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal()
-                {
+                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
                     return Ok(refusal);
                 }
             }

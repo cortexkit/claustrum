@@ -59,7 +59,9 @@ fn set_mode(store: &EncryptedStore, mode: &str) {
 fn count(store: &EncryptedStore, table: &str) -> i64 {
     store
         .store
-        .with_conn(|conn| conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))
+        .with_conn(|conn| {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        })
         .unwrap()
 }
 
@@ -198,7 +200,9 @@ fn filed(outcome: AccessRequestOutcome) -> AccessRequestFiling {
 fn refused(outcome: AccessRequestOutcome) -> Value {
     match outcome {
         AccessRequestOutcome::Reply(reply) => reply,
-        AccessRequestOutcome::File(filing) => panic!("expected a refusal, got {}", filing.request_id),
+        AccessRequestOutcome::File(filing) => {
+            panic!("expected a refusal, got {}", filing.request_id)
+        }
     }
 }
 
@@ -252,7 +256,10 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
         Ok(json!({"status":"stored"}))
     );
     assert_eq!(phone(&store, &page_ops[1].1).unwrap()["member_id"], SELF);
-    assert_eq!(phone(&store, &PhoneOperation::List), Ok(json!({"secrets":[]})));
+    assert_eq!(
+        phone(&store, &PhoneOperation::List),
+        Ok(json!({"secrets":[]}))
+    );
     assert_eq!(phone(&store, &page_ops[3].1).unwrap()["status"], "stored");
     let listed = phone(&store, &PhoneOperation::List).unwrap();
     assert_eq!(listed["secrets"][0]["name"], "token", "{listed}");
@@ -340,14 +347,12 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
              ('{DESKTOP_CONFIRM_SETTING}','true',0), ('{DEV_DESKTOP_APPROVALS_SETTING}','true',0)"
         ),
     );
-    let confirm_reply = |store: &EncryptedStore, bytes: Vec<u8>| {
-        match store
-            .check_desktop_approval(DesktopApprovalOp::Access, bytes, None, NOW)
-            .unwrap()
-        {
-            DesktopApprovalCheck::Reply(reply) => Ok(reply),
-            DesktopApprovalCheck::Confirm(plan) => Err(plan),
-        }
+    let confirm_reply = |store: &EncryptedStore, bytes: Vec<u8>| match store
+        .check_desktop_approval(DesktopApprovalOp::Access, bytes, None, NOW)
+        .unwrap()
+    {
+        DesktopApprovalCheck::Reply(reply) => Ok(reply),
+        DesktopApprovalCheck::Confirm(plan) => Err(plan),
     };
     assert_eq!(store.secret_desktop_list(|| NOW), Ok(elsewhere()));
     assert_eq!(
@@ -418,13 +423,21 @@ fn access_requests_file_and_keep_their_cards_on_a_remote_vault_only_after_the_sw
     );
     let first = access_op(&store, "first-plugin");
     assert_eq!(
-        refused(store.request_access("fleet-page-first-request", &first, || NOW).unwrap()),
+        refused(
+            store
+                .request_access("fleet-page-first-request", &first, || NOW)
+                .unwrap()
+        ),
         elsewhere()
     );
     assert_eq!(count(&store, "access_requests"), 0);
 
     set_mode(&store, "fleet");
-    let filing = filed(store.request_access("fleet-page-first-request", &first, || NOW).unwrap());
+    let filing = filed(
+        store
+            .request_access("fleet-page-first-request", &first, || NOW)
+            .unwrap(),
+    );
     let candidates = store.access_filing_candidates(|| NOW).unwrap();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].request_id, filing.request_id);
@@ -436,13 +449,21 @@ fn access_requests_file_and_keep_their_cards_on_a_remote_vault_only_after_the_sw
     assert_eq!(card_state(&store, &filing.request_id), "open");
     // A second request stays unfiled across the switch back below.
     let second = access_op(&store, "second-plugin");
-    let unfiled = filed(store.request_access("fleet-page-second-request", &second, || NOW).unwrap());
+    let unfiled = filed(
+        store
+            .request_access("fleet-page-second-request", &second, || NOW)
+            .unwrap(),
+    );
 
     set_mode(&store, "forwarded");
     // Outside fleet mode this computer neither files, resends nor keeps a card open.
     assert!(store.access_filing_candidates(|| NOW).unwrap().is_empty());
     assert_eq!(
-        refused(store.request_access("fleet-page-second-request", &second, || NOW).unwrap()),
+        refused(
+            store
+                .request_access("fleet-page-second-request", &second, || NOW)
+                .unwrap()
+        ),
         elsewhere()
     );
     store.sweep_access_requests(|| NOW).unwrap();

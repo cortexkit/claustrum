@@ -452,9 +452,7 @@ fn has_approver(conn: &Connection) -> rusqlite::Result<bool> {
 /// The role refusal for filing an access request, or `None` when this vault files it.
 /// Before the switch to fleet permissions only the vault that holds the secrets files
 /// and answers access requests. After it there is no secrets home, so every vault does.
-fn filing_role_refusal(
-    conn: &Connection,
-) -> rusqlite::Result<Option<Result<Value, SecretError>>> {
+fn filing_role_refusal(conn: &Connection) -> rusqlite::Result<Option<Result<Value, SecretError>>> {
     if super::fleet_records::secrets::permission_mode_is_fleet(conn)? {
         return Ok(None);
     }

@@ -4271,12 +4271,37 @@ Each secret call resolves the vault's role from the setting and the live federat
 |---|---|---|---|---|
 | unset | single | served locally, exactly as today | `not_found` | `{"home":true,"home_member_id":null}` |
 | `self` | home | served locally | served (see §14); needs the self id | `{"home":true,"home_member_id":<self id or null>}` |
-| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
+| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode some of them are served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
 | a member id with self id absent or equal to it, or store unreadable | — | `remote_setup_incomplete` (permanent; `remedy_member` names this vault only when its self id is known) or `store_error` (transient) | same | same refusal |
 
 Unset keeps every existing behaviour and golden vector byte for byte. On a remote-role vault
 nothing local is created: `ck auth secret delete`, `revoke-grant`, `list` and `grants` stay
 allowed, so leftover state can be inspected and cleaned up.
+
+**Fleet mode.** A vault that has switched to fleet permissions has no secrets home, so
+`secret.home` answers `{"home":true,"home_member_id":null,"mode":"fleet"}` on every
+computer. Whatever `secrets.home_member` names, such a vault serves these operations
+itself. It skips the role check for them, so `secret_home_elsewhere`,
+`remote_setup_incomplete` and an unreadable setting refuse none of them:
+
+- the phone Secrets page: `secret.phone_keys_register`, `secret.deposit_keys`,
+  `secret.deposit`, `key.deposit`, `secret.list`, and `connect.describe` (the Budgets
+  labels). A secret or key added on any computer is stored there, and the secret sync
+  copies it to the others;
+- the trusted desktop's `secret.list`;
+- plugin access: `access.approve` on paired approver routes, on the confirmed desktop
+  (single envelopes and batch `access` items) and on the development route, and the
+  access request cards behind it (`operator.request` files them, keeps them open and
+  resends them on this vault);
+- deletes and grant removals: the `secret.delete` statement and commit (phone and
+  desktop) and `secret.revoke_grant`.
+
+On a remote-role vault the other operations still refuse with the role refusal in fleet
+mode: `secret.approve` (phone, confirmed desktop and development route),
+`manifest.approve`, `policy.approve_action` (as `approval_invalid`),
+`recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
+the same transaction as its work. A vault still in forwarded mode answers exactly as the
+table above says.
 
 `secret.home` is a phone-callable query with the same caller admission as `secret.list`:
 it needs a current pairing from callosum but no registered phone keys, because the phone
@@ -4321,7 +4346,8 @@ read from one snapshot:
 
 The all-zero fingerprint is reserved for development and cannot identify a confirmed
 desktop. The reported mode describes the queried vault even when `home` is `false`;
-an approval sent there on an enabled path still gets `secret_home_elsewhere`.
+an approval sent there on an enabled path still gets `secret_home_elsewhere`, unless
+the vault is in fleet mode and the approval is one that fleet mode serves (see above).
 The phone reply does not include `desktop_approval`.
 
 A role that cannot decide answers the same refusal every other phone op gets on that vault,
@@ -4329,8 +4355,9 @@ so the phone never mistakes a broken setup for an answer: `remote_setup_incomple
 `remedy_member` naming this vault when its self id is known, otherwise without one, and
 `store_error` when the setting is unreadable.
 
-On a remote-role vault the seven phone operations refuse with the home named, before any
-registration check or state write, so a stray phone profile cannot split the Secrets page:
+In forwarded mode, on a remote-role vault the seven phone operations refuse with the home
+named, before any registration check or state write, so a stray phone profile cannot split
+the Secrets page:
 
 <!-- golden:home.refused.elsewhere -->
 ```json
@@ -9826,7 +9853,7 @@ as `failed`.
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
 | `approval_key_unproven` | `permanent` | An app's stored approval key lacks matching Callosum proof. |
-| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
+| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. In fleet mode only the operations that stay with the old home refuse this way (see "Secret home", fleet mode). |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
 | `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
@@ -10380,9 +10407,10 @@ The management manifest declares `operator.request` and `access.approve` as
 `Mutate`, and `operator.request_status`, `enrollment.list` (§ 16a) and
 `login.providers` (§ 16a) as `Query`.
 
-Only the secrets home approves. A vault **approves** when its secret-home role is
-`Single` or `Home`. On any other role every check that names the role answers with
-the role refusal, unchanged, on every route:
+Before a vault's switch to fleet permissions, only the secrets home approves. A vault
+**approves** when its secret-home role is `Single` or `Home`, or when it is in fleet mode,
+whatever its role. Otherwise every check that names the role answers with the role refusal,
+unchanged, on every route:
 
 | Role | Reply under `result` |
 |---|---|
@@ -10645,7 +10673,7 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `pairing_unavailable` | `transient` | Paired approver route, the pairing lookup failed. |
 | `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
 | `approval_key_unproven` | `permanent` | App route, Callosum proof is missing or does not match the stored key. |
-| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. |
+| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. Never in fleet mode, where every vault approves. |
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
@@ -11362,7 +11390,8 @@ and fields as the phone, except omit `signature_b64url`: params are exactly
 `{envelope_b64url}`, with an
 optional `card_ref` only on `secret.approve`. A desktop on a vault whose Fonso
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
-any prompt. `device_fingerprint` is the 32 hex characters in the vault's own
+any prompt. In fleet mode that vault serves `access.approve` and the `secret.delete`
+commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 

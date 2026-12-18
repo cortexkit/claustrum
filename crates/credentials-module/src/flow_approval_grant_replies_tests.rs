@@ -20,7 +20,26 @@ struct Rig {
 }
 
 fn rig(seed: u8, fleet: bool) -> Rig {
-    let (_, store, db_path, root) = crate::tests::tmp_surface_with_store(seed);
+    let root =
+        credentials_core::test_support::TestTempDir::new(format!("flow-grant-replies-{seed}"));
+    let db_path = root.join("store.db");
+    let descriptor = cortexkit_store::StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: cortexkit_store::Isolation::Module,
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: db_path.to_string_lossy().into_owned(),
+        },
+    };
+    let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
+    EncryptedStore::migrate(&sqlite).unwrap();
+    let store = Arc::new(
+        EncryptedStore::open(
+            sqlite,
+            credentials_core::key::MasterKey::from_bytes([seed; 32]),
+        )
+        .unwrap(),
+    );
     store
         .set_federation_self_member_audited(
             MEMBER,
@@ -168,8 +187,7 @@ fn decoded(reply: &Value, member: &str) -> Value {
 
 /// A reader's check of the signed-row reply: exactly its four members, and a binding that is
 /// the payload's single row (holder, subject, destination and `methods`) with the record's
-/// deadline. A saved key's row signs no destination yet, so its binding must name one host
-/// and path rule.
+/// deadline.
 fn reader_accepts(reply: &Value) -> bool {
     let keys = |value: &Value| -> Vec<String> {
         value
@@ -196,15 +214,7 @@ fn reader_accepts(reply: &Value) -> bool {
                     "credential:{}",
                     binding["credential"].as_str().unwrap_or("")
                 )
-                && match subject.get("destination") {
-                    Some(signed) => signed == &binding["destination"],
-                    None => {
-                        binding["destination"]["kind"] == "agent_api_key"
-                            && binding["destination"]["use"]["rules"]
-                                .as_array()
-                                .is_some_and(|rules| rules.len() == 1)
-                    }
-                }
+                && subject["destination"] == binding["destination"]
         }
         _ => false,
     };

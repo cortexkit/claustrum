@@ -471,6 +471,21 @@ impl FleetRecordTransaction<'_, '_> {
         }
     }
 
+    /// The reviewed destination of the preparation with this record id, whatever its digest
+    /// or state.
+    pub(crate) fn prepared_destination(
+        &self,
+        record_id: &str,
+    ) -> rusqlite::Result<Option<SecretDestination>> {
+        self.tx
+            .query_row(
+                "SELECT destination FROM secret_prepared_records WHERE record_id = ?1",
+                [record_id],
+                |r| decode_destination(r, 0),
+            )
+            .optional()
+    }
+
     pub(crate) fn previous_flow_preparation(
         &self,
         install_id: &str,

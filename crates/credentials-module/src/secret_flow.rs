@@ -100,6 +100,9 @@ fn outcome(
     }
 }
 
+// The binary serves only `serve_approval_on_machine`; tests and the library's integration
+// tests call this form without a box id.
+#[allow(dead_code)]
 pub fn serve_approval(
     store: &Arc<EncryptedStore>,
     principal: Option<&Principal>,

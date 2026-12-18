@@ -1,0 +1,8 @@
+repository=https://github.com/cortexkit/cingulate
+tag=grant-secrets-v1.3
+commit=0fcff8fc052a405cd5ffeac2ce13f7de1bd30d5a
+path=test-vectors/grant-secrets-v1
+crate=cingulate-grant
+version=0.4.0
+crate_sha256=2e3e41c1c58d86eb3c799a388a6998c4ef08b21fefd96e896a8804021484d556
+sha256=7525a342d6c334c7bb1987147da8f1cbdab35b46a1ed0598fa10be97e39780d4  SHA256SUMS

@@ -1,8 +1,0 @@
-repository=https://github.com/cortexkit/cingulate
-tag=cingulate-grant-v0.2.0
-commit=89a17fab12947897bcfe99c5434c68a3090a0ff4
-path=test-vectors/grant-payload-v1
-crate=cingulate-grant
-version=0.2.0
-crate_sha256=80674c76d91e34a89a7bea291c82ea0d6543bcde8481fa2564a76bf84fe8d072
-sha256=83d6e4916f361bda71faf9e443e14dabfe8a117a21ae1ebf4e19c2415ec79f4b  SHA256SUMS

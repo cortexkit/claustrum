@@ -124,8 +124,7 @@ impl EncryptedStore {
 
 /// The reply members: `request_id`, `binding`, `grant {record_b64url, payload_b64url}` and the
 /// record's `deliver_until_ms`. `binding` copies the holder, the destination and `methods`
-/// from the payload's single row. A saved key's row signs no destination, so its binding
-/// shows the reviewed host and path rule kept with the preparation.
+/// from the payload's single row, so it shows exactly what the record signs.
 fn grant_reply(
     name: &str,
     credential: Option<(&str, &str)>,
@@ -140,18 +139,11 @@ fn grant_reply(
     let mut binding = Map::new();
     binding.insert("holder".into(), row["holder"].clone());
     binding.insert("name".into(), json!(name));
-    let destination = match credential {
-        None => row["subject"]["destination"].clone(),
-        Some((id, provider)) => {
-            binding.insert("credential".into(), json!(id));
-            binding.insert("provider".into(), json!(provider));
-            let target = &record.destination.r#use;
-            json!({"kind":"agent_api_key", "use":{
-                "location":target["location"],
-                "rules":[{"host":target["host"], "path_prefix":target["path_prefix"]}],
-            }})
-        }
-    };
+    if let Some((id, provider)) = credential {
+        binding.insert("credential".into(), json!(id));
+        binding.insert("provider".into(), json!(provider));
+    }
+    let destination = row["subject"]["destination"].clone();
     if !destination.is_object() {
         return Err(SecretError::StoreError.into());
     }

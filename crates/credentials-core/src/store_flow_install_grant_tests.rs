@@ -114,8 +114,7 @@ fn decoded(reply: &Value, member: &str) -> Value {
 
 /// A reader's check of the reply: exactly its four members, and a binding that is the
 /// payload's single row (holder, subject, destination and `methods`) with the record's
-/// deadline. A saved key's row signs no destination yet, so its binding must name one host
-/// and path rule.
+/// deadline.
 fn reader_accepts(reply: &Value) -> bool {
     let keys = |value: &Value| -> Vec<String> {
         value
@@ -142,15 +141,7 @@ fn reader_accepts(reply: &Value) -> bool {
                     "credential:{}",
                     binding["credential"].as_str().unwrap_or("")
                 )
-                && match subject.get("destination") {
-                    Some(signed) => signed == &binding["destination"],
-                    None => {
-                        binding["destination"]["kind"] == "agent_api_key"
-                            && binding["destination"]["use"]["rules"]
-                                .as_array()
-                                .is_some_and(|rules| rules.len() == 1)
-                    }
-                }
+                && subject["destination"] == binding["destination"]
         }
         _ => false,
     };
@@ -182,7 +173,10 @@ fn client_features_are_bounded_in_count_size_and_uniqueness() {
         Err(SecretError::InvalidParams)
     );
     let feature = FLOW_INSTALL_GRANTS_FEATURE.to_owned();
-    assert_eq!(flow_install_grants_declared(&[feature.clone()]), Ok(true));
+    assert_eq!(
+        flow_install_grants_declared(std::slice::from_ref(&feature)),
+        Ok(true)
+    );
     assert_eq!(
         flow_install_grants_declared(&[feature.clone(), feature]),
         Err(SecretError::InvalidParams)
@@ -313,19 +307,11 @@ fn bindings_list_every_rule_and_a_login_shows_its_origin_without_methods() {
 #[test]
 fn a_name_matching_a_saved_key_still_selects_the_agent_secret() {
     let (_root, store) = fleet_setup("fleet-flow-name-collision");
+    // The agent secret takes the provider's own name while a saved key for that provider
+    // serves the same host.
     let mut call = call("openai", "/v1");
-    call.name = row("openai").default_id.into();
-    // The deposit path refuses this name as a key id, so the row is inserted directly to
-    // model a secret that already carries it.
-    put_scope(
-        &store,
-        &call.name,
-        &SecretScope::ApiKey {
-            host: row("openai").hosts[0].into(),
-            path_prefix: None,
-            location: "authorization_bearer".into(),
-        },
-    );
+    call.name = "openai".into();
+    put_agent_secret(&store, &call);
     store
         .create(
             row("openai").default_id,
@@ -340,7 +326,7 @@ fn a_name_matching_a_saved_key_still_selects_the_agent_secret() {
 }
 
 #[test]
-fn a_saved_key_item_needs_the_feature_and_lists_its_rule() {
+fn a_saved_key_item_needs_the_feature_and_signs_its_destination() {
     let (_root, store) = fleet_setup("fleet-flow-saved-key");
     let key = row("openai").default_id;
     store
@@ -376,8 +362,8 @@ fn a_saved_key_item_needs_the_feature_and_lists_its_rule() {
     );
     assert_eq!(
         binding["destination"],
-        json!({"kind":"agent_api_key","use":{"location":row("openai").location().unwrap(),
-            "rules":[{"host":row("openai").hosts[0],"path_prefix":"/v1"}]}})
+        json!({"kind":"agent_api_key","use":{"host":row("openai").hosts[0],
+            "location":row("openai").location().unwrap(),"path_prefix":"/v1"}})
     );
     assert_eq!(binding["methods"], json!(["GET"]));
     // The provider form resolves to the same key and binding, so it repeats the preparation.
@@ -386,6 +372,65 @@ fn a_saved_key_item_needs_the_feature_and_lists_its_rule() {
         reply
     );
     assert_nothing_filed(&store);
+}
+
+#[test]
+fn a_saved_key_row_signs_the_destination_bytes_of_the_published_vector() {
+    use crate::fleet_record_guard::{
+        CredentialPermissionDestination, FleetRecordGuard, SecretPermissionInput,
+    };
+    let vectors: Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/grant-secrets-v1.3/valid.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == "flow-saved-token-key")
+        .unwrap();
+    let published_bytes = case["payload_utf8"].as_str().unwrap();
+    let published: Value = serde_json::from_str(published_bytes).unwrap();
+    let subject = published["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["subject"]["kind"] == "credential")
+        .unwrap()["subject"]
+        .clone();
+    let target = &subject["destination"]["use"];
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let built = FleetRecordGuard::new(MACHINE.into())
+        .build_secret_permission(
+            FLEET,
+            NOW,
+            vec![],
+            SecretPermissionInput::FlowCredential {
+                credential_id: text(&subject["id"]).strip_prefix("credential:").unwrap(),
+                flow: &call("openai", "/v1").flow,
+                methods: &["GET".to_owned()],
+                destination: CredentialPermissionDestination {
+                    host: &text(&target["host"]),
+                    path_prefix: &text(&target["path_prefix"]),
+                    location: &text(&target["location"]),
+                },
+            },
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&built.payload_bytes).unwrap();
+    assert_eq!(payload["rows"][0]["subject"], subject);
+    // Both payloads are canonical JSON, so the signed destination is the same bytes.
+    let destination = serde_json::to_string(&subject["destination"]).unwrap();
+    assert!(published_bytes.contains(&destination));
+    assert!(std::str::from_utf8(&built.payload_bytes)
+        .unwrap()
+        .contains(&destination));
+    // The destination kept with the preparation is the one the row signs.
+    assert_eq!(built.destination.r#use, *target);
 }
 
 #[tokio::test]

@@ -16,9 +16,10 @@ use subc_protocol::{
 
 #[path = "secret_flow.rs"]
 mod flow;
+#[allow(unused_imports)] // Used by tests and the library's integration tests, not the binary.
+pub use flow::serve_approval as serve_flow_approval;
 pub(crate) use flow::{is_local_entry_call, revoke_only_local_entries, strip_forwarded_name_query};
 pub use flow::{
-    serve_approval as serve_flow_approval,
     serve_approval_forwarded as serve_flow_approval_forwarded,
     serve_approval_on_machine as serve_flow_approval_on_machine,
     serve_revoke as serve_revoke_flow_grants,

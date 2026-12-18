@@ -58,8 +58,8 @@ pub struct BuiltSecretPermission {
     pub payload_bytes: Vec<u8>,
     pub expires_at_ms: Option<i64>,
     pub deliver_until_ms: i64,
-    /// Persist this alongside the exact bytes. The pinned payload has no destination on
-    /// a credential subject, even though the vault must retain the reviewed target.
+    /// Persist this alongside the exact bytes. It equals the destination the payload's row
+    /// signs; release and the delivery check read it without decoding the payload.
     pub destination: SecretDestination,
 }
 
@@ -204,7 +204,9 @@ impl SecretPermissionInput<'_> {
             subject: Subject {
                 kind,
                 id,
-                destination: (kind == SubjectKind::Secret).then(|| destination.clone()),
+                // Every subject built here is a secret or an automation's saved key, and
+                // both sign the destination the vault reviewed.
+                destination: Some(destination.clone()),
             },
             resource: None,
             actions: vec![PUBLISHED_ACTION.clone()],

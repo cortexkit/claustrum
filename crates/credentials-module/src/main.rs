@@ -24232,6 +24232,12 @@ mod tests {
     ///   error!    hub login writer for a recipient stopped and restarted: fixed text
     ///             and member id only
     ///   info!     login-sharing config apply recovered: path and fixed text only
+    ///   warn/info! hub bucket watch failed or opened again: bucket name and the bus
+    ///             client's error text, once per new cause; never credentials or values
+    ///   warn/info! synced-items bucket permission refused or restored: the fixed
+    ///             refused subject and retry seconds only
+    ///   warn/info! vault sync round failed or recovered: the error kind only
+    ///             (`Hub(..)` or `Other`), never item names, values or peer ids
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24313,6 +24319,10 @@ mod tests {
             )),
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
+                "/src/federation/sync_writer.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
                 "/src/federation/hub_manifest_reporter.rs"
             )),
             include_str!(concat!(
@@ -24356,7 +24366,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 49, 0),
+            (3, 4, 1, 55, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

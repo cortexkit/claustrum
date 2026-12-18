@@ -1000,7 +1000,7 @@ fn migration_70_preserves_v1_grant_rows_and_defaults_groups_to_empty() {
 }
 
 #[test]
-fn caught_up_records_the_full_unsigned_cut_only_for_the_current_fleet() {
+fn caught_up_records_every_cut_but_unpauses_only_the_current_fleet() {
     let (_dir, _, store) = rig("fleet-caught-up-cut");
     let current = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let previous = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1020,10 +1020,11 @@ fn caught_up_records_the_full_unsigned_cut_only_for_the_current_fleet() {
             .unwrap()
     };
     let writes = store.subscribe_writes();
+    assert!(!store.record_fleet_caught_up(None, 41).unwrap());
     store.fleet_records_caught_up(previous, 42).unwrap();
     assert!(
         !writes.has_changed().unwrap(),
-        "wrong-fleet cut wrote state"
+        "unnamed or wrong-fleet cut woke the guard"
     );
     assert!(paused(current));
     assert!(paused(previous));
@@ -1037,6 +1038,26 @@ fn caught_up_records_the_full_unsigned_cut_only_for_the_current_fleet() {
         assert!(paused(previous));
         assert_eq!(store.fleet_last_caught_up(previous).unwrap(), None);
     }
+
+    let receipts = store.with_raw_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT fleet_id, through_revision FROM fleet_records_caught_up_receipts ORDER BY receipt_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    }).unwrap();
+    assert_eq!(
+        receipts,
+        [
+            (current, "1"),
+            ("", "41"),
+            (previous, "42"),
+            (current, "0"),
+            (current, "9223372036854775808"),
+            (current, "18446744073709551615"),
+        ]
+        .map(|(fleet, cut)| (fleet.to_owned(), cut.to_owned()))
+    );
 
     store
         .with_fleet_record_transaction(|tx| {

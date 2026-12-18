@@ -2,8 +2,15 @@ use rusqlite::params;
 
 use super::{
     sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, RecordHeader, RecordKey,
+    SecretCatchUpStatus,
 };
 use crate::{fleet_record_guard::InertSecretCopy, StoreOpError};
+
+/// Catch-up state and inert copies from the same Secrets-page read snapshot.
+pub struct InertSecretListing {
+    pub catch_up: SecretCatchUpStatus,
+    pub copies: Vec<InertSecretCopy>,
+}
 
 pub(crate) struct StoredCopy {
     pub target_computer_id: String,
@@ -13,20 +20,23 @@ pub(crate) struct StoredCopy {
 }
 
 impl EncryptedStore {
-    /// Metadata for the Secrets page's inert-copy listing. Only verified copies for the
-    /// current fleet are visible. A vault in `forwarded` mode still sends secret requests
-    /// to its home; it keeps copies but does not list them yet.
+    /// Metadata for the Secrets page's inert-copy listing. A vault keeps verified copies
+    /// before the switch but lists them only for the current fleet and only after the first
+    /// qualifying `fleet.records_caught_up` receipt following the switch commit.
     /// This read does not consult the live-grant inventory or emit any wire fields.
-    pub fn fleet_secret_inert_copies(&self) -> Result<Vec<InertSecretCopy>, StoreOpError> {
+    pub fn fleet_secret_inert_listing(&self) -> Result<InertSecretListing, StoreOpError> {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
                 let tx = FleetRecordTransaction::for_read(&read, self);
                 let fleet = tx.current_fleet()?;
-                if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
-                    return Ok(Vec::new());
-                }
-                crate::fleet_record_guard::list_inert_secret_copies(&tx, &fleet)
+                let catch_up = tx.secret_catch_up_status()?;
+                let copies = if fleet.is_empty() || catch_up != SecretCatchUpStatus::Complete {
+                    Vec::new()
+                } else {
+                    crate::fleet_record_guard::list_inert_secret_copies(&tx, &fleet)?
+                };
+                Ok(InertSecretListing { catch_up, copies })
             })
             .map_err(Into::into)
     }

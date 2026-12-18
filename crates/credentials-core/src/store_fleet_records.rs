@@ -20,6 +20,8 @@ mod keys;
 mod local_revokes;
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
+#[path = "store_secret_catch_up.rs"]
+mod secret_catch_up;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
@@ -29,6 +31,8 @@ pub use keys::{
     RemovedKey,
 };
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
+pub use off_target::InertSecretListing;
+pub use secret_catch_up::SecretCatchUpStatus;
 
 #[cfg(test)]
 #[path = "store_fleet_record_tests.rs"]
@@ -153,28 +157,6 @@ impl EncryptedStore {
             |_| {},
         )
         .map_err(StoreOpError::from)
-    }
-
-    /// Record `through` and clear the pause only when `fleet_id` matches the current fleet.
-    pub fn fleet_records_caught_up(
-        &self,
-        fleet_id: &str,
-        through: u64,
-    ) -> Result<(), StoreOpError> {
-        self.with_fleet_record_transaction(|tx| {
-            let current = tx.current_fleet()?;
-            if current.is_empty() || current != fleet_id {
-                return Ok(());
-            }
-            // SQLite INTEGER is signed; decimal text preserves the full unsigned `through` value.
-            tx.tx.execute(
-                "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) \
-                 VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE \
-                 SET paused = 0, last_through = excluded.last_through",
-                params![current, through.to_string()],
-            )?;
-            Ok(())
-        })
     }
 
     #[cfg(any(test, feature = "test-support"))]

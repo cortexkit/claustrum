@@ -15,7 +15,7 @@ use super::{
 };
 use crate::store::fleet_records::{
     secrets::SubjectStatus, FleetRecordTransaction, GrantRow, HeldContainer, RecordAnswer,
-    RecordHeader, RecordKey,
+    RecordHeader, RecordKey, SecretCatchUpStatus,
 };
 
 pub(super) static PUBLISHED_ACTION: LazyLock<Action> = LazyLock::new(|| {
@@ -92,6 +92,9 @@ pub(super) fn settle_verified(
         hash,
     } = verified;
     let key = &header.key;
+    if tx.secret_catch_up_status()? != SecretCatchUpStatus::Complete {
+        return wait(tx, key, "awaiting_switch");
+    }
     let mut unknown = false;
     for row in payload.rows() {
         unknown |= !row.groups().is_empty();
@@ -105,9 +108,6 @@ pub(super) fn settle_verified(
     }
     if unknown {
         return wait(tx, key, "vocabulary_unknown");
-    }
-    if !tx.permission_mode_is_fleet()? {
-        return wait(tx, key, "awaiting_switch");
     }
     // Preparations are minted only for a single local row and a single local computer.
     let [row] = payload.rows() else {

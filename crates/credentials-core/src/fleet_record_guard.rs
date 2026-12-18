@@ -16,7 +16,7 @@ use crate::agent_policy::github_vocabulary::{
 };
 use crate::store::fleet_records::{
     FleetRecordTransaction, HeldRecord, HoldOutcome, RecordAnswer, RecordKey, RecordPhase,
-    StoredAction,
+    SecretCatchUpStatus, StoredAction,
 };
 use crate::{EncryptedStore, StoreOpError};
 
@@ -420,6 +420,7 @@ impl FleetRecordGuard {
                         Some(work.next_deadline_ms.map_or(time, |old| old.min(time)));
                 }
             };
+            let mut awaiting_switch = false;
             for row in tx
                 .held_records()?
                 .into_iter()
@@ -429,10 +430,13 @@ impl FleetRecordGuard {
                     row.answer.reason.as_deref(),
                     Some("signer_unknown" | "signer_removed" | "keybook_unavailable")
                 );
+                awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
                     deadline(end.saturating_add(1));
                 }
             }
+            work.retry |=
+                awaiting_switch && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {
                 if let Some(expiry) = grant.expires_at_ms {
                     deadline(expiry);

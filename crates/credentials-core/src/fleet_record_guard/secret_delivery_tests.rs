@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::store::fleet_records::SecretCatchUpStatus;
 use cingulate_grant::{Holder, SecretDestination, SecretKind, Subject};
 use rusqlite::params;
 use serde_json::json;
@@ -8,6 +9,8 @@ use serde_json::json;
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]
 mod permission_row_tests;
+#[path = "secret_catch_up_tests.rs"]
+mod secret_catch_up_tests;
 #[path = "secret_preparation_tests.rs"]
 mod secret_preparation_tests;
 
@@ -17,15 +20,26 @@ const SECRET_INC: &str = "00000000000000000000000000000001";
 fn secret_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     let (dir, descriptor, store) = rig();
     fleet(&store, FLEET);
+    commit_switch(&store, 1);
+    assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+    (dir, descriptor, store)
+}
+
+fn commit_switch(store: &EncryptedStore, now: u64) {
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(
+                "INSERT INTO secret_switch_runs (run_id, role, inventory_baseline)
+                 VALUES ('switch', 'remote', x'00')",
+                [],
+            )?;
+            tx.test_execute(
                 "UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1",
                 [],
-            )
+            )?;
+            tx.commit_secret_catch_up("switch", now)
         })
         .unwrap();
-    (dir, descriptor, store)
 }
 
 fn restart(store: EncryptedStore, descriptor: &StorageDescriptor) -> EncryptedStore {
@@ -225,7 +239,8 @@ async fn verified_secret_requires_active_preparation_and_cancellation_does_not_t
 
 #[tokio::test]
 async fn mixed_subjects_are_refused_and_bot_delivery_is_unchanged() {
-    let (_dir, _, store) = secret_rig();
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
     let signer = key(52);
     let book = Book {

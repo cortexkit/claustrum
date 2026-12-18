@@ -1,0 +1,121 @@
+use rusqlite::params;
+
+use super::{sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+
+/// Shared state for the switch command, its reruns, and the Secrets page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecretCatchUpStatus {
+    /// The vault has not committed the switch.
+    Forwarded,
+    /// No receipt for the current fleet has qualified since the switch committed.
+    Pending,
+    /// A qualifying receipt has arrived since the switch committed. Individual records
+    /// still have to pass the guard.
+    Complete,
+}
+
+impl EncryptedStore {
+    /// Read the catch-up state for the switch command, including after a restart.
+    pub fn secret_catch_up_status(&self) -> Result<SecretCatchUpStatus, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                FleetRecordTransaction::for_read(&read, self).secret_catch_up_status()
+            })
+            .map_err(Into::into)
+    }
+
+    /// Record a named receipt and clear the pause if it is for the current fleet.
+    pub fn fleet_records_caught_up(
+        &self,
+        fleet_id: &str,
+        through: u64,
+    ) -> Result<(), StoreOpError> {
+        self.record_fleet_caught_up(Some(fleet_id), through)
+            .map(|_| ())
+    }
+
+    /// Record a carrier receipt. A legacy receipt without a fleet id is stored with
+    /// an empty fleet id and cannot clear a pause or qualify for catch-up. Returns true
+    /// only when the receipt opens the switch's gate and held records should be rechecked.
+    pub fn record_fleet_caught_up(
+        &self,
+        fleet_id: Option<&str>,
+        through: u64,
+    ) -> Result<bool, StoreOpError> {
+        let fleet_id = fleet_id.unwrap_or_default();
+        self.fenced_write_with_change_count(
+            |raw_tx| {
+                let tx = FleetRecordTransaction::for_read(raw_tx, self);
+                let now = u64::try_from(crate::store::now_ms()).unwrap_or_default();
+                // SQLite INTEGER is signed; decimal text preserves the full unsigned revision.
+                let through = through.to_string();
+                raw_tx.execute(
+                    "INSERT INTO fleet_records_caught_up_receipts
+                        (fleet_id, through_revision, received_at_ms) VALUES (?1, ?2, ?3)",
+                    params![fleet_id, through, sql_i64(now)?],
+                )?;
+                let receipt_id = raw_tx.last_insert_rowid();
+                if fleet_id.is_empty() || tx.current_fleet()? != fleet_id {
+                    // This is a receipt only; it must not wake the guard or change a pause.
+                    return Ok((false, false));
+                }
+                raw_tx.execute(
+                    "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through)
+                     VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE
+                     SET paused = 0, last_through = excluded.last_through",
+                    params![fleet_id, through],
+                )?;
+                let opened = tx.permission_mode_is_fleet()?
+                    && raw_tx.execute(
+                        "UPDATE secret_switch_runs SET caught_up_receipt_id = ?1
+                         WHERE committed_at_ms IS NOT NULL AND caught_up_receipt_id IS NULL
+                           AND catch_up_after_receipt_id < ?1",
+                        [receipt_id],
+                    )? > 0;
+                self.refresh_dirty_bot_grants(raw_tx, || now)?;
+                Ok((opened, true))
+            },
+            |_| {},
+        )
+        .map_err(Into::into)
+    }
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Call inside the switch commit, after setting the mode to `fleet`. This marks
+    /// the specified run committed and captures the receipt watermark in the same
+    /// transaction, so neither an older receipt nor a reused timestamp qualifies.
+    /// A rerun of an already committed switch reads the status instead of calling this.
+    pub fn commit_secret_catch_up(&self, run_id: &str, now_ms: u64) -> rusqlite::Result<()> {
+        if !self.permission_mode_is_fleet()?
+            || self.tx.execute(
+                "UPDATE secret_switch_runs SET committed_at_ms = ?2,
+                     catch_up_after_receipt_id =
+                         (SELECT COALESCE(MAX(receipt_id), 0) FROM fleet_records_caught_up_receipts)
+                 WHERE run_id = ?1 AND committed_at_ms IS NULL",
+                params![run_id, sql_i64(now_ms)?],
+            )? != 1
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn secret_catch_up_status(&self) -> rusqlite::Result<SecretCatchUpStatus> {
+        if !self.permission_mode_is_fleet()? {
+            return Ok(SecretCatchUpStatus::Forwarded);
+        }
+        let complete: bool = self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM secret_switch_runs
+                 WHERE committed_at_ms IS NOT NULL AND caught_up_receipt_id IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(if complete {
+            SecretCatchUpStatus::Complete
+        } else {
+            SecretCatchUpStatus::Pending
+        })
+    }
+}

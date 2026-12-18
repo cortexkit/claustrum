@@ -19,19 +19,8 @@ fn remote_revoke(n: u8, fleet: &str, computers: &[&str], cancels: Vec<Cancel>) -
     })
 }
 
-fn switch_to_fleet(store: &EncryptedStore) {
-    store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1",
-                [],
-            )
-        })
-        .unwrap();
-}
-
 fn listed(store: &EncryptedStore) -> Vec<InertSecretCopy> {
-    store.fleet_secret_inert_copies().unwrap()
+    store.fleet_secret_inert_listing().unwrap().copies
 }
 
 fn pending(store: &EncryptedStore, fleet: &str) -> std::collections::BTreeSet<String> {
@@ -279,7 +268,9 @@ async fn off_target_holds_wait_for_their_fleet_and_forwarded_copies_are_hidden()
     recheck(&guard, &store, UNTIL + 2, vec![public(&signer, None)]).await;
     assert!(pending(&store, FLEET_B).is_empty());
     assert!(listed(&store).is_empty());
-    switch_to_fleet(&store);
+    commit_switch(&store, UNTIL + 3);
+    assert!(listed(&store).is_empty());
+    assert!(store.record_fleet_caught_up(Some(FLEET_B), 1).unwrap());
     let copies = listed(&store);
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].key, b_key);
@@ -289,6 +280,46 @@ async fn off_target_holds_wait_for_their_fleet_and_forwarded_copies_are_hidden()
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].key, a_key);
     assert!(!copies[0].removed);
+}
+
+#[tokio::test]
+async fn forwarded_copy_and_revoke_delivered_once_in_either_order_list_removed_after_catch_up() {
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let (key, grant) = fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    let revoke = remote_revoke(9, FLEET, &[OTHER], vec![cancel(8)]);
+    let revoke_bytes = signed(&revoke, None, &device(&signer), &signer);
+
+    for (first, second) in [(&grant, &revoke_bytes), (&revoke_bytes, &grant)] {
+        let (_dir, descriptor, store) = rig();
+        fleet(&store, FLEET);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        off_target(&guard, &store, first, 3, &book).await;
+        assert!(listed(&store).is_empty());
+        let store = restart(store, &descriptor);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        off_target(&guard, &store, second, 4, &book).await;
+        assert!(listed(&store).is_empty());
+
+        let store = restart(store, &descriptor);
+        commit_switch(&store, 5);
+        let listing = store.fleet_secret_inert_listing().unwrap();
+        assert_eq!(listing.catch_up, SecretCatchUpStatus::Pending);
+        assert!(listing.copies.is_empty());
+
+        assert!(store.record_fleet_caught_up(Some(FLEET), 1).unwrap());
+        let listing = store.fleet_secret_inert_listing().unwrap();
+        assert_eq!(listing.catch_up, SecretCatchUpStatus::Complete);
+        assert_eq!(listing.copies.len(), 1);
+        assert_eq!(listing.copies[0].key, key);
+        assert_eq!(listing.copies[0].target_computer_id, OTHER);
+        assert!(listing.copies[0].removed);
+        assert_no_effect(&store, &revoke);
+        assert!(store.fleet_held_record(&key).unwrap().is_none());
+    }
 }
 
 #[tokio::test]

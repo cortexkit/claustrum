@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
-    fleet_record_guard::{sign_record, MAX_CONTAINER_B64URL},
+    fleet_record_guard::{sign_record, Recheck, MAX_CONTAINER_B64URL},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -297,17 +297,23 @@ impl GuardOp {
                 let Ok(params) = CutParams::deserialize(params) else {
                     return Ok(None);
                 };
-                if let Some(fleet_id) = params.fleet_id {
-                    let store = Arc::clone(surface.store());
-                    blocking_task(move || {
-                        match store.fleet_records_caught_up(&fleet_id, params.through) {
-                            Ok(()) => json!({}),
-                            Err(_) => lifecycle::transient("store_error"),
+                let _serial = surface.fleet_carrier.serial.lock().await;
+                let store = Arc::clone(surface.store());
+                let receipt = blocking_task(move || {
+                    store.record_fleet_caught_up(params.fleet_id.as_deref(), params.through)
+                })
+                .await?;
+                match receipt {
+                    Ok(opened) => {
+                        if opened {
+                            surface
+                                .fleet_carrier
+                                .recheck(surface, client, Recheck::LocalChange)
+                                .await;
                         }
-                    })
-                    .await?
-                } else {
-                    json!({})
+                        json!({})
+                    }
+                    Err(_) => lifecycle::transient("store_error"),
                 }
             }
         };

@@ -6933,10 +6933,11 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        53,
+        54,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
+    assert!(verbs.contains(&"this-computer-only"));
     assert!(verbs.contains(&"recover"));
     assert!(verbs.contains(&"sync"));
     assert!(accepted_help_flags("login").contains(&"--no-browser".to_string()));

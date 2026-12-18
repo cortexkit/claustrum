@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ClaustrumClient } from '../wire.js'
+import { decodeScopedWatchNotice } from '../watch.js'
 import { rejectionOf } from './settle'
 
 // These successes are produced by key_and_scoped_wire_fixture_pins_real_success_replies
@@ -16,6 +17,20 @@ function fixtureReply(op: string, index?: number): unknown {
   const successes = row?.success
   if (!Array.isArray(successes) || (index === undefined && successes.length !== 1)) throw new Error(`no golden success for ${op}`)
   return JSON.parse(successes[index ?? 0]!)
+}
+
+function chatGptSampleBytes(caseName: string): Uint8Array {
+  const fixture = JSON.parse(readFileSync(join(
+    import.meta.dir,
+    '../../../../crates/credentials-module/tests/fixtures/chatgpt-person-identity-v1/samples.json',
+  ), 'utf8')) as { cases: { case: string; reply_b64url: string }[] }
+  const sample = fixture.cases.find((entry) => entry.case === caseName)
+  if (sample === undefined) throw new Error(`no ChatGPT person sample named ${caseName}`)
+  return Buffer.from(sample.reply_b64url, 'base64url')
+}
+
+function chatGptReply(caseName: string): any {
+  return JSON.parse(new TextDecoder().decode(chatGptSampleBytes(caseName)))
 }
 
 async function clientFor(
@@ -143,6 +158,80 @@ test('list_scoped decodes the learned organization sample and refuses malformed 
     }
   } finally {
     client.close()
+  }
+})
+
+test('ChatGPT person samples decode present, absent and two-seat identities', async () => {
+  let listReply = chatGptReply('before_list_scoped')
+  const listClient = await clientFor('credential.list_scoped', undefined, () => listReply)
+  let getReply = chatGptReply('before_get_scoped')
+  const getClient = await clientFor('credential.get_scoped', undefined, () => getReply)
+  try {
+    const before = await listClient.listScoped()
+    expect(before.rows).toHaveLength(1)
+    expect(before.rows[0]?.accountId).toBe('workspace-synthetic-shared')
+    expect(before.rows[0]).not.toHaveProperty('personId')
+    expect(await getClient.getScoped({ credentialId: 'chatgpt:openai' })).not.toHaveProperty('personId')
+
+    listReply = chatGptReply('established_list_scoped')
+    expect((await listClient.listScoped()).rows[0]?.personId).toBe('person-synthetic-first')
+    getReply = chatGptReply('established_get_scoped')
+    expect((await getClient.getScoped({ credentialId: 'chatgpt:openai' })).personId).toBe('person-synthetic-first')
+
+    listReply = chatGptReply('workspace_seats_list_scoped')
+    const seats = (await listClient.listScoped()).rows
+    expect(seats).toHaveLength(2)
+    expect(seats.map((row) => row.accountId)).toEqual([
+      'workspace-synthetic-shared', 'workspace-synthetic-shared',
+    ])
+    expect(seats.map((row) => row.personId)).toEqual([
+      'person-synthetic-first', 'person-synthetic-second',
+    ])
+
+    getReply = chatGptReply('relogin_get_scoped')
+    const replaced = await getClient.getScoped({ credentialId: 'chatgpt:openai' })
+    expect(replaced.personId).toBe('person-synthetic-relogin')
+    expect(replaced.recordVersion).toBe(3)
+
+    const beforeWatch = decodeScopedWatchNotice(chatGptSampleBytes('before_watch_scoped'))
+    const establishedWatch = decodeScopedWatchNotice(chatGptSampleBytes('established_watch_scoped'))
+    expect(establishedWatch.view).not.toBe(beforeWatch.view)
+  } finally {
+    listClient.close()
+    getClient.close()
+  }
+})
+
+test('ChatGPT person decoders apply organization-id validation', async () => {
+  const listReply = chatGptReply('established_list_scoped')
+  const listClient = await clientFor('credential.list_scoped', undefined, () => listReply)
+  const getReply = chatGptReply('established_get_scoped')
+  const getClient = await clientFor('credential.get_scoped', undefined, () => getReply)
+  try {
+    for (const valid of ['AZaz09-_.:', 'a'.repeat(128)]) {
+      listReply.result.credentials[0].person_id = valid
+      expect((await listClient.listScoped()).rows[0]?.personId).toBe(valid)
+      getReply.result.person_id = valid
+      expect((await getClient.getScoped({ credentialId: 'chatgpt:openai' })).personId).toBe(valid)
+    }
+    for (const malformed of [null, 7, '', 'a'.repeat(129), 'a/b', 'id\n', 'id\u200b']) {
+      listReply.result.credentials[0].person_id = malformed
+      expect(await listClient.listScoped()).toMatchObject({
+        rows: [], undecodableRows: ['chatgpt:openai: invalid_response'],
+      })
+      getReply.result.person_id = malformed
+      expect(await rejectionOf(getClient.getScoped({ credentialId: 'chatgpt:openai' })))
+        .toMatchObject({ code: 'invalid_response' })
+    }
+    for (const reply of [listReply, getReply]) {
+      const target = reply === listReply ? reply.result.credentials[0] : reply.result
+      delete target.person_id
+    }
+    expect((await listClient.listScoped()).rows[0]).not.toHaveProperty('personId')
+    expect(await getClient.getScoped({ credentialId: 'chatgpt:openai' })).not.toHaveProperty('personId')
+  } finally {
+    listClient.close()
+    getClient.close()
   }
 })
 

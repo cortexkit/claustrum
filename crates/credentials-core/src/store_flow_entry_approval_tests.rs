@@ -1969,3 +1969,94 @@ fn flow_entry_approval_remote_role_keeps_only_single_local_entry_on_the_desktop(
     );
     approve(&store, &local);
 }
+
+/// A binary must keep approving, serving and removing on a store one migration
+/// behind the secret permission tables. On a current store each step below also
+/// reads or updates those tables. On the older store it must skip them instead:
+/// no preparation or fleet secret grant can exist there, and the vault is in
+/// forwarded mode.
+#[tokio::test]
+async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions() {
+    let behind = crate::store::SECRET_PERMISSION_SCHEMA_VERSION - 1;
+    let (_root, sqlite) =
+        crate::store::taxonomy_tests::sqlite("flow-entry-behind-secret-permissions", 173);
+    crate::store::migrate_through_for_test(&sqlite, behind).unwrap();
+    let store = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([173; 32])).unwrap();
+    store
+        .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let key = "openai";
+    let id = row(key).default_id;
+    let approval = call(key, "/apps");
+
+    // Approving a connection entry deactivates preparations fenced by that connection.
+    approve(
+        &store,
+        &request(&store, &approval, &provider(key, Some("card"))),
+    );
+    connect_api_key(&store, id, "card");
+    // Serving the entry reads the permission mode, which reads as forwarded here.
+    assert_eq!(
+        store
+            .use_flow_entry(
+                &release_call(&approval, key, "/apps"),
+                PROVIDER_CATALOG,
+                || NOW
+            )
+            .await,
+        Ok(json!({
+            "status":"released", "kind":"agent_api_key", "key_b64url":"Zml4dHVyZQ",
+            "location":"authorization_bearer"
+        }))
+    );
+    // A flow secret release reads the same mode before it looks for a local grant.
+    put_agent_secret(&store, &approval);
+    let flow_use = crate::agent_secret::SecretFlowUse {
+        name: approval.name.clone(),
+        flow: approval.flow.clone(),
+        target: approval.target.clone(),
+        method: Some("GET".into()),
+    };
+    assert_eq!(
+        store.secret_flow_use(&flow_use, || NOW).err(),
+        Some(SecretError::NotFound)
+    );
+    // A forwarded vault records no head stamps, so this succeeds without writing.
+    let head = crate::agent_secret::AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "H".into(),
+        epoch: 4,
+    };
+    store
+        .record_secret_head_stamp(crate::fleet_record_guard::VerifiedAgentStamp::Head {
+            scope: &head,
+            agent_id: None,
+        })
+        .unwrap();
+    // Revoking the flow cancels its preparations, deleting the secret deactivates
+    // preparations for its incarnation, and removing the credential deactivates
+    // preparations pinned to it.
+    assert_eq!(
+        store
+            .revoke_flow_grants(&approval.flow.install_id, None)
+            .unwrap(),
+        1
+    );
+    store
+        .secret_operator_delete_audited(&approval.name, "operator")
+        .unwrap();
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    assert_eq!(
+        store
+            .store
+            .with_conn(crate::store::read_schema_version)
+            .unwrap(),
+        behind
+    );
+}

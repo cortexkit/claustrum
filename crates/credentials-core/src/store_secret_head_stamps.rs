@@ -14,16 +14,11 @@ impl EncryptedStore {
             return Ok(());
         };
         // Skip the write transaction on forwarded vaults. The insert also checks
-        // the mode, so only fleet observations reach the map.
+        // the mode, so only fleet observations reach the map. A store below the secret
+        // permission migration reads as forwarded, so it records nothing here.
         let fleet = self
             .store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT mode = 'fleet' FROM secret_permission_state WHERE singleton = 1",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )
-            })
+            .with_conn(super::secrets::permission_mode_is_fleet)
             .map_err(|_| SecretError::StoreError)?;
         if !fleet {
             return Ok(());

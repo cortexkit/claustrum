@@ -9,12 +9,24 @@ use super::{
 use crate::agent_secret::{FlowIdentity, SecretScope};
 use crate::fleet_record_guard::{secret_permission::secret_destination, BuiltSecretPermission};
 use crate::store::flow_entries::{EntryPin, FlowProvider};
+use crate::store::{read_schema_version, SECRET_PERMISSION_SCHEMA_VERSION};
+
+/// Whether the store has the secret permission tables. A binary must still read,
+/// serve and remove on a store one migration behind; such a store holds no
+/// preparations or accepted fleet secret grants and is in forwarded mode, so callers
+/// skip those tables instead of failing on them.
+fn secret_permission_schema_present(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(read_schema_version(conn)? >= SECRET_PERMISSION_SCHEMA_VERSION)
+}
 
 pub(in crate::store) fn invalidate_secret_incarnation(
     conn: &Connection,
     name: &str,
     incarnation: &str,
 ) -> rusqlite::Result<()> {
+    if !secret_permission_schema_present(conn)? {
+        return Ok(());
+    }
     conn.execute(
         "UPDATE secret_prepared_records SET active = 0
          WHERE active = 1 AND credential_id IS NULL AND binding_name = ?1 AND incarnation = ?2",
@@ -27,6 +39,9 @@ pub(in crate::store) fn invalidate_credential_pin(
     conn: &Connection,
     id: &str,
 ) -> rusqlite::Result<()> {
+    if !secret_permission_schema_present(conn)? {
+        return Ok(());
+    }
     conn.execute(
         "UPDATE secret_prepared_records SET active = 0 WHERE active = 1 AND credential_id = ?1",
         [id],
@@ -43,6 +58,9 @@ pub(in crate::store) fn cancel_flow_preparations(
     version: Option<i64>,
     now: i64,
 ) -> rusqlite::Result<()> {
+    if !secret_permission_schema_present(conn)? {
+        return Ok(());
+    }
     conn.execute(
         "INSERT OR IGNORE INTO secret_prepared_cancellations (record_id, cancelled_at_ms)
          SELECT record_id, ?3 FROM secret_prepared_records
@@ -63,6 +81,9 @@ pub(in crate::store) fn invalidate_connection_fence(
     name: &str,
     provider: &str,
 ) -> rusqlite::Result<()> {
+    if !secret_permission_schema_present(conn)? {
+        return Ok(());
+    }
     conn.execute(
         "UPDATE secret_prepared_records SET active = 0 WHERE active = 1 AND flow_install_id = ?1
          AND (binding_name = ?2 OR (resolved_provider = ?3 AND flow_version = ?4
@@ -95,6 +116,9 @@ pub(crate) struct AcceptedSecretUse {
 }
 
 pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite::Result<bool> {
+    if !secret_permission_schema_present(conn)? {
+        return Ok(false);
+    }
     conn.query_row(
         "SELECT mode = 'fleet' FROM secret_permission_state WHERE singleton = 1",
         [],

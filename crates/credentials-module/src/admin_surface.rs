@@ -414,6 +414,9 @@ pub struct AdminSurface {
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
+    /// The sync writer's latest view of each outgoing stream, which the secrets switch's
+    /// preflight reads.
+    sync_outgoing: Arc<crate::federation::sync_status::OutgoingObservations>,
     fleet_revokes: Option<(String, Arc<tokio::sync::Notify>)>,
 }
 
@@ -612,6 +615,7 @@ impl AdminSurface {
             phone_requests: OnceLock::new(),
             login_data_dir: None,
             fleet_recovery: Arc::default(),
+            sync_outgoing: Arc::default(),
             fleet_revokes: None,
             engine,
             mac_key,
@@ -625,6 +629,13 @@ impl AdminSurface {
     #[allow(dead_code)] // Only the daemon starts the hub workers for this admin surface.
     pub(crate) fn fleet_recovery(&self) -> Arc<crate::federation::hub_recovery_key::FleetRecovery> {
         Arc::clone(&self.fleet_recovery)
+    }
+
+    #[allow(dead_code)] // Only the daemon starts the hub workers for this admin surface.
+    pub(crate) fn sync_outgoing(
+        &self,
+    ) -> Arc<crate::federation::sync_status::OutgoingObservations> {
+        Arc::clone(&self.sync_outgoing)
     }
 
     #[allow(dead_code)] // Not used by the standalone test library's admin surface.

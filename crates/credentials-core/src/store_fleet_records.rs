@@ -401,6 +401,18 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_query_rows<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<Vec<T>> {
+        let mut stmt = self.tx.prepare(sql)?;
+        let rows = stmt.query_map(params, read)?;
+        rows.collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_preparation_active(&self, id: &str) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT active FROM secret_prepared_records WHERE record_id = ?1",

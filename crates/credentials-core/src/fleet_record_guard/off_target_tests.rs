@@ -545,7 +545,16 @@ async fn verified_exact_off_target_revoke_keeps_removal_and_completes_intent_ato
         .deliver(&store, &bytes, || 4, ready(Some(book)), &reports)
         .await
         .is_err());
-    assert!(!listed(&store)[0].removed);
+    // This vault's own removal intent already narrows the copy; the failed delivery kept
+    // no revoke beyond the unrelated one and completed nothing.
+    assert!(listed(&store)[0].removed);
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.off_target_revokes(FLEET))
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(completed(FLEET), None);
 
     store

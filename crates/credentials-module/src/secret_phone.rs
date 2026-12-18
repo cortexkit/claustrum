@@ -955,15 +955,23 @@ pub(crate) fn parse(
         }
         "secret.revoke_grant" => {
             keys(params, &["grant_id"], &[])?;
-            if !valid_ulid(text(params, "grant_id")?) {
+            let grant_id = text(params, "grant_id")?;
+            // A local grant id is a ULID; a fleet grant id is the record id, 32 lowercase
+            // hex digits. The vault answers not_found for a fleet id until it
+            // uses fleet permissions.
+            if !valid_ulid(grant_id) && !is_fleet_record_id(grant_id) {
                 return Err(SecretError::InvalidParams);
             }
             Ok(PhoneOperation::Revoke {
-                grant_id: text(params, "grant_id")?.to_owned(),
+                grant_id: grant_id.to_owned(),
             })
         }
         _ => Err(SecretError::InvalidParams),
     }
+}
+
+fn is_fleet_record_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]

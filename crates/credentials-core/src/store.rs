@@ -958,6 +958,9 @@ pub enum StoreOpError {
     ModuleSecret(module_secrets::ModuleSecretError),
     /// SSH enrollment is malformed or was supplied through a generic record write.
     InvalidAgentSsh,
+    /// A secret grant id names grants on more than one computer, so a removal cannot tell
+    /// which one is meant. Nothing was removed.
+    GrantIdAmbiguous,
     /// The credential id does not exist.
     NotFound,
     SyncChangeStale,
@@ -1182,6 +1185,7 @@ impl std::fmt::Display for StoreOpError {
         match self {
             StoreOpError::ModuleSecret(error) => write!(f, "{}: {error}", error.code()),
             StoreOpError::InvalidAgentSsh => f.write_str("invalid_params: invalid SSH enrollment"),
+            StoreOpError::GrantIdAmbiguous => f.write_str("invalid_params: the grant id names grants on more than one computer"),
             StoreOpError::SecretSetupIncomplete => f.write_str("secret_setup_incomplete"),
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
@@ -1385,7 +1389,9 @@ impl StoreOpError {
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
-            StoreOpError::InvalidAgentSsh => Some("invalid_params"),
+            StoreOpError::InvalidAgentSsh | StoreOpError::GrantIdAmbiguous => {
+                Some("invalid_params")
+            }
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
             StoreOpError::SecretSetupIncomplete => Some("secret_setup_incomplete"),
             StoreOpError::SecretMultiHostDisabled => Some("secret_multi_host_disabled"),

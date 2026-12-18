@@ -34,6 +34,7 @@ mod secret_delivery;
 pub(crate) mod secret_permission;
 mod secret_preparation;
 mod secret_release;
+mod secret_removal;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
@@ -54,6 +55,7 @@ pub use secret_permission::{
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
 pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
+pub(crate) use secret_removal::{remove_flow_install_grants, remove_secret_grant, SecretRemoval};
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);

@@ -281,7 +281,7 @@ async fn a_removed_predecessor_retires_the_preparation_naming_it() {
     let stale = prepare_secret(&guard, &store, &v8, 3).unwrap();
     assert_eq!(replaces(&stale), [json!(a7_key.id)]);
 
-    let removal = revoke(
+    let removal = machine_revoke(
         90,
         4,
         vec![Cancel::Grant {
@@ -329,7 +329,7 @@ async fn a_recheck_retires_a_preparation_whose_predecessor_is_gone() {
     .await;
     let stale = prepare_secret(&guard, &store, &v8, 3).unwrap();
     let bytes = signed(
-        &revoke(
+        &machine_revoke(
             90,
             4,
             vec![Cancel::Grant {

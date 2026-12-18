@@ -23,6 +23,8 @@ mod secret_preparation_tests;
 mod secret_release_tests;
 #[path = "secret_removal_tests.rs"]
 mod secret_removal_tests;
+#[path = "secret_switch_tests.rs"]
+mod secret_switch_tests;
 
 const UNTIL: u64 = 20;
 const SECRET_INC: &str = "00000000000000000000000000000001";

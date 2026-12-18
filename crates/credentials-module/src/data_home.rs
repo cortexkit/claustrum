@@ -3,6 +3,36 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const ROAMING_HELP: &str = "ck auth help windows-roaming";
 
+/// Match the supervisor's data home rule. The CLI's golden fixture pins it.
+pub(crate) fn resolve_data_home_from(
+    xdg: Option<OsString>,
+    local_appdata: Option<OsString>,
+    userprofile: Option<OsString>,
+    home: Option<OsString>,
+) -> PathBuf {
+    let present = |v: Option<OsString>| v.filter(|s| !s.is_empty());
+    if let Some(v) = present(xdg) {
+        return PathBuf::from(v);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(v) = present(local_appdata) {
+            return PathBuf::from(v);
+        }
+        if let Some(v) = present(userprofile) {
+            return PathBuf::from(v).join("AppData").join("Local");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&local_appdata, &userprofile);
+    }
+    if let Some(v) = present(home) {
+        return PathBuf::from(v).join(".local").join("share");
+    }
+    PathBuf::from(".local").join("share")
+}
+
 /// Recognize a vault left behind by the change from Roaming to Local data home.
 /// Compare against the actual destination so a supervisor-provided custom store
 /// does not get mistaken for a missing default vault.

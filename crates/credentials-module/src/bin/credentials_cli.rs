@@ -3260,44 +3260,7 @@ fn default_data_home() -> PathBuf {
     )
 }
 
-/// The resolution rule itself, with the environment passed in.
-///
-/// Split out so the golden fixture can drive it directly. Driving it through real
-/// environment variables would mutate process-global state, which races every other
-/// test in the binary -- and a test that must run alone is one that quietly stops
-/// running.
-///
-/// Takes RAW values rather than pre-filtered ones so that empty-means-unset is under
-/// test: the fixture pins `XDG_DATA_HOME=""` falling through to `HOME`, and a caller
-/// that filtered first would assert nothing about it.
-fn resolve_data_home_from(
-    xdg: Option<std::ffi::OsString>,
-    local_appdata: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> PathBuf {
-    let present = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
-    if let Some(v) = present(xdg) {
-        return PathBuf::from(v);
-    }
-    #[cfg(windows)]
-    {
-        if let Some(v) = present(local_appdata) {
-            return PathBuf::from(v);
-        }
-        if let Some(v) = present(userprofile) {
-            return PathBuf::from(v).join("AppData").join("Local");
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (&local_appdata, &userprofile);
-    }
-    if let Some(v) = present(home) {
-        return PathBuf::from(v).join(".local").join("share");
-    }
-    PathBuf::from(".local").join("share")
-}
+use data_home::resolve_data_home_from;
 
 /// Discover the subc connection file the way the `ck` dispatcher does:
 /// `$XDG_RUNTIME_DIR/subc-connection.json`, else the production location

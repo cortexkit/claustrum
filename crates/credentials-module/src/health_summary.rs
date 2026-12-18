@@ -1,4 +1,4 @@
-//! Operator advice for long-lived Claude tokens approaching their end date.
+//! Operator advice for sign-ins needing attention.
 
 use credentials_core::catalog::login_provider;
 use credentials_core::health::{token_end_date_utc, VaultHealth};
@@ -10,6 +10,38 @@ pub(crate) fn command_id(id: &str) -> Option<&str> {
     id.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b))
         .then_some(id)
+}
+
+/// Build the same command for the live health line and offline doctor evidence.
+/// `arg` must already be a shell-safe spelling of `id` for the caller's surface.
+pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
+    use credentials_core::catalog::{API_KEY_PROVIDERS, LOGIN_PROVIDERS};
+    use credentials_core::refresh_adapters::snowflake;
+
+    let provider = if id.starts_with("apikey:") {
+        API_KEY_PROVIDERS
+            .iter()
+            .find(|row| login_id_is_valid(row.default_id, id))?
+            .key
+    } else {
+        LOGIN_PROVIDERS
+            .iter()
+            .find(|row| {
+                if row.key == "snowflake" {
+                    id.strip_prefix("oauth:snowflake:")
+                        .and_then(|suffix| suffix.split(':').next())
+                        .is_some_and(|account| {
+                            snowflake::validate_credential_id(account, id).is_ok()
+                        })
+                } else {
+                    login_id_is_valid(row.default_id, id)
+                }
+            })?
+            .key
+    };
+    Some(format!(
+        "ck auth login --provider {provider} --id {arg} --replace"
+    ))
 }
 
 pub(crate) fn summary_id(id: &str) -> String {
@@ -41,8 +73,8 @@ pub(crate) fn with_token_end(base: &str, health: &VaultHealth) -> Option<String>
         (_, true) => format!("{count} Claude logins' tokens end soon, first ended {when}"),
     };
     let ids = &health.token_ends_soon_ids;
-    // The supervisor relays only one command span, at the end. A login that
-    // already needs re-authentication gets that slot ahead of a token warning.
+    // Older versions of `ck health` put only the first backticked command in
+    // a Run box. Reserve it for the login that needs re-authentication now.
     let reauth_has_priority = health.needs_reauth > 0;
     let remedy = ids
         .first()

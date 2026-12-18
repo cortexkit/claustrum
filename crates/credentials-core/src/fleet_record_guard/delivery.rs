@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cingulate_grant::{Decision, GrantPayload, Holder, RecordFacts, ResourceKind, SubjectKind};
+use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
 use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal, Signer};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{answer, applied, effect, secret_delivery, vocabulary_support, Evaluation};
+use super::{
+    answer, applied, effect, secret_delivery, secret_permission, vocabulary_support, Evaluation,
+};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
@@ -153,13 +155,7 @@ impl<'a> Delivery<'a> {
         {
             return Err("subject_invalid");
         }
-        if is_secret
-            && payload.rows().iter().any(|row| {
-                row.resource().is_some()
-                    || (row.subject().kind == SubjectKind::Credential
-                        && matches!(row.holder(), Holder::Agent { .. }))
-            })
-        {
+        if is_secret && !secret_permission::valid_addressed_rows(&payload, env.machine) {
             return Err("payload_mismatch");
         }
         if !is_secret

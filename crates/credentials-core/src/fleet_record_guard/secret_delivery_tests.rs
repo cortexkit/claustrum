@@ -4,6 +4,9 @@ use cingulate_grant::{Holder, SecretDestination, SecretKind, Subject};
 use rusqlite::params;
 use serde_json::json;
 
+#[path = "permission_row_tests.rs"]
+mod permission_row_tests;
+
 const UNTIL: u64 = 20;
 
 fn secret_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {

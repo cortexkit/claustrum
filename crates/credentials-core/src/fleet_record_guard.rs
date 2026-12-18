@@ -27,6 +27,7 @@ mod inventory;
 mod keybook;
 mod record_sign;
 mod secret_delivery;
+mod secret_permission;
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub use inventory::{
@@ -35,6 +36,10 @@ pub use inventory::{
 pub(crate) use inventory::{fleet_inventory_for, fleet_permission_rows};
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
+pub use secret_permission::{
+    AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
+    SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
+};
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);

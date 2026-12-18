@@ -103,6 +103,45 @@ async fn scope_edit_and_revert_without_a_use_ends_session_and_unspent_once() {
 }
 
 #[tokio::test]
+async fn fleet_local_session_refuses_a_surviving_row_with_another_destination() {
+    let mut t = Answers::new().await;
+    let head = fleet_agent_card_head("H", 1);
+    let body = t.file(&head, "scope", t.now).await;
+    settle_local(&mut t, &body, "session").await;
+    assert_eq!(
+        review_key_use(&t.f, &head, "scope", t.now)["status"],
+        "released"
+    );
+
+    // Normal scope edits delete the grant through the destination trigger. Changing only the
+    // grant's settlement destination simulates a surviving grant from an earlier destination.
+    // The current secret, its incarnation, and the caller's scope and epoch are unchanged.
+    let filed: Value = serde_json::from_slice(&statement(&body)).unwrap();
+    let mut stale_destination = filed["use"].clone();
+    stale_destination["path_prefix"] = json!("/repos/old");
+    assert_eq!(
+        t.f.rig
+            .db()
+            .execute(
+                "UPDATE secret_grants SET settlement_destination=?1
+          WHERE duration='session' AND settlement_destination=?2",
+                [stale_destination.to_string(), filed["use"].to_string()],
+            )
+            .unwrap(),
+        1
+    );
+
+    assert_eq!(
+        review_key_use(&t.f, &head, "scope", t.now + 1)["status"],
+        "approval_required"
+    );
+    assert_eq!(
+        t.count("SELECT count(*) FROM secret_grants WHERE duration='session'"),
+        1
+    );
+}
+
+#[tokio::test]
 async fn pairing_period_changes_void_answers_to_already_filed_cards() {
     let mut t = Answers::new().await;
     let head = fleet_agent_card_head("H", 1);

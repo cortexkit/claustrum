@@ -19,6 +19,9 @@ use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
+#[path = "store_fleet_agent_answers.rs"]
+mod answers;
+
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests.
 #[allow(clippy::too_many_arguments)]
@@ -57,13 +60,18 @@ pub(super) fn prepare(
     if latest.is_some_and(|latest| epoch < latest) {
         return Ok(Ok(()));
     }
+    answers::close_ended_answers(tx, now)?;
+    // A head card whose local answer still awaits its signature check stays current.
     tx.execute(
         "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
            (asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3 AND asking_epoch<?4)
            OR COALESCE(answer_until_ms,expires_at_ms)<=?5 OR fleet_id!=?6
            OR (head_agent_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM secret_prepared_records p
-                 WHERE p.request_id=secret_agent_cards.request_id AND p.active=1)))",
+                 WHERE p.request_id=secret_agent_cards.request_id AND p.active=1)
+               AND NOT EXISTS (
+                SELECT 1 FROM secret_pending_answers a
+                 WHERE a.request_id=secret_agent_cards.request_id AND a.envelope IS NOT NULL)))",
         params![
             asking.owner,
             asking.scope_ref,
@@ -98,6 +106,11 @@ pub(super) fn prepare(
     )?;
     if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
         return Ok(Ok(()));
+    }
+    if let Some(head) = head {
+        if answers::cooling_down(tx, machine, head, &call.name, &secret.incarnation, now)? {
+            return Ok(Ok(()));
+        }
     }
 
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
@@ -230,6 +243,7 @@ impl EncryptedStore {
                      fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))",
                 params![now, CURRENT_FLEET_SETTING],
             )?;
+            answers::close_ended_answers(tx, now)?;
             if feed_read {
                 tx.execute(
                     "UPDATE secret_agent_cards SET retry_feed_owed=0 WHERE retry_feed_owed=1",
@@ -349,11 +363,13 @@ pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Re
 }
 
 /// Track whether Approvals has settled the card, without giving its answer authority.
-/// The answer handler must validate the chosen alternative in this transaction before
-/// `FleetRecordGuard` can accept its record, or verify a local choice before creating a grant.
+/// The answer is matched against the chosen alternative or local choice in this
+/// transaction; `FleetRecordGuard` must still accept the chosen record, or the local
+/// choice's signature must still verify, before anything is granted.
 pub(in crate::store) fn observe_feed_record(
     tx: &Transaction<'_>,
     record: &Value,
+    now: i64,
 ) -> rusqlite::Result<()> {
     let Some(card_id) = record["elicitation_id"]
         .as_str()
@@ -391,14 +407,7 @@ pub(in crate::store) fn observe_feed_record(
                 // A second settlement cannot replace the first or cause another filing.
                 return Ok(());
             }
-            let choice = record["answered_choice_id"].as_str().unwrap_or_default();
-            let until = match choice.strip_prefix("grant:") {
-                Some(grant_id) => tx.query_row(
-                    "SELECT deliver_until_ms FROM secret_prepared_records WHERE request_id=?1 AND record_id=?2",
-                    params![id,grant_id], |r| r.get::<_,i64>(0),
-                ).optional()?.unwrap_or(expiry),
-                None => expiry,
-            };
+            let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(expiry);
             tx.execute(
                 "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1",
                 params![id, card_id, until],

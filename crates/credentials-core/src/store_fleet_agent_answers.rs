@@ -1,0 +1,607 @@
+//! Answers to fleet agent approval cards.
+//!
+//! A settled card grants nothing by itself. A record-backed choice is stored here until the
+//! fleet record guard accepts the exact container read from the answer. A `once` or `session`
+//! choice is stored until its envelope signature verifies against the approving device's
+//! consent key in the fleet key book. A signed answer that does not match the choice, or a
+//! signature the vault rejects, voids the answer and closes the card's request, so the next
+//! `secret.use` files a fresh card.
+
+use crate::agent_secret::{
+    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError,
+    SECRET_PENDING_LIFETIME_LIMIT_MS,
+};
+use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
+use crate::store::{rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
+use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+use cortexkit_fleet_records::{self as records, KeyBook, Record};
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde::Deserialize;
+use serde_json::{value::RawValue, Value};
+
+/// The decoded size limit of a `ck-secret-use-envelope/v1` answer.
+pub const MAX_ANSWER_ENVELOPE_BYTES: usize = 16_384;
+/// The largest DER encoding of a P-256 ECDSA signature.
+pub const MAX_ANSWER_SIGNATURE_BYTES: usize = 72;
+
+const ONCE_MS: u64 = 600_000;
+const SESSION_MS: u64 = 86_400_000;
+
+struct Card {
+    request_id: String,
+    active: bool,
+    computer_id: String,
+    head_agent_id: Option<String>,
+    secret_name: String,
+    incarnation: String,
+    asking_owner: String,
+    asking_kind: String,
+    asking_ref: String,
+    asking_epoch: i64,
+    expires_at_ms: i64,
+    local_program: bool,
+    statement: Vec<u8>,
+    statement_sha256: String,
+    filing_destination: Option<String>,
+}
+
+fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Card>> {
+    tx.query_row(
+        "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
+                c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
+                c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination
+           FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
+          WHERE c.request_id = ?1",
+        [request_id],
+        |r| {
+            Ok(Card {
+                request_id: r.get(0)?,
+                active: r.get(1)?,
+                computer_id: r.get(2)?,
+                head_agent_id: r.get(3)?,
+                secret_name: r.get(4)?,
+                incarnation: r.get(5)?,
+                asking_owner: r.get(6)?,
+                asking_kind: r.get(7)?,
+                asking_ref: r.get(8)?,
+                asking_epoch: r.get(9)?,
+                expires_at_ms: r.get(10)?,
+                local_program: r.get(11)?,
+                statement: r.get(12)?,
+                statement_sha256: r.get(13)?,
+                filing_destination: r.get(14)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Commit the first settlement of a filed card in the transaction that applies the feed
+/// page, and return when the answer stops being able to grant. Only the request's current
+/// generation can be answered: a closed card (an older generation, a withdrawn or expired
+/// card, or one whose asking scope or destination changed) mints nothing, and its answer
+/// never closes the request's current card.
+pub(super) fn commit(
+    tx: &Transaction<'_>,
+    request_id: &str,
+    card_id: &str,
+    record: &Value,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(card) = load(tx, request_id)? else {
+        return Ok(None);
+    };
+    if !card.active {
+        return Ok(Some(card.expires_at_ms));
+    }
+    let choice = record["answered_choice_id"].as_str().unwrap_or_default();
+    if choice == "decline" {
+        decline(tx, &card)?;
+        return Ok(Some(card.expires_at_ms));
+    }
+    let until = match choice.strip_prefix("grant:") {
+        Some(record_id) => grant_answer(tx, &card, card_id, choice, record_id, record)?,
+        None => local_answer(tx, &card, card_id, choice, record, now)?,
+    };
+    match until {
+        Some(until) => Ok(Some(until)),
+        None => {
+            reject(tx, &card.request_id)?;
+            Ok(Some(card.expires_at_ms))
+        }
+    }
+}
+
+/// A void answer grants nothing. Closing the card marks every prepared record of the
+/// request inactive and consumes the request (trigger `secret_agent_card_closed`), so a
+/// head's next call files the next generation and a local-only, worker or sudo caller's
+/// next call files a fresh request, neither with a cooldown.
+fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1 AND active = 1",
+        [request_id],
+    )?;
+    tx.execute(
+        "DELETE FROM secret_pending_answers WHERE request_id = ?1",
+        [request_id],
+    )?;
+    Ok(())
+}
+
+/// A decline signs nothing. On a head card it also suppresses new cards for the same
+/// computer, agent, secret and incarnation until the declined records could no longer be
+/// delivered. A local-only card's request just ends, and the next call files a new one.
+fn decline(tx: &Transaction<'_>, card: &Card) -> rusqlite::Result<()> {
+    if let Some(agent) = &card.head_agent_id {
+        let until: Option<i64> = tx.query_row(
+            "SELECT MAX(deliver_until_ms) FROM secret_prepared_records WHERE request_id = ?1",
+            [&card.request_id],
+            |r| r.get(0),
+        )?;
+        if let Some(until) = until {
+            tx.execute(
+                "INSERT INTO secret_decline_cooldowns (computer_id, agent_id, secret_name, incarnation, until_ms)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)",
+                params![card.computer_id, agent, card.secret_name, card.incarnation, until],
+            )?;
+        }
+    }
+    reject(tx, &card.request_id)
+}
+
+/// Whether a head's declined request still holds back new cards.
+pub(super) fn cooling_down(
+    tx: &Transaction<'_>,
+    computer: &str,
+    agent: &str,
+    name: &str,
+    incarnation: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_decline_cooldowns WHERE computer_id = ?1 AND agent_id = ?2
+            AND secret_name = ?3 AND incarnation = ?4 AND until_ms > ?5)",
+        params![computer, agent, name, incarnation, now],
+        |r| r.get(0),
+    )
+}
+
+#[derive(Deserialize)]
+struct Container<'a> {
+    #[serde(borrow)]
+    record: &'a RawValue,
+}
+
+/// Check the answer's container names the chosen alternative exactly: its record id,
+/// record digest and payload digest. Its signature is left to the guard.
+fn grant_answer(
+    tx: &Transaction<'_>,
+    card: &Card,
+    card_id: &str,
+    choice: &str,
+    record_id: &str,
+    record: &Value,
+) -> rusqlite::Result<Option<i64>> {
+    if card.head_agent_id.is_none() {
+        return Ok(None);
+    }
+    let prepared: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT record_digest, payload_digest, deliver_until_ms FROM secret_prepared_records
+              WHERE request_id = ?1 AND record_id = ?2 AND active = 1",
+            params![card.request_id, record_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((record_digest, payload_digest, deliver_until_ms)) = prepared else {
+        return Ok(None);
+    };
+    let Some(container) = record["grant_container_b64url"]
+        .as_str()
+        .filter(|encoded| encoded.len() <= MAX_CONTAINER_B64URL)
+        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
+    else {
+        return Ok(None);
+    };
+    let names_choice = serde_json::from_slice::<Container<'_>>(&container)
+        .ok()
+        .is_some_and(|wire| {
+            let raw = wire.record.get().as_bytes();
+            records::fingerprint(raw) == record_digest
+                && matches!(Record::decode(raw), Ok(Record::Grant(grant))
+                    if grant.id == record_id && grant.payload_digest == payload_digest)
+        });
+    if !names_choice {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO secret_pending_answers
+            (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            card_id,
+            card.request_id,
+            choice,
+            deliver_until_ms,
+            container,
+            sha256_hex_of_bytes(&container)
+        ],
+    )?;
+    // The chosen record still needs the guard's acceptance; its siblings never apply.
+    tx.execute(
+        "UPDATE secret_prepared_records SET active = 0
+          WHERE request_id = ?1 AND record_id != ?2 AND active = 1",
+        params![card.request_id, record_id],
+    )?;
+    Ok(Some(deliver_until_ms))
+}
+
+fn duration_ms(duration: &str) -> Option<u64> {
+    match duration {
+        "once" => Some(ONCE_MS),
+        "session" => Some(SESSION_MS),
+        _ => None,
+    }
+}
+
+/// Parse an envelope whose bytes match a `once` or `session` choice on this card's own
+/// request. `None` covers both a malformed answer and one that does not match the choice.
+fn matching_envelope(card: &Card, choice: &str, envelope: &[u8]) -> Option<ApprovalEnvelope> {
+    let length = duration_ms(choice)?;
+    let statement: Value = serde_json::from_slice(&card.statement).ok()?;
+    if !statement["durations"]
+        .as_array()
+        .is_some_and(|durations| durations.iter().any(|d| d == choice))
+        || sha256_hex_of_bytes(&card.statement) != card.statement_sha256
+    {
+        return None;
+    }
+    let fingerprint = serde_json::from_slice::<Value>(envelope).ok()?["device_fingerprint"]
+        .as_str()?
+        .to_owned();
+    let parsed = ApprovalEnvelope::parse_canonical(envelope, &fingerprint).ok()?;
+    let issued = i64::try_from(parsed.issued_at_ms).ok()?;
+    let [item] = parsed.items.as_slice() else {
+        return None;
+    };
+    (parsed.decision == "allow"
+        && parsed.duration == choice
+        && item.request_id == card.request_id
+        && item.statement_sha256 == card.statement_sha256
+        && issued >= card.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS
+        && issued < card.expires_at_ms
+        && parsed.issued_at_ms.checked_add(length) == Some(parsed.grant_expires_at_ms))
+    .then_some(parsed)
+}
+
+fn decoded(record: &Value, field: &str, limit: usize) -> Option<Vec<u8>> {
+    record[field]
+        .as_str()
+        .filter(|encoded| encoded.len() <= limit.div_ceil(3) * 4)
+        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
+        .filter(|bytes| !bytes.is_empty() && bytes.len() <= limit)
+}
+
+fn local_answer(
+    tx: &Transaction<'_>,
+    card: &Card,
+    card_id: &str,
+    choice: &str,
+    record: &Value,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    if now >= card.expires_at_ms {
+        return Ok(None);
+    }
+    let (Some(envelope), Some(signature)) = (
+        decoded(
+            record,
+            "secret_use_envelope_b64url",
+            MAX_ANSWER_ENVELOPE_BYTES,
+        ),
+        decoded(
+            record,
+            "secret_use_signature_b64url",
+            MAX_ANSWER_SIGNATURE_BYTES,
+        ),
+    ) else {
+        return Ok(None);
+    };
+    if matching_envelope(card, choice, &envelope).is_none() {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO secret_pending_answers
+            (card_id, request_id, answered_choice_id, expires_at_ms, envelope, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            card_id,
+            card.request_id,
+            choice,
+            card.expires_at_ms,
+            envelope,
+            signature
+        ],
+    )?;
+    // A local answer never yields a fleet row, whatever arrives later.
+    tx.execute(
+        "UPDATE secret_prepared_records SET active = 0 WHERE request_id = ?1 AND active = 1",
+        [&card.request_id],
+    )?;
+    Ok(Some(card.expires_at_ms))
+}
+
+/// Close each card whose chosen record ended without being Applied, so the next call files
+/// the next generation without a decline cooldown. Cards whose answer can no longer be
+/// verified are closed when their answer deadline passes, and expired answers are dropped.
+pub(super) fn close_ended_answers(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE secret_agent_cards SET active = 0 WHERE active = 1 AND request_id IN (
+            SELECT a.request_id FROM secret_pending_answers a
+              JOIN secret_prepared_records p
+                ON p.request_id = a.request_id AND a.answered_choice_id = 'grant:' || p.record_id
+              JOIN fleet_held_records h
+                ON h.record_id = p.record_id AND h.record_digest = p.record_digest
+             WHERE a.container_hash IS NOT NULL AND h.phase = 'final')",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM secret_pending_answers WHERE expires_at_ms <= ?1",
+        [now],
+    )?;
+    Ok(())
+}
+
+fn store_error(_: impl std::error::Error) -> SecretError {
+    SecretError::StoreError
+}
+
+/// The fleet key book's verdict on the device that signed a local answer.
+fn device_verified(
+    tx: &Transaction<'_>,
+    keys: &impl KeyBook,
+    request_id: &str,
+    envelope: &ApprovalEnvelope,
+    bytes: &[u8],
+    signature: &[u8],
+) -> rusqlite::Result<bool> {
+    let fingerprint = &envelope.device_fingerprint;
+    // An unknown key is `approval_key_unknown`; an unpaired one is `pairing_revoked`.
+    let Some(device) = keys.device(fingerprint) else {
+        return Ok(false);
+    };
+    if device
+        .removed_after
+        .is_some_and(|removed| removed >= device.registered_at_ms)
+    {
+        return Ok(false);
+    }
+    // A device re-paired after filing, or one with no generation recorded for this request,
+    // is `pairing_revoked` whatever the envelope's issue time says.
+    let recorded: Option<i64> = tx
+        .query_row(
+            "SELECT registration_generation FROM secret_filed_request_generations
+              WHERE request_id = ?1 AND fingerprint = ?2",
+            params![request_id, fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT registration_generation FROM fleet_counted_device_keys
+              WHERE fingerprint = ?1 AND state = 'counting'",
+            [fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if recorded.is_none() || recorded != current {
+        return Ok(false);
+    }
+    Ok(verify_approval_signature(bytes, signature, &device.public_key).is_ok())
+}
+
+/// The local grant a verified answer creates. A local program's grant also stores the
+/// members of the reviewed use (program, target, command and so on), as approvals through
+/// `secret.approve` do.
+fn local_use(card: &Card, statement: &Value) -> Option<Option<String>> {
+    if !card.local_program {
+        return Some(None);
+    }
+    let mut members = serde_json::Map::new();
+    for key in [
+        "program", "use", "target", "command", "workdir", "purpose", "expects", "undoable",
+    ] {
+        if let Some(value) = statement.get(key) {
+            members.insert(key.to_owned(), value.clone());
+        }
+    }
+    let members = Value::Object(members);
+    let local = LocalUse::from_value(&members).ok()?;
+    // Fleet cards are filed only for sudo; an SSH grant also needs its key's fingerprint.
+    (!local.is_ssh()).then(|| Some(local.members().to_string()))
+}
+
+impl EncryptedStore {
+    fn settle_local_answer(
+        &self,
+        tx: &Transaction<'_>,
+        card: &Card,
+        card_id: &str,
+        envelope: &ApprovalEnvelope,
+        bytes: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let statement: Value = serde_json::from_slice(&card.statement)
+            .map_err(|_| rusqlite_err("filed fleet statement is unreadable"))?;
+        let present: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name = ?1 AND incarnation = ?2 AND state = 'active')",
+            params![card.secret_name, card.incarnation],
+            |r| r.get(0),
+        )?;
+        let Some(local_use) = local_use(card, &statement).filter(|_| present) else {
+            return Ok(false);
+        };
+        let session_epoch = (envelope.duration == "session").then_some(card.asking_epoch);
+        let id = super::super::next_secret_grant_id(tx, now)?;
+        let hash = sha256_hex_of_bytes(bytes);
+        tx.execute(
+            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind, scope_ref,
+                 coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, card_ref,
+                 asking_member_id, local_use, session_epoch, settlement_destination)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15)",
+            params![
+                id,
+                card.secret_name,
+                card.incarnation,
+                card.asking_owner,
+                card.asking_kind,
+                card.asking_ref,
+                envelope.duration,
+                sql_i64(envelope.grant_expires_at_ms)?,
+                now,
+                hash,
+                statement["agent_id"].as_str(),
+                card_id,
+                local_use,
+                session_epoch,
+                card.filing_destination,
+            ],
+        )?;
+        super::super::approval::envelope_audit(
+            tx,
+            &self.audit_key,
+            crate::audit::AuditOp::SecretGrantCreate,
+            &card.secret_name,
+            &format!("fed-device:{}", envelope.device_fingerprint),
+            &hash,
+        )?;
+        // The settled generation ends here; the grant, not the card, now answers the call.
+        tx.execute(
+            "DELETE FROM secret_pending_answers WHERE request_id = ?1",
+            [&card.request_id],
+        )?;
+        tx.execute(
+            "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1",
+            [&card.request_id],
+        )?;
+        Ok(true)
+    }
+
+    /// Answer containers the guard has not been given yet. Each goes through the guard like
+    /// any delivery, which is the only way its record can apply.
+    pub fn fleet_card_answer_containers(&self, now: i64) -> Result<Vec<Vec<u8>>, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let mut rows = conn.prepare(
+                    "SELECT a.container FROM secret_pending_answers a
+                       JOIN secret_agent_cards c ON c.request_id = a.request_id AND c.active = 1
+                       JOIN secret_prepared_records p
+                         ON p.request_id = a.request_id AND a.answered_choice_id = 'grant:' || p.record_id
+                      WHERE a.container IS NOT NULL AND a.expires_at_ms > ?1
+                        AND NOT EXISTS (SELECT 1 FROM fleet_record_containers k
+                                         WHERE k.record_id = p.record_id AND k.record_digest = p.record_digest
+                                           AND k.container_hash = a.container_hash)
+                        AND NOT EXISTS (SELECT 1 FROM fleet_held_records h
+                                         WHERE h.record_id = p.record_id AND h.record_digest = p.record_digest
+                                           AND h.phase != 'held')
+                      ORDER BY a.card_id",
+                )?;
+                let containers = rows.query_map([now], |r| r.get(0))?.collect();
+                containers
+            })
+            .map_err(store_error)
+    }
+
+    /// After the guard has seen an answer's exact container: if it holds neither the
+    /// container nor an accepted record, the guard refused it terminally (an invalid
+    /// signature, a removed signer or a conflicting id), and the answer is void.
+    pub fn finish_fleet_card_answer_delivery(&self, container: &[u8]) -> Result<(), SecretError> {
+        let hash = sha256_hex_of_bytes(container);
+        self.fenced_write(|tx| {
+            let refused: Option<String> = tx
+                .query_row(
+                    "SELECT a.request_id FROM secret_pending_answers a
+                       JOIN secret_prepared_records p
+                         ON p.request_id = a.request_id AND a.answered_choice_id = 'grant:' || p.record_id
+                      WHERE a.container_hash = ?1
+                        AND NOT EXISTS (SELECT 1 FROM fleet_record_containers k
+                                         WHERE k.record_id = p.record_id AND k.record_digest = p.record_digest
+                                           AND k.container_hash = ?1)
+                        AND NOT EXISTS (SELECT 1 FROM fleet_held_records h
+                                         WHERE h.record_id = p.record_id AND h.record_digest = p.record_digest
+                                           AND h.phase = 'accepted')",
+                    [&hash],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(request_id) = refused {
+                reject(tx, &request_id)?;
+            }
+            Ok(())
+        })
+        .map_err(store_error)
+    }
+
+    /// Whether a local answer is waiting for the key book.
+    pub fn fleet_card_answers_unverified(&self, now: i64) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM secret_pending_answers a
+                       JOIN secret_agent_cards c ON c.request_id = a.request_id AND c.active = 1
+                      WHERE a.envelope IS NOT NULL AND a.expires_at_ms > ?1)",
+                    [now],
+                    |r| r.get(0),
+                )
+            })
+            .map_err(store_error)
+    }
+
+    /// Verify each waiting local answer against the approving device's consent key and
+    /// settle it through the local grant path. A failed check voids the answer; a key book
+    /// that could not be read is not a failed check, so callers pass only a successful read.
+    pub fn settle_fleet_card_answers(
+        &self,
+        keys: &impl KeyBook,
+        now: i64,
+    ) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            let waiting: Vec<(String, String, Vec<u8>, Vec<u8>)> = {
+                let mut rows = tx.prepare(
+                    "SELECT a.card_id, a.request_id, a.envelope, a.signature FROM secret_pending_answers a
+                       JOIN secret_agent_cards c ON c.request_id = a.request_id AND c.active = 1
+                      WHERE a.envelope IS NOT NULL AND a.expires_at_ms > ?1
+                      ORDER BY a.card_id",
+                )?;
+                let rows = rows
+                    .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                rows
+            };
+            for (card_id, request_id, bytes, signature) in waiting {
+                let Some(card) = load(tx, &request_id)? else {
+                    continue;
+                };
+                let choice: String = tx.query_row(
+                    "SELECT answered_choice_id FROM secret_pending_answers WHERE card_id = ?1",
+                    [&card_id],
+                    |r| r.get(0),
+                )?;
+                let settled = match matching_envelope(&card, &choice, &bytes) {
+                    Some(envelope)
+                        if device_verified(tx, keys, &request_id, &envelope, &bytes, &signature)? =>
+                    {
+                        self.settle_local_answer(tx, &card, &card_id, &envelope, &bytes, now)?
+                    }
+                    _ => false,
+                };
+                if !settled {
+                    reject(tx, &request_id)?;
+                }
+            }
+            Ok(())
+        })
+        .map_err(store_error)
+    }
+}

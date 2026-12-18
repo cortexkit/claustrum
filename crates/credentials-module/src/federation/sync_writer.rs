@@ -24,6 +24,7 @@ use super::{
     sync_handover,
     sync_reader::{fleet_stream_key, sign_key, VerifiedPeer},
     sync_restore,
+    sync_status::OutgoingObservations,
 };
 
 pub(in crate::federation) const SYNC_BUCKET: &str = "vault-synced-items";
@@ -289,6 +290,7 @@ struct Worker {
     views: Views,
     keys: Arc<Mutex<SigningKeyCache>>,
     progress: Progress,
+    outgoing: Arc<OutgoingObservations>,
 }
 
 pub(crate) async fn run(
@@ -296,6 +298,7 @@ pub(crate) async fn run(
     hub: Arc<dyn Hub>,
     bindings: Bindings,
     pairings: Pairings,
+    outgoing: Arc<OutgoingObservations>,
 ) {
     if !is_lower_hex_16_bytes(hub.box_id()) {
         return;
@@ -306,6 +309,7 @@ pub(crate) async fn run(
         views: Views { bindings, pairings },
         keys: Arc::default(),
         progress: Progress::default(),
+        outgoing,
     }
     .run()
     .await;
@@ -746,6 +750,34 @@ impl Worker {
     }
 
     async fn publish(&mut self, identity: &Identity, round: &RoundPeer) -> Result<bool, SyncError> {
+        let again = self.publish_entry(identity, round).await?;
+        self.observe_outgoing(identity, round).await;
+        Ok(again)
+    }
+
+    /// After a publish attempt, record whether this stream still has anything to
+    /// publish. The switch preflight reads this; a failed read records `None`.
+    async fn observe_outgoing(&self, identity: &Identity, round: &RoundPeer) {
+        let store = Arc::clone(&self.store);
+        let own_box = self.hub.box_id().to_owned();
+        let peer = round.peer.clone();
+        let own_key_id = identity.hybrid_id.clone();
+        let active = round.active;
+        let matches = store_work(move || {
+            store.sync_outgoing_matches_delivered(&peer.target(), &own_box, &own_key_id, active)
+        })
+        .await
+        .ok()
+        .flatten();
+        self.outgoing
+            .record(&round.peer.fingerprint, &round.peer.stream_key, matches);
+    }
+
+    async fn publish_entry(
+        &mut self,
+        identity: &Identity,
+        round: &RoundPeer,
+    ) -> Result<bool, SyncError> {
         let id = round.peer.stream();
         let force = !self.progress.advertised.contains_key(&id);
         let store = Arc::clone(&self.store);
@@ -1179,6 +1211,7 @@ mod tests {
                     },
                     keys: Arc::default(),
                     progress: Progress::default(),
+                    outgoing: Arc::default(),
                 },
                 stand_in,
                 remote,
@@ -1576,6 +1609,7 @@ mod tests {
             views: Views { bindings, pairings },
             keys: Arc::default(),
             progress: Progress::default(),
+            outgoing: Arc::default(),
         };
         let floor = || {
             serde_json::to_value(
@@ -1613,6 +1647,24 @@ mod tests {
             .unwrap();
         worker.reconcile().await.unwrap();
         assert_eq!(floor(), "1");
+        assert_eq!(
+            worker
+                .outgoing
+                .get(FP, &fleet_stream_key(&b_fleet))
+                .map(|seen| seen.matches_delivered),
+            Some(Some(true)),
+            "the round that delivered also saw nothing left to publish"
+        );
+        // B's list still reports floor 0 for A's stream, below what A has delivered.
+        let status = a.sync_status().unwrap();
+        let stream = fleet_stream_key(&b_fleet);
+        let peer = status
+            .peers
+            .iter()
+            .find(|peer| peer.fingerprint == FP && peer.stream_key == stream)
+            .unwrap();
+        assert_eq!(peer.retained_for_you_floor.as_deref(), Some("0"));
+        assert_eq!(peer.last_delivered.as_deref(), Some("1"));
         let first = stand_in
             .entry(SYNC_BUCKET, OUTGOING)
             .unwrap()
@@ -1857,6 +1909,7 @@ mod permission_retry_tests {
                     },
                     keys: Arc::default(),
                     progress: Progress::default(),
+                    outgoing: Arc::default(),
                 },
                 _bindings: bindings,
                 _pairings: pairings,

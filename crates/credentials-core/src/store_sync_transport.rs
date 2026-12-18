@@ -367,50 +367,23 @@ impl EncryptedStore {
             if kind == Kind::List && !ordinary_preflight {
                 return Ok(None);
             }
-            let mut plain = match kind {
-                Kind::Ended => Plaintext::Ended {},
-                _ => {
-                    let (items, notes) = if kind == Kind::List {
-                        let Some(items) = owned_items(tx, &self.key, own_box)? else {
-                            set_active_once(
-                                tx,
-                                target.fingerprint,
-                                target.stream_key,
-                                "own_item_unreadable",
-                            )?;
-                            return Ok(None);
-                        };
-                        (items, notes(tx)?)
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    Plaintext::List(Box::new(List {
-                        generation: "0".into(),
-                        abandon_id,
-                        items,
-                        notes,
-                        for_you: self.sync_feedback_from_conn(
+            let (mut plain, floor, digest) =
+                match self.outgoing_content(tx, target, own_box, own_key_id, kind, abandon_id)? {
+                    Outgoing::Unreadable => {
+                        set_active_once(
                             tx,
                             target.fingerprint,
                             target.stream_key,
-                        )?,
-                    }))
-                }
-            };
-            let floor = without_floor(&mut plain);
-            let digest = {
-                let content = Zeroizing::new(
-                    serde_json::to_vec(&(
-                        own_box,
-                        own_key_id,
-                        target.box_id,
-                        target.key.key_id(),
-                        &plain,
-                    ))
-                    .map_err(|_| rusqlite_err("cannot encode sync content"))?,
-                );
-                audit::payload_fingerprint(&self.audit_key, &content)
-            };
+                            "own_item_unreadable",
+                        )?;
+                        return Ok(None);
+                    }
+                    Outgoing::Ready {
+                        plain,
+                        floor,
+                        digest,
+                    } => (plain, floor, digest),
+                };
             if kind != Kind::EmptyAbandon && !force && stream.digest.as_deref() == Some(&digest) {
                 return Ok(None);
             }
@@ -457,6 +430,100 @@ impl EncryptedStore {
                 credential_items,
             }))
         })?)
+    }
+
+    /// Whether the contents this vault would write to `target` now have the digest that
+    /// its last delivery on that stream recorded, so nothing is waiting to be published.
+    /// The comparison uses the same digest `prepare_sync_write` uses to skip an
+    /// unchanged write, which leaves out the feedback floor. `None` means it cannot
+    /// tell: the stream is unknown, nothing may be written to it yet, or one of this
+    /// vault's own items is unreadable. A pending empty abandonment list always counts
+    /// as unpublished, because the writer sends it whatever the digest. Writes nothing.
+    pub fn sync_outgoing_matches_delivered(
+        &self,
+        target: &SyncWriteTarget<'_>,
+        own_box: &str,
+        own_key_id: &str,
+        active: bool,
+    ) -> Result<Option<bool>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let read = conn.unchecked_transaction()?;
+            let Some(stream) = stream(&read, target)? else {
+                return Ok(None);
+            };
+            let Some(WriteState {
+                kind, abandon_id, ..
+            }) = write_state(&read, own_box, active, &stream)?
+            else {
+                return Ok(None);
+            };
+            if kind == Kind::EmptyAbandon {
+                return Ok(Some(false));
+            }
+            Ok(
+                match self.outgoing_content(&read, target, own_box, own_key_id, kind, abandon_id)? {
+                    Outgoing::Unreadable => None,
+                    Outgoing::Ready { digest, .. } => {
+                        Some(stream.digest.as_deref() == Some(&digest[..]))
+                    }
+                },
+            )
+        })?)
+    }
+
+    /// Build the plaintext for one write of `kind` to `target`, with its feedback floor
+    /// taken out and returned separately, and the digest that identifies the content.
+    /// Reads only; the caller decides what an unreadable own item means.
+    fn outgoing_content(
+        &self,
+        conn: &Connection,
+        target: &SyncWriteTarget<'_>,
+        own_box: &str,
+        own_key_id: &str,
+        kind: Kind,
+        abandon_id: Option<String>,
+    ) -> rusqlite::Result<Outgoing> {
+        let mut plain = match kind {
+            Kind::Ended => Plaintext::Ended {},
+            _ => {
+                let (items, notes) = if kind == Kind::List {
+                    let Some(items) = owned_items(conn, &self.key, own_box)? else {
+                        return Ok(Outgoing::Unreadable);
+                    };
+                    (items, notes(conn)?)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                Plaintext::List(Box::new(List {
+                    generation: "0".into(),
+                    abandon_id,
+                    items,
+                    notes,
+                    for_you: self.sync_feedback_from_conn(
+                        conn,
+                        target.fingerprint,
+                        target.stream_key,
+                    )?,
+                }))
+            }
+        };
+        let floor = without_floor(&mut plain);
+        let content = Zeroizing::new(
+            serde_json::to_vec(&(
+                own_box,
+                own_key_id,
+                target.box_id,
+                target.key.key_id(),
+                &plain,
+            ))
+            .map_err(|_| rusqlite_err("cannot encode sync content"))?,
+        );
+        let digest = audit::payload_fingerprint(&self.audit_key, &content);
+        Ok(Outgoing::Ready {
+            plain,
+            floor,
+            digest,
+        })
     }
 
     /// Reserve after encoding and checking the cap. A failed hub put does not
@@ -539,6 +606,16 @@ impl EncryptedStore {
             Ok(())
         })?)
     }
+}
+
+enum Outgoing {
+    /// One of this vault's own items could not be read, so no list can be built.
+    Unreadable,
+    Ready {
+        plain: Plaintext,
+        floor: String,
+        digest: [u8; 32],
+    },
 }
 
 fn without_floor(plain: &mut Plaintext) -> String {
@@ -906,5 +983,58 @@ mod tests {
             .store
             .with_conn(|conn| crate::store::this_computer_only::marked(conn, LOCAL_MARK_ID))
             .unwrap());
+    }
+
+    #[test]
+    fn outgoing_match_follows_delivery_and_local_changes_and_agrees_with_the_write_skip() {
+        let (_root, store, key) = setup("sync-outgoing-match");
+        let matches = |active| {
+            store
+                .sync_outgoing_matches_delivered(&target(&key), OWN, &key.key_id(), active)
+                .unwrap()
+        };
+        let changes = || {
+            store
+                .store
+                .with_conn(|conn| {
+                    conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))
+                })
+                .unwrap()
+        };
+        // The startup check holds lists back, so nothing can be compared yet.
+        assert_eq!(matches(true), None);
+        startup_complete(&store);
+        assert_eq!(matches(true), Some(false));
+        let write = snapshot(&store, &key, true).unwrap();
+        assert_eq!(matches(true), Some(false), "prepared but not delivered");
+        deliver(&store, &key, &write);
+        let before = changes();
+        assert_eq!(matches(true), Some(true));
+        assert_eq!(changes(), before, "the comparison writes nothing");
+        assert!(snapshot(&store, &key, true).is_none());
+
+        store
+            .create(
+                "apikey:example",
+                &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"own".to_vec(), None),
+            )
+            .unwrap();
+        assert_eq!(matches(true), Some(false));
+        let changed = snapshot(&store, &key, true).unwrap();
+        deliver(&store, &key, &changed);
+        assert_eq!(matches(true), Some(true));
+
+        // An inactive peer is compared against the end marker it would receive.
+        assert_eq!(matches(false), Some(false));
+        let other = SyncWriteTarget {
+            fingerprint: "55555555555555555555555555555555",
+            ..target(&key)
+        };
+        assert_eq!(
+            store
+                .sync_outgoing_matches_delivered(&other, OWN, &key.key_id(), true)
+                .unwrap(),
+            None
+        );
     }
 }

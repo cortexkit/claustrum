@@ -38,6 +38,10 @@ pub struct SyncPeerStatus {
     pub duplicates: u64,
     pub first_abandon_generation: Option<String>,
     pub retained_abandon_id: Option<String>,
+    /// The feedback floor in this peer's retained list: the highest generation of this
+    /// vault's stream that the peer reports having applied. Comparing it with
+    /// `last_delivered` shows whether the peer has applied everything delivered to it.
+    pub retained_for_you_floor: Option<String>,
     pub refusal_counts: BTreeMap<String, u64>,
     pub conditions: Vec<String>,
 }
@@ -62,6 +66,15 @@ impl SyncStatus {
 }
 
 impl EncryptedStore {
+    /// The same report as [`SyncStatus::read`], from one snapshot of the open store,
+    /// for daemon checks that must not wait for the writer lease.
+    pub fn sync_status(&self) -> Result<SyncStatus, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let read = conn.unchecked_transaction()?;
+            read_status(&read, &self.key)
+        })?)
+    }
+
     pub fn sync_degraded(&self) -> Result<bool, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             conn.query_row(
@@ -202,6 +215,7 @@ fn read_status(conn: &Connection, key: &MasterKey) -> rusqlite::Result<SyncStatu
             p.retained_items = Some(list.items.len());
             p.retained_notes = Some(list.notes.len());
             p.retained_abandon_id.clone_from(&list.abandon_id);
+            p.retained_for_you_floor = Some(list.for_you.floor.clone());
         } else if !p
             .conditions
             .iter()

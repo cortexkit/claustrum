@@ -95,6 +95,8 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod secret_phone;
+#[allow(dead_code, reason = "the secrets switch command runs these checks")]
+mod secret_switch_preflight;
 mod secret_use;
 #[cfg(test)]
 #[path = "../tests/fixtures/bot-grants-switch-v1/check.rs"]
@@ -1157,6 +1159,7 @@ where
         },
         Some(Arc::clone(&admin.home().manifest_watches)),
         admin.fleet_recovery(),
+        admin.sync_outgoing(),
     );
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),

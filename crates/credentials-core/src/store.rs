@@ -2150,7 +2150,7 @@ pub use store_agent_secrets::{
 /// Where agent secrets live: the `secrets.home_member` setting and the role it resolves to.
 pub use store_agent_secrets::{
     resolve_secret_home_role, secret_home_read_only, SecretHomeChange, SecretHomeRole,
-    SecretHomeStatus, SECRET_HOME_SELF, SECRET_HOME_SETTING,
+    SecretHomeStatus, SecretSwitchLocalState, SECRET_HOME_SELF, SECRET_HOME_SETTING,
 };
 
 pub use store_agent_secrets::{

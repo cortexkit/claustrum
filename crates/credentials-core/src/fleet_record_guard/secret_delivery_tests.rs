@@ -1,0 +1,658 @@
+use super::*;
+
+use cingulate_grant::{Holder, SecretDestination, SecretKind, Subject};
+use rusqlite::params;
+use serde_json::json;
+
+const UNTIL: u64 = 20;
+
+fn secret_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+    let (dir, descriptor, store) = rig();
+    fleet(&store, FLEET);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1",
+                [],
+            )
+        })
+        .unwrap();
+    (dir, descriptor, store)
+}
+
+fn restart(store: EncryptedStore, descriptor: &StorageDescriptor) -> EncryptedStore {
+    drop(store);
+    reopen(descriptor)
+}
+
+fn secret_input(n: u8) -> GrantInput {
+    let mut input = grant_input(n);
+    let row = &mut input.rows[0];
+    row.holder = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: Some(false),
+    };
+    row.subject = Subject {
+        kind: SubjectKind::Secret,
+        id: "sample".into(),
+        destination: Some(SecretDestination {
+            kind: SecretKind::AgentApiKey,
+            r#use: json!({"host":"x.test", "location":"header:X-Api-Key", "path_prefix":"/repos/a"}),
+            machine_id: None,
+        }),
+    };
+    row.actions = vec![crate::agent_policy::secret_vocabulary::load().unwrap()];
+    row.resource = None;
+    input
+}
+
+fn credential_input(n: u8) -> GrantInput {
+    let mut input = secret_input(n);
+    let row = &mut input.rows[0];
+    row.holder = Holder::Flow {
+        machine_id: MACHINE.into(),
+        flow_id: "flow-test".into(),
+        install_id: "install-test".into(),
+        version: 1,
+        code_hash: "f".repeat(64),
+    };
+    row.subject = Subject {
+        kind: SubjectKind::Credential,
+        id: "credential:sample".into(),
+        destination: None,
+    };
+    row.methods = Some(vec!["GET".into(), "POST".into()]);
+    input
+}
+
+fn prepare(
+    store: &EncryptedStore,
+    record: &Record,
+    payload: &[u8],
+    request: Option<&str>,
+    destination: &str,
+) {
+    let Record::Grant(grant) = record else {
+        panic!("expected a grant")
+    };
+    let key = record_key(record);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO secret_prepared_records
+               (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
+                incarnation, binding_name, request_id, destination)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'incarnation', 'sample', ?7, ?8)",
+                params![
+                    key.id,
+                    key.digest,
+                    grant.payload_digest,
+                    record.canonical_bytes().unwrap(),
+                    payload,
+                    i64::try_from(grant.deliver_until_ms).unwrap(),
+                    request,
+                    destination
+                ],
+            )
+        })
+        .unwrap();
+}
+
+fn known_secret(n: u8) -> (String, Record, Vec<u8>) {
+    let input = secret_input(n);
+    let destination =
+        serde_json::to_string(input.rows[0].subject.destination.as_ref().unwrap()).unwrap();
+    let (record, payload) = grant(input, 1, UNTIL);
+    (destination, record, payload)
+}
+
+fn assert_no_effect(store: &EncryptedStore, record: &Record) {
+    let key = record_key(record);
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert!(tx.reserved_digest(&key.id)?.is_none());
+            assert!(tx.removals(FLEET)?.is_empty());
+            assert!(!tx
+                .accepted_grants(FLEET)?
+                .iter()
+                .any(|grant| grant.key == key));
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn assert_answer(answer: RecordAnswer, state: ResultState, code: &'static str) {
+    assert_eq!((answer.state, answer.reason), (state, reason(code)));
+}
+
+async fn recheck(guard: &FleetRecordGuard, store: &EncryptedStore, now: u64, keys: Vec<DeviceKey>) {
+    guard
+        .recheck(
+            store,
+            || now,
+            Recheck::Startup,
+            ready(Some(Book {
+                keys,
+                calls: &Cell::new(0),
+            })),
+            &Reports::default(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn verified_secret_requires_active_preparation_and_cancellation_does_not_take_bot_path() {
+    let (_dir, descriptor, mut store) = secret_rig();
+    let signer = key(52);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let (_, unprepared, payload) = known_secret(81);
+    let bytes = signed(&unprepared, Some(&payload), &device(&signer), &signer);
+    assert_answer(
+        deliver(&guard, &store, &bytes, 2, &book, &reports).await,
+        ResultState::Refused,
+        "not_prepared",
+    );
+    assert_no_effect(&store, &unprepared);
+
+    for (n, invalidate) in [
+        (
+            82,
+            "UPDATE secret_prepared_records SET active = 0 WHERE record_id = ?1",
+        ),
+        (
+            83,
+            "INSERT INTO secret_prepared_cancellations VALUES (?1, 3)",
+        ),
+    ] {
+        let (destination, record, payload) = known_secret(n);
+        prepare(&store, &record, &payload, None, &destination);
+        let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+        assert_answer(
+            deliver(
+                &guard,
+                &store,
+                &bytes,
+                2,
+                &Book {
+                    keys: vec![],
+                    calls: &Cell::new(0),
+                },
+                &reports,
+            )
+            .await,
+            ResultState::Waiting,
+            "signer_unknown",
+        );
+        let key = record_key(&record);
+        store
+            .with_fleet_record_transaction(|tx| tx.test_execute(invalidate, [&key.id]))
+            .unwrap();
+        store = restart(store, &descriptor);
+        recheck(&guard, &store, 4, book.keys.clone()).await;
+        assert_answer(
+            store.fleet_held_record(&key).unwrap().unwrap().answer,
+            ResultState::Refused,
+            "not_prepared",
+        );
+        assert_no_effect(&store, &record);
+    }
+}
+
+#[tokio::test]
+async fn mixed_subjects_are_refused_and_bot_delivery_is_unchanged() {
+    let (_dir, _, store) = secret_rig();
+    app(&store, "demo", "20418", Some(AGENT));
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let mut mixed = secret_input(84);
+    mixed.rows.push(grant_input(84).rows.remove(0));
+    let (record, payload) = grant(mixed, 1, UNTIL);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_answer(
+        guard
+            .deliver(&store, &bytes, || 2, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "subject_invalid",
+    );
+    assert_no_effect(&store, &record);
+    let (record, payload) = grant(grant_input(84), 1, UNTIL);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 2, &book, &reports).await,
+        applied()
+    );
+}
+
+#[tokio::test]
+async fn credential_vocabulary_precedes_preparation_and_unknown_actions_never_replace() {
+    let (_dir, descriptor, mut store) = secret_rig();
+    app(&store, "demo", "20418", Some(AGENT));
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+
+    let (bot, bot_payload) = grant(grant_input(85), 1, UNTIL);
+    let bytes = signed(&bot, Some(&bot_payload), &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 2, &book, &reports).await,
+        applied()
+    );
+
+    let mut bad_display = credential_input(86);
+    bad_display.rows[0].actions[0].label = "Different display".into();
+    let mut bad_digest = credential_input(87);
+    bad_digest.rows[0].actions[0].definition_digest = "f".repeat(64);
+    for input in [bad_display, bad_digest] {
+        let (record, payload) = grant(input, 3, UNTIL);
+        let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+        assert_answer(
+            deliver(&guard, &store, &bytes, 4, &book, &reports).await,
+            ResultState::Refused,
+            "display_mismatch",
+        );
+        assert_no_effect(&store, &record);
+    }
+
+    let mut future = credential_input(88);
+    future.rows[0].actions[0].id = "future-vocabulary-action".into();
+    future.replaces = vec![id(85)];
+    let expanded = Box::leak(Box::new(future.rows[0].actions[0].clone()));
+    for n in [88, 89] {
+        future.grant_id = id(n);
+        let (record, payload) = grant(future.clone(), 3, UNTIL);
+        let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+        assert_answer(
+            deliver(&guard, &store, &bytes, 4, &book, &reports).await,
+            ResultState::Waiting,
+            "vocabulary_unknown",
+        );
+        assert_no_effect(&store, &record);
+        store = restart(store, &descriptor);
+        let mut restarted_guard = FleetRecordGuard::new(MACHINE.into());
+        let (now, state, code) = if n == 88 {
+            restarted_guard.secret_action = Some(expanded);
+            (5, ResultState::Refused, "not_prepared")
+        } else {
+            (UNTIL + 1, ResultState::Expired, "expired")
+        };
+        recheck(&restarted_guard, &store, now, book.keys.clone()).await;
+        assert_answer(
+            store
+                .fleet_held_record(&record_key(&record))
+                .unwrap()
+                .unwrap()
+                .answer,
+            state,
+            code,
+        );
+        assert_no_effect(&store, &record);
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&bot))
+                .unwrap()
+                .unwrap()
+                .answer,
+            applied()
+        );
+    }
+}
+
+#[tokio::test]
+async fn signer_refusals_are_per_container_and_late_secrets_have_no_effect() {
+    let (_dir, descriptor, mut store) = secret_rig();
+    let signer = key(52);
+    let removed = key(53);
+    let book = Book {
+        keys: vec![public(&signer, None), public(&removed, Some(2))],
+        calls: &Cell::new(0),
+    };
+    let empty = Book {
+        keys: vec![],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+
+    let (destination, record, payload) = known_secret(90);
+    prepare(&store, &record, &payload, None, &destination);
+    let bytes = signed(&record, Some(&payload), &device(&removed), &removed);
+    assert_answer(
+        deliver(&guard, &store, &bytes, 2, &book, &reports).await,
+        ResultState::Refused,
+        "signer_removed",
+    );
+    assert_no_effect(&store, &record);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_answer(
+        deliver(&guard, &store, &bytes, 3, &empty, &reports).await,
+        ResultState::Waiting,
+        "signer_unknown",
+    );
+    assert_no_effect(&store, &record);
+    store = restart(store, &descriptor);
+    recheck(&guard, &store, UNTIL, book.keys.clone()).await;
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .answer,
+        applied()
+    );
+
+    for (n, delivered_at, verifier, expected) in [
+        (91, 2, &empty, (ResultState::Expired, "expired")),
+        (92, UNTIL + 1, &book, (ResultState::Refused, "window_ended")),
+        (93, UNTIL + 1, &empty, (ResultState::Expired, "expired")),
+        (94, 2, &empty, (ResultState::Expired, "expired")),
+    ] {
+        let mut input = secret_input(n);
+        input.replaces = vec![id(90)];
+        let (late, payload) = grant(input, 1, UNTIL);
+        prepare(&store, &late, &payload, None, &destination);
+        let bytes = signed(&late, Some(&payload), &device(&signer), &signer);
+        let initial = deliver(&guard, &store, &bytes, delivered_at, verifier, &reports).await;
+        if delivered_at <= UNTIL {
+            assert_answer(initial, ResultState::Waiting, "signer_unknown");
+            store = restart(store, &descriptor);
+            recheck(
+                &guard,
+                &store,
+                UNTIL + 1,
+                if n == 91 { book.keys.clone() } else { vec![] },
+            )
+            .await;
+        } else {
+            assert_answer(initial, expected.0, expected.1);
+        }
+        assert_answer(
+            store
+                .fleet_held_record(&record_key(&late))
+                .unwrap()
+                .unwrap()
+                .answer,
+            expected.0,
+            expected.1,
+        );
+        assert_no_effect(&store, &late);
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&record))
+                .unwrap()
+                .unwrap()
+                .answer,
+            applied()
+        );
+    }
+}
+
+fn pending_answer(store: &EncryptedStore, request: &str, bytes: &[u8]) {
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO secret_pending_answers
+            (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)
+         VALUES (?1, ?1, 'allow', ?2, ?3, ?4)",
+                params![
+                    request,
+                    i64::try_from(UNTIL).unwrap(),
+                    bytes,
+                    crate::store::sha256_hex_of_bytes(bytes)
+                ],
+            )
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn card_answer_opens_only_for_the_exact_verified_container() {
+    let (_dir, descriptor, mut store) = secret_rig();
+    let signer = key(52);
+    let chosen = key(53);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    for (n, removed_after, expected) in
+        [(95, None, applied()), (96, Some(2), answer("not_prepared"))]
+    {
+        let (destination, record, payload) = known_secret(n);
+        let request = id(n);
+        prepare(&store, &record, &payload, Some(&request), &destination);
+        let alternate = signed(&record, Some(&payload), &device(&signer), &signer);
+        let exact = signed(&record, Some(&payload), &device(&chosen), &chosen);
+        assert_answer(
+            deliver(&guard, &store, &alternate, 2, &book, &reports).await,
+            ResultState::Waiting,
+            "answer_pending",
+        );
+        pending_answer(&store, &request, &exact);
+        assert_answer(
+            deliver(&guard, &store, &exact, 3, &book, &reports).await,
+            ResultState::Waiting,
+            "answer_pending",
+        );
+        assert_no_effect(&store, &record);
+        store = restart(store, &descriptor);
+        recheck(
+            &guard,
+            &store,
+            4,
+            vec![public(&signer, None), public(&chosen, removed_after)],
+        )
+        .await;
+        let key = record_key(&record);
+        assert_eq!(
+            store.fleet_held_record(&key).unwrap().unwrap().answer,
+            expected
+        );
+        let kept = store
+            .with_fleet_record_transaction(|tx| tx.containers(&key))
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept[0].bytes,
+            if removed_after.is_none() {
+                exact
+            } else {
+                alternate
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepted_credential_snapshots_the_prepared_destination_and_signed_methods() {
+    let (_dir, descriptor, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let (record, payload) = grant(credential_input(97), 1, UNTIL);
+    let (destination, secret, secret_payload) = known_secret(98);
+    prepare(&store, &record, &payload, None, &destination);
+    let id = record_key(&record).id;
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE secret_prepared_records SET credential_id = 'credential:sample',
+            resolved_provider = 'example', entry_fingerprint = x'0102', entry_replaced = 1
+         WHERE record_id = ?1",
+                [&id],
+            )
+        })
+        .unwrap();
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 2, &book, &reports).await,
+        applied()
+    );
+    let (row, no_bot_pairs) = store
+        .with_fleet_record_transaction(|tx| {
+            let grant = &tx.accepted_grants(FLEET)?[0];
+            Ok((grant.rows[0].clone(), fleet_inventory(tx, 2)?.is_empty()))
+        })
+        .unwrap();
+    assert_eq!(row.subject["kind"], "credential");
+    assert!(row.actions[0].checked);
+    assert!(no_bot_pairs);
+
+    drop(store);
+    let db = open_sqlite(&descriptor).unwrap();
+    db.with_conn(|conn| {
+        let persisted = conn.query_row(
+            "SELECT destination, methods, incarnation, credential_id, entry_fingerprint,
+                    entry_replaced, binding_name, resolved_provider, first_released, last_use_ms
+             FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+            params![id, row.row_key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Vec<u8>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, bool>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                ))
+            },
+        )?;
+        assert_eq!(
+            persisted,
+            (
+                destination.clone(),
+                r#"["GET","POST"]"#.into(),
+                "incarnation".into(),
+                "credential:sample".into(),
+                vec![1, 2],
+                true,
+                "sample".into(),
+                "example".into(),
+                false,
+                None
+            )
+        );
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let store = reopen(&descriptor);
+    let other_destination = destination.replace("/repos/a", "/repos/b");
+    assert_ne!(other_destination, destination);
+    prepare(&store, &secret, &secret_payload, None, &other_destination);
+    let bytes = signed(&secret, Some(&secret_payload), &device(&signer), &signer);
+    assert_answer(
+        deliver(&guard, &store, &bytes, 3, &book, &reports).await,
+        ResultState::Refused,
+        "not_prepared",
+    );
+    assert_no_effect(&store, &secret);
+}
+
+#[tokio::test]
+async fn pinned_decoder_refuses_invalid_secret_shapes_before_loading_keys() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let (_, record, payload) = known_secret(99);
+    let mut credential = credential_input(100);
+    credential.rows[0].resource = grant_input(100).rows.remove(0).resource;
+    let (credential_record, credential_payload) = grant(credential, 1, UNTIL);
+    let mut cases = vec![(credential_record, credential_payload)];
+    for (pointer, value) in [
+        ("/holder/kind", json!("future_holder")),
+        ("/subject/kind", json!("future_subject")),
+        ("/subject/destination/kind", json!("future_destination")),
+        ("/actions/0/id", json!("future_action")),
+    ] {
+        let mut malformed: Value = serde_json::from_slice(&payload).unwrap();
+        *malformed["rows"][0].pointer_mut(pointer).unwrap() = value;
+        let bytes = serde_json::to_vec(&malformed).unwrap();
+        let Record::Grant(mut malformed_record) = record.clone() else {
+            unreachable!()
+        };
+        malformed_record.payload_digest = records::fingerprint(&bytes);
+        cases.push((Record::Grant(malformed_record), bytes));
+    }
+    for (record, payload) in cases {
+        let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+        assert_answer(
+            guard
+                .deliver(&store, &bytes, || 2, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            ResultState::Refused,
+            "payload_mismatch",
+        );
+        assert_no_effect(&store, &record);
+    }
+    let mut bot = grant_input(101);
+    bot.rows[0].resource = None;
+    let (record, payload) = grant(bot, 1, UNTIL);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_answer(
+        guard
+            .deliver(&store, &bytes, || 2, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "resource_invalid",
+    );
+}
+
+#[tokio::test]
+async fn secret_received_in_time_expires_if_verification_runs_after_the_deadline() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let (destination, record, payload) = known_secret(102);
+    prepare(&store, &record, &payload, None, &destination);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    let now = Cell::new(UNTIL);
+    let calls = Cell::new(0);
+    let result = guard
+        .deliver(
+            &store,
+            &bytes,
+            || now.get(),
+            async {
+                now.set(UNTIL + 1);
+                Some(Book {
+                    keys: vec![public(&signer, None)],
+                    calls: &calls,
+                })
+            },
+            &Reports::default(),
+        )
+        .await
+        .unwrap();
+    assert_answer(result, ResultState::Expired, "expired");
+    assert_no_effect(&store, &record);
+}

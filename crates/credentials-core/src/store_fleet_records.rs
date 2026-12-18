@@ -18,6 +18,8 @@ mod grants;
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
+#[path = "store_fleet_record_secrets.rs"]
+mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{

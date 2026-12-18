@@ -21,6 +21,7 @@ CREATE TABLE secret_prepared_records (
     entry_fingerprint BLOB,
     entry_replaced INTEGER CHECK (entry_replaced IN (0, 1)),
     binding_name TEXT NOT NULL,
+    destination TEXT NOT NULL CHECK (json_valid(destination) AND json_type(destination) = 'object'),
     resolved_provider TEXT,
     flow_install_id TEXT,
     flow_version INTEGER,

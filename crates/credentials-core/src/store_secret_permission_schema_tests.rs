@@ -117,7 +117,7 @@ pub(super) const TABLES: [(&str, &str); 19] = [
         ("secret_pending_answers", "card_id request_id answered_choice_id expires_at_ms container container_hash envelope signature"),
         ("secret_permission_state", "singleton mode"),
         ("secret_prepared_cancellations", "record_id cancelled_at_ms"),
-        ("secret_prepared_records", "record_id record_digest payload_digest record payload deliver_until_ms active request_id generation incarnation credential_id entry_fingerprint entry_replaced binding_name resolved_provider flow_install_id flow_version"),
+        ("secret_prepared_records", "record_id record_digest payload_digest record payload deliver_until_ms active request_id generation incarnation credential_id entry_fingerprint entry_replaced binding_name destination resolved_provider flow_install_id flow_version"),
         ("secret_switch_run_records", "run_id record_id record_digest"),
         ("secret_switch_runs", "run_id role inventory_baseline card_request card_id card_filing_state committed_at_ms catch_up_after_receipt_id caught_up_receipt_id"),
 ];

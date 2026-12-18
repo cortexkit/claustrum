@@ -5,7 +5,10 @@ use std::{
 
 use cortexkit_fleet_records::{effective, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts};
 
-use super::{answer, applied, delivery::app_id, vocabulary_support, Evaluation, Vocabulary};
+use super::{
+    answer, applied, delivery::app_id, secret_delivery::is_secret_row, vocabulary_support,
+    Evaluation, Vocabulary,
+};
 use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1_2};
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
@@ -207,7 +210,7 @@ pub(super) fn has_holder_conflict(
         {
             continue;
         }
-        for row in &grant.rows {
+        for row in grant.rows.iter().filter(|row| !is_secret_row(row)) {
             let repo = repository(row)?;
             // An accepted row reserves its repository even if a holder or
             // vocabulary change has temporarily taken the row out of effect.
@@ -296,7 +299,13 @@ fn grant_facts(
             .map(|row| {
                 Ok(RowFacts {
                     row_key: row.row_key.clone(),
-                    subject: format!("bot:{}", subject(row)?),
+                    subject: format!(
+                        "{}:{}",
+                        row.subject["kind"]
+                            .as_str()
+                            .ok_or(rusqlite::Error::InvalidQuery)?,
+                        subject(row)?
+                    ),
                     actions: actions(row),
                 })
             })
@@ -395,6 +404,12 @@ pub(super) fn visit_effective_pairs(
         }
         if grant.expires_at_ms.is_some_and(|end| now >= end) {
             return Ok(answer("expired"));
+        }
+        if is_secret_row(row) {
+            // Report the accepted secret record without exposing it through the bot action set.
+            // Its use state belongs to the secret release path, not the GitHub holder checks.
+            applied_action |= actions.any(|action| action.checked);
+            continue;
         }
         if let Some(reason) = holder_refusal(tx, row)? {
             first_reason.get_or_insert(reason);

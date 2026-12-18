@@ -26,6 +26,7 @@ mod effect;
 mod inventory;
 mod keybook;
 mod record_sign;
+mod secret_delivery;
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub use inventory::{
@@ -45,6 +46,8 @@ pub struct FleetRecordGuard {
     machine: String,
     dispatch: Mutex<dispatch::Dispatch>,
     vocabulary: &'static Vocabulary,
+    #[cfg(test)]
+    secret_action: Option<&'static cingulate_grant::Action>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +85,7 @@ struct Evaluation<'a> {
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
+    secret_action: &'a cingulate_grant::Action,
 }
 
 enum Step<T> {
@@ -95,6 +99,8 @@ impl FleetRecordGuard {
             machine,
             dispatch: Mutex::default(),
             vocabulary: &DEFAULT_GITHUB_VOCABULARY,
+            #[cfg(test)]
+            secret_action: None,
         }
     }
 
@@ -122,7 +128,8 @@ impl FleetRecordGuard {
             Ok(delivery) => delivery,
             Err(code) => return Ok(answer(code)),
         };
-        let run = |keys| {
+        let mut received_at = None;
+        let mut run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
                 let key = &incoming.header.key;
                 match delivery::replay(tx, key)? {
@@ -140,19 +147,33 @@ impl FleetRecordGuard {
                     }
                     None => {}
                 }
-                if let Err(code) = incoming.stage_one(env) {
-                    let reply = answer(code);
-                    if code == "display_mismatch" {
-                        if let Some(held) = tx.containers(key)?.first() {
-                            tx.finalize(key, &held.hash, &reply)?;
-                            return Ok(Step::Done(
-                                reply,
-                                Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
-                            ));
+                let payload = match incoming.stage_one(env) {
+                    Ok(payload) => payload,
+                    Err(code) => {
+                        let reply = answer(code);
+                        if code == "display_mismatch" {
+                            if let Some(held) = tx.containers(key)?.first() {
+                                tx.finalize(key, &held.hash, &reply)?;
+                                return Ok(Step::Done(
+                                    reply,
+                                    Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                                ));
+                            }
                         }
+                        return Ok(Step::Done(reply, None));
                     }
-                    return Ok(Step::Done(reply, None));
-                }
+                };
+                let first_late = if payload.as_ref().is_some_and(secret_delivery::is_secret) {
+                    // A lazy KeyBook read can finish after a timely receipt's deadline.
+                    let now = *received_at.get_or_insert(env.now);
+                    incoming
+                        .header
+                        .deliver_until_ms
+                        .is_some_and(|end| now > end)
+                        && tx.held(key)?.is_none()
+                } else {
+                    false
+                };
                 let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
                 if gate.is_none() && !loaded {
                     return Ok(Step::NeedKeys);
@@ -165,10 +186,13 @@ impl FleetRecordGuard {
                 else {
                     return Err(rusqlite::Error::InvalidQuery);
                 };
-                let reply = delivery::settle_held(tx, key, env, Some(&container_hash))?
+                let reply = delivery::settle_held(tx, key, env, Some(&container_hash), first_late)?
                     .ok_or(rusqlite::Error::InvalidQuery)?;
                 effect::accepted_answers(tx, env)?;
-                let reply = if reply.reason.as_deref() == Some("signature_invalid") {
+                let reply = if matches!(
+                    reply.reason.as_deref(),
+                    Some("signature_invalid" | "signer_removed")
+                ) {
                     reply
                 } else {
                     tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer
@@ -225,7 +249,7 @@ impl FleetRecordGuard {
                     .filter(|row| row.phase == RecordPhase::Held)
                 {
                     if delivery::replay(tx, &row.header.key)?.is_none() {
-                        delivery::settle_held(tx, &row.header.key, env, None)?;
+                        delivery::settle_held(tx, &row.header.key, env, None, false)?;
                     }
                 }
                 let effective = effect::accepted_answers(tx, env)?;
@@ -256,6 +280,9 @@ impl FleetRecordGuard {
         ) -> rusqlite::Result<Step<T>>,
     ) -> Result<Option<T>, StoreOpError> {
         let mut dispatch = self.lock()?;
+        let secret_action = &*secret_delivery::PUBLISHED_ACTION;
+        #[cfg(test)]
+        let secret_action = self.secret_action.unwrap_or(secret_action);
         let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
             let migration_id = tx.frozen_migration_id()?;
             evaluate(
@@ -267,6 +294,7 @@ impl FleetRecordGuard {
                     now,
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,
+                    secret_action,
                 },
                 keys.is_some(),
                 &dispatch,
@@ -419,6 +447,7 @@ fn answer(code: &str) -> RecordAnswer {
         | "migration_held"
         | "signer_unknown"
         | "vocabulary_unknown"
+        | "answer_pending"
         | "subject_unknown"
         | "holder_not_bound" => State::Waiting,
         "replaced" => State::Superseded,

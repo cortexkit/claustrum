@@ -179,6 +179,8 @@ mod holder_tests;
 mod inventory_tests;
 #[path = "record_sign_tests.rs"]
 mod record_sign_tests;
+#[path = "secret_delivery_tests.rs"]
+mod secret_delivery_tests;
 #[path = "vectors.rs"]
 mod vectors;
 
@@ -739,6 +741,11 @@ fn result_mapping_matches_pinned_validator() {
             Some("guard_unavailable"),
         ),
         (
+            Some("answer_pending"),
+            State::Waiting,
+            Some("guard_unavailable"),
+        ),
+        (
             Some("signer_unknown"),
             State::Waiting,
             Some("signer_unknown"),
@@ -774,6 +781,7 @@ fn result_mapping_matches_pinned_validator() {
             Some("display_mismatch"),
         ),
         (Some("window_ended"), State::Refused, Some("window_ended")),
+        (Some("not_prepared"), State::Refused, Some("not_prepared")),
         (Some("cancelled"), State::Removed, None),
         (Some("expired"), State::Expired, None),
         (Some("replaced"), State::Superseded, None),

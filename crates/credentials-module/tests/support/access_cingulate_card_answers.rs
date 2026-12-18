@@ -588,9 +588,27 @@ async fn fleet_card_local_answer_that_does_not_match_its_choice_consumes_the_req
     let body = t.file(&worker, "scope", t.now).await;
     assert_eq!(body["kind"], "secret_use");
     let card = card_id(&body);
-    // A validly signed `once` envelope answering a `session` choice.
-    let signed = envelope(&body, "once", t.now, &t.fingerprint(), &t.device);
-    t.feed(vec![local_answer(&card, "session", &signed)]).await;
+    // A validly signed `allow` whose envelope names a statement other than the card's own.
+    let mut other: Value = serde_json::from_slice(&statement(&body)).unwrap();
+    other["command"] = json!("another command");
+    let request_id = other["request_id"].as_str().unwrap().to_owned();
+    let bytes = ApprovalEnvelope {
+        v: "ck-secret-use-envelope/v1".into(),
+        items: vec![ApprovalItem {
+            request_id,
+            statement_sha256: sha256_hex(&serde_json::to_vec(&other).unwrap()),
+        }],
+        decision: "allow".into(),
+        duration: "once".into(),
+        grant_expires_at_ms: u64::try_from(t.now + 600_000).unwrap(),
+        device_fingerprint: t.fingerprint(),
+        issued_at_ms: u64::try_from(t.now).unwrap(),
+    }
+    .canonical_bytes()
+    .unwrap();
+    let signature: Signature = t.device.sign(&bytes);
+    let signed = (bytes, signature.to_der().as_bytes().to_vec());
+    t.feed(vec![local_answer(&card, "allow", &signed)]).await;
     assert_eq!(t.count("SELECT count(*) FROM secret_pending_answers"), 0);
     assert!(!t.card_active(&card));
     t.f.rig

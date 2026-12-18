@@ -45,24 +45,28 @@ fn decoded(value: &Value) -> Vec<u8> {
     URL_SAFE_NO_PAD.decode(value.as_str().unwrap()).unwrap()
 }
 
-fn signing_pem() -> String {
-    // RFC 8410 PKCS#8 v1 with the fixed test-only Ed25519 seed of the local-use samples.
+/// The seed of the samples' signing key.
+const KEY_SEED: u8 = 11;
+
+fn signing_pem(seed: u8) -> String {
+    // RFC 8410 PKCS#8 v1 with a fixed test-only Ed25519 seed.
     let mut der = vec![
         0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
     ];
-    der.extend_from_slice(&[11; 32]);
+    der.extend_from_slice(&[seed; 32]);
     format!(
         "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
         STANDARD.encode(der)
     )
 }
 
-fn userauth() -> Vec<u8> {
+/// SSH userauth bytes for `alice`, signed with the key from `seed`.
+fn userauth(seed: u8) -> Vec<u8> {
     fn string(out: &mut Vec<u8>, value: &[u8]) {
         out.extend_from_slice(&(value.len() as u32).to_be_bytes());
         out.extend_from_slice(value);
     }
-    let public = crate::signing::public_key_ed25519(&signing_pem()).unwrap();
+    let public = crate::signing::public_key_ed25519(&signing_pem(seed)).unwrap();
     let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
     for pair in public.public_key_hex.as_bytes().as_chunks::<2>().0 {
         blob.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
@@ -106,6 +110,11 @@ fn asking() -> AskingScope {
 }
 
 fn ssh_call() -> SecretSshSign {
+    ssh_call_to(22, KEY_SEED)
+}
+
+/// A request to sign as `alice` on 127.0.0.1 at `port`, with the key from `seed`.
+fn ssh_call_to(port: u16, seed: u8) -> SecretSshSign {
     SecretSshSign {
         key: KEY.into(),
         sender: SecretSender::Aft,
@@ -114,10 +123,10 @@ fn ssh_call() -> SecretSshSign {
         coverage: "scope".into(),
         agent_id: None,
         local_use: LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
-            "target":{"user":"alice","host":"127.0.0.1","port":22},
+            "target":{"user":"alice","host":"127.0.0.1","port":port},
             "command":"ssh alice@127.0.0.1","workdir":"/home/alice"}))
         .unwrap(),
-        data: SshUserauth::parse(userauth()).unwrap(),
+        data: SshUserauth::parse(userauth(seed)).unwrap(),
     }
 }
 
@@ -150,24 +159,14 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
             &VaultRecord::new_static(
                 CredentialKind::SigningKey,
                 "test",
-                signing_pem().into_bytes(),
+                signing_pem(KEY_SEED).into_bytes(),
                 None,
             ),
         )
         .unwrap();
     store.force_credential_incarnation_for_test(KEY, KEY_INCARNATION);
     store
-        .set_agent_ssh_audited(
-            KEY,
-            Some(AgentSsh {
-                targets: vec![AgentSshTarget {
-                    user: Some("alice".into()),
-                    host: "127.0.0.1".into(),
-                    port: Some(22),
-                }],
-            }),
-            "admin",
-        )
+        .set_agent_ssh_audited(KEY, Some(enrollment()), "admin")
         .unwrap();
     execute(
         &store,
@@ -205,10 +204,27 @@ fn keys(store: &EncryptedStore, machine: &str) -> FleetKeyBook {
 }
 
 fn sign(store: &EncryptedStore) -> Value {
+    sign_with(store, &ssh_call())
+}
+
+fn sign_with(store: &EncryptedStore, call: &SecretSshSign) -> Value {
     store
-        .secret_ssh_sign_on_machine(&ssh_call(), SSH_MACHINE, &asking(), || NOW)
+        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &asking(), || NOW)
         .unwrap()
         .reply
+}
+
+/// The key may sign as `alice` on 127.0.0.1 at ports 22 and 2222.
+fn enrollment() -> AgentSsh {
+    AgentSsh {
+        targets: [22, 2222]
+            .map(|port| AgentSshTarget {
+                user: Some("alice".into()),
+                host: "127.0.0.1".into(),
+                port: Some(port),
+            })
+            .into(),
+    }
 }
 
 fn assert_signed(reply: &Value) {
@@ -371,6 +387,69 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     let (third, _) = open_card(&store);
     assert_ne!(third, second);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 3);
+}
+
+/// Settle the vault's only open card with the approver's signed `once`, read from the
+/// consent answers feed.
+fn settle_open_card_once(store: &EncryptedStore, card_id: &str) {
+    let (id, statement) = open_card(store);
+    file_with_approvals(store, &id, card_id);
+    let answer = envelope(&id, &statement, "once", &approver_fingerprint());
+    feed_and_settle(store, SSH_MACHINE, allow_record(card_id, &answer));
+    assert_eq!(once_grants(store), 1);
+}
+
+fn once_grants(store: &EncryptedStore) -> i64 {
+    count(
+        store,
+        "SELECT COUNT(*) FROM secret_grants WHERE duration='once'",
+    )
+}
+
+fn open_cards(store: &EncryptedStore) -> i64 {
+    count(
+        store,
+        "SELECT COUNT(*) FROM secret_agent_cards WHERE active=1",
+    )
+}
+
+#[test]
+fn a_once_answer_does_not_sign_a_request_for_another_target() {
+    let (_root, store) = setup("fleet-ssh-target", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    settle_open_card_once(&store, "card-1");
+    // The same key, scope, command and workdir, but another enrolled port: the answer
+    // reviewed port 22, so this request needs its own card.
+    assert_eq!(
+        sign_with(&store, &ssh_call_to(2222, KEY_SEED)),
+        approval_required()
+    );
+    assert_eq!(open_cards(&store), 1);
+    assert_eq!(once_grants(&store), 1);
+    assert_signed(&sign(&store));
+}
+
+#[test]
+fn a_once_answer_does_not_sign_with_another_key_under_the_same_name() {
+    let (_root, store) = setup("fleet-ssh-rekeyed", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    settle_open_card_once(&store, "card-1");
+    // Another enrolled key under the same credential id and incarnation: only the
+    // fingerprint the answer reviewed differs.
+    let mut record = VaultRecord::new_static(
+        CredentialKind::SigningKey,
+        "test",
+        signing_pem(KEY_SEED + 1).into_bytes(),
+        None,
+    );
+    record.agent_ssh = Some(enrollment());
+    store.replace_envelope_for_test(KEY, record);
+    assert_eq!(
+        sign_with(&store, &ssh_call_to(22, KEY_SEED + 1)),
+        approval_required()
+    );
+    assert_eq!(open_cards(&store), 1);
+    assert_eq!(once_grants(&store), 1);
 }
 
 #[test]

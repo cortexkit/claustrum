@@ -219,11 +219,12 @@ fn card_record_ids(record: &Value) -> Vec<String> {
 }
 
 /// Track the settlement of a committed run's card in the transaction that applies the feed
-/// page. A card is matched by its id, or before its id is known by carrying one of the
-/// run's prepared records. A decline signs nothing and makes the run's prepared records
-/// inactive; an approval grants nothing here, since each record applies only through the
-/// guard. A withdrawn card is filed again while its deadline allows; a declined, expired or
-/// answered card is not.
+/// page. A card is matched by its id or by carrying one of the run's prepared records, so a
+/// card filed by an attempt whose reply was lost is recognised too. A decline signs nothing
+/// and makes the run's prepared records inactive; an approval grants nothing here, since
+/// each record applies only through the guard. A declined, expired or answered card is
+/// never filed again. A withdrawn card is filed again while its deadline allows, unless the
+/// withdrawn card is not the one this run last recorded.
 pub(in crate::store) fn observe_feed_record(
     tx: &Transaction<'_>,
     record: &Value,
@@ -240,18 +241,18 @@ pub(in crate::store) fn observe_feed_record(
     } else {
         "[]".to_owned()
     };
-    let run: Option<String> = tx
+    let run: Option<(String, Option<String>)> = tx
         .query_row(
-            "SELECT run_id FROM secret_switch_runs
+            "SELECT run_id, card_id FROM secret_switch_runs
               WHERE committed_at_ms IS NOT NULL AND card_filing_state IN ('attempted','filed')
-                AND (card_id = ?1 OR (card_id IS NULL AND EXISTS (
+                AND (card_id = ?1 OR EXISTS (
                      SELECT 1 FROM secret_switch_run_records r, json_each(?2) j
-                      WHERE r.run_id = secret_switch_runs.run_id AND r.record_id = j.value)))",
+                      WHERE r.run_id = secret_switch_runs.run_id AND r.record_id = j.value))",
             params![card_id, ids],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(run_id) = run else {
+    let Some((run_id, recorded)) = run else {
         return Ok(());
     };
     let state = match (
@@ -269,6 +270,12 @@ pub(in crate::store) fn observe_feed_record(
         (Some("answered"), _) => "answered",
         (Some("expired"), _) => "expired",
         (Some("withdrawn"), _) => {
+            if recorded
+                .as_deref()
+                .is_some_and(|recorded| recorded != card_id)
+            {
+                return Ok(());
+            }
             tx.execute(
                 "UPDATE secret_switch_runs SET card_filing_state = ?2, card_id = NULL
                   WHERE run_id = ?1",

@@ -659,6 +659,103 @@ async fn read_feed(
     }
 }
 
+/// Whether this computer's Approvals reads the switch's re-approval card: grant rows with
+/// secret subjects (declared with the alternatives form, as for agent cards), and for two or
+/// more records the batch form.
+fn switch_card_advertised(catalog: &Value, batch: bool) -> bool {
+    let required: &[&str] = if batch {
+        &["grant-card-alternatives/v1", "grant-card-batch/v1"]
+    } else {
+        &["grant-card-alternatives/v1"]
+    };
+    catalog["modules"].as_array().is_some_and(|modules| {
+        modules.iter().any(|entry| {
+            entry["module_id"] == "cingulate"
+                && entry["capabilities"]["provides"]
+                    .as_array()
+                    .is_some_and(|provides| {
+                        required
+                            .iter()
+                            .all(|cap| provides.iter().any(|got| got == *cap))
+                    })
+        })
+    })
+}
+
+/// A transient refusal or a lost reply may still have filed the card, so it is recorded as
+/// unknown, never as a definitive failure.
+fn card_filing_reply(result: Result<Value, OutboundError>) -> GrantFilingReply {
+    match result {
+        Ok(body) if body.pointer("/error/class").and_then(Value::as_str) == Some("transient") => {
+            GrantFilingReply::Unknown
+        }
+        Err(OutboundError::ModuleRefused { refusal, .. })
+            if refusal
+                .as_ref()
+                .is_some_and(|body| body["class"] == "transient") =>
+        {
+            GrantFilingReply::Unknown
+        }
+        Err(OutboundError::Refused { .. }) => GrantFilingReply::Unknown,
+        result => GrantFilingReply::from_result(result),
+    }
+}
+
+/// File the re-approval card of a committed secrets switch, from the body fixed when the
+/// run was prepared. A filing whose reply was lost is retried only after the feed has been
+/// read (`feed_read`), and the feed is read again after the retry's reply, so a card that
+/// settled meanwhile is recorded and never filed again.
+async fn file_switch_card(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    acknowledged: &mut Option<i64>,
+    feed_read: bool,
+) {
+    let clock = broker_action_clock();
+    if store_call(store, move |store| store.sweep_secret_switch_cards(clock()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let clock = broker_action_clock();
+    let Ok(Some(batch)) = store_call(store, move |store| {
+        store.secret_switch_card_pending(clock())
+    })
+    .await
+    else {
+        return;
+    };
+    let catalog = cingulate
+        .0
+        .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+        .await;
+    if !catalog
+        .as_ref()
+        .is_ok_and(|catalog| switch_card_advertised(catalog, batch))
+    {
+        return;
+    }
+    let clock = broker_action_clock();
+    let Ok(Some(attempt)) = store_call(store, move |store| {
+        store.claim_secret_switch_card_filing(clock(), feed_read)
+    })
+    .await
+    else {
+        return;
+    };
+    let reply = card_filing_reply(cingulate.call_raw("consent.request", attempt.body).await);
+    let run_id = attempt.run_id;
+    let recorded = store_call(store, move |store| {
+        store.record_secret_switch_card_filing(&run_id, reply.outcome())
+    })
+    .await;
+    if recorded.is_ok() && attempt.retry {
+        read_feed(cingulate, store, phone, acknowledged).await;
+    }
+}
+
 pub(crate) async fn run_pass(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
@@ -668,6 +765,7 @@ pub(crate) async fn run_pass(
     phone.advance();
     let caught_up = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
     agent_cards::run_pass(cingulate, store, phone, acknowledged, caught_up).await;
+    file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each
     // is captured on this thread, before the store call moves to the blocking pool.
     let clock = broker_action_clock();

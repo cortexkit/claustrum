@@ -14,9 +14,7 @@ use super::{
     FleetRecordGuard, SecretPermissionInput,
 };
 use crate::store::fleet_records::{
-    secret_switch::{
-        changed_grant_ids, BaselineRecord, SwitchBaseline, SwitchItem, SwitchPlan,
-    },
+    secret_switch::{changed_grant_ids, BaselineRecord, SwitchBaseline, SwitchItem, SwitchPlan},
     FleetRecordTransaction, SecretSwitchRefusal, SwitchInventoryEntry, SwitchRole, VerifiedHead,
 };
 use crate::{EncryptedStore, StoreOpError};
@@ -49,12 +47,14 @@ pub enum SwitchCard {
 impl SecretSwitchPreparation {
     /// Each grant left off the card, with the reason it could not become a fleet row.
     pub fn unmappable(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.entries.iter().filter_map(|entry| match &entry.outcome {
-            crate::store::fleet_records::SwitchOutcome::Unmappable { reason } => {
-                Some((entry.grant_id.as_str(), reason.as_str()))
-            }
-            crate::store::fleet_records::SwitchOutcome::Mapped { .. } => None,
-        })
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.outcome {
+                crate::store::fleet_records::SwitchOutcome::Unmappable { reason } => {
+                    Some((entry.grant_id.as_str(), reason.as_str()))
+                }
+                crate::store::fleet_records::SwitchOutcome::Mapped { .. } => None,
+            })
     }
 }
 
@@ -187,7 +187,10 @@ impl FleetRecordGuard {
                 };
                 let fleet = tx.current_fleet()?;
                 let inventory = self.switch_inventory(tx, &fleet, heads, now)?;
-                let mappable = inventory.iter().filter(|(_, built)| built.is_some()).count();
+                let mappable = inventory
+                    .iter()
+                    .filter(|(_, built)| built.is_some())
+                    .count();
                 if mappable > MAX_SWITCH_CARD_RECORDS {
                     return Ok(Err(SecretSwitchRefusal::BatchTooLarge { mappable }));
                 }

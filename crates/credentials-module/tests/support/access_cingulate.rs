@@ -25,6 +25,8 @@ use tokio::sync::Barrier;
 mod card_answers;
 #[path = "access_cingulate_fleet_ssh.rs"]
 mod fleet_ssh;
+#[path = "access_cingulate_switch_card.rs"]
+mod switch_card;
 
 const KEY: &str = "desktop-request_1";
 const FILINGS: &str = "consent.request";

@@ -20,9 +20,7 @@ use super::{
 use crate::agent_secret::{self, FlowIdentity, SecretScope};
 use crate::fleet_record_guard::secret_permission::secret_destination;
 use crate::store::{
-    flow_entries::{
-        valid_token_scope_method, EntryPin, FlowProvider, TOKEN_SCOPE_MAX_ENTRY_BYTES,
-    },
+    flow_entries::{valid_token_scope_method, EntryPin, FlowProvider, TOKEN_SCOPE_MAX_ENTRY_BYTES},
     get_sql_uint, sql_i64,
     store_agent_secrets::secret_home_role_conn,
     SecretHomeRole,
@@ -385,14 +383,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     fn flow_secret_items(&self, machine: &str) -> rusqlite::Result<Vec<SwitchItem>> {
-        type Row = (
-            String,
-            String,
-            String,
-            FlowIdentity,
-            Option<String>,
-            String,
-        );
+        type Row = (String, String, String, FlowIdentity, Option<String>, String);
         let rows: Vec<Row> = self
             .tx
             .prepare(
@@ -611,7 +602,9 @@ impl FleetRecordTransaction<'_, '_> {
     fn unmap_binding_conflicts(&self, items: &mut [SwitchItem]) -> rusqlite::Result<()> {
         let mut held: BTreeMap<String, usize> = self
             .tx
-            .prepare("SELECT flow_install_id, name FROM flow_entry_grants WHERE connect_ref IS NOT NULL")?
+            .prepare(
+                "SELECT flow_install_id, name FROM flow_entry_grants WHERE connect_ref IS NOT NULL",
+            )?
             .query_map([], |r| {
                 let install: String = r.get(0)?;
                 let name: String = r.get(1)?;
@@ -620,9 +613,7 @@ impl FleetRecordTransaction<'_, '_> {
             .map(|key| key.map(|key| (key, 1)))
             .collect::<rusqlite::Result<_>>()?;
         for item in items.iter().filter(|item| item.entry.is_mapped()) {
-            *held
-                .entry(item.entry.binding_key.to_string())
-                .or_default() += 1;
+            *held.entry(item.entry.binding_key.to_string()).or_default() += 1;
         }
         for item in items.iter_mut() {
             if item.entry.is_mapped() && held[&item.entry.binding_key.to_string()] > 1 {
@@ -635,10 +626,7 @@ impl FleetRecordTransaction<'_, '_> {
     /// The legacy rows a switch commit retires, read in the commit's own transaction.
     pub fn secret_switch_retire_set(&self) -> rusqlite::Result<SecretSwitchRetireSet> {
         let ids = |sql: &str| -> rusqlite::Result<Vec<String>> {
-            self.tx
-                .prepare(sql)?
-                .query_map([], |r| r.get(0))?
-                .collect()
+            self.tx.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
         };
         Ok(SecretSwitchRetireSet {
             secret_grants: ids("SELECT grant_id FROM secret_grants ORDER BY grant_id")?,
@@ -832,5 +820,6 @@ pub(crate) fn changed_grant_ids(
 }
 
 fn to_json_bytes<T: Serialize>(value: &T) -> rusqlite::Result<Vec<u8>> {
-    serde_json::to_vec(value).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+    serde_json::to_vec(value)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }

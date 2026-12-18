@@ -139,7 +139,10 @@ fn card_body(store: &EncryptedStore, run_id: &str) -> (Option<Value>, Option<Str
         .with_fleet_record_transaction(|tx| tx.test_switch_run(run_id))
         .unwrap()
         .expect("the run is recorded");
-    (body.map(|body| serde_json::from_slice(&body).unwrap()), state)
+    (
+        body.map(|body| serde_json::from_slice(&body).unwrap()),
+        state,
+    )
 }
 
 /// The record and payload bytes of each card entry, in filing order.
@@ -152,8 +155,15 @@ fn card_records(body: &Value) -> Vec<(Record, Vec<u8>)> {
     entries
         .iter()
         .map(|entry| {
-            let decode = |field: &str| URL_SAFE_NO_PAD.decode(entry[field].as_str().unwrap()).unwrap();
-            (Record::decode(&decode("record_b64url")).unwrap(), decode("payload_b64url"))
+            let decode = |field: &str| {
+                URL_SAFE_NO_PAD
+                    .decode(entry[field].as_str().unwrap())
+                    .unwrap()
+            };
+            (
+                Record::decode(&decode("record_b64url")).unwrap(),
+                decode("payload_b64url"),
+            )
         })
         .collect()
 }
@@ -180,9 +190,33 @@ fn changed(ids: &[&str]) -> Result<(), SecretSwitchRefusal> {
 fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
     let (_dir, _, store) = forwarded_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
-    agent_grant(&store, "a-head", "permanent", "head", "agent_and_workers", Some(AGENT), "");
-    agent_grant(&store, "b-head", "permanent", "head", "scope", Some(HEAD_B), "");
-    agent_grant(&store, "c-unverified", "permanent", "head", "scope", Some("agent_x"), "");
+    agent_grant(
+        &store,
+        "a-head",
+        "permanent",
+        "head",
+        "agent_and_workers",
+        Some(AGENT),
+        "",
+    );
+    agent_grant(
+        &store,
+        "b-head",
+        "permanent",
+        "head",
+        "scope",
+        Some(HEAD_B),
+        "",
+    );
+    agent_grant(
+        &store,
+        "c-unverified",
+        "permanent",
+        "head",
+        "scope",
+        Some("agent_x"),
+        "",
+    );
     agent_grant(
         &store,
         "d-remote",
@@ -192,11 +226,43 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
         Some("agent_y"),
         "fed-computer:00000000000000000000000000000002",
     );
-    agent_grant(&store, "e-worker", "permanent", "session", "scope", Some("agent_z"), "");
-    agent_grant(&store, "f-dup", "permanent", "head", "scope", Some("agent_example_c"), "");
-    agent_grant(&store, "g-dup", "permanent", "head", "agent_and_workers", Some("agent_example_c"), "");
+    agent_grant(
+        &store,
+        "e-worker",
+        "permanent",
+        "session",
+        "scope",
+        Some("agent_z"),
+        "",
+    );
+    agent_grant(
+        &store,
+        "f-dup",
+        "permanent",
+        "head",
+        "scope",
+        Some("agent_example_c"),
+        "",
+    );
+    agent_grant(
+        &store,
+        "g-dup",
+        "permanent",
+        "head",
+        "agent_and_workers",
+        Some("agent_example_c"),
+        "",
+    );
     for duration in ["once", "hour", "session"] {
-        agent_grant(&store, &format!("short-{duration}"), duration, "head", "scope", Some(AGENT), "");
+        agent_grant(
+            &store,
+            &format!("short-{duration}"),
+            duration,
+            "head",
+            "scope",
+            Some(AGENT),
+            "",
+        );
     }
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
     flow_grant(&store, "i-flow-no-methods", "install-other", None);
@@ -234,14 +300,23 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
     assert_eq!(body["kind"], "grant");
     assert_eq!(body["dedup_key"], preparation.run_id.as_str());
     let grant = body["grant"].as_object().unwrap();
-    assert_eq!(grant.keys().collect::<Vec<_>>(), ["records"], "no alternatives or local choices");
+    assert_eq!(
+        grant.keys().collect::<Vec<_>>(),
+        ["records"],
+        "no alternatives or local choices"
+    );
     let records = card_records(&body);
     let holders: Vec<Value> = records
         .iter()
         .map(|(record, payload)| {
-            let Record::Grant(header) = record else { panic!("a grant") };
+            let Record::Grant(header) = record else {
+                panic!("a grant")
+            };
             assert_eq!(header.computers, Computers::Listed(vec![MACHINE.into()]));
-            assert_eq!(header.deliver_until_ms, 1 + SECRET_GRANT_DELIVER_WINDOW_MS as u64);
+            assert_eq!(
+                header.deliver_until_ms,
+                1 + SECRET_GRANT_DELIVER_WINDOW_MS as u64
+            );
             let payload: Value = serde_json::from_slice(payload).unwrap();
             assert_eq!(payload["decision"], "use");
             assert_eq!(payload["rows"].as_array().unwrap().len(), 1);
@@ -249,7 +324,10 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
         })
         .collect();
     assert_eq!(holders[0]["agent_id"], AGENT);
-    assert_eq!(holders[0]["workers"], true, "agent_and_workers maps to workers");
+    assert_eq!(
+        holders[0]["workers"], true,
+        "agent_and_workers maps to workers"
+    );
     assert_eq!(holders[1]["agent_id"], HEAD_B);
     assert_eq!(holders[1]["workers"], false);
     assert_eq!(holders[2]["install_id"], "install-flow");
@@ -258,10 +336,18 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
     let retire = store
         .with_fleet_record_transaction(|tx| tx.secret_switch_retire_set())
         .unwrap();
-    assert_eq!(retire.secret_grants.len(), 10, "short rows and unmappable rows retire too");
+    assert_eq!(
+        retire.secret_grants.len(),
+        10,
+        "short rows and unmappable rows retire too"
+    );
     assert!(retire.secret_grants.contains(&"short-once".to_owned()));
     assert_eq!(retire.secret_flow_grants, ["h-flow", "i-flow-no-methods"]);
-    assert_eq!(retire.flow_entry_grants, ["entry-1"], "a connection item stays");
+    assert_eq!(
+        retire.flow_entry_grants,
+        ["entry-1"],
+        "a connection item stays"
+    );
 }
 
 #[test]
@@ -277,7 +363,10 @@ fn a_saved_key_grant_on_a_remote_vault_goes_on_that_vaults_own_card() {
     let guard = FleetRecordGuard::new(MACHINE.into());
     saved_key_grants(&store);
     let preparation = prepare_switch(&guard, &store, 1).unwrap();
-    assert_eq!(preparation.role, crate::store::fleet_records::SwitchRole::Remote);
+    assert_eq!(
+        preparation.role,
+        crate::store::fleet_records::SwitchRole::Remote
+    );
     assert_eq!(
         outcomes(&preparation),
         BTreeMap::from([("entry-1".to_owned(), "mapped:-".to_owned())])
@@ -290,7 +379,10 @@ fn a_saved_key_grant_on_a_remote_vault_goes_on_that_vaults_own_card() {
     );
     let (body, _) = card_body(&store, &preparation.run_id);
     let body = body.unwrap();
-    assert!(body["grant"]["record_b64url"].is_string(), "an ordinary grant card");
+    assert!(
+        body["grant"]["record_b64url"].is_string(),
+        "an ordinary grant card"
+    );
     assert!(body["grant"].get("records").is_none());
     assert_eq!(card_records(&body).len(), 1);
 }
@@ -300,7 +392,15 @@ fn no_mappable_permission_files_no_card() {
     let (_dir, _, store) = forwarded_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
     agent_grant(&store, "short", "hour", "head", "scope", Some(AGENT), "");
-    agent_grant(&store, "unverified", "permanent", "head", "scope", Some("agent_x"), "");
+    agent_grant(
+        &store,
+        "unverified",
+        "permanent",
+        "head",
+        "scope",
+        Some("agent_x"),
+        "",
+    );
     let preparation = prepare_switch(&guard, &store, 1).unwrap();
     assert_eq!(preparation.card, SwitchCard::None);
     assert_eq!(card_body(&store, &preparation.run_id), (None, None));
@@ -318,32 +418,74 @@ fn switch_card_accepts_32_mappable_permissions_and_refuses_33_writing_nothing() 
         })
         .collect();
     for head in &many[..MAX_SWITCH_CARD_RECORDS] {
-        agent_grant(&store, &head.agent_id, "permanent", "head", "scope", Some(&head.agent_id), "");
+        agent_grant(
+            &store,
+            &head.agent_id,
+            "permanent",
+            "head",
+            "scope",
+            Some(&head.agent_id),
+            "",
+        );
     }
-    let accepted = guard.prepare_secret_switch(&store, 1, &many).unwrap().unwrap();
-    assert!(matches!(accepted.card, SwitchCard::Batch { records: 32, .. }));
+    let accepted = guard
+        .prepare_secret_switch(&store, 1, &many)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        accepted.card,
+        SwitchCard::Batch { records: 32, .. }
+    ));
     let (body, _) = card_body(&store, &accepted.run_id);
     assert_eq!(card_records(&body.unwrap()).len(), 32);
 
     let last = &many[MAX_SWITCH_CARD_RECORDS];
-    agent_grant(&store, &last.agent_id, "permanent", "head", "scope", Some(&last.agent_id), "");
+    agent_grant(
+        &store,
+        &last.agent_id,
+        "permanent",
+        "head",
+        "scope",
+        Some(&last.agent_id),
+        "",
+    );
     // A no-op update reports how many rows the table holds.
-    let rows = |store: &EncryptedStore| sql(store, "UPDATE secret_prepared_records SET rowid = rowid", []);
+    let rows = |store: &EncryptedStore| {
+        sql(
+            store,
+            "UPDATE secret_prepared_records SET rowid = rowid",
+            [],
+        )
+    };
     let prepared_before = rows(&store);
     assert_eq!(
         guard.prepare_secret_switch(&store, 2, &many).unwrap(),
         Err(SecretSwitchRefusal::BatchTooLarge { mappable: 33 })
     );
     assert_eq!(rows(&store), prepared_before);
-    assert!(card_body(&store, &accepted.run_id).0.is_some(), "the earlier run is untouched");
-    assert_eq!(check(&guard, &store, &accepted.run_id, 3), changed(&[&last.agent_id]));
+    assert!(
+        card_body(&store, &accepted.run_id).0.is_some(),
+        "the earlier run is untouched"
+    );
+    assert_eq!(
+        check(&guard, &store, &accepted.run_id, 3),
+        changed(&[&last.agent_id])
+    );
 }
 
 #[test]
 fn commit_check_refuses_every_change_to_the_baseline_and_reset_discards_the_run() {
     let (_dir, _, store) = forwarded_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
-    agent_grant(&store, "a-head", "permanent", "head", "scope", Some(AGENT), "");
+    agent_grant(
+        &store,
+        "a-head",
+        "permanent",
+        "head",
+        "scope",
+        Some(AGENT),
+        "",
+    );
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
     agent_grant(&store, "short", "once", "head", "scope", Some(AGENT), "");
     let first = prepare_switch(&guard, &store, 1).unwrap();
@@ -351,16 +493,48 @@ fn commit_check_refuses_every_change_to_the_baseline_and_reset_discards_the_run(
     assert_eq!(check(&guard, &store, run, 2), Ok(()));
 
     // A short row is not inventoried, so a new one changes nothing.
-    agent_grant(&store, "short-2", "session", "head", "scope", Some(AGENT), "");
+    agent_grant(
+        &store,
+        "short-2",
+        "session",
+        "head",
+        "scope",
+        Some(AGENT),
+        "",
+    );
     assert_eq!(check(&guard, &store, run, 2), Ok(()));
-    agent_grant(&store, "added", "permanent", "head", "scope", Some(HEAD_B), "");
+    agent_grant(
+        &store,
+        "added",
+        "permanent",
+        "head",
+        "scope",
+        Some(HEAD_B),
+        "",
+    );
     assert_eq!(check(&guard, &store, run, 2), changed(&["added"]));
-    sql(&store, "DELETE FROM secret_grants WHERE grant_id = 'added'", []);
+    sql(
+        &store,
+        "DELETE FROM secret_grants WHERE grant_id = 'added'",
+        [],
+    );
     assert_eq!(check(&guard, &store, run, 2), Ok(()));
-    sql(&store, "UPDATE secret_grants SET coverage = 'agent_and_workers' WHERE grant_id = 'a-head'", []);
+    sql(
+        &store,
+        "UPDATE secret_grants SET coverage = 'agent_and_workers' WHERE grant_id = 'a-head'",
+        [],
+    );
     assert_eq!(check(&guard, &store, run, 2), changed(&["a-head"]));
-    sql(&store, "UPDATE secret_grants SET coverage = 'scope' WHERE grant_id = 'a-head'", []);
-    sql(&store, "DELETE FROM secret_flow_grants WHERE grant_id = 'h-flow'", []);
+    sql(
+        &store,
+        "UPDATE secret_grants SET coverage = 'scope' WHERE grant_id = 'a-head'",
+        [],
+    );
+    sql(
+        &store,
+        "DELETE FROM secret_flow_grants WHERE grant_id = 'h-flow'",
+        [],
+    );
     assert_eq!(check(&guard, &store, run, 2), changed(&["h-flow"]));
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
     assert_eq!(check(&guard, &store, run, 2), Ok(()));
@@ -368,7 +542,10 @@ fn commit_check_refuses_every_change_to_the_baseline_and_reset_discards_the_run(
     // A prepared record no longer held, or past its deadline, names its grant.
     let deadline = (1 + SECRET_GRANT_DELIVER_WINDOW_MS) as u64;
     assert_eq!(check(&guard, &store, run, deadline - 1), Ok(()));
-    assert_eq!(check(&guard, &store, run, deadline), changed(&["a-head", "h-flow"]));
+    assert_eq!(
+        check(&guard, &store, run, deadline),
+        changed(&["a-head", "h-flow"])
+    );
     sql(
         &store,
         "UPDATE secret_prepared_records SET active = 0
@@ -391,7 +568,11 @@ fn commit_check_refuses_every_change_to_the_baseline_and_reset_discards_the_run(
             role_changed: true
         })
     );
-    sql(&store, "DELETE FROM settings WHERE name = 'secrets.home_member'", []);
+    sql(
+        &store,
+        "DELETE FROM settings WHERE name = 'secrets.home_member'",
+        [],
+    );
     assert_eq!(check(&guard, &store, run, 2), Ok(()));
 
     // Reset discards the run's records and baseline; a rerun prepares fresh ones.
@@ -463,7 +644,15 @@ async fn approved_switch_records_apply_through_the_guard_after_commit_and_catch_
     let (_dir, _, store) = forwarded_rig();
     app(&store, "demo", "20418", Some(AGENT));
     let guard = FleetRecordGuard::new(MACHINE.into());
-    agent_grant(&store, "a-head", "permanent", "head", "scope", Some(AGENT), "");
+    agent_grant(
+        &store,
+        "a-head",
+        "permanent",
+        "head",
+        "scope",
+        Some(AGENT),
+        "",
+    );
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
     let preparation = prepare_switch(&guard, &store, 1).unwrap();
     let (body, _) = card_body(&store, &preparation.run_id);
@@ -491,12 +680,27 @@ async fn approved_switch_records_apply_through_the_guard_after_commit_and_catch_
 fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settlements() {
     let (_dir, _, store) = forwarded_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
-    agent_grant(&store, "a-head", "permanent", "head", "scope", Some(AGENT), "");
+    agent_grant(
+        &store,
+        "a-head",
+        "permanent",
+        "head",
+        "scope",
+        Some(AGENT),
+        "",
+    );
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
     let preparation = prepare_switch(&guard, &store, 1).unwrap();
     let run = preparation.run_id.clone();
-    assert_eq!(store.secret_switch_card_pending(2).unwrap(), None, "not before the commit");
-    assert!(store.claim_secret_switch_card_filing(2, true).unwrap().is_none());
+    assert_eq!(
+        store.secret_switch_card_pending(2).unwrap(),
+        None,
+        "not before the commit"
+    );
+    assert!(store
+        .claim_secret_switch_card_filing(2, true)
+        .unwrap()
+        .is_none());
     sql(
         &store,
         "UPDATE secret_switch_runs SET committed_at_ms = 2 WHERE run_id = ?1",
@@ -505,7 +709,10 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
     assert!(store.access_feed_needed(|| 2).unwrap());
     assert_eq!(store.secret_switch_card_pending(2).unwrap(), Some(true));
 
-    let attempt = store.claim_secret_switch_card_filing(2, false).unwrap().unwrap();
+    let attempt = store
+        .claim_secret_switch_card_filing(2, false)
+        .unwrap()
+        .unwrap();
     assert!(!attempt.retry);
     assert_eq!(attempt.run_id, run);
     assert_eq!(Some(attempt.body.clone()), card_body(&store, &run).0);
@@ -513,10 +720,16 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
         .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Unknown)
         .unwrap();
     assert!(
-        store.claim_secret_switch_card_filing(3, false).unwrap().is_none(),
+        store
+            .claim_secret_switch_card_filing(3, false)
+            .unwrap()
+            .is_none(),
         "a lost reply is retried only after the feed is read"
     );
-    let retry = store.claim_secret_switch_card_filing(3, true).unwrap().unwrap();
+    let retry = store
+        .claim_secret_switch_card_filing(3, true)
+        .unwrap()
+        .unwrap();
     assert!(retry.retry);
     assert_eq!(retry.body, attempt.body, "a retry re-sends the exact card");
 
@@ -528,14 +741,25 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
     store
         .apply_consent_answers_page_with_agent_cards(0, 1, true, (&[], &[]), &[withdrawn], || 3)
         .unwrap();
-    assert_eq!(card_body(&store, &run).1.as_deref(), Some("unfiled"), "refiled after a withdrawal");
-    store.claim_secret_switch_card_filing(3, false).unwrap().unwrap();
+    assert_eq!(
+        card_body(&store, &run).1.as_deref(),
+        Some("unfiled"),
+        "refiled after a withdrawal"
+    );
+    store
+        .claim_secret_switch_card_filing(3, false)
+        .unwrap()
+        .unwrap();
     store
         .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Filed("card-2"))
         .unwrap();
     let status = store.secret_switch_card_status().unwrap().unwrap();
     assert_eq!(
-        (status.state.as_str(), status.card_id.as_deref(), status.batch),
+        (
+            status.state.as_str(),
+            status.card_id.as_deref(),
+            status.batch
+        ),
         ("filed", Some("card-2"), true)
     );
 
@@ -554,7 +778,13 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
             .with_fleet_record_transaction(|tx| tx.test_preparation_active(&key.id))
             .unwrap());
     }
-    assert!(store.claim_secret_switch_card_filing(5, true).unwrap().is_none(), "never refiled");
+    assert!(
+        store
+            .claim_secret_switch_card_filing(5, true)
+            .unwrap()
+            .is_none(),
+        "never refiled"
+    );
     assert!(!store.access_feed_needed(|| 5).unwrap());
 }
 
@@ -571,9 +801,15 @@ fn an_unfiled_switch_card_expires_at_its_earliest_record_deadline() {
     );
     let deadline = 1 + SECRET_GRANT_DELIVER_WINDOW_MS;
     store.sweep_secret_switch_cards(deadline - 1).unwrap();
-    assert_eq!(store.secret_switch_card_pending(deadline - 1).unwrap(), Some(false));
+    assert_eq!(
+        store.secret_switch_card_pending(deadline - 1).unwrap(),
+        Some(false)
+    );
     store.sweep_secret_switch_cards(deadline).unwrap();
-    assert!(store.claim_secret_switch_card_filing(deadline, true).unwrap().is_none());
+    assert!(store
+        .claim_secret_switch_card_filing(deadline, true)
+        .unwrap()
+        .is_none());
     let status = store.secret_switch_card_status().unwrap().unwrap();
     assert_eq!((status.state.as_str(), status.batch), ("expired", false));
 }

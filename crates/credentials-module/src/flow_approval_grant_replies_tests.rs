@@ -279,7 +279,8 @@ fn recorded_fleet_flow_approval_replies_match_the_fixture() {
             host("openai"),
         );
         let connection = api_request(
-            json!({"name":"connect-key", "provider":"anthropic", "connect_ref":"new-key"}),
+            // Automations names a provider-form key after its provider.
+            json!({"name":"anthropic", "provider":"anthropic", "connect_ref":"new-key"}),
             host("anthropic"),
         );
         let saved_reply = rig.ask(&saved);

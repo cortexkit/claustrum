@@ -50,6 +50,9 @@ use crate::support::{
 #[path = "secret_lifecycle.rs"]
 mod lifecycle;
 
+#[path = "secret_window.rs"]
+mod window;
+
 const PAIRING_B: &str = "pair-b";
 const PAIRING_C: &str = "pair-c";
 /// A third computer, paired with A and granted `secret_use` there, used where a test

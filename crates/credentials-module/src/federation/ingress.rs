@@ -621,6 +621,9 @@ const STORE_ERROR: Refusal = Refusal::Local("store_error", "transient");
 const VAULT_LOCKED: Refusal = Refusal::Local("vault_locked", "transient");
 const CORRUPT: Refusal = Refusal::Local("corrupt", "permanent");
 const TTL_UNSATISFIABLE: Refusal = Refusal::Local("ttl_unsatisfiable", "context_overflow");
+/// A forwarded secret op reached a home that has switched to fleet permissions. The mode
+/// only moves forward, so the refusal is permanent for that request.
+const MODE_CHANGED: Refusal = Refusal::Local("mode_changed", "permanent");
 
 #[derive(Serialize)]
 struct RefusalBody<'a> {
@@ -1778,9 +1781,10 @@ impl HomeVault {
         ssh: bool,
     ) -> Result<Value, Refusal> {
         // 1. Only a home-role vault serves forwarded secret ops; nothing else falls back
-        // to local state or forwards again.
+        // to local state or forwards again. A home that has switched to fleet permissions
+        // serves no forwarded op at all.
         let self_id = self
-            .forwarded_secret_store(|store| Self::secret_home_self_on(store))
+            .forwarded_secret_store(|store| Self::forwarded_secret_home_on(store))
             .await?;
         // 2. The member's current pairing id, and a `secret_use` member grant under it.
         // The grant is checked before anything is parsed, as for the flow ops, so a
@@ -1957,7 +1961,7 @@ impl HomeVault {
         params: &Value,
         budget: tokio::time::Instant,
     ) -> Result<Value, Refusal> {
-        self.forwarded_secret_store(|store| Self::secret_home_self_on(store))
+        self.forwarded_secret_store(|store| Self::forwarded_secret_home_on(store))
             .await?;
         let pairing_id = self.current_pairing(member, method, budget).await?;
         let clock = Arc::clone(&self.secret_clock);
@@ -2027,6 +2031,23 @@ impl HomeVault {
                 Err(Refusal::SecretHomeSetupIncomplete(self_member))
             }
             SecretHomeRole::StoreError => Err(STORE_ERROR),
+        }
+    }
+
+    /// [`Self::secret_home_self_on`] for a forwarded secret op (`federation.secret_use`,
+    /// `federation.secret_ssh_sign` and the two flow ops). Once this home has switched to
+    /// fleet permissions every computer serves its own secrets, and the grants this home
+    /// held for forwarding computers were retired at its switch. So a request from a
+    /// computer that still forwards is refused `mode_changed` before anything is parsed
+    /// or written: it is never answered from this vault's own grants or from the inert
+    /// copies it keeps for other computers. The forwarding computer does not know the
+    /// code and answers its caller `home_unavailable`, as for any unknown home refusal.
+    fn forwarded_secret_home_on(store: &EncryptedStore) -> Result<Option<String>, Refusal> {
+        let self_id = Self::secret_home_self_on(store)?;
+        match store.secret_permissions_fleet() {
+            Ok(false) => Ok(self_id),
+            Ok(true) => Err(MODE_CHANGED),
+            Err(_) => Err(STORE_ERROR),
         }
     }
 

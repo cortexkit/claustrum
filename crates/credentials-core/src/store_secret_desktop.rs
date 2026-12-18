@@ -449,7 +449,7 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                let reply = phone::home_reply(operator::secret_home_role_conn(&read));
+                let reply = operator::secret_home_reply_conn(&read);
                 Ok(reply.and_then(|mut reply| {
                     if reply.get("home").is_some() {
                         reply["desktop_approval"] = desktop_approval_hint(&read)?;

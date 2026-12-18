@@ -162,6 +162,21 @@ pub(in crate::store) fn secret_home_role_conn(conn: &rusqlite::Connection) -> Se
     }
 }
 
+/// The `secret.home` reply as `conn` sees it. A vault that has switched to fleet
+/// permissions serves its own secrets whatever `secrets.home_member` names, so it answers
+/// the fleet form, which names no other computer. Before its own switch a vault answers
+/// exactly as before: readers that predate the fleet form would count a `home: true`
+/// from every computer as several homes, so no vault gives it early.
+pub(in crate::store) fn secret_home_reply_conn(
+    conn: &rusqlite::Connection,
+) -> Result<serde_json::Value, SecretError> {
+    match crate::store::fleet_records::secrets::permission_mode_is_fleet(conn) {
+        Ok(true) => Ok(serde_json::json!({"home":true,"home_member_id":null,"mode":"fleet"})),
+        Ok(false) => super::phone::home_reply(secret_home_role_conn(conn)),
+        Err(_) => Err(SecretError::StoreError),
+    }
+}
+
 /// What `ck auth secret home show` prints: the stored setting and the role it resolves to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretHomeStatus {

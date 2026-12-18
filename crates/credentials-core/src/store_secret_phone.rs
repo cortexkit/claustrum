@@ -429,7 +429,9 @@ impl EncryptedStore {
 
     /// Answer `secret.home` without making a phone pairing observation.
     pub fn secret_home_reply(&self) -> Result<Value, SecretError> {
-        home_reply(self.secret_home_role())
+        self.store
+            .with_conn(|conn| Ok(super::operator::secret_home_reply_conn(conn)))
+            .unwrap_or(Err(SecretError::StoreError))
     }
 
     /// The module admits only the trusted desktop bind. Neither operation
@@ -632,7 +634,7 @@ impl EncryptedStore {
             }
             let Some(pairing) = pairing else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             if matches!(op, PhoneOperation::Home) {
-                return Ok(home_reply(role));
+                return Ok(super::operator::secret_home_reply_conn(tx));
             }
             // A vault whose secrets live on another member's vault serves no phone op, so
             // a stray phone profile cannot build a second Secrets page here. The refusal

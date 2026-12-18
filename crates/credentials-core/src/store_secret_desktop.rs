@@ -236,7 +236,7 @@ fn desktop_computer(
     // After the switch a secret delete runs on every vault and reaches the others through
     // part A sync, so the secrets home no longer refuses it.
     if matches!(op, DesktopApprovalOp::Delete)
-        && super::removal::delete_on_any_vault(conn).map_err(|_| Err(SecretError::StoreError))?
+        && super::removal::removal_on_any_vault(conn).map_err(|_| Err(SecretError::StoreError))?
     {
         return phone::self_member(conn).map_err(Err);
     }
@@ -775,10 +775,8 @@ impl EncryptedStore {
             if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
                 return Ok(Err(SecretError::NotFound));
             }
-            if !super::removal::delete_on_any_vault(tx)? {
-                if let Some(refusal) =
-                    operator::secret_home_role_conn(tx).phone_deposit_refusal()
-                {
+            if !super::removal::removal_on_any_vault(tx)? {
+                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
                     return Ok(refusal);
                 }
             }

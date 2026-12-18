@@ -169,7 +169,10 @@ async fn an_own_grant_removal_stops_use_at_once_and_its_signed_revoke_completes_
     let signer = key(52);
     let call = versioned("sample", 1);
     let grant = apply_flow(&guard, &store, &call, &signer, 2).await;
-    assert_eq!(serving(&guard, &store, &call, 3), [grant.id.clone()]);
+    assert_eq!(
+        serving(&guard, &store, &call, 3),
+        std::slice::from_ref(&grant.id)
+    );
 
     assert_eq!(
         store
@@ -217,7 +220,10 @@ async fn an_own_grant_removal_stops_use_at_once_and_its_signed_revoke_completes_
     );
     assert_eq!(local_removals(&store), 0);
     assert!(serving(&guard, &store, &call, 5).is_empty());
-    assert!(store.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -236,7 +242,10 @@ async fn a_flow_revoke_narrows_without_connected_devices_and_lets_an_older_versi
     // Nothing reaches Connected Devices here: the queue is never drained.
     assert_eq!(store.revoke_flow_grants(INSTALL, None).unwrap(), 1);
     assert!(serving(&guard, &store, &v7, 4).is_empty());
-    assert_eq!(local_intents(&store), [(grant.id, None, "unbuilt".to_owned())]);
+    assert_eq!(
+        local_intents(&store),
+        [(grant.id, None, "unbuilt".to_owned())]
+    );
     prepare_flow(&guard, &store, &versioned("sample", 6), 4).unwrap();
     // Another install's revoke finds nothing more to remove.
     assert_eq!(store.revoke_flow_grants("install-two", None).unwrap(), 0);
@@ -341,7 +350,10 @@ async fn only_a_revoke_listing_exactly_the_grants_computer_and_naming_it_cuts_a_
     for revoke in &no_effect {
         let bytes = signed(revoke, None, &device(&signer), &signer);
         deliver(&guard, &store, &bytes, 4, &book, &Reports::default()).await;
-        assert_eq!(serving(&guard, &store, &call, 4), [grant.id.clone()]);
+        assert_eq!(
+            serving(&guard, &store, &call, 4),
+            std::slice::from_ref(&grant.id)
+        );
     }
 
     let row = listed_revoke(
@@ -389,7 +401,10 @@ async fn a_revoke_stored_before_its_grant_applies_at_acceptance_only_when_it_mat
         let (_, bytes) = signed_preparation(built, &signer);
         deliver(&guard, &store, &bytes, 3, &book, &Reports::default()).await;
     }
-    assert_eq!(serving(&guard, &store, &sample, 3), [kept.record_id.clone()]);
+    assert_eq!(
+        serving(&guard, &store, &sample, 3),
+        std::slice::from_ref(&kept.record_id)
+    );
     assert!(serving(&guard, &store, &other, 3).is_empty());
 }
 
@@ -435,7 +450,13 @@ async fn a_revoke_signed_by_this_computers_vault_narrows_its_grant() {
     let bytes = records::encode_container(&revoke, &vault, signature.as_ref(), None).unwrap();
     assert_eq!(
         guard
-            .deliver(&store, &bytes, || 4, ready(Some(book())), &Reports::default())
+            .deliver(
+                &store,
+                &bytes,
+                || 4,
+                ready(Some(book())),
+                &Reports::default()
+            )
             .await
             .unwrap(),
         applied()
@@ -506,7 +527,10 @@ async fn removing_another_computers_grant_shows_its_copy_removed_until_the_revok
         off_target_intents(&store),
         [(OTHER.to_owned(), copy.id.clone(), None, true)]
     );
-    assert!(store.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
     assert!(store.fleet_secret_inert_listing().unwrap().copies[0].removed);
 }
 

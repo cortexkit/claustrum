@@ -591,6 +591,84 @@ fn signed_deletes_keep_the_per_vault_key_in_fleet_mode() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM agent_secrets"), 0);
 }
 
+#[test]
+fn secret_deletes_and_grant_removals_run_on_a_non_home_vault_only_after_the_switch() {
+    let (_root, store) = setup("delete-non-home");
+    register_phone(&store);
+    // The home is set directly: the audited setter refuses a vault that still holds
+    // secrets, and part A sync leaves a copy of every secret on every computer.
+    execute(
+        &store,
+        &format!(
+            "INSERT OR REPLACE INTO settings (name,value,updated_at_ms)
+             VALUES ('secrets.home_member','fed-computer:{OTHER_MACHINE}',0)"
+        ),
+    );
+    let delete_request = || {
+        store.secret_phone_operation(
+            ROUTE_FP,
+            Some("pair-A"),
+            NOW,
+            &PhoneOperation::DeleteRequest { name: "key".into() },
+            || true,
+            || NOW,
+        )
+    };
+    let revoke = || {
+        store.secret_phone_operation(
+            ROUTE_FP,
+            Some("pair-A"),
+            NOW,
+            &PhoneOperation::Revoke {
+                grant_id: "0123456789abcdef0123456789abcdef".into(),
+            },
+            || true,
+            || NOW,
+        )
+    };
+    assert_eq!(
+        delete_request().unwrap()["error"]["code"],
+        "secret_home_elsewhere"
+    );
+    assert_eq!(revoke().unwrap()["error"]["code"], "secret_home_elsewhere");
+    assert_eq!(
+        store.secret_desktop_delete_request("key", || NOW).unwrap()["error"]["code"],
+        "secret_home_elsewhere"
+    );
+
+    switch_to_fleet(&store);
+    assert_eq!(revoke().unwrap(), json!({"outcome":"not_found"}));
+    let request = delete_request().unwrap();
+    assert!(request.get("error").is_none(), "{request}");
+    let bytes = serde_json::to_vec(
+        &json!({"v":"ck-secret-use-envelope/v1","items":[item(&request)],
+        "decision":"delete","duration":"none","grant_expires_at_ms":request["expires_at_ms"],
+        "device_fingerprint":ROUTE_FP,"issued_at_ms":NOW}),
+    )
+    .unwrap();
+    let signature: p256::ecdsa::Signature = phone_key().sign(&bytes);
+    let reply = store
+        .secret_phone_operation(
+            ROUTE_FP,
+            Some("pair-A"),
+            NOW,
+            &PhoneOperation::DeleteCommit {
+                envelope: bytes,
+                signature: signature.to_der().as_bytes().to_vec(),
+            },
+            || true,
+            || NOW,
+        )
+        .unwrap();
+    assert_eq!(reply, granted(&[&request]));
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM agent_secrets"), 0);
+    // The Desktop's delete is no longer refused by the home either; the name is gone.
+    assert_eq!(
+        store.secret_desktop_delete_request("key", || NOW),
+        Err(SecretError::NotFound)
+    );
+}
+
 fn enable_dev_desktop(store: &EncryptedStore) {
     store
         .set_secret_dev_desktop_approvals_audited(

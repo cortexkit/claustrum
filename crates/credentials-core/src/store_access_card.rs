@@ -213,6 +213,10 @@ impl EncryptedStore {
     pub fn access_feed_needed(&self, clock: impl FnOnce() -> i64) -> Result<bool, SecretError> {
         self.store
             .with_conn(|conn| {
+                let now = clock();
+                if super::store_agent_secrets::fleet_agent_cards::feed_needed(conn, now)? {
+                    return Ok(true);
+                }
                 conn.query_row(
                     concat!(
                         "SELECT EXISTS(SELECT 1 FROM access_requests WHERE ",
@@ -226,7 +230,7 @@ impl EncryptedStore {
                         "OR EXISTS(SELECT 1 FROM bot_grant_proposals ",
                         "WHERE state IN ('pending', 'filed') AND deliver_until_ms >= ?1)",
                     ),
-                    [clock()],
+                    [now],
                     |row| row.get(0),
                 )
             })
@@ -264,8 +268,31 @@ impl EncryptedStore {
         grant_cards: &[MigrationCardAnswer<'_>],
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
+        self.apply_consent_answers_page_with_agent_cards(
+            since,
+            cursor,
+            is_final,
+            (records, grant_cards),
+            &[],
+            clock,
+        )
+    }
+
+    pub fn apply_consent_answers_page_with_agent_cards(
+        &self,
+        since: i64,
+        cursor: i64,
+        is_final: bool,
+        (records, grant_cards): (&[AccessAnswer<'_>], &[MigrationCardAnswer<'_>]),
+        agent_cards: &[serde_json::Value],
+        clock: impl FnOnce() -> i64,
+    ) -> Result<(), SecretError> {
         if cursor < since
-            || (cursor == since && (!is_final || !records.is_empty() || !grant_cards.is_empty()))
+            || (cursor == since
+                && (!is_final
+                    || !records.is_empty()
+                    || !grant_cards.is_empty()
+                    || !agent_cards.is_empty()))
         {
             return Err(SecretError::StoreError);
         }
@@ -279,6 +306,9 @@ impl EncryptedStore {
             }
             for answer in grant_cards {
                 migration_card_answer(tx, answer, now)?;
+            }
+            for record in agent_cards {
+                super::store_agent_secrets::fleet_agent_cards::observe_feed_record(tx, record)?;
             }
             if cursor != since {
                 let changed = tx.execute(

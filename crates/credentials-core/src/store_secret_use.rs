@@ -21,7 +21,7 @@ pub struct SecretUseOutcome {
 
 pub(super) struct Record {
     pub incarnation: String,
-    scope: SecretScope,
+    pub(super) scope: SecretScope,
     material: SecretMaterial,
 }
 

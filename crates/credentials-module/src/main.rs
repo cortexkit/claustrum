@@ -3465,6 +3465,12 @@ async fn serve_read_request(
             match serve_secret_call(surface, admin, principal.as_ref(), method, &request.params)
                 .await?
             {
+                secret_use::UseAnswer::Reply(reply)
+                    if method == "secret.use" && reply["status"] == "approval_required" =>
+                {
+                    routes.access_card_wake().notify_one();
+                    wrap_result(reply)
+                }
                 secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
                 secret_use::UseAnswer::InvalidParams => {
                     let detail = if method == "secret.ssh_sign" {

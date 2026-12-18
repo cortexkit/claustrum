@@ -38,6 +38,9 @@ fn secret_migrations_create_the_pinned_secret_tables() {
         tables,
         [
             "agent_secrets",
+            "secret_agent_card_generations",
+            "secret_agent_card_withdrawals",
+            "secret_agent_cards",
             "secret_approval_replies",
             "secret_decline_cooldowns",
             "secret_deposit_tombstones",

@@ -28,6 +28,8 @@ mod approval;
 pub(super) use approval::delete_synced_secret_rows_tx;
 #[path = "store_flow_entry_approval.rs"]
 mod entry_approval;
+#[path = "store_fleet_agent_cards.rs"]
+pub(super) mod fleet_agent_cards;
 pub use entry_approval::EntryApprovalSelector;
 #[path = "store_credential_permissions.rs"]
 mod credential_permissions;

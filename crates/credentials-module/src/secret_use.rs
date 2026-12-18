@@ -551,13 +551,31 @@ pub fn serve_on_machine(
         ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
         ParsedUse::ByTarget(call) => (&call.scope, call.worker_parent.as_ref()),
     };
+    let original_asking = stamp.as_ref().map(|stamp| AskingScope {
+        owner: owner(&stamp.owner),
+        kind: if stamp.kind == ScopeKind::Ephemeral {
+            "ephemeral".into()
+        } else {
+            scope.kind.clone()
+        },
+        scope_ref: stamp.scope_ref.clone(),
+        epoch: stamp.scope_epoch,
+    });
     let stamp = stamp
         .as_ref()
         .and_then(|stamp| fleet_stamp(stamp, scope, parent))
         .unwrap_or(VerifiedAgentStamp::Ephemeral);
-    let fleet = match &call {
-        ParsedUse::Named(call) => store.fleet_agent_use(machine, stamp, call, &clock),
-        ParsedUse::ByTarget(call) => store.fleet_agent_use_by_target(machine, stamp, call, &clock),
+    let fleet = match (&call, machine.zip(original_asking.as_ref())) {
+        (ParsedUse::Named(call), Some((machine, asking))) => {
+            store.fleet_agent_use_for_card(machine, stamp, asking, call, &clock)
+        }
+        (ParsedUse::ByTarget(call), Some((machine, asking))) => {
+            store.fleet_agent_use_by_target_for_card(machine, stamp, asking, call, &clock)
+        }
+        (ParsedUse::Named(call), None) => store.fleet_agent_use(machine, stamp, call, &clock),
+        (ParsedUse::ByTarget(call), None) => {
+            store.fleet_agent_use_by_target(machine, stamp, call, &clock)
+        }
     };
     let result = match fleet {
         Ok(FleetAgentUse::ForwardedMode) => match call {
@@ -566,7 +584,7 @@ pub fn serve_on_machine(
         },
         Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
         Ok(FleetAgentUse::ApprovalRequired { .. }) => {
-            // Return the status without opening a request that could be approved in forwarded mode.
+            // The vault files fleet cards separately; callers still receive today's status.
             return UseAnswer::Reply(serde_json::json!({"status": "approval_required"}));
         }
         Err(error) => Err(error),

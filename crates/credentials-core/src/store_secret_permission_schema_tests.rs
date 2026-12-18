@@ -100,7 +100,7 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     .unwrap();
 }
 
-pub(super) const TABLES: [(&str, &str); 19] = [
+pub(super) const TABLES: [(&str, &str); 22] = [
         ("fleet_records_caught_up_receipts", "receipt_id fleet_id through_revision received_at_ms"),
         ("fleet_secret_grant_use", "grant_id row_key destination methods incarnation credential_id entry_fingerprint entry_replaced binding_name resolved_provider first_released last_use_ms destination_changed"),
         ("fleet_secret_inert_copies", "fleet_id target_computer_id record_id record_digest record payload"),
@@ -110,6 +110,9 @@ pub(super) const TABLES: [(&str, &str); 19] = [
         ("retired_flow_entry_grants", "grant_id provider name flow_id flow_version flow_code_hash flow_install_id connect_ref credential_id incarnation fingerprint replaced host location path_prefix methods granted_at_ms envelope_sha256 card_ref first_released last_use_ms retired_at_ms"),
         ("retired_secret_flow_grants", "grant_id secret_name incarnation flow_id flow_version flow_code_hash flow_install_id methods granted_at_ms envelope_sha256 card_ref first_released last_use_ms asking_member_id retired_at_ms"),
         ("retired_secret_grants", "grant_id secret_name incarnation scope_owner scope_kind scope_ref coverage duration expires_at_ms granted_at_ms envelope_sha256 agent_id card_ref first_released last_use_ms asking_member_id local_use session_epoch settlement_destination retired_at_ms"),
+        ("secret_agent_card_generations", "computer_id agent_id secret_name incarnation generation"),
+        ("secret_agent_card_withdrawals", "card_id request_id"),
+        ("secret_agent_cards", "request_id fleet_id computer_id head_agent_id secret_name incarnation asking_owner asking_kind asking_ref asking_epoch coverage request_body expires_at_ms local_program active attempts recovery_attempted card_id settled_card_id answer_until_ms retry_feed_owed"),
         ("secret_decline_cooldowns", "computer_id agent_id secret_name incarnation until_ms"),
         ("secret_filed_request_generations", "request_id fingerprint registration_generation"),
         ("secret_filed_requests", "request_id statement_bytes statement_sha256 request_expires_at_ms mode filing_destination"),

@@ -13,8 +13,10 @@ pub const MAX_SECRET_JSON_INTEGER: u64 = (1 << 53) - 1;
 pub const USE_STATEMENT_V2: &str = "ck-secret-use-statement/v2";
 pub const FLOW_STATEMENT_V2: &str = "ck-secret-flow-statement/v2";
 pub const USE_STATEMENT_V3: &str = "ck-secret-use-statement/v3";
+pub const USE_STATEMENT_FLEET: &str = "ck-secret-use-statement/v4";
 pub const FLOW_STATEMENT_V3: &str = "ck-secret-flow-statement/v3";
 pub const LOCAL_USE_STATEMENT: &str = "ck-secret-local-use-statement/v1";
+pub const LOCAL_USE_STATEMENT_FLEET: &str = "ck-secret-local-use-statement/v2";
 pub const LOCAL_USE_STATEMENT_TAG: &[u8] = b"ck-secret-local-use-statement/v1";
 pub const MAX_LOCAL_COMMAND_BYTES: usize = 2048;
 pub const MAX_LOCAL_WORKDIR_BYTES: usize = 1024;
@@ -728,6 +730,35 @@ pub fn approval_statement_for_asker<'a>(
         statement["asking_member_id"] = json!(asking_member);
     }
     statement
+}
+
+/// A fleet card's local choices never extend to a head's workers.
+pub fn fleet_approval_statement(
+    id: &str,
+    member: &str,
+    incarnation: &str,
+    call: &super::SecretUse,
+    destination: &super::SecretScope,
+    expiry: i64,
+) -> Result<serde_json::Value, SecretError> {
+    use serde_json::json;
+    if let super::UseTarget::LocalProgram(local) = &call.target {
+        let mut statement =
+            local_approval_statement(id, member, incarnation, call, local, None, expiry, "")?;
+        statement["v"] = json!(LOCAL_USE_STATEMENT_FLEET);
+        statement["mode"] = json!("fleet");
+        return Ok(statement);
+    }
+    let subject = AgentApprovalSubject {
+        coverage: "scope",
+        ..AgentApprovalSubject::from(call)
+    };
+    let mut statement =
+        approval_statement_for_asker(id, member, incarnation, subject, destination, expiry, "");
+    statement["v"] = json!(USE_STATEMENT_FLEET);
+    statement["mode"] = json!("fleet");
+    statement["durations"] = json!(["once", "session"]);
+    Ok(statement)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

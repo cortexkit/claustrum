@@ -77,6 +77,83 @@ CREATE TABLE secret_filed_request_generations (
     PRIMARY KEY (request_id, fingerprint)
 );
 
+-- Each head's logical request advances independently of its open cards.
+CREATE TABLE secret_agent_card_generations (
+    computer_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    secret_name TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation > 0),
+    PRIMARY KEY (computer_id, agent_id, secret_name, incarnation)
+);
+
+-- Keep the original request body through uncertain sends and stale-card withdrawal.
+CREATE TABLE secret_agent_cards (
+    request_id TEXT PRIMARY KEY NOT NULL REFERENCES secret_filed_requests(request_id),
+    fleet_id TEXT NOT NULL,
+    computer_id TEXT NOT NULL,
+    head_agent_id TEXT,
+    secret_name TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    asking_owner TEXT NOT NULL,
+    asking_kind TEXT NOT NULL,
+    asking_ref TEXT NOT NULL,
+    asking_epoch INTEGER NOT NULL,
+    coverage TEXT NOT NULL,
+    request_body BLOB NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    local_program INTEGER NOT NULL CHECK (local_program IN (0, 1)),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    recovery_attempted INTEGER NOT NULL DEFAULT 0 CHECK (recovery_attempted IN (0, 1)),
+    card_id TEXT,
+    settled_card_id TEXT,
+    answer_until_ms INTEGER,
+    retry_feed_owed INTEGER NOT NULL DEFAULT 0 CHECK (retry_feed_owed IN (0, 1))
+);
+CREATE INDEX secret_agent_cards_subject ON secret_agent_cards (secret_name, incarnation, active);
+CREATE INDEX secret_agent_cards_asker ON secret_agent_cards (asking_owner, asking_ref, asking_kind, asking_epoch);
+
+CREATE TABLE secret_agent_card_withdrawals (
+    card_id TEXT PRIMARY KEY NOT NULL,
+    request_id TEXT NOT NULL REFERENCES secret_agent_cards(request_id)
+);
+
+-- Closing one request disables its alternatives, even if a signed record is waiting for verification.
+CREATE TRIGGER secret_agent_card_closed AFTER UPDATE OF active ON secret_agent_cards
+WHEN OLD.active = 1 AND NEW.active = 0
+BEGIN
+    UPDATE secret_prepared_records SET active = 0 WHERE request_id = OLD.request_id;
+    UPDATE secret_pending_requests SET consumed = 1 WHERE request_id = OLD.request_id;
+END;
+
+-- An in-place destination edit must consume the old request even if the destination is restored.
+CREATE TRIGGER secret_agent_card_destination_changed AFTER UPDATE ON agent_secrets
+WHEN OLD.incarnation IS NOT NEW.incarnation OR OLD.kind IS NOT NEW.kind
+    OR OLD.host IS NOT NEW.host OR OLD.path_prefix IS NOT NEW.path_prefix
+    OR OLD.location IS NOT NEW.location OR OLD.origin IS NOT NEW.origin
+    OR OLD.scope_json IS NOT NEW.scope_json OR OLD.state IS NOT NEW.state
+BEGIN
+    UPDATE secret_agent_cards SET active = 0
+        WHERE secret_name = OLD.name AND incarnation = OLD.incarnation AND active = 1;
+END;
+
+-- Sync can replace a destination by deleting the old row and creating a new incarnation.
+CREATE TRIGGER secret_agent_card_subject_deleted AFTER DELETE ON agent_secrets
+BEGIN
+    UPDATE secret_agent_cards SET active = 0
+        WHERE secret_name = OLD.name AND incarnation = OLD.incarnation AND active = 1;
+END;
+
+-- A newer verified head stamp invalidates older cards even if the new use never reaches filing.
+CREATE TRIGGER secret_agent_card_head_epoch_changed AFTER UPDATE OF highest_epoch ON secret_head_stamps
+WHEN NEW.highest_epoch > OLD.highest_epoch
+BEGIN
+    UPDATE secret_agent_cards SET active = 0
+        WHERE asking_owner = NEW.owner AND asking_ref = NEW.scope_ref
+            AND asking_epoch < NEW.highest_epoch AND asking_kind = 'head' AND active = 1;
+END;
+
 -- A committed card answer waits here without granting authority until verified.
 CREATE TABLE secret_pending_answers (
     card_id TEXT NOT NULL PRIMARY KEY,

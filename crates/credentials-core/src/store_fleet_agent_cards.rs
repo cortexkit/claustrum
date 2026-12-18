@@ -1,0 +1,429 @@
+//! Durable filing for fleet agent approval cards. A broker settlement alone grants nothing.
+
+use super::super::{
+    fleet_records::{secrets::SecretPin, FleetRecordTransaction},
+    fleet_store::CURRENT_FLEET_SETTING,
+    get_sql_uint, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore,
+};
+use super::use_secret::Record;
+use crate::{
+    agent_secret::{
+        fleet_approval_statement, request_id, AskingScope, SecretError, SecretUse, UseTarget,
+        MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
+    },
+    fleet_record_guard::{
+        AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput, VerifiedAgentStamp,
+    },
+};
+use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::{json, Value};
+
+/// Store the statement and all unsigned alternatives in the transaction that found no live grant.
+/// The forwarded approval path cannot settle fleet requests.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare(
+    tx: &Transaction<'_>,
+    records: &FleetRecordTransaction<'_, '_>,
+    guard: &FleetRecordGuard,
+    stamp: VerifiedAgentStamp<'_>,
+    asking: &AskingScope,
+    call: &SecretUse,
+    secret: &Record,
+    now: i64,
+) -> rusqlite::Result<Result<(), SecretError>> {
+    let fleet = records.current_fleet()?;
+    if fleet.is_empty() {
+        return Ok(Ok(()));
+    }
+    let local_program = matches!(call.target, UseTarget::LocalProgram(_));
+    let head = if local_program {
+        None
+    } else {
+        stamp.preparation_agent_id()
+    };
+    let machine = guard.machine_id();
+    let epoch = sql_i64(asking.epoch)?;
+    let latest: Option<i64> = tx.query_row(
+        "SELECT MAX(epoch) FROM (
+            SELECT asking_epoch AS epoch FROM secret_agent_cards
+             WHERE asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3
+            UNION ALL
+            SELECT highest_epoch FROM secret_head_stamps WHERE owner=?1 AND scope_ref=?2 AND ?3='head'
+         )",
+        params![asking.owner, asking.scope_ref, asking.kind],
+        |r| r.get(0),
+    )?;
+    if latest.is_some_and(|latest| epoch < latest) {
+        return Ok(Ok(()));
+    }
+    tx.execute(
+        "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
+           (asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3 AND asking_epoch<?4)
+           OR COALESCE(answer_until_ms,expires_at_ms)<=?5 OR fleet_id!=?6
+           OR (head_agent_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM secret_prepared_records p
+                 WHERE p.request_id=secret_agent_cards.request_id AND p.active=1)))",
+        params![
+            asking.owner,
+            asking.scope_ref,
+            asking.kind,
+            epoch,
+            now,
+            fleet
+        ],
+    )?;
+    if !local_program {
+        let prior: Option<(String, bool)> = tx.query_row(
+            "SELECT request_id, asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
+                                AND asking_epoch=?8 AND coverage=?9
+               FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
+                AND incarnation=?3 AND head_agent_id IS ?4
+                AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
+            params![machine, call.name, secret.incarnation, head, asking.owner, asking.scope_ref,
+                asking.kind, epoch, call.coverage],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        match prior {
+            Some((_, true)) => return Ok(Ok(())),
+            Some((id, false)) => close(tx, &id)?,
+            None => {}
+        }
+    }
+    let (total, scope_count): (usize, usize) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3),0)
+           FROM secret_agent_cards WHERE active=1",
+        params![asking.owner, asking.scope_ref, asking.kind],
+        |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
+    )?;
+    if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
+        return Ok(Ok(()));
+    }
+
+    let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
+    let Some(mut expiry) = now.checked_add(SECRET_PENDING_LIFETIME_LIMIT_MS) else {
+        return Ok(Err(SecretError::InvalidParams));
+    };
+    let mut alternatives = Vec::new();
+    if let Some(head) = head {
+        let durations = [
+            AgentPermissionDuration::Hour,
+            AgentPermissionDuration::Permanent { workers: false },
+        ]
+        .into_iter()
+        .chain(
+            (call.coverage == "agent_and_workers")
+                .then_some(AgentPermissionDuration::Permanent { workers: true }),
+        );
+        for duration in durations {
+            let built = match guard.build_secret_permission(
+                &fleet,
+                now,
+                vec![],
+                SecretPermissionInput::Agent {
+                    name: &call.name,
+                    agent_id: head,
+                    duration,
+                    destination: &secret.scope,
+                },
+            ) {
+                Ok(built) => built,
+                Err(error) => return Ok(Err(error)),
+            };
+            expiry = expiry.min(built.deliver_until_ms);
+            alternatives.push(built);
+        }
+    }
+    let member = format!("fed-computer:{machine}");
+    let statement = match fleet_approval_statement(
+        &id,
+        &member,
+        &secret.incarnation,
+        call,
+        &secret.scope,
+        expiry,
+    ) {
+        Ok(statement) => statement,
+        Err(error) => return Ok(Err(error)),
+    };
+    let bytes = encode(&statement)?;
+    let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
+    let body = if let Some(head) = head {
+        let generation: u64 = tx.query_row(
+            "INSERT INTO secret_agent_card_generations (computer_id,agent_id,secret_name,incarnation,generation)
+                VALUES (?1,?2,?3,?4,1) ON CONFLICT DO UPDATE SET generation=generation+1 RETURNING generation",
+            params![machine, head, call.name, secret.incarnation],
+            |r| get_sql_uint(r, 0),
+        )?;
+        let dedup_key = sha256_hex_of_bytes(&encode(&json!([
+            machine,
+            head,
+            call.name,
+            secret.incarnation,
+            generation
+        ]))?);
+        let pin = SecretPin::Secret(secret.incarnation.clone());
+        for alternative in &alternatives {
+            records.save_secret_preparation(
+                alternative,
+                &pin,
+                &call.name,
+                None,
+                None,
+                Some((&id, generation)),
+            )?;
+        }
+        json!({"kind":"grant", "dedup_key":dedup_key, "grant":{
+            "alternatives": alternatives.iter().map(|alternative| json!({
+                "record_b64url":BASE64_URL_SAFE_NO_PAD.encode(&alternative.record_bytes),
+                "payload_b64url":BASE64_URL_SAFE_NO_PAD.encode(&alternative.payload_bytes),
+            })).collect::<Vec<_>>(),
+            "local_choices":["once","session"], "local_statement_b64url":statement_b64url,
+        }})
+    } else {
+        json!({"kind":"secret_use", "dedup_key":id, "secret_use":{"items":[{
+            "request_id":id, "statement_b64url":statement_b64url,
+        }]}})
+    };
+    tx.execute(
+        "INSERT INTO secret_filed_requests (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
+             VALUES (?1,?2,?3,?4,'fleet',?5)",
+        params![id, bytes, sha256_hex_of_bytes(&bytes), expiry, secret.scope.use_fields().to_string()],
+    )?;
+    tx.execute(
+        "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
+             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        params![id, fleet, machine, head, call.name, secret.incarnation, asking.owner, asking.kind,
+            asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
+    )?;
+    Ok(Ok(()))
+}
+
+fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| rusqlite_err("fleet card encoding failed"))
+}
+
+fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE secret_agent_cards SET active=0 WHERE request_id=?1 AND active=1",
+        [id],
+    )?;
+    Ok(())
+}
+
+pub struct AgentCardAttempt {
+    pub body: Value,
+    pub retry: bool,
+}
+
+fn store_error(_: impl std::error::Error) -> SecretError {
+    SecretError::StoreError
+}
+
+impl EncryptedStore {
+    pub fn sweep_agent_card_filings(&self, now: i64, feed_read: bool) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
+                    (COALESCE(answer_until_ms,expires_at_ms)<=?1 OR
+                     fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))",
+                params![now, CURRENT_FLEET_SETTING],
+            )?;
+            if feed_read {
+                tx.execute(
+                    "UPDATE secret_agent_cards SET retry_feed_owed=0 WHERE retry_feed_owed=1",
+                    [],
+                )?;
+            }
+            Ok(())
+        })
+        .map_err(store_error)
+    }
+
+    pub fn agent_card_filing_candidates(&self, now: i64) -> Result<Vec<String>, SecretError> {
+        self.store.with_conn(|conn| {
+            let mut rows = conn.prepare(
+                "SELECT request_id FROM secret_agent_cards WHERE expires_at_ms>?1 AND card_id IS NULL
+                    AND settled_card_id IS NULL AND (active=1 OR (attempts>0 AND recovery_attempted=0))
+                 ORDER BY active, request_id",
+            )?;
+            let ids = rows.query_map([now], |r| r.get(0))?.collect();
+            ids
+        }).map_err(store_error)
+    }
+
+    pub fn claim_agent_card_filing(
+        &self,
+        id: &str,
+        now: i64,
+        feed_read: bool,
+    ) -> Result<Option<AgentCardAttempt>, SecretError> {
+        self.fenced_write(|tx| {
+            let claimed = tx.query_row(
+                "UPDATE secret_agent_cards
+                    SET attempts=attempts+1, recovery_attempted=CASE WHEN active=0 THEN 1 ELSE recovery_attempted END
+                  WHERE request_id=?1 AND expires_at_ms>?2 AND card_id IS NULL AND settled_card_id IS NULL
+                    AND (attempts=0 OR ?3) AND (
+                        (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
+                        OR (active=0 AND attempts>0 AND recovery_attempted=0))
+                  RETURNING request_body, attempts>1",
+                params![id, now, feed_read, CURRENT_FLEET_SETTING],
+                |r| Ok((r.get::<_,Vec<u8>>(0)?, r.get::<_,bool>(1)?)),
+            ).optional()?;
+            let Some((bytes, retry)) = claimed else { return Ok(None); };
+            if !retry {
+                tx.execute(
+                    "INSERT INTO secret_filed_request_generations (request_id,fingerprint,registration_generation)
+                       SELECT ?1,fingerprint,registration_generation FROM fleet_counted_device_keys WHERE state='counting'",
+                    [id],
+                )?;
+            }
+            let body = serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("fleet card body corrupt"))?;
+            Ok(Some(AgentCardAttempt { body, retry }))
+        }).map_err(store_error)
+    }
+
+    /// Record the reply before doing more feed I/O. A retry must cross the feed again
+    /// before withdrawing anything: another card may have settled while the RPC was in flight.
+    pub fn record_agent_card_filing(
+        &self,
+        id: &str,
+        card_id: Option<&str>,
+        retry: bool,
+        definitive_failure: bool,
+    ) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            if let Some(card_id) = card_id {
+                tx.execute(
+                    "UPDATE secret_agent_cards SET card_id=?2, retry_feed_owed=?3 WHERE request_id=?1",
+                    params![id, card_id, retry],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id)
+                       SELECT ?2,request_id FROM secret_agent_cards
+                        WHERE request_id=?1 AND settled_card_id IS NOT NULL AND settled_card_id!=?2",
+                    params![id, card_id],
+                )?;
+            } else if definitive_failure {
+                close(tx, id)?;
+                tx.execute("UPDATE secret_agent_cards SET recovery_attempted=1 WHERE request_id=?1", [id])?;
+            }
+            Ok(())
+        }).map_err(store_error)
+    }
+
+    pub fn agent_card_withdrawals(&self, now: i64) -> Result<Vec<String>, SecretError> {
+        self.store.with_conn(|conn| {
+            let mut rows = conn.prepare(
+                "SELECT card_id FROM secret_agent_cards WHERE expires_at_ms>?1 AND active=0
+                      AND card_id IS NOT NULL AND settled_card_id IS NULL AND retry_feed_owed=0
+                 UNION
+                 SELECT w.card_id FROM secret_agent_card_withdrawals w
+                  JOIN secret_agent_cards c USING(request_id) WHERE c.expires_at_ms>?1 AND c.retry_feed_owed=0",
+            )?;
+            let ids = rows.query_map([now], |r| r.get(0))?.collect();
+            ids
+        }).map_err(store_error)
+    }
+
+    pub fn confirm_agent_card_withdrawal(&self, card_id: &str) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            tx.execute("DELETE FROM secret_agent_card_withdrawals WHERE card_id=?1", [card_id])?;
+            tx.execute(
+                "UPDATE secret_agent_cards SET card_id=NULL, recovery_attempted=1 WHERE active=0 AND card_id=?1",
+                [card_id],
+            )?;
+            Ok(())
+        }).map_err(store_error)
+    }
+}
+
+pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE expires_at_ms>?1
+                        AND (active=1 OR (attempts>0 AND (card_id IS NOT NULL OR recovery_attempted=0))))",
+        [now],
+        |r| r.get(0),
+    )
+}
+
+/// Track whether Approvals has settled the card, without giving its answer authority.
+/// The answer handler must validate the chosen alternative in this transaction before
+/// `FleetRecordGuard` can accept its record, or verify a local choice before creating a grant.
+pub(in crate::store) fn observe_feed_record(
+    tx: &Transaction<'_>,
+    record: &Value,
+) -> rusqlite::Result<()> {
+    let Some(card_id) = record["elicitation_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    let statement = match record["kind"].as_str() {
+        Some("grant") => record.pointer("/grant/local_statement_b64url"),
+        Some("secret_use")
+            if record["secret_use"]["items"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1) =>
+        {
+            record.pointer("/secret_use/items/0/statement_b64url")
+        }
+        _ => None,
+    };
+    let statement = statement
+        .and_then(Value::as_str)
+        .and_then(|b64| BASE64_URL_SAFE_NO_PAD.decode(b64).ok());
+    let own: Option<(String, Option<String>, Option<String>, i64)> = tx.query_row(
+        "SELECT c.request_id,c.card_id,c.settled_card_id,c.expires_at_ms FROM secret_agent_cards c
+            JOIN secret_filed_requests f USING(request_id)
+           WHERE c.attempts>0 AND (c.card_id=?1 OR (f.statement_sha256=?2 AND f.statement_bytes=?3))",
+        params![card_id, statement.as_deref().map(sha256_hex_of_bytes), statement],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+    ).optional()?;
+    let Some((id, filed, settled, expiry)) = own else {
+        return Ok(());
+    };
+    match record["state"].as_str() {
+        Some("answered") => {
+            if settled.is_some() {
+                // A second settlement cannot replace the first or cause another filing.
+                return Ok(());
+            }
+            let choice = record["answered_choice_id"].as_str().unwrap_or_default();
+            let until = match choice.strip_prefix("grant:") {
+                Some(grant_id) => tx.query_row(
+                    "SELECT deliver_until_ms FROM secret_prepared_records WHERE request_id=?1 AND record_id=?2",
+                    params![id,grant_id], |r| r.get::<_,i64>(0),
+                ).optional()?.unwrap_or(expiry),
+                None => expiry,
+            };
+            tx.execute(
+                "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1",
+                params![id, card_id, until],
+            )?;
+            if let Some(other) = filed.filter(|filed| filed != card_id) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id) VALUES (?1,?2)",
+                    params![other,id],
+                )?;
+            }
+        }
+        Some("expired" | "withdrawn") => {
+            if settled.is_none() {
+                close(tx, &id)?;
+            }
+            tx.execute(
+                "DELETE FROM secret_agent_card_withdrawals WHERE card_id=?1",
+                [card_id],
+            )?;
+            tx.execute(
+                "UPDATE secret_agent_cards SET card_id=NULL,recovery_attempted=1 WHERE request_id=?1 AND card_id=?2",
+                params![id,card_id],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}

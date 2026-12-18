@@ -29,6 +29,24 @@ impl EncryptedStore {
         self.fleet_agent_use_inner(
             machine,
             stamp,
+            None,
+            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            clock,
+        )
+    }
+
+    pub fn fleet_agent_use_for_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUse,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_inner(
+            Some(machine),
+            stamp,
+            Some(asking_scope),
             |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
             clock,
         )
@@ -41,10 +59,33 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_by_target_inner(machine, stamp, None, call, clock)
+    }
+
+    pub fn fleet_agent_use_by_target_for_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_by_target_inner(Some(machine), stamp, Some(asking_scope), call, clock)
+    }
+
+    fn fleet_agent_use_by_target_inner(
+        &self,
+        machine: Option<&str>,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: Option<&AskingScope>,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
         let mut unknown = false;
         let result = self.fleet_agent_use_inner(
             machine,
             stamp,
+            asking_scope,
             |store, tx| {
                 let selected = store.select_basic_auth(tx, call)?;
                 unknown = matches!(selected, Err(SecretError::NotFound));
@@ -62,6 +103,7 @@ impl EncryptedStore {
         &self,
         machine: Option<&str>,
         stamp: VerifiedAgentStamp<'_>,
+        asking_scope: Option<&AskingScope>,
         resolve: impl FnOnce(
             &Self,
             &Transaction<'_>,
@@ -146,6 +188,20 @@ impl EncryptedStore {
                             reply,
                             last_use: None,
                         })));
+                    }
+                    if let Some(asking_scope) = asking_scope {
+                        if let Err(error) = super::super::fleet_agent_cards::prepare(
+                            raw,
+                            &records,
+                            &guard,
+                            stamp,
+                            asking_scope,
+                            call,
+                            &record,
+                            now,
+                        )? {
+                            return Ok(Err(error));
+                        }
                     }
                 }
                 Ok(Ok(FleetAgentUse::ApprovalRequired {

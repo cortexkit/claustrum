@@ -1,4 +1,4 @@
-//! Removing secret grants after the switch: a removal narrows at once in the same
+//! Removing secret grants once this vault uses fleet permissions: a removal narrows at once in the same
 //! transaction that queues its signed revoke, a stored revoke cuts a secret grant only when
 //! it lists exactly the grant's computers and names its id, and a removal of another
 //! computer's grant narrows the inert copy here until its signed revoke returns.

@@ -598,9 +598,9 @@ impl EncryptedStore {
             let role = super::operator::secret_home_role_conn(tx);
             let discovering_remote_home = matches!(op, PhoneOperation::Home)
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
-            // After the switch a secret delete runs on every vault and reaches the others
-            // through part A sync, and a grant removal becomes a signed revoke for the grant's
-            // computer, so the secrets home no longer refuses either.
+            // Once this vault uses fleet permissions a secret delete runs on every vault and the
+            // secret sync carries it to the others, and a grant removal becomes a signed revoke
+            // for the grant's computer, so the secrets home no longer refuses either.
             let any_vault_removal = matches!(op, PhoneOperation::DeleteRequest { .. } | PhoneOperation::DeleteCommit { .. } | PhoneOperation::Revoke { .. })
                 && super::removal::removal_on_any_vault(tx)?;
             let role_refusal = if discovering_remote_home || any_vault_removal { None } else { role.phone_deposit_refusal() };

@@ -595,8 +595,8 @@ fn signed_deletes_keep_the_per_vault_key_in_fleet_mode() {
 fn secret_deletes_and_grant_removals_run_on_a_non_home_vault_only_after_the_switch() {
     let (_root, store) = setup("delete-non-home");
     register_phone(&store);
-    // The home is set directly: the audited setter refuses a vault that still holds
-    // secrets, and part A sync leaves a copy of every secret on every computer.
+    // The home setting is written directly: `set_secret_home_audited` refuses a vault that
+    // still holds secrets, and the secret sync leaves a copy of every secret on every computer.
     execute(
         &store,
         &format!(

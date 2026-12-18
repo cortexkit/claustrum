@@ -233,8 +233,8 @@ fn desktop_computer(
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
-    // After the switch a secret delete runs on every vault and reaches the others through
-    // part A sync, so the secrets home no longer refuses it.
+    // Once this vault uses fleet permissions a secret delete runs on every vault and the
+    // secret sync carries it to the others, so the secrets home no longer refuses it.
     if matches!(op, DesktopApprovalOp::Delete)
         && super::removal::removal_on_any_vault(conn).map_err(|_| Err(SecretError::StoreError))?
     {

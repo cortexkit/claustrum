@@ -957,7 +957,8 @@ pub(crate) fn parse(
             keys(params, &["grant_id"], &[])?;
             let grant_id = text(params, "grant_id")?;
             // A local grant id is a ULID; a fleet grant id is the record id, 32 lowercase
-            // hex digits. The vault answers not_found for a fleet id before its switch.
+            // hex digits. The vault answers not_found for a fleet id until it
+            // uses fleet permissions.
             if !valid_ulid(grant_id) && !is_fleet_record_id(grant_id) {
                 return Err(SecretError::InvalidParams);
             }

@@ -80,8 +80,9 @@ impl EncryptedStore {
 }
 
 /// Whether a secret delete or a grant removal is served on this vault whatever its secrets
-/// home. After the switch every vault deletes through part A sync and removes grants by
-/// signed revoke; before it a non-home vault keeps refusing with `secret_home_elsewhere`.
+/// home. In fleet permission mode every vault serves deletes (the secret sync carries them
+/// to the others) and removes grants by signed revoke; in forwarded mode a non-home vault
+/// keeps refusing with `secret_home_elsewhere`.
 pub(super) fn removal_on_any_vault(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     permission_mode_is_fleet(conn)
 }

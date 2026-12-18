@@ -54,12 +54,12 @@ impl EncryptedStore {
                         .and_then(|plain| VaultRecord::decode(&plain).ok())
                         .map(|record| HomeWatchCandidate {
                             is_refreshable: record.is_refreshable(),
+                            identity: crate::provider_identity::shared_login_identity(&id, &record),
                             credential_id: id.clone(),
                             record_version: version,
                             state,
                             kind: record.kind,
                             refresh_adapter: record.refresh_adapter,
-                            identity: record.identity,
                             detected_plan: record.detected_plan,
                             condition: None,
                         });

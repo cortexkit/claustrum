@@ -99,6 +99,8 @@ pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInvent
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
+/// Shared login copies store the ChatGPT person id their home sent.
+const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 77;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::this_computer_only_ids_read_only;

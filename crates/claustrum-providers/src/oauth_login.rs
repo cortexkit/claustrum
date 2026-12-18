@@ -699,6 +699,13 @@ pub enum ChatgptPersonIdError {
     AccountUserIdMismatch,
 }
 
+/// Whether `value` is acceptable as a ChatGPT person id: a nonempty, bounded ASCII
+/// provider identity. Ids parsed from a token and ids another vault sends for a shared
+/// login are held to this same rule.
+pub fn is_valid_chatgpt_person_id(value: &str) -> bool {
+    claustrum_model::record::is_valid_org_id(value)
+}
+
 /// Read the per-person ChatGPT id from the same nested claims as the workspace id.
 ///
 /// The access token's top-level `sub` is deliberately not consulted: it names a
@@ -716,7 +723,7 @@ fn chatgpt_person_id_from_jwt(jwt: &str) -> Result<Option<String>, ChatgptPerson
     if [chatgpt_user_id, user_id]
         .into_iter()
         .flatten()
-        .any(|id| !claustrum_model::record::is_valid_org_id(id))
+        .any(|id| !is_valid_chatgpt_person_id(id))
     {
         return Err(ChatgptPersonIdError::InvalidUserId);
     }

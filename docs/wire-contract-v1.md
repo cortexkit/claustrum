@@ -909,9 +909,17 @@ workspace have the same `account_id` and different `person_id` values. Top-level
 is a different identity and is never used. If the two user claims disagree, or a present
 `chatgpt_account_user_id` is not exactly `<person_id>__<account_id>`, the vault omits
 `person_id` rather than guessing. Absence means "not known yet", never "same person".
-A re-login into a different seat on the same credential id changes `person_id`. As for
-Claude, rows served from another computer's vault omit `person_id` while retaining
-`account_id` when known.
+A re-login into a different seat on the same credential id changes `person_id`.
+
+A shared login copy (a ChatGPT login whose home is another computer, received through
+that computer's shared-login list) carries the `person_id` its home vault lists for the
+login, on its `list_scoped` row and under the same `read` or `list` coverage as the other
+identity fields. The copy has no `person_id` when the home sent none, either because the
+home does not know the person yet or because it is an older vault that does not send one.
+The receiving vault applies the same validation as for a local ChatGPT person id and drops
+a malformed value, keeping the copy. A copy added by an operator with `remote add`, and
+`credential.get`/`credential.get_scoped` on any copy, carry no `person_id`. Claude copies
+never carry `person_id` or `org_id`. All copies retain `account_id` when known.
 
 **A handle survives repair of the credential it names.** An operator repairing a dead
 credential (`login --replace`, `put --replace`) resets it to `active` and bumps
@@ -2857,14 +2865,16 @@ Each login row contains:
 | `credential_id` | The login's id on the home. |
 | `state` | `active` or `needs_reauth`. |
 | `refresh_adapter` | The home's refresh adapter. |
-| `identity` | The same identity object as the token reply. |
+| `identity` | The same identity object as the token reply, plus an optional `person_id` on a ChatGPT (`openai`) login whose home lists one. |
 | `categories` | The home's category set. |
 | `provider_ids` | The home's stored provider ids, sorted and deduplicated; always present, `[]` when unset. |
 | `detected_plan` | The same detected-plan object as the token reply, or null. |
 | `home_version` | The home's record version. |
 | `condition` | When set, `{reason, since_ms, action_url?}`; otherwise omitted. The reporter is never sent. |
 
-Members ignore unknown login-row fields. If `provider_ids` is absent, members keep
+Members ignore unknown login-row fields. A member keeps `identity.person_id` only on a
+ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
+other `person_id` is dropped without rejecting the row. If `provider_ids` is absent, members keep
 an existing copy's ids and seed an empty set for a new copy.
 When present, the set replaces the ids of a `home_watch` copy in the same transaction
 as its other metadata. Invalid provider-id syntax, duplicates, or a set exceeding

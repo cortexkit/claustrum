@@ -521,6 +521,7 @@ pub(super) fn home_watch_candidates_from_conn(
             continue;
         };
         let is_refreshable = record.is_refreshable();
+        let identity = crate::provider_identity::shared_login_identity(&id, &record);
         let condition = super::conditions::local_condition_conn(conn, &id, &incarnation)?;
         candidates.push(HomeWatchCandidate {
             credential_id: id,
@@ -528,7 +529,7 @@ pub(super) fn home_watch_candidates_from_conn(
             record_version: version,
             kind: record.kind,
             refresh_adapter: record.refresh_adapter,
-            identity: record.identity,
+            identity,
             detected_plan: record.detected_plan,
             condition,
             is_refreshable,

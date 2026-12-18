@@ -1175,6 +1175,63 @@ async fn chatgpt_person_identity_v1_samples() {
     cases.push(relogin_list);
     cases.push(relogin_get);
 
+    // Shared login copies: logins whose home is another computer, held here as the
+    // home's shared-login list described them. One home sent the person id, the other
+    // (like an older home, or a seat whose token names no person yet) sent none.
+    const COPY: &str = "chatgpt:openai:shared-copy";
+    const COPY_UNKNOWN: &str = "chatgpt:openai:shared-copy-unknown";
+    const COPY_PERSON: &str = "person-synthetic-shared-copy";
+    const COPY_HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
+    let mut copies = Rig::new();
+    for id in [COPY, COPY_UNKNOWN] {
+        for operation in [GrantOperation::List, GrantOperation::Read] {
+            grant_for(&copies.store, READER, id, operation);
+        }
+    }
+    let copy_row = |id: &str, person: Option<&str>| credentials_core::federation::RemoteWatchRow {
+        credential_id: id.into(),
+        state: credentials_core::federation::RemoteHomeState::Active,
+        refresh_adapter: Some("openai".into()),
+        identity: credentials_core::record::RecordIdentity {
+            account_id: Some(ACCOUNT.into()),
+            person_id: person.map(str::to_owned),
+            ..Default::default()
+        },
+        categories: Vec::new(),
+        provider_ids: Some(Vec::new()),
+        detected_plan: None,
+        home_version: 4,
+        condition: None,
+    };
+    copies
+        .store
+        .remote_watch_apply_audited(
+            COPY_HOME,
+            "pair",
+            &[copy_row(COPY, Some(COPY_PERSON)), copy_row(COPY_UNKNOWN, None)],
+            credentials_core::federation::RemoteWatchApplyMode::Full,
+            &[],
+        )
+        .unwrap();
+    copies
+        .store
+        .force_remote_incarnation_for_test(COPY, "30000000000000000000000000000003");
+    copies
+        .store
+        .force_remote_incarnation_for_test(COPY_UNKNOWN, "40000000000000000000000000000004");
+    copies.bind(1, reserved(READER));
+    copies.open(1, 3, json!({})).await;
+    let copies_watch = chatgpt_watch_sample("shared_copies_watch_scoped", copies.next().await, 1);
+    cases.push(copies_watch);
+    let copies_list = chatgpt_list_sample(&mut copies, "shared_copies_list_scoped", 1).await;
+    let sent = chatgpt_list_row(&copies_list, COPY);
+    let unsent = chatgpt_list_row(&copies_list, COPY_UNKNOWN);
+    assert_eq!(sent["account_id"], ACCOUNT);
+    assert_eq!(sent["person_id"], COPY_PERSON);
+    assert_eq!(unsent["account_id"], ACCOUNT);
+    assert!(unsent.get("person_id").is_none());
+    cases.push(copies_list);
+
     for (index, case) in cases.iter().enumerate() {
         if case["request"]["method"] == OP_LIST_SCOPED {
             let watch_view = cases[..=index]

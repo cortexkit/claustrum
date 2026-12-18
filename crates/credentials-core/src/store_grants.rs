@@ -64,7 +64,11 @@ fn scoped_remote_rows(
                 record.refresh_adapter.as_deref(),
             );
             let mut identity = record.identity.clone();
-            identity.person_id = None;
+            // A shared copy keeps the ChatGPT person id its home sent. Claude's
+            // separate account and organization UUIDs never travel between vaults.
+            if record.refresh_adapter.as_deref() != Some("openai") {
+                identity.person_id = None;
+            }
             identity.org_id = None;
             (
                 Some(identity),

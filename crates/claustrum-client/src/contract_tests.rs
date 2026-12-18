@@ -979,6 +979,37 @@ fn chatgpt_person_id_replays_present_absent_and_two_seat_producer_samples() {
 }
 
 #[test]
+fn chatgpt_person_id_replays_shared_copy_producer_samples() {
+    let copies =
+        decode_list_scoped_reply(chatgpt_producer_reply("shared_copies_list_scoped")).unwrap();
+    assert!(copies.undecodable_credentials.is_empty());
+    assert_eq!(
+        copies
+            .credentials
+            .iter()
+            .map(|row| (
+                row.id.as_str(),
+                row.account_id.as_deref(),
+                row.person_id.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "chatgpt:openai:shared-copy",
+                Some("workspace-synthetic-shared"),
+                Some("person-synthetic-shared-copy")
+            ),
+            (
+                "chatgpt:openai:shared-copy-unknown",
+                Some("workspace-synthetic-shared"),
+                None
+            ),
+        ]
+    );
+    WatchNotice::decode(&chatgpt_producer_bytes("shared_copies_watch_scoped")).unwrap();
+}
+
+#[test]
 fn chatgpt_person_id_uses_org_id_validation_in_listings_and_served_credentials() {
     let listing = chatgpt_producer_reply("established_list_scoped");
     let served = chatgpt_producer_reply("established_get_scoped");

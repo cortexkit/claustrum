@@ -74,6 +74,20 @@ pub fn person_id_for_record(credential_id: &str, record: &VaultRecord) -> Option
     }
 }
 
+/// The identity a home vault offers its shared login copies: the stored identity, with
+/// a ChatGPT login's person id projected exactly as this vault's own listing projects
+/// it, so a copy names the same person the home's listing shows.
+pub fn shared_login_identity(
+    credential_id: &str,
+    record: &VaultRecord,
+) -> crate::record::RecordIdentity {
+    let mut identity = record.identity.clone();
+    if record.refresh_adapter.as_deref() == Some("openai") {
+        identity.person_id = person_id_for_record(credential_id, record);
+    }
+    identity
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

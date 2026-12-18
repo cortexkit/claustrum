@@ -202,6 +202,23 @@ test('ChatGPT person samples decode present, absent and two-seat identities', as
   }
 })
 
+test('ChatGPT person samples decode shared login copies with and without a person', async () => {
+  const listReply = chatGptReply('shared_copies_list_scoped')
+  const listClient = await clientFor('credential.list_scoped', undefined, () => listReply)
+  try {
+    const copies = await listClient.listScoped()
+    expect(copies).not.toHaveProperty('undecodableRows')
+    expect(copies.rows.map((row) => [row.id, row.accountId, row.personId])).toEqual([
+      ['chatgpt:openai:shared-copy', 'workspace-synthetic-shared', 'person-synthetic-shared-copy'],
+      ['chatgpt:openai:shared-copy-unknown', 'workspace-synthetic-shared', undefined],
+    ])
+    expect(copies.rows[1]).not.toHaveProperty('personId')
+    decodeScopedWatchNotice(chatGptSampleBytes('shared_copies_watch_scoped'))
+  } finally {
+    listClient.close()
+  }
+})
+
 test('ChatGPT person decoders apply organization-id validation', async () => {
   const listReply = chatGptReply('established_list_scoped')
   const listClient = await clientFor('credential.list_scoped', undefined, () => listReply)

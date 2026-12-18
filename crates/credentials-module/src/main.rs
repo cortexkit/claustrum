@@ -4339,6 +4339,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            // Accepts `client_features` on `secret.request_flow_approval`.
+            "flow-install-grants/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
@@ -5232,6 +5234,7 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "flow-install-grants/v1",
                 "fleet-record-sign/v1",
             ]
         );

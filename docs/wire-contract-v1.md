@@ -5030,6 +5030,14 @@ the identity object above, `target` is an API key `{scheme, host, port?, path}` 
 API-shaped target and forbidden with a login target. There is no `coverage`, no `stamp` and
 no Fonso name.
 
+An optional `client_features` lists what the caller can read: at most 16 distinct strings
+of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
+`flow-install-grants` says the caller can put signed grant rows on its install card.
+A vault that accepts the member advertises `flow-install-grants/v1` in its manifest; an
+older vault refuses any unknown member as `invalid_params`, so send `client_features`
+only to a vault that advertises it. A vault still in forwarded mode checks the list and
+otherwise ignores it.
+
 <!-- golden:request_flow_approval.request.api_key -->
 ```json
 {"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a/issues/1"},"methods":["GET"]}

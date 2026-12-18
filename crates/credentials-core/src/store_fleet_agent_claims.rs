@@ -5,12 +5,12 @@
 //! claim closes the card, so a later answer from Approvals grants nothing and the vault
 //! withdraws the card it filed.
 
-use super::{duration_ms, load, local_use, Card};
+use super::{duration_ms, load, local_use, subject_present, Card};
 use crate::agent_secret::{
     ApprovalEnvelope, ApprovalItem, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::{sha256_hex_of_bytes, EncryptedStore};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{Connection, Transaction};
 use serde_json::Value;
 
 /// An envelope item naming a fleet card's request that passed every per-item check.
@@ -39,11 +39,7 @@ impl CardItem {
         let Ok(issued) = i64::try_from(envelope.issued_at_ms) else {
             return Ok(None);
         };
-        let present: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name = ?1 AND incarnation = ?2 AND state = 'active')",
-            params![card.secret_name, card.incarnation],
-            |r| r.get(0),
-        )?;
+        let present = subject_present(conn, &card, &statement)?;
         let offered = statement["durations"]
             .as_array()
             .is_some_and(|durations| durations.iter().any(|d| d == envelope.duration.as_str()));

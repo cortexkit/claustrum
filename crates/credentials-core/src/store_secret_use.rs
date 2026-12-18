@@ -427,10 +427,34 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
+        self.ssh_sign_reply(call, asking_member, None, clock)
+    }
+
+    /// A local `secret.ssh_sign` on computer `machine`, asked from the caller's own scope
+    /// `asking`. A fleet vault with no local grant for it files a local-only fleet card and
+    /// answers `approval_required`; a vault in forwarded mode answers as `secret_ssh_sign`.
+    pub fn secret_ssh_sign_on_machine(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        machine: &str,
+        asking: &AskingScope,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        self.ssh_sign_reply(call, LOCAL_ASKING_MEMBER, Some((machine, asking)), clock)
+    }
+
+    fn ssh_sign_reply(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        asking_member: &str,
+        fleet: Option<(&str, &AskingScope)>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
         let answer = self.ssh_sign_run(
             call,
             asking_member,
             None,
+            fleet,
             |_| {
                 Ok::<_, std::convert::Infallible>(SealedRelease {
                     enc: vec![],
@@ -459,7 +483,7 @@ impl EncryptedStore {
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
         request.validate()?;
-        self.ssh_sign_run(call, request.requester, Some(request), seal, clock)
+        self.ssh_sign_run(call, request.requester, Some(request), None, seal, clock)
     }
 
     fn ssh_sign_run<E>(
@@ -467,6 +491,7 @@ impl EncryptedStore {
         ssh: &agent_secret::SecretSshSign,
         asking_member: &str,
         request: Option<&ReleaseRequest<'_>>,
+        fleet: Option<(&str, &AskingScope)>,
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
@@ -494,8 +519,18 @@ impl EncryptedStore {
                 if let Some(answer) = replay(tx, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
             }
             phone::sweep(tx, &self.audit_key, now)?;
-            let Some(grant) = choose_grant(tx, &call, asking_member, &record.incarnation, now)? else {
-                // A fleet SSH card producer can use this validated enrollment and fingerprint.
+            let fleet_grant = match fleet {
+                Some(fleet) => match self.fleet_ssh_grant(tx, &call, fleet, &record, now)? {
+                    Ok(grant) => grant,
+                    Err(error) => return Ok(Forwarded::Answer(Err(error))),
+                },
+                None => None,
+            };
+            let grant = match fleet_grant {
+                Some(grant) => Some(grant),
+                None => choose_grant(tx, &call, asking_member, &record.incarnation, now)?,
+            };
+            let Some(grant) = grant else {
                 return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -1374,7 +1409,8 @@ fn pending(
     fingerprint: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
-    // Fleet cards are filed by the fleet approval path. SSH has no fleet card producer yet.
+    // A fleet vault files its cards on the fleet approval paths; a fleet call that reaches
+    // here had no computer to file for, so it gets no card.
     if permission_mode_is_fleet(tx)? {
         return Ok(Ok(SecretUseOutcome {
             reply: json!({"status":"approval_required"}),

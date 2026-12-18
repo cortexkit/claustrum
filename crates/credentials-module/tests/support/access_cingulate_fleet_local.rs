@@ -18,7 +18,13 @@ fn worker(scope: &str, epoch: u64) -> ScopeStamp {
 
 async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> {
     let signed = envelope(body, duration, t.now, &t.fingerprint(), &t.device);
-    t.feed(vec![local_answer(&card_id(body), duration, &signed)])
+    // A local-only card is answered `allow`; its signed envelope names the duration.
+    let choice = if body["kind"] == "secret_use" {
+        "allow"
+    } else {
+        duration
+    };
+    t.feed(vec![local_answer(&card_id(body), choice, &signed)])
         .await;
     t.f.rig
         .store

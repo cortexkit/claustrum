@@ -8,8 +8,9 @@ use super::super::{
 use super::use_secret::Record;
 use crate::{
     agent_secret::{
-        fleet_approval_statement, request_id, AskingScope, SecretError, SecretUse, UseTarget,
-        MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
+        fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
+        LocalUse, SecretError, SecretUse, UseTarget, MAX_SECRET_PENDING_PER_SCOPE,
+        MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
         AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput, VerifiedAgentStamp,
@@ -23,28 +24,112 @@ use serde_json::{json, Value};
 mod answers;
 pub(in crate::store) use answers::CardItem;
 
+#[cfg(test)]
+#[path = "store_fleet_ssh_card_tests.rs"]
+mod ssh_card_tests;
+
+/// What a card asks to use: an agent secret at its destination, or an enrolled SSH key.
+pub(super) enum CardSubject<'a> {
+    Secret(&'a Record),
+    SshKey {
+        incarnation: &'a str,
+        fingerprint: &'a str,
+    },
+}
+
+impl CardSubject<'_> {
+    fn incarnation(&self) -> &str {
+        match self {
+            Self::Secret(secret) => &secret.incarnation,
+            Self::SshKey { incarnation, .. } => incarnation,
+        }
+    }
+
+    fn statement(
+        &self,
+        id: &str,
+        member: &str,
+        call: &SecretUse,
+        expiry: i64,
+    ) -> Result<Value, SecretError> {
+        match (self, &call.target) {
+            (Self::Secret(secret), _) => fleet_approval_statement(
+                id,
+                member,
+                &secret.incarnation,
+                call,
+                &secret.scope,
+                expiry,
+            ),
+            (
+                Self::SshKey {
+                    incarnation,
+                    fingerprint,
+                },
+                UseTarget::LocalProgram(local),
+            ) => fleet_local_approval_statement(
+                id,
+                member,
+                incarnation,
+                call,
+                local,
+                Some(fingerprint),
+                expiry,
+            ),
+            (Self::SshKey { .. }, _) => Err(SecretError::InvalidParams),
+        }
+    }
+
+    /// The destination a local answer's grant is bound to: the secret's use fields, or the
+    /// key's id, incarnation and fingerprint, which signing recomputes from the enrolled key.
+    fn filing_destination(&self, name: &str) -> String {
+        match self {
+            Self::Secret(secret) => secret.scope.use_fields().to_string(),
+            Self::SshKey {
+                incarnation,
+                fingerprint,
+            } => ssh_destination(name, incarnation, fingerprint),
+        }
+    }
+}
+
+/// The settlement destination of a fleet SSH grant.
+pub(super) fn ssh_destination(name: &str, incarnation: &str, fingerprint: &str) -> String {
+    json!({"credential_id":name,"incarnation":incarnation,"fingerprint":fingerprint}).to_string()
+}
+
+/// The reviewed use a fleet SSH grant stores: the request members plus the key, in the
+/// shape a legacy SSH grant stores them.
+pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> String {
+    let mut members = local.members();
+    members["key"] = json!({"credential_id":name,"fingerprint":fingerprint});
+    members.to_string()
+}
+
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
-/// The forwarded approval path cannot settle fleet requests.
+/// The forwarded approval path cannot settle fleet requests. Only a head's card, which never
+/// asks for a local program, reads `stamp`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
     records: &FleetRecordTransaction<'_, '_>,
     guard: &FleetRecordGuard,
-    stamp: VerifiedAgentStamp<'_>,
+    stamp: Option<VerifiedAgentStamp<'_>>,
     asking: &AskingScope,
     call: &SecretUse,
-    secret: &Record,
+    subject: CardSubject<'_>,
     now: i64,
 ) -> rusqlite::Result<Result<(), SecretError>> {
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
         return Ok(Ok(()));
     }
+    let incarnation = subject.incarnation();
     let local_program = matches!(call.target, UseTarget::LocalProgram(_));
     let head = if local_program {
         None
     } else {
-        stamp.preparation_agent_id()
+        stamp.and_then(|stamp| stamp.preparation_agent_id())
     };
     let machine = guard.machine_id();
     let epoch = sql_i64(asking.epoch)?;
@@ -89,7 +174,7 @@ pub(super) fn prepare(
                FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
                 AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
-            params![machine, call.name, secret.incarnation, head, asking.owner, asking.scope_ref,
+            params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
                 asking.kind, epoch, call.coverage],
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
@@ -109,7 +194,7 @@ pub(super) fn prepare(
         return Ok(Ok(()));
     }
     if let Some(head) = head {
-        if answers::cooling_down(tx, machine, head, &call.name, &secret.incarnation, now)? {
+        if answers::cooling_down(tx, machine, head, &call.name, incarnation, now)? {
             return Ok(Ok(()));
         }
     }
@@ -120,6 +205,9 @@ pub(super) fn prepare(
     };
     let mut alternatives = Vec::new();
     if let Some(head) = head {
+        let CardSubject::Secret(secret) = &subject else {
+            return Ok(Err(SecretError::InvalidParams));
+        };
         let durations = [
             AgentPermissionDuration::Hour,
             AgentPermissionDuration::Permanent { workers: false },
@@ -149,14 +237,7 @@ pub(super) fn prepare(
         }
     }
     let member = format!("fed-computer:{machine}");
-    let statement = match fleet_approval_statement(
-        &id,
-        &member,
-        &secret.incarnation,
-        call,
-        &secret.scope,
-        expiry,
-    ) {
+    let statement = match subject.statement(&id, &member, call, expiry) {
         Ok(statement) => statement,
         Err(error) => return Ok(Err(error)),
     };
@@ -166,17 +247,17 @@ pub(super) fn prepare(
         let generation: u64 = tx.query_row(
             "INSERT INTO secret_agent_card_generations (computer_id,agent_id,secret_name,incarnation,generation)
                 VALUES (?1,?2,?3,?4,1) ON CONFLICT DO UPDATE SET generation=generation+1 RETURNING generation",
-            params![machine, head, call.name, secret.incarnation],
+            params![machine, head, call.name, incarnation],
             |r| get_sql_uint(r, 0),
         )?;
         let dedup_key = sha256_hex_of_bytes(&encode(&json!([
             machine,
             head,
             call.name,
-            secret.incarnation,
+            incarnation,
             generation
         ]))?);
-        let pin = SecretPin::Secret(secret.incarnation.clone());
+        let pin = SecretPin::Secret(incarnation.to_owned());
         for alternative in &alternatives {
             records.save_secret_preparation(
                 alternative,
@@ -202,13 +283,13 @@ pub(super) fn prepare(
     tx.execute(
         "INSERT INTO secret_filed_requests (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
              VALUES (?1,?2,?3,?4,'fleet',?5)",
-        params![id, bytes, sha256_hex_of_bytes(&bytes), expiry, secret.scope.use_fields().to_string()],
+        params![id, bytes, sha256_hex_of_bytes(&bytes), expiry, subject.filing_destination(&call.name)],
     )?;
     tx.execute(
         "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
              asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program)
            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-        params![id, fleet, machine, head, call.name, secret.incarnation, asking.owner, asking.kind,
+        params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
             asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
     )?;
     Ok(Ok(()))

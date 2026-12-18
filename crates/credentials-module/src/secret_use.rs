@@ -303,8 +303,22 @@ pub(crate) fn parse_ssh_sign(
     })
 }
 
+#[cfg(test)]
 pub fn serve_ssh_sign(
     store: &Arc<EncryptedStore>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
+    serve_ssh_sign_on_machine(store, None, principal, params, clock)
+}
+
+/// `secret.ssh_sign` on a vault that knows its computer id `machine`. A fleet vault then
+/// files a local-only card for a signature it holds no grant for, naming the caller's own
+/// scope as `serve_on_machine` does for sudo.
+pub fn serve_ssh_sign_on_machine(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64,
@@ -316,13 +330,34 @@ pub fn serve_ssh_sign(
         Ok(call) => call,
         Err(answer) => return answer,
     };
-    match store.secret_ssh_sign(&call, clock) {
+    let asking = machine.and_then(|_| card_asking(params, &call.scope));
+    let signed = match machine.zip(asking.as_ref()) {
+        Some((machine, asking)) => store.secret_ssh_sign_on_machine(&call, machine, asking, clock),
+        None => store.secret_ssh_sign(&call, clock),
+    };
+    match signed {
         Ok(outcome) => UseAnswer::Reply(outcome.reply),
         Err(error) => match error {
             SecretError::InvalidParams => UseAnswer::InvalidParams,
             _ => UseAnswer::Reply(local_body(error)),
         },
     }
+}
+
+/// The scope a local fleet card names: the caller's own stamp, even when an ephemeral
+/// scope maps to its parent head (`mapped`) for approvals.
+fn card_asking(params: &Value, mapped: &AskingScope) -> Option<AskingScope> {
+    let stamp = decode_stamp(params.get("stamp")?.clone()).ok()?;
+    Some(AskingScope {
+        owner: owner(&stamp.owner),
+        kind: if stamp.kind == ScopeKind::Ephemeral {
+            "ephemeral".into()
+        } else {
+            mapped.kind.clone()
+        },
+        scope_ref: stamp.scope_ref,
+        epoch: stamp.scope_epoch,
+    })
 }
 
 pub fn serve_ssh_sign_forwarded<E>(

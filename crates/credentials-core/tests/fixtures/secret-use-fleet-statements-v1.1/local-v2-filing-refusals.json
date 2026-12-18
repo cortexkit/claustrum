@@ -1,0 +1,172 @@
+{
+  "cases": [
+    {
+      "case": "missing-mode",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000100",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoiYXB0IHVwZ3JhZGUiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6InBhc3N3b3JkIHByb21wdCIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjozMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMyIsInByb2dyYW0iOiJzdWRvIiwicHVycG9zZSI6InVwZGF0ZSBwYWNrYWdlcyIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAwIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ0YXJnZXQiOnsidXNlciI6InJvb3QifSwidW5kb2FibGUiOiJubyIsInVzZSI6InN1ZG9fcGFzc3dvcmQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "command": "apt upgrade",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expects": "password prompt",
+        "member_id": "fed-computer:33333333333333333333333333333333",
+        "program": "sudo",
+        "purpose": "update packages",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000100",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "000000000000000000000000000000ab",
+          "kind": "local_program",
+          "name": "sudo"
+        },
+        "target": {
+          "user": "root"
+        },
+        "undoable": "no",
+        "use": "sudo_password",
+        "v": "ck-secret-local-use-statement/v2",
+        "workdir": "/home/alice"
+      }
+    },
+    {
+      "case": "asking-member-present",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000100",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0IiwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMiLCJtb2RlIjoiZmxlZXQiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "asking_member_id": "fed-computer:44444444444444444444444444444444",
+        "command": "apt upgrade",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expects": "password prompt",
+        "member_id": "fed-computer:33333333333333333333333333333333",
+        "mode": "fleet",
+        "program": "sudo",
+        "purpose": "update packages",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000100",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "000000000000000000000000000000ab",
+          "kind": "local_program",
+          "name": "sudo"
+        },
+        "target": {
+          "user": "root"
+        },
+        "undoable": "no",
+        "use": "sudo_password",
+        "v": "ck-secret-local-use-statement/v2",
+        "workdir": "/home/alice"
+      }
+    },
+    {
+      "case": "bad-member-id",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000100",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoiYXB0IHVwZ3JhZGUiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6InBhc3N3b3JkIHByb21wdCIsIm1lbWJlcl9pZCI6Im5vdC1hLWNvbXB1dGVyIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6InN1ZG8iLCJwdXJwb3NlIjoidXBkYXRlIHBhY2thZ2VzIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAxMDAiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYWIiLCJraW5kIjoibG9jYWxfcHJvZ3JhbSIsIm5hbWUiOiJzdWRvIn0sInRhcmdldCI6eyJ1c2VyIjoicm9vdCJ9LCJ1bmRvYWJsZSI6Im5vIiwidXNlIjoic3Vkb19wYXNzd29yZCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "command": "apt upgrade",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expects": "password prompt",
+        "member_id": "not-a-computer",
+        "mode": "fleet",
+        "program": "sudo",
+        "purpose": "update packages",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000100",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "000000000000000000000000000000ab",
+          "kind": "local_program",
+          "name": "sudo"
+        },
+        "target": {
+          "user": "root"
+        },
+        "undoable": "no",
+        "use": "sudo_password",
+        "v": "ck-secret-local-use-statement/v2",
+        "workdir": "/home/alice"
+      }
+    }
+  ]
+}

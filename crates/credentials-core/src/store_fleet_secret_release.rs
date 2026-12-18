@@ -1,5 +1,6 @@
 //! Local secret use against the guard's Applied records, under the vault writer fence.
 
+use super::super::fleet_agent_cards::{ssh_destination, ssh_local_use, CardSubject};
 use super::*;
 use crate::fleet_record_guard::{
     fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse, VerifiedAgentStamp,
@@ -199,10 +200,10 @@ impl EncryptedStore {
                             raw,
                             &records,
                             &guard,
-                            stamp,
+                            Some(stamp),
                             asking_scope,
                             call,
-                            &record,
+                            CardSubject::Secret(&record),
                             now,
                         )? {
                             return Ok(Err(error));
@@ -220,6 +221,72 @@ impl EncryptedStore {
             return Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal));
         }
         answer
+    }
+
+    /// In a fleet vault, the local `once` grant a settled SSH card left for this exact
+    /// request, key and asking scope. Without one, file a local-only card through the
+    /// fleet card producer and return no grant. Outside fleet mode this returns no grant
+    /// and files nothing, so the forwarded path answers as before.
+    pub(super) fn fleet_ssh_grant(
+        &self,
+        tx: &Transaction<'_>,
+        call: &SecretUse,
+        (machine, asking): (&str, &AskingScope),
+        key: &SshRecord,
+        now: i64,
+    ) -> rusqlite::Result<Result<Option<Grant>, SecretError>> {
+        let UseTarget::LocalProgram(local) = &call.target else {
+            return Ok(Err(SecretError::InvalidParams));
+        };
+        if !permission_mode_is_fleet(tx)? {
+            return Ok(Ok(None));
+        }
+        let grant = tx
+            .query_row(
+                "SELECT grant_id, duration, first_released FROM secret_grants
+                  WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
+                    AND asking_member_id = '' AND coverage = 'scope' AND duration = 'once'
+                    AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
+                    AND settlement_destination = ?7 AND local_use = ?8
+                  ORDER BY granted_at_ms, grant_id LIMIT 1",
+                rusqlite::params![
+                    call.name,
+                    key.incarnation,
+                    now,
+                    asking.owner,
+                    asking.kind,
+                    asking.scope_ref,
+                    ssh_destination(&call.name, &key.incarnation, &key.fingerprint),
+                    ssh_local_use(local, &call.name, &key.fingerprint)
+                ],
+                |r| {
+                    Ok(Grant {
+                        id: r.get(0)?,
+                        duration: r.get(1)?,
+                        first: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        if grant.is_some() {
+            return Ok(Ok(grant));
+        }
+        let records = FleetRecordTransaction::for_read(tx, self);
+        let guard = FleetRecordGuard::new(machine.into());
+        let filed = super::super::fleet_agent_cards::prepare(
+            tx,
+            &records,
+            &guard,
+            None,
+            asking,
+            call,
+            CardSubject::SshKey {
+                incarnation: &key.incarnation,
+                fingerprint: &key.fingerprint,
+            },
+            now,
+        )?;
+        Ok(filed.map(|()| None))
     }
 
     pub(super) fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {

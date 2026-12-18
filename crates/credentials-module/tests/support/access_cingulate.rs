@@ -23,6 +23,8 @@ use tokio::sync::Barrier;
 
 #[path = "access_cingulate_card_answers.rs"]
 mod card_answers;
+#[path = "access_cingulate_fleet_ssh.rs"]
+mod fleet_ssh;
 
 const KEY: &str = "desktop-request_1";
 const FILINGS: &str = "consent.request";

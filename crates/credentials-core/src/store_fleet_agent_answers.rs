@@ -316,6 +316,19 @@ fn local_answer(
     ) else {
         return Ok(None);
     };
+    // A local-only card offers `allow` and `decline`, and the signed envelope names the
+    // duration. A head's grant card names its local choice by duration.
+    let signed_duration = serde_json::from_slice::<Value>(&envelope)
+        .ok()
+        .and_then(|value| value["duration"].as_str().map(str::to_owned));
+    let choice = match (card.head_agent_id.is_none(), choice) {
+        (true, "allow") => match signed_duration.as_deref() {
+            Some(duration) => duration,
+            None => return Ok(None),
+        },
+        (false, "once" | "session") => choice,
+        _ => return Ok(None),
+    };
     if matching_envelope(card, choice, &envelope).is_none() {
         return Ok(None);
     }
@@ -411,7 +424,7 @@ fn device_verified(
 
 /// The local grant a verified answer creates. A local program's grant also stores the
 /// members of the reviewed use (program, target, command and so on), as approvals through
-/// `secret.approve` do.
+/// `secret.approve` do; an SSH grant also stores the key it signs with.
 fn local_use(card: &Card, statement: &Value) -> Option<Option<String>> {
     if !card.local_program {
         return Some(None);
@@ -426,8 +439,26 @@ fn local_use(card: &Card, statement: &Value) -> Option<Option<String>> {
     }
     let members = Value::Object(members);
     let local = LocalUse::from_value(&members).ok()?;
-    // Fleet cards are filed only for sudo; an SSH grant also needs its key's fingerprint.
-    (!local.is_ssh()).then(|| Some(local.members().to_string()))
+    if !local.is_ssh() {
+        return Some(Some(local.members().to_string()));
+    }
+    let key = &statement["key"];
+    let fingerprint = key["fingerprint"].as_str()?;
+    (key["credential_id"] == card.secret_name.as_str())
+        .then(|| Some(super::ssh_local_use(&local, &card.secret_name, fingerprint)))
+}
+
+/// Whether the card's subject still exists at the filed incarnation: the agent secret, or
+/// for an SSH card the signing key. Signing rechecks the key's enrollment and fingerprint.
+fn subject_present(conn: &Connection, card: &Card, statement: &Value) -> rusqlite::Result<bool> {
+    let sql = if statement["program"] == "ssh" {
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND incarnation = ?2 AND state = 'active')"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name = ?1 AND incarnation = ?2 AND state = 'active')"
+    };
+    conn.query_row(sql, params![card.secret_name, card.incarnation], |r| {
+        r.get(0)
+    })
 }
 
 impl EncryptedStore {
@@ -444,11 +475,7 @@ impl EncryptedStore {
     ) -> rusqlite::Result<bool> {
         let statement: Value = serde_json::from_slice(&card.statement)
             .map_err(|_| rusqlite_err("filed fleet statement is unreadable"))?;
-        let present: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name = ?1 AND incarnation = ?2 AND state = 'active')",
-            params![card.secret_name, card.incarnation],
-            |r| r.get(0),
-        )?;
+        let present = subject_present(tx, card, &statement)?;
         let Some(local_use) = local_use(card, &statement).filter(|_| present) else {
             return Ok(false);
         };

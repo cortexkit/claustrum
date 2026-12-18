@@ -529,9 +529,17 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        crate::secret_use::serve_ssh_sign(self.engine.store(), principal, params, || {
-            chrono::Utc::now().timestamp_millis()
-        })
+        let machine = self
+            .fleet_revokes
+            .as_ref()
+            .map(|(machine, _)| machine.as_str());
+        crate::secret_use::serve_ssh_sign_on_machine(
+            self.engine.store(),
+            machine,
+            principal,
+            params,
+            || chrono::Utc::now().timestamp_millis(),
+        )
     }
     pub fn serve_flow_approval(
         &self,

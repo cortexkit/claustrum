@@ -104,6 +104,27 @@ fn producer_vector_reply(file: &str, case: &str) -> Value {
         .clone()
 }
 
+fn chatgpt_producer_bytes(case_name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../credentials-module/tests/fixtures/chatgpt-person-identity-v1/samples.json");
+    let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let encoded = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["case"] == case_name)
+        .unwrap_or_else(|| panic!("no ChatGPT person sample named {case_name}"))["reply_b64url"]
+        .as_str()
+        .unwrap();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .unwrap()
+}
+
+fn chatgpt_producer_reply(case_name: &str) -> Value {
+    serde_json::from_slice(&chatgpt_producer_bytes(case_name)).unwrap()
+}
+
 fn gateway_producer_reply(file: &str) -> Value {
     let directory =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../credentials-module/tests/vectors");
@@ -656,6 +677,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     email: None,
                     org_name: None,
                     org_id: None,
+                    person_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
                     charge_basis: Default::default(),
@@ -707,6 +729,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     email: None,
                     org_name: None,
                     org_id: None,
+                    person_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
                     charge_basis: Default::default(),
@@ -738,6 +761,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     email: None,
                     org_name: None,
                     org_id: None,
+                    person_id: None,
                     plan_tier: Some("pro_200".into()),
                     plan_tier_source: Some("detected".into()),
                     charge_basis: Default::default(),
@@ -775,6 +799,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     email: None,
                     org_name: None,
                     org_id: None,
+                    person_id: None,
                     plan_tier: None,
                     plan_tier_source: None,
                     charge_basis: Default::default(),
@@ -806,6 +831,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     email: Some("consumer@example.invalid".into()),
                     org_name: Some("Example Org".into()),
                     org_id: None,
+                    person_id: None,
                     plan_tier: Some("max_20x".into()),
                     plan_tier_source: Some("operator".into()),
                     charge_basis: Default::default(),
@@ -891,6 +917,116 @@ fn org_id_listing_decodes_producer_sample_and_quarantines_malformed_rows() {
         assert_eq!(listing.credentials, healthy);
         assert_eq!(listing.undecodable_credentials.len(), 1);
         assert!(listing.undecodable_credentials[0].starts_with("apikey:anthropic:work: org_id "));
+    }
+}
+
+#[test]
+fn chatgpt_person_id_replays_present_absent_and_two_seat_producer_samples() {
+    let before = decode_list_scoped_reply(chatgpt_producer_reply("before_list_scoped")).unwrap();
+    assert!(before.undecodable_credentials.is_empty());
+    assert_eq!(before.credentials.len(), 1);
+    assert_eq!(
+        before.credentials[0].account_id.as_deref(),
+        Some("workspace-synthetic-shared")
+    );
+    assert_eq!(before.credentials[0].person_id, None);
+    let before_get = decode_credential_reply(chatgpt_producer_reply("before_get_scoped")).unwrap();
+    assert_eq!(before_get.person_id, None);
+
+    let established =
+        decode_list_scoped_reply(chatgpt_producer_reply("established_list_scoped")).unwrap();
+    assert_eq!(
+        established.credentials[0].person_id.as_deref(),
+        Some("person-synthetic-first")
+    );
+    let established_get =
+        decode_credential_reply(chatgpt_producer_reply("established_get_scoped")).unwrap();
+    assert_eq!(
+        established_get.person_id.as_deref(),
+        Some("person-synthetic-first")
+    );
+
+    let seats =
+        decode_list_scoped_reply(chatgpt_producer_reply("workspace_seats_list_scoped")).unwrap();
+    assert!(seats.undecodable_credentials.is_empty());
+    assert_eq!(seats.credentials.len(), 2);
+    assert!(seats
+        .credentials
+        .iter()
+        .all(|row| row.account_id.as_deref() == Some("workspace-synthetic-shared")));
+    assert_eq!(
+        seats
+            .credentials
+            .iter()
+            .map(|row| row.person_id.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("person-synthetic-first"),
+            Some("person-synthetic-second")
+        ]
+    );
+
+    let replaced = decode_credential_reply(chatgpt_producer_reply("relogin_get_scoped")).unwrap();
+    assert_eq!(
+        replaced.person_id.as_deref(),
+        Some("person-synthetic-relogin")
+    );
+    assert_eq!(replaced.record_version, "3");
+    let before_watch = WatchNotice::decode(&chatgpt_producer_bytes("before_watch_scoped")).unwrap();
+    let established_watch =
+        WatchNotice::decode(&chatgpt_producer_bytes("established_watch_scoped")).unwrap();
+    assert_ne!(before_watch.view, established_watch.view);
+}
+
+#[test]
+fn chatgpt_person_id_uses_org_id_validation_in_listings_and_served_credentials() {
+    let listing = chatgpt_producer_reply("established_list_scoped");
+    let served = chatgpt_producer_reply("established_get_scoped");
+    for valid in ["Aaz09-_.:".to_string(), "a".repeat(128)] {
+        let mut valid_listing = listing.clone();
+        valid_listing["result"]["credentials"][0]["person_id"] = json!(valid);
+        let decoded = decode_list_scoped_reply(valid_listing).unwrap();
+        assert_eq!(
+            decoded.credentials[0].person_id.as_deref(),
+            Some(valid.as_str())
+        );
+        let mut valid_served = served.clone();
+        valid_served["result"]["person_id"] = json!(valid);
+        assert_eq!(
+            decode_credential_reply(valid_served)
+                .unwrap()
+                .person_id
+                .as_deref(),
+            Some(valid.as_str())
+        );
+    }
+    let mut null_person = listing.clone();
+    null_person["result"]["credentials"][0]["person_id"] = Value::Null;
+    let decoded = decode_list_scoped_reply(null_person).unwrap();
+    assert_eq!(decoded.credentials[0].person_id, None);
+    assert!(decoded.undecodable_credentials.is_empty());
+
+    for malformed in [
+        json!(7),
+        json!(""),
+        json!("a".repeat(129)),
+        json!("a/b"),
+        json!("id\n"),
+        json!("id\u{200b}"),
+    ] {
+        let mut broken_listing = listing.clone();
+        broken_listing["result"]["credentials"][0]["person_id"] = malformed.clone();
+        let decoded = decode_list_scoped_reply(broken_listing).unwrap();
+        assert!(decoded.credentials.is_empty());
+        assert_eq!(decoded.undecodable_credentials.len(), 1);
+        assert!(decoded.undecodable_credentials[0].starts_with("chatgpt:openai: person_id "));
+
+        let mut broken_served = served.clone();
+        broken_served["result"]["person_id"] = malformed;
+        assert_eq!(
+            decode_credential_reply(broken_served).unwrap_err().class,
+            CredentialErrorClass::InvalidResponse
+        );
     }
 }
 
@@ -1017,6 +1153,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 email: Some("consumer@example.invalid".into()),
                 org_name: Some("Example Org".into()),
                 org_id: None,
+                person_id: None,
                 plan_tier: Some("max_5x".into()),
                 plan_tier_source: Some("detected".into()),
                 charge_basis: Default::default(),

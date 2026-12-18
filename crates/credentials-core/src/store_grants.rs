@@ -1258,8 +1258,18 @@ impl EncryptedStore {
                             keys.push((id.clone(), record_version));
                         }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
-                         let scopes = crate::own_client::granted_scopes(&record);
-                         disclose_identity.then_some((record.identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource, scopes))
+                        let scopes = crate::own_client::granted_scopes(&record);
+                        // ChatGPT identity is read from the current access token, just as
+                        // get/get_scoped do, so a refresh or replacement cannot leave a
+                        // listing showing the previous seat. Other providers retain their
+                        // existing sealed-identity projection.
+                        let openai_person_id = (record.refresh_adapter.as_deref() == Some("openai"))
+                            .then(|| crate::provider_identity::person_id_for_record(&id, &record));
+                        let mut identity = record.identity;
+                        if let Some(person_id) = openai_person_id {
+                            identity.person_id = person_id;
+                        }
+                        disclose_identity.then_some((identity, record.refresh_adapter, auth_method, record.detected_plan, record.detected_plan_tier_observed_at_ms, resource, scopes))
                     } else {
                         None
                     };

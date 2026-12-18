@@ -1,3 +1,5 @@
+use serde_json::Value;
+
 fn list_vector_case(label: &str, method: &str, frame: Frame) -> serde_json::Value {
     use base64::Engine as _;
     let mut reply: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
@@ -983,5 +985,244 @@ fn pin_claude_org_identity_v2_vectors(produced: &[(&str, &[u8])]) {
             lines,
             "SHA256SUMS must list each Claude org identity v2 vector once, with its hash"
         );
+    }
+}
+
+fn chatgpt_person_record(person: Option<&str>) -> VaultRecord {
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    let mut auth = json!({"chatgpt_account_id": ACCOUNT});
+    if let Some(person) = person {
+        auth["chatgpt_user_id"] = json!(person);
+        auth["user_id"] = json!(person);
+        auth["chatgpt_account_user_id"] = json!(format!("{person}__{ACCOUNT}"));
+    }
+    let claims = json!({
+        "sub": "synthetic-top-level-subject-not-a-person",
+        "https://api.openai.com/auth": auth,
+        "exp": 4_102_444_800_i64,
+    });
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(claims.to_string().as_bytes());
+    let access = format!("e30.{body}.sig");
+    VaultRecord::new_oauth(
+        "vector",
+        "openai",
+        credentials_core::oauth::OAuthCredential {
+            access_token: access.clone().into(),
+            refresh_token: "synthetic-chatgpt-refresh".to_owned().into(),
+            expires_at_ms: Some(4_102_444_800_000),
+            token_url: "https://auth.openai.com/oauth/token".into(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        access.into_bytes(),
+    )
+    .with_identity(credentials_core::record::RecordIdentity {
+        account_id: Some(ACCOUNT.into()),
+        ..Default::default()
+    })
+}
+
+fn chatgpt_wire_sample(label: &str, method: &str, params: Value, frame: Frame) -> Value {
+    use base64::Engine as _;
+    assert!(
+        matches!(frame.header.ty, FrameType::Response | FrameType::StreamData),
+        "ChatGPT sample {label} was refused"
+    );
+    let mut reply: Value = serde_json::from_slice(&frame.body).unwrap();
+    if frame.header.ty == FrameType::StreamData {
+        reply["epoch"] = json!("00000000000000000000000000000000");
+    }
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    json!({
+        "case": label,
+        "request": {"method": method, "params": params},
+        "frame_type": format!("{:?}", frame.header.ty),
+        "reply": reply,
+        "reply_b64url": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes),
+        "reply_sha256": hex_digest(&bytes),
+    })
+}
+
+async fn chatgpt_list_sample(rig: &mut Rig, label: &str, corr: u64) -> Value {
+    rig.dispatch(1, corr, FrameType::Request, OP_LIST_SCOPED, json!({}))
+        .await;
+    chatgpt_wire_sample(label, OP_LIST_SCOPED, json!({}), rig.next().await)
+}
+
+async fn chatgpt_get_sample(rig: &mut Rig, label: &str, id: &str, corr: u64) -> Value {
+    let params = json!({"credential_id": id});
+    rig.dispatch(1, corr, FrameType::Request, OP_GET_SCOPED, params.clone())
+        .await;
+    chatgpt_wire_sample(label, OP_GET_SCOPED, params, rig.next().await)
+}
+
+fn chatgpt_watch_sample(label: &str, frame: Frame, seq: u64) -> Value {
+    let sample = chatgpt_wire_sample(label, OP_WATCH_SCOPED, json!({}), frame);
+    assert_eq!(sample["reply"]["kind"], "changed");
+    assert_eq!(sample["reply"]["seq"], seq);
+    sample
+}
+
+fn chatgpt_list_row<'a>(sample: &'a Value, id: &str) -> &'a Value {
+    sample["reply"]["result"]["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn chatgpt_person_identity_v1_samples() {
+    const ID: &str = "chatgpt:openai";
+    const SECOND: &str = "chatgpt:openai:second-seat";
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    const PERSON: &str = "person-synthetic-first";
+    const SECOND_PERSON: &str = "person-synthetic-second";
+    const RELOGIN_PERSON: &str = "person-synthetic-relogin";
+    const INCARNATION: &str = "10000000000000000000000000000001";
+    const SECOND_INCARNATION: &str = "20000000000000000000000000000002";
+    const READER: &str = "chatgpt-person-reader";
+
+    let mut rig = Rig::new();
+    rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
+    rig.store.force_credential_incarnation_for_test(ID, INCARNATION);
+    for id in [ID, SECOND] {
+        for operation in [GrantOperation::List, GrantOperation::Read] {
+            grant_for(&rig.store, READER, id, operation);
+        }
+    }
+    rig.bind(1, reserved(READER));
+    let mut cases = Vec::new();
+
+    rig.open(1, 3, json!({})).await;
+    let before_watch = chatgpt_watch_sample("before_watch_scoped", rig.next().await, 1);
+    let before_view = before_watch["reply"]["view"].clone();
+    cases.push(before_watch);
+    let before_list = chatgpt_list_sample(&mut rig, "before_list_scoped", 1).await;
+    let before_get = chatgpt_get_sample(&mut rig, "before_get_scoped", ID, 2).await;
+    assert_eq!(chatgpt_list_row(&before_list, ID)["account_id"], ACCOUNT);
+    assert!(chatgpt_list_row(&before_list, ID).get("person_id").is_none());
+    assert_eq!(before_get["reply"]["result"]["account_id"], ACCOUNT);
+    assert!(before_get["reply"]["result"].get("person_id").is_none());
+    cases.push(before_list);
+    cases.push(before_get);
+
+    rig.store
+        .overwrite_unconditional_audited(
+            ID,
+            &chatgpt_person_record(Some(PERSON)),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    let established_watch = chatgpt_watch_sample("established_watch_scoped", rig.next().await, 2);
+    assert_ne!(established_watch["reply"]["view"], before_view);
+    cases.push(established_watch);
+    let established_list = chatgpt_list_sample(&mut rig, "established_list_scoped", 4).await;
+    let established_get = chatgpt_get_sample(&mut rig, "established_get_scoped", ID, 5).await;
+    for identity in [
+        chatgpt_list_row(&established_list, ID),
+        &established_get["reply"]["result"],
+    ] {
+        assert_eq!(identity["account_id"], ACCOUNT);
+        assert_eq!(identity["person_id"], PERSON);
+    }
+    assert_eq!(chatgpt_list_row(&established_list, ID)["record_version"], 2);
+    assert_eq!(chatgpt_list_row(&established_list, ID)["incarnation"], INCARNATION);
+    cases.push(established_list);
+    cases.push(established_get);
+
+    rig.store
+        .create(SECOND, &chatgpt_person_record(Some(SECOND_PERSON)))
+        .unwrap();
+    rig.store
+        .force_credential_incarnation_for_test(SECOND, SECOND_INCARNATION);
+    let seats_watch = chatgpt_watch_sample("workspace_seats_watch_scoped", rig.next().await, 3);
+    cases.push(seats_watch);
+    let seats_list = chatgpt_list_sample(&mut rig, "workspace_seats_list_scoped", 6).await;
+    let first = chatgpt_list_row(&seats_list, ID);
+    let second = chatgpt_list_row(&seats_list, SECOND);
+    assert_eq!(first["account_id"], ACCOUNT);
+    assert_eq!(second["account_id"], ACCOUNT);
+    assert_eq!(first["person_id"], PERSON);
+    assert_eq!(second["person_id"], SECOND_PERSON);
+    assert_ne!(first["person_id"], second["person_id"]);
+    let second_get = chatgpt_get_sample(&mut rig, "workspace_seats_get_scoped", SECOND, 7).await;
+    assert_eq!(second_get["reply"]["result"]["person_id"], SECOND_PERSON);
+    cases.push(seats_list);
+    cases.push(second_get);
+
+    rig.store
+        .overwrite_unconditional_audited(
+            ID,
+            &chatgpt_person_record(Some(RELOGIN_PERSON)),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    let relogin_watch = chatgpt_watch_sample("relogin_watch_scoped", rig.next().await, 4);
+    cases.push(relogin_watch);
+    let relogin_list = chatgpt_list_sample(&mut rig, "relogin_list_scoped", 8).await;
+    let relogin_get = chatgpt_get_sample(&mut rig, "relogin_get_scoped", ID, 9).await;
+    let moved = chatgpt_list_row(&relogin_list, ID);
+    assert_eq!(moved["account_id"], ACCOUNT);
+    assert_eq!(moved["person_id"], RELOGIN_PERSON);
+    assert_eq!(moved["record_version"], 3);
+    assert_eq!(moved["incarnation"], INCARNATION);
+    assert_eq!(relogin_get["reply"]["result"]["person_id"], RELOGIN_PERSON);
+    cases.push(relogin_list);
+    cases.push(relogin_get);
+
+    for (index, case) in cases.iter().enumerate() {
+        if case["request"]["method"] == OP_LIST_SCOPED {
+            let watch_view = cases[..=index]
+                .iter()
+                .rev()
+                .find(|case| case["request"]["method"] == OP_WATCH_SCOPED)
+                .map(|case| case["reply"]["view"].clone())
+                .unwrap();
+            assert_eq!(case["reply"]["result"]["view"], watch_view);
+        }
+    }
+    let bytes = serde_json::to_string_pretty(&json!({
+        "v": "ck-chatgpt-person-identity/v1",
+        "cases": cases,
+    }))
+    .unwrap()
+        + "\n";
+    pin_chatgpt_person_identity_v1(&[
+        (
+            "README.md",
+            include_bytes!("../tests/fixtures/chatgpt-person-identity-v1/README.md"),
+        ),
+        ("samples.json", bytes.as_bytes()),
+    ]);
+}
+
+fn pin_chatgpt_person_identity_v1(produced: &[(&str, &[u8])]) {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/chatgpt-person-identity-v1");
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    if emit {
+        std::fs::create_dir_all(&directory).unwrap();
+    }
+    let sums = produced
+        .iter()
+        .map(|(name, bytes)| format!("{}  {name}\n", hex_digest(bytes)))
+        .collect::<String>();
+    for (name, bytes) in produced {
+        let path = directory.join(name);
+        if emit {
+            std::fs::write(path, bytes).unwrap();
+        } else {
+            assert_eq!(*bytes, std::fs::read(path).unwrap(), "changed ChatGPT sample: {name}");
+        }
+    }
+    if emit {
+        std::fs::write(directory.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(std::fs::read_to_string(directory.join("SHA256SUMS")).unwrap(), sums);
     }
 }

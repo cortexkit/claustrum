@@ -900,6 +900,19 @@ account UUID until the vault can read and confirm their profile. Logins served f
 computer's vault omit `person_id` and `org_id`; they still carry the combined `account_id`
 when known by that vault. `credential.status` is health-only and does not return identity.
 
+A local ChatGPT sign-in (`chatgpt:openai` or a labeled login) keeps the token's
+`chatgpt_account_id` as `account_id`: it names the Business workspace and remains the
+value sent as the `chatgpt-account-id` header. The optional top-level `person_id` is
+`chatgpt_user_id`, falling back to `user_id`, from the same
+`https://api.openai.com/auth` claim in the served access token. Thus two people in one
+workspace have the same `account_id` and different `person_id` values. Top-level `sub`
+is a different identity and is never used. If the two user claims disagree, or a present
+`chatgpt_account_user_id` is not exactly `<person_id>__<account_id>`, the vault omits
+`person_id` rather than guessing. Absence means "not known yet", never "same person".
+A re-login into a different seat on the same credential id changes `person_id`. As for
+Claude, rows served from another computer's vault omit `person_id` while retaining
+`account_id` when known.
+
 **A handle survives repair of the credential it names.** An operator repairing a dead
 credential (`login --replace`, `put --replace`) resets it to `active` and bumps
 `record_version` without touching the handles table, so a handle held across the repair

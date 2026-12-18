@@ -2102,6 +2102,49 @@ fn set_category_providers_and_plan_write_the_remote_tables_for_a_remote_id() {
 }
 
 #[test]
+fn remote_chatgpt_scoped_rows_keep_account_but_omit_person() {
+    let (_root, store) = rig("remote-chatgpt-person", 207);
+    let mut remote = new_remote("chatgpt:openai");
+    remote.refresh_adapter = Some("openai".into());
+    remote.identity.account_id = Some("workspace-synthetic-remote".into());
+    remote.identity.person_id = Some("person-synthetic-remote".into());
+    store.remote_add_audited(&remote).unwrap();
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "broca",
+            SelectorKind::Exact,
+            "chatgpt:openai",
+            GrantOperation::List,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let snapshot = store
+        .scoped_inventory_snapshot(
+            crate::store::ScopedInventoryCaller::Principal {
+                kind: "reserved",
+                id: "broca",
+            },
+            &crate::store::DeclaredGrantSet::empty(),
+            false,
+        )
+        .unwrap()
+        .unwrap()
+        .list;
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|row| row.id == "chatgpt:openai")
+        .unwrap();
+    let identity = row.identity.as_ref().unwrap();
+    assert_eq!(
+        identity.account_id.as_deref(),
+        Some("workspace-synthetic-remote")
+    );
+    assert_eq!(identity.person_id, None);
+}
+
+#[test]
 fn scoped_coverage_treats_a_remote_id_and_its_categories_as_existing() {
     let (_root, store) = rig("federation-coverage", 206);
     add_remote(&store, "oauth:anthropic");

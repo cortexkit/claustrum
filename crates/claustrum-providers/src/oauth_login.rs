@@ -682,6 +682,66 @@ fn chatgpt_account_id_from_jwt(jwt: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Why a ChatGPT token cannot establish a person without guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatgptPersonIdError {
+    /// `chatgpt_user_id` and its fallback `user_id` disagree.
+    UserIdsDiffer,
+    /// `chatgpt_account_user_id` is not the exact person/workspace pair.
+    AccountUserIdMismatch,
+}
+
+/// Read the per-person ChatGPT id from the same nested claims as the workspace id.
+///
+/// The access token's top-level `sub` is deliberately not consulted: it names a
+/// different OpenAI identity. A present composite claim must exactly agree with the
+/// person and workspace; an absent person or malformed token simply establishes no
+/// person. The caller adds its credential id to diagnostics, which never belong here
+/// because this crate has no logging dependency.
+fn chatgpt_person_id_from_jwt(jwt: &str) -> Result<Option<String>, ChatgptPersonIdError> {
+    let Some(claims) = decode_jwt_claims(jwt) else {
+        return Ok(None);
+    };
+    let Some(auth) = claims
+        .get("https://api.openai.com/auth")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Ok(None);
+    };
+    let claim = |name| auth.get(name).and_then(serde_json::Value::as_str);
+    let chatgpt_user_id = claim("chatgpt_user_id");
+    let user_id = claim("user_id");
+    if chatgpt_user_id
+        .zip(user_id)
+        .is_some_and(|(preferred, fallback)| preferred != fallback)
+    {
+        return Err(ChatgptPersonIdError::UserIdsDiffer);
+    }
+    let person = chatgpt_user_id.or(user_id);
+    if let Some(account_user) = claim("chatgpt_account_user_id") {
+        let agrees = match (person, claim("chatgpt_account_id")) {
+            (Some(person), Some(account)) => account_user == format!("{person}__{account}"),
+            _ => false,
+        };
+        if !agrees {
+            return Err(ChatgptPersonIdError::AccountUserIdMismatch);
+        }
+    }
+    Ok(person.map(str::to_owned))
+}
+
+/// The per-provider person-identity claim table. Only OpenAI/ChatGPT has a person
+/// distinct from its workspace account; other adapters establish no person here.
+pub fn person_id_for_adapter(
+    adapter: &str,
+    access_token: &str,
+) -> Result<Option<String>, ChatgptPersonIdError> {
+    match adapter {
+        "openai" => chatgpt_person_id_from_jwt(access_token),
+        _ => Ok(None),
+    }
+}
+
 /// Read the xAI account id out of one JWT's claims: `sub`, the xAI user the token acts
 /// as. Its `principal_id` claim carries the same value. `team_id` is deliberately not
 /// used: one user can hold logins in several teams, and the account the vault reports
@@ -1292,6 +1352,93 @@ mod tests {
         // yields None rather than a fabricated id.
         let access = fake_jwt(&serde_json::json!({ "sub": "user-1", "exp": 4_102_444_800i64 }));
         assert_eq!(account_id_for_adapter("openai", &access), None);
+    }
+
+    #[test]
+    fn person_id_for_adapter_reads_chatgpt_user_and_validates_the_workspace_pair() {
+        let access = fake_jwt(&serde_json::json!({
+            "sub": "different-top-level-subject",
+            "https://api.openai.com/auth": {
+                "chatgpt_user_id": "person-synthetic-1",
+                "user_id": "person-synthetic-1",
+                "chatgpt_account_id": "workspace-synthetic-1",
+                "chatgpt_account_user_id": "person-synthetic-1__workspace-synthetic-1"
+            }
+        }));
+        assert_eq!(
+            person_id_for_adapter("openai", &access),
+            Ok(Some("person-synthetic-1".into()))
+        );
+        assert_eq!(
+            account_id_for_adapter("openai", &access).as_deref(),
+            Some("workspace-synthetic-1")
+        );
+    }
+
+    #[test]
+    fn person_id_for_adapter_falls_back_to_user_id_without_using_sub() {
+        let access = fake_jwt(&serde_json::json!({
+            "sub": "different-top-level-subject",
+            "https://api.openai.com/auth": {
+                "user_id": "person-fallback-synthetic",
+                "chatgpt_account_id": "workspace-synthetic-1",
+                "chatgpt_account_user_id": "person-fallback-synthetic__workspace-synthetic-1"
+            }
+        }));
+        assert_eq!(
+            person_id_for_adapter("openai", &access),
+            Ok(Some("person-fallback-synthetic".into()))
+        );
+    }
+
+    #[test]
+    fn person_id_for_adapter_refuses_disagreeing_user_claims() {
+        let access = fake_jwt(&serde_json::json!({
+            "https://api.openai.com/auth": {
+                "chatgpt_user_id": "person-synthetic-a",
+                "user_id": "person-synthetic-b",
+                "chatgpt_account_id": "workspace-synthetic-1"
+            }
+        }));
+        assert_eq!(
+            person_id_for_adapter("openai", &access),
+            Err(ChatgptPersonIdError::UserIdsDiffer)
+        );
+    }
+
+    #[test]
+    fn person_id_for_adapter_refuses_a_mismatched_account_user_claim() {
+        let access = fake_jwt(&serde_json::json!({
+            "https://api.openai.com/auth": {
+                "chatgpt_user_id": "person-synthetic-1",
+                "chatgpt_account_id": "workspace-synthetic-1",
+                "chatgpt_account_user_id": "person-synthetic-1__workspace-synthetic-other"
+            }
+        }));
+        assert_eq!(
+            person_id_for_adapter("openai", &access),
+            Err(ChatgptPersonIdError::AccountUserIdMismatch)
+        );
+    }
+
+    #[test]
+    fn person_id_for_adapter_does_not_change_other_providers() {
+        let access = fake_jwt(&serde_json::json!({
+            "sub": "person-from-sub-must-not-leak",
+            "https://api.openai.com/auth": {
+                "chatgpt_user_id": "person-openai-only",
+                "chatgpt_account_id": "workspace-openai-only"
+            }
+        }));
+        for adapter in ["anthropic", "xai", "antigravity"] {
+            assert_eq!(person_id_for_adapter(adapter, &access), Ok(None));
+        }
+        let xai = fake_jwt(&serde_json::json!({"sub": "person-xai-synthetic"}));
+        assert_eq!(person_id_for_adapter("xai", &xai), Ok(None));
+        assert_eq!(
+            account_id_for_adapter("xai", &xai).as_deref(),
+            Some("person-xai-synthetic")
+        );
     }
 
     #[test]

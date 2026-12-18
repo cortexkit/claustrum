@@ -23633,14 +23633,26 @@ mod tests {
 
         let (surface, store, _db, _root) = tmp_surface_with_store(21);
 
-        // A faithful OpenAI access-token JWT carrying the nested claim path
-        // "https://api.openai.com/auth"."chatgpt_account_id" = "acct-e2e-7". Unsigned
-        // (claims decoding never verifies the signature; transport is the trust anchor).
-        let access_jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.\
-             eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC1lMmUtNyJ9fQ.\
-             sig";
+        // A faithful OpenAI access-token JWT carrying the nested workspace and person
+        // claims. Unsigned because claim decoding does not verify signatures; this test
+        // exercises identity delivered by the provider's authenticated HTTPS response.
+        let access_jwt = {
+            use base64::Engine as _;
+            let claims = serde_json::json!({
+                "sub": "different-top-level-subject",
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": "person-e2e-7",
+                    "user_id": "person-e2e-7",
+                    "chatgpt_account_id": "acct-e2e-7",
+                    "chatgpt_account_user_id": "person-e2e-7__acct-e2e-7"
+                }
+            });
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(claims.to_string().as_bytes());
+            format!("e30.{payload}.sig")
+        };
         let oauth = OAuthCredential {
-            access_token: access_jwt.to_string().into(),
+            access_token: access_jwt.clone().into(),
             refresh_token: "ref".to_string().into(),
             // Far-future expiry so the record is not stale and `get` serves it as-is
             // (no refresh, no network) — isolating the account_id surfacing.
@@ -23692,6 +23704,11 @@ mod tests {
             Some("acct-e2e-7"),
             "get must surface the ChatGPT account id parsed from the served access token"
         );
+        assert_eq!(
+            result.person_id.as_deref(),
+            Some("person-e2e-7"),
+            "get must surface the person from that same access token"
+        );
 
         let got_apikey = surface
             .get(
@@ -23710,6 +23727,90 @@ mod tests {
             apikey_result.account_id, None,
             "a record with no account-claim provider must not carry an account_id"
         );
+        assert_eq!(apikey_result.person_id, None);
+    }
+
+    /// A refresh commits a new access token before the read returns it. The person must
+    /// come from that new token, not from the sealed identity carried across refresh.
+    #[tokio::test]
+    async fn chatgpt_refresh_serves_the_new_tokens_person_id() {
+        use credentials_core::oauth::OAuthCredential;
+        use credentials_core::refresh_adapters::{
+            fixture::FixtureTransport, openai::OpenAiAdapter, HttpResponse,
+        };
+
+        let jwt = |person: &str| {
+            use base64::Engine as _;
+            let claims = serde_json::json!({
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": person,
+                    "user_id": person,
+                    "chatgpt_account_id": "acct-refresh-synthetic",
+                    "chatgpt_account_user_id": format!("{person}__acct-refresh-synthetic")
+                }
+            });
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(claims.to_string().as_bytes());
+            format!("e30.{payload}.sig")
+        };
+        let (_surface, store, _db, _root) = tmp_surface_with_store(23);
+        let old_access = jwt("person-before-refresh");
+        let old = VaultRecord::new_oauth(
+            "test",
+            "openai",
+            OAuthCredential {
+                access_token: old_access.clone().into(),
+                refresh_token: "synthetic-refresh".to_string().into(),
+                expires_at_ms: Some(0),
+                token_url: "https://auth.openai.com/oauth/token".to_string(),
+                client_id: Some("app_x".to_string()),
+                client_secret: None,
+                scopes: Vec::new(),
+            },
+            old_access.into_bytes(),
+        );
+        store.create("chatgpt:openai", &old).unwrap();
+        let handle = credentials_core::store::mint_handle().unwrap();
+        store
+            .put_handle_hash(
+                &handle.hash,
+                "chatgpt:openai",
+                AuditCtx::admin(AuditOp::MintHandle),
+            )
+            .unwrap();
+        let new_access = jwt("person-after-refresh");
+        let http = Arc::new(FixtureTransport::new(vec![Ok(HttpResponse {
+            status: 200,
+            body: serde_json::to_vec(&serde_json::json!({
+                "access_token": new_access,
+                "refresh_token": "synthetic-rotated-refresh",
+                "expires_in": 86_400
+            }))
+            .unwrap(),
+        })]));
+        let engine = Arc::new(RefreshEngine::new(
+            Arc::clone(&store),
+            vec![Arc::new(OpenAiAdapter::new())],
+            http.clone(),
+        ));
+        let surface = ReadSurface::new(engine, FetchLimiter::new(Caps::default()));
+        let outcome = surface
+            .get(
+                1,
+                &read_surface::GetParams {
+                    handle: handle.raw.clone(),
+                    min_ttl_ms: None,
+                    force_refresh: true,
+                },
+            )
+            .await;
+        let read_surface::GetOutcome::Ok(result) = outcome else {
+            panic!("ChatGPT refresh must serve the replacement token");
+        };
+        assert_eq!(result.record_version, 2);
+        assert_eq!(result.account_id.as_deref(), Some("acct-refresh-synthetic"));
+        assert_eq!(result.person_id.as_deref(), Some("person-after-refresh"));
+        assert_eq!(http.requests().len(), 1);
     }
 
     /// End-to-end: `get` serves stored login-time identity (email + org_name +

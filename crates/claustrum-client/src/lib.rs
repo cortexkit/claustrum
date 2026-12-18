@@ -243,6 +243,8 @@ pub struct ResolvedCredential {
     pub expires_at_ms: Option<i64>,
     /// Provider account identifier returned by the vault, when known.
     pub account_id: Option<String>,
+    /// Per-person ChatGPT identity returned by the vault, when established.
+    pub person_id: Option<String>,
     /// Google Cloud Code project discovered for an Antigravity login, when known.
     pub project_id: Option<String>,
     /// Provider account email returned by the vault, when captured.
@@ -421,6 +423,8 @@ pub struct ListedCredential {
     pub org_name: Option<String>,
     /// Provider organization of this API key; independent of `account_id`.
     pub org_id: Option<String>,
+    /// Per-person ChatGPT identity; `None` means unknown, never "same person".
+    pub person_id: Option<String>,
     /// The subscription plan to price this account by (for example `max_20x` or
     /// `pro_200`). `None` means unknown: an API key, a provider that reports no plan,
     /// or a vault older than plan tiers.
@@ -500,6 +504,7 @@ impl ResolvedCredential {
             record_version,
             expires_at_ms,
             account_id,
+            person_id: None,
             project_id: None,
             email,
             org_name,
@@ -2030,16 +2035,29 @@ fn decode_optional_github_app(row: &Value) -> Result<Option<ListedGitHubApp>, St
     }))
 }
 
-const MAX_LISTED_ORG_ID_BYTES: usize = 128;
+const MAX_PROVIDER_ID_BYTES: usize = 128;
 
-// Mirrors `claustrum_model::record::is_valid_org_id`; the published client cannot
-// depend on the vault's unpublished model crate.
-fn is_valid_listed_org_id(value: &str) -> bool {
+// Mirrors the vault's bounded ASCII organization-id rule for organization and
+// person ids; the published client cannot depend on the unpublished model crate.
+fn is_valid_provider_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_LISTED_ORG_ID_BYTES
+        && value.len() <= MAX_PROVIDER_ID_BYTES
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn decode_optional_provider_id(row: &Value, field: &str) -> Result<Option<String>, String> {
+    row.get(field)
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|value| is_valid_provider_id(value))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{field} is not a valid provider identity id"))
+        })
+        .transpose()
 }
 
 fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
@@ -2095,17 +2113,8 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
         account_id: decode_optional_string(row, "account_id")?,
         email: decode_optional_string(row, "email")?,
         org_name: decode_optional_string(row, "org_name")?,
-        org_id: row
-            .get("org_id")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|value| is_valid_listed_org_id(value))
-                    .map(str::to_owned)
-                    .ok_or_else(|| "org_id is not a valid organization id".to_string())
-            })
-            .transpose()?,
+        org_id: decode_optional_provider_id(row, "org_id")?,
+        person_id: decode_optional_provider_id(row, "person_id")?,
         plan_tier: decode_optional_string(row, "plan_tier")?,
         plan_tier_source: decode_optional_string(row, "plan_tier_source")?,
         charge_basis: match decode_optional_string(row, "charge_basis")?.as_deref() {
@@ -2752,6 +2761,8 @@ pub fn decode_credential_reply(
     );
     credential.project_id =
         decode_optional_string(&result, "project_id").map_err(invalid_metadata)?;
+    credential.person_id =
+        decode_optional_provider_id(&result, "person_id").map_err(invalid_metadata)?;
     credential.auth = decode_optional_auth(&result).map_err(invalid_metadata)?;
     credential.hosts = decode_optional_hosts(&result).map_err(invalid_metadata)?;
     credential.invalid_key = decode_optional_invalid_key(&result).map_err(invalid_metadata)?;

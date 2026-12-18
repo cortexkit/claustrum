@@ -89,6 +89,8 @@ export type ServedCredential = {
    * login. Do not gate serving on its presence.
    */
   accountId?: string
+  /** Per-person ChatGPT identity; absent means unknown, never "same person". */
+  personId?: string
   /** Non-secret account display metadata captured at login. */
   email?: string
   /** Non-secret organization or workspace display metadata captured at login. */
@@ -208,6 +210,11 @@ function isStringRecord(value: unknown): value is Readonly<Record<string, string
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string')
 }
 
+function isOptionalProviderId(value: unknown): value is string | undefined {
+  return value === undefined || (typeof value === 'string' && value.length > 0 &&
+    value.length <= 128 && !/[^A-Za-z0-9_.:-]/.test(value))
+}
+
 function decodeOptionalAuth(value: unknown): AuthDescriptor | undefined | null {
   if (value === undefined || value === null) return undefined
   if (!isRecord(value) || typeof value.header !== 'string' || typeof value.scheme !== 'string') return null
@@ -271,6 +278,7 @@ function decodeCredentialBytes(
   const credentialId = result?.credential_id
   const projectId = result?.project_id
   const accountId = result?.account_id
+  const personId = result?.person_id
   const email = result?.email
   const orgName = result?.org_name
   const auth = decodeOptionalAuth(result?.auth)
@@ -281,6 +289,7 @@ function decodeCredentialBytes(
     !isOptionalString(credentialId) ||
     !isOptionalString(projectId) ||
     !isOptionalString(accountId) ||
+    !isOptionalProviderId(personId) ||
     !isOptionalString(email) ||
     !isOptionalString(orgName) ||
     auth === null ||
@@ -313,6 +322,7 @@ function decodeCredentialBytes(
     credentialId,
     projectId,
     accountId,
+    ...(personId === undefined ? {} : { personId }),
     email,
     orgName,
     auth,
@@ -896,6 +906,8 @@ export interface ScopedInventoryRow {
   readonly orgName?: string
   /** Provider organization learned for this API key, independent of accountId. */
   readonly orgId?: string
+  /** Per-person ChatGPT identity, absent when the vault has not established it. */
+  readonly personId?: string
 }
 
 /**
@@ -1075,10 +1087,14 @@ export function decodeScopedInventory(
     if (!isOptionalString(row.account_id) || !isOptionalString(row.email) || !isOptionalString(row.org_name)) {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    // Person ids use the same bounded ASCII validation as organization ids.
+    const personId = row.person_id
+    if (!isOptionalProviderId(personId)) {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
     // The vault accepts 1–128 bytes from this ASCII alphabet only.
     const orgId = row.org_id
-    if (orgId !== undefined &&
-      (typeof orgId !== 'string' || orgId.length === 0 || orgId.length > 128 || /[^A-Za-z0-9_.:-]/.test(orgId))) {
+    if (!isOptionalProviderId(orgId)) {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
     return {
@@ -1116,6 +1132,7 @@ export function decodeScopedInventory(
       email: row.email,
       orgName: row.org_name,
       ...(orgId === undefined ? {} : { orgId }),
+      ...(personId === undefined ? {} : { personId }),
     }
   }
   const decoded: ScopedInventoryRow[] = []

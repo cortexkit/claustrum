@@ -15,9 +15,13 @@ use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
 use crate::store::{rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::{self as records, KeyBook, Record};
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
+
+#[path = "store_fleet_agent_claims.rs"]
+mod claims;
+pub(in crate::store) use claims::CardItem;
 
 /// The decoded size limit of a `ck-secret-use-envelope/v1` answer.
 pub const MAX_ANSWER_ENVELOPE_BYTES: usize = 16_384;
@@ -43,13 +47,16 @@ struct Card {
     statement: Vec<u8>,
     statement_sha256: String,
     filing_destination: Option<String>,
+    /// Whether Approvals reported an answer to this card, verified or not.
+    settled: bool,
 }
 
-fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Card>> {
+fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
     tx.query_row(
         "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
-                c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination
+                c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination,
+                c.settled_card_id IS NOT NULL
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
           WHERE c.request_id = ?1",
         [request_id],
@@ -70,6 +77,7 @@ fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Card>
                 statement: r.get(12)?,
                 statement_sha256: r.get(13)?,
                 filing_destination: r.get(14)?,
+                settled: r.get(15)?,
             })
         },
     )
@@ -423,11 +431,13 @@ fn local_use(card: &Card, statement: &Value) -> Option<Option<String>> {
 }
 
 impl EncryptedStore {
+    #[allow(clippy::too_many_arguments)]
     fn settle_local_answer(
         &self,
         tx: &Transaction<'_>,
         card: &Card,
-        card_id: &str,
+        card_ref: Option<&str>,
+        actor: &str,
         envelope: &ApprovalEnvelope,
         bytes: &[u8],
         now: i64,
@@ -462,7 +472,7 @@ impl EncryptedStore {
                 now,
                 hash,
                 statement["agent_id"].as_str(),
-                card_id,
+                card_ref,
                 local_use,
                 session_epoch,
                 card.filing_destination,
@@ -473,7 +483,7 @@ impl EncryptedStore {
             &self.audit_key,
             crate::audit::AuditOp::SecretGrantCreate,
             &card.secret_name,
-            &format!("fed-device:{}", envelope.device_fingerprint),
+            actor,
             &hash,
         )?;
         // The settled generation ends here; the grant, not the card, now answers the call.
@@ -592,7 +602,16 @@ impl EncryptedStore {
                     Some(envelope)
                         if device_verified(tx, keys, &request_id, &envelope, &bytes, &signature)? =>
                     {
-                        self.settle_local_answer(tx, &card, &card_id, &envelope, &bytes, now)?
+                        let actor = format!("fed-device:{}", envelope.device_fingerprint);
+                        self.settle_local_answer(
+                            tx,
+                            &card,
+                            Some(&card_id),
+                            &actor,
+                            &envelope,
+                            &bytes,
+                            now,
+                        )?
                     }
                     _ => false,
                 };

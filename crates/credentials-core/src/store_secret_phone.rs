@@ -581,6 +581,11 @@ impl EncryptedStore {
         let answer = self.fenced_write_or_rollback(|tx| {
             let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
             let admitted = before_deadline();
+            // In fleet mode a secret approval is signed with the device's Connected Devices
+            // consent key and checked against the fleet key book, so it needs no phone key
+            // registered with this vault. Deposits and signed deletes still do.
+            let fleet_approve = matches!(op, PhoneOperation::Approve { .. })
+                && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;
             // Disabled local deposits must not update even phone observations. The
             // deposit transaction repeats the gate before consulting replay tombstones.
             if matches!(op, PhoneOperation::Deposit(d) if matches!(d.scope, SecretScope::LocalProgram { .. })) && !local_programs_enabled(tx) {
@@ -603,8 +608,10 @@ impl EncryptedStore {
                     if !pairing.proves_approval_key(approval_pub) {
                         return Ok(Err(SecretError::ApprovalKeyUnproven));
                     }
-                } else if let Err(error) = registered_approval_key(tx, device, pairing)? {
-                    return Ok(Err(error));
+                } else if !fleet_approve {
+                    if let Err(error) = registered_approval_key(tx, device, pairing)? {
+                        return Ok(Err(error));
+                    }
                 }
             }
             // Neither action nor access approval updates phone observations, even on replay.
@@ -662,6 +669,10 @@ impl EncryptedStore {
                 audit(tx, &self.audit_key, AuditOp::SecretPhoneRegister, target, &actor,
                     &[pairing_id.as_bytes(),deposit_pub,approval_pub])?;
                 return Ok(Ok(json!({"status":"stored"})));
+            }
+            if let (true, PhoneOperation::Approve { envelope, signature, card_ref }) = (fleet_approve, op) {
+                let authority = super::desktop::ApprovalAuthority::FleetDevice { class: device.class, signature };
+                return self.secret_approval_tx(tx, fingerprint, authority, envelope, card_ref.as_deref(), false, op_now);
             }
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             let authority = |signature| super::desktop::ApprovalAuthority::Paired { class: device.class, public_key: &approval_pub, signature };

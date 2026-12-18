@@ -21,6 +21,14 @@ pub(in crate::store) enum ApprovalAuthority<'a> {
     DesktopConfirmed {
         computer: &'a str,
     },
+    /// A paired phone or Desktop answering a vault in `"fleet"` mode. The envelope names
+    /// its signing key in `device_fingerprint`; the commit looks that key up in the fleet
+    /// key book and checks `signature` only after the envelope-wide checks, so this
+    /// authority parses the envelope without verifying it.
+    FleetDevice {
+        class: crate::federation::ApproverClass,
+        signature: &'a [u8],
+    },
 }
 
 impl ApprovalAuthority<'_> {
@@ -39,6 +47,14 @@ impl ApprovalAuthority<'_> {
                 ApprovalEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT)
             }
             Self::DesktopConfirmed { .. } => ApprovalEnvelope::parse_canonical(bytes, fingerprint),
+            Self::FleetDevice { .. } => {
+                let value: Value =
+                    serde_json::from_slice(bytes).map_err(|_| SecretError::ApprovalInvalid)?;
+                let signer = value["device_fingerprint"]
+                    .as_str()
+                    .ok_or(SecretError::ApprovalInvalid)?;
+                ApprovalEnvelope::parse_canonical(bytes, signer)
+            }
         }
     }
 
@@ -66,6 +82,8 @@ impl ApprovalAuthority<'_> {
                 }
                 Ok(envelope)
             }
+            // Only secret-use envelopes are answered with the fleet consent key.
+            Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 
@@ -96,13 +114,15 @@ impl ApprovalAuthority<'_> {
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),
-            Self::DesktopConfirmed { .. } => Err(SecretError::ApprovalInvalid),
+            Self::DesktopConfirmed { .. } | Self::FleetDevice { .. } => {
+                Err(SecretError::ApprovalInvalid)
+            }
         }
     }
 
     pub(in crate::store) fn actor(&self, fingerprint: &str, manifest: bool) -> String {
         match self {
-            Self::Paired { class, .. } => {
+            Self::Paired { class, .. } | Self::FleetDevice { class, .. } => {
                 let route = class.route_id(fingerprint);
                 if manifest {
                     format!("{route}/approver:{route}")

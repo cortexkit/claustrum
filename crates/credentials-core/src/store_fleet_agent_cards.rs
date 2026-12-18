@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
+pub(in crate::store) use answers::CardItem;
 
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests.

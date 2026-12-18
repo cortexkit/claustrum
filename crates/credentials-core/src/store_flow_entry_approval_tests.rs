@@ -2060,3 +2060,93 @@ async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions(
         behind
     );
 }
+
+#[test]
+fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    let (_root, store) = setup("fleet-connection-consent");
+    let consent = SigningKey::from_slice(&[0x5a; 32]).unwrap();
+    let public = consent
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let fingerprint = cortexkit_fleet_records::fingerprint(&public);
+    store
+        .fenced_write(|tx| {
+            tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
+            tx.execute(
+                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state) \
+                 VALUES (?1,?2,100,0,'counting')",
+                params![fingerprint, public],
+            )
+        })
+        .unwrap();
+    // No phone key is registered with this vault; the consent key from the key book signs.
+    let submit = |reply: &Value| {
+        let mut batch = envelope(vec![entry_item(reply)]);
+        batch.device_fingerprint = fingerprint.clone();
+        let bytes = batch.canonical_bytes().unwrap();
+        let signature: Signature = consent.sign(&bytes);
+        store
+            .secret_phone_operation(
+                FP,
+                Some("pair-A"),
+                NOW,
+                &PhoneOperation::Approve {
+                    envelope: bytes,
+                    signature: signature.to_der().as_bytes().to_vec(),
+                    card_ref: None,
+                },
+                || true,
+                || NOW,
+            )
+            .unwrap()
+    };
+    let connect = request(
+        &store,
+        &call("anthropic", "/v1"),
+        &provider("anthropic", Some("new-key")),
+    );
+    // A connection statement keeps today's bytes in fleet mode and takes no mode comparison.
+    let statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(connect["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(statement.get("mode").is_none());
+    assert_eq!(
+        submit(&connect),
+        json!({"results":[{"request_id":connect["request_id"],"outcome":"granted"}]})
+    );
+
+    // Issuing the statement is its filing: a device re-paired afterwards cannot answer it.
+    let second = request(
+        &store,
+        &call("openai", "/apps"),
+        &provider("openai", Some("other-key")),
+    );
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE fleet_counted_device_keys SET fleet_since_ms=200",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        submit(&second),
+        json!({"results":[{"request_id":second["request_id"],"outcome":"refused","code":"pairing_revoked"}]})
+    );
+    assert_eq!(
+        store
+            .store
+            .with_conn(|conn| conn
+                .query_row("SELECT COUNT(*) FROM flow_entry_grants", [], |r| r
+                    .get::<_, i64>(0)))
+            .unwrap(),
+        1
+    );
+}

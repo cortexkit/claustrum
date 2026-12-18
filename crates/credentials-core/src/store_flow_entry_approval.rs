@@ -373,6 +373,7 @@ fn entry_pending(
             request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
             pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, member, bytes, expiry],
     )?;
+    super::approval::record_entry_filing(tx, &id, &bytes, expiry)?;
     Ok(Ok(approval_required(&id, &bytes, expiry)))
 }
 

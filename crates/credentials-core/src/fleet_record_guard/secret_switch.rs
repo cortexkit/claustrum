@@ -322,8 +322,9 @@ impl FleetRecordGuard {
     }
 
     /// Commit a prepared secrets switch run: the only write of this vault's mode, which never
-    /// goes back. Call it from the operator route only, after Gate 2 and the operator's
-    /// confirmation of the run `prepare_secret_switch` returned.
+    /// goes back. Call it from the operator route only, after Gate 2 (the admin surface's
+    /// master-key challenge) and the operator's confirmation of the run
+    /// `prepare_secret_switch` returned.
     ///
     /// In one transaction it:
     /// - refuses `already_switched` when the mode is already `"fleet"`, writing nothing;

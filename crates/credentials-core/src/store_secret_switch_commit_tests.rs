@@ -73,7 +73,7 @@ fn a_late_answer_to_a_request_filed_before_the_switch_commit_mints_nothing() {
     };
     late(&worker);
     // The commit kept each statement as filed in `"forwarded"`, so the refusal holds after
-    // today's cleanup removes the consumed pending rows.
+    // the consumed pending rows are deleted, as later calls' cleanup does.
     execute(&store, "DELETE FROM secret_pending_requests");
     late(&head);
     late(&worker);

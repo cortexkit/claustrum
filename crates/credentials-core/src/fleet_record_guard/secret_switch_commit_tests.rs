@@ -35,7 +35,7 @@ fn mode_is_fleet(store: &EncryptedStore) -> bool {
         .unwrap()
 }
 
-/// A request filed while forwarding, on today's pending table.
+/// A request filed while forwarding, in `secret_pending_requests`.
 fn pending(store: &EncryptedStore, id: &str, kind: &str, consumed: bool) {
     let statement = format!("{{\"request\":\"{id}\"}}");
     sql(

@@ -1901,6 +1901,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "connect_describe.rs",
         "phone_connect_tests.rs",
         "flow_refusal_samples_tests.rs",
+        "flow_approval_grant_replies_tests.rs",
         "desktop_confirm.rs",
         "desktop_confirm_tests.rs",
         "secret_use.rs",

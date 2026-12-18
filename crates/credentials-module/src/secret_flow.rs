@@ -3,10 +3,14 @@ use super::*;
 use credentials_core::agent_secret;
 use credentials_core::catalog::PROVIDER_CATALOG;
 use credentials_core::store::{
-    flow_entries::EntryFlowError, EntryApprovalSelector, EntryFlowUse, EntryFlowUseSelector,
-    SecretUseOutcome,
+    flow_entries::EntryFlowError, flow_install_grants_declared, EntryApprovalSelector,
+    EntryFlowUse, EntryFlowUseSelector, FleetFlowApproval, SecretUseOutcome,
 };
 use serde_json::json;
+
+#[cfg(test)]
+#[path = "flow_approval_grant_replies_tests.rs"]
+mod grant_replies_tests;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +25,9 @@ struct ApprovalParams {
     credential: Option<String>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     connect_ref: Option<String>,
+    /// Reader features the caller understands. Only a `"fleet"` vault reads it.
+    #[serde(default)]
+    client_features: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -93,8 +100,24 @@ fn outcome(
     }
 }
 
+// The binary serves only `serve_approval_on_machine`; tests and the library's integration
+// tests call this form without a box id.
+#[allow(dead_code)]
 pub fn serve_approval(
     store: &Arc<EncryptedStore>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
+    serve_approval_on_machine(store, None, principal, params, clock)
+}
+
+/// `secret.request_flow_approval` from this computer's Automations. `machine` is this vault's
+/// Connected Devices box id; a `"fleet"` vault names it as the flow holder's computer and
+/// refuses a name or saved-key item without it.
+pub fn serve_approval_on_machine(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64,
@@ -102,18 +125,33 @@ pub fn serve_approval(
     if !admitted(principal) {
         return UseAnswer::Reply(SecretError::NotFound.body());
     }
-    match parse_approval(store, params, false) {
-        Ok((call, None)) => outcome(store, store.secret_request_flow_approval(&call, clock)),
-        Ok((call, Some(selector))) => {
-            match store.request_entry_flow_approval(&call, &selector, PROVIDER_CATALOG, clock) {
-                Ok(reply) => UseAnswer::Reply(reply),
-                Err(EntryFlowError::Secret(SecretError::InvalidParams)) => {
-                    invalid(store, ValidationError::InvalidParams)
-                }
-                Err(error) => UseAnswer::Reply(error.body()),
-            }
+    let (call, selector, declared) = match parse_approval(store, params, false) {
+        Ok(parsed) => parsed,
+        Err(answer) => return answer,
+    };
+    let entry_answer = |result| match result {
+        Ok(reply) => UseAnswer::Reply(reply),
+        Err(EntryFlowError::Secret(SecretError::InvalidParams)) => {
+            invalid(store, ValidationError::InvalidParams)
         }
-        Err(answer) => answer,
+        Err(error) => UseAnswer::Reply(error.body()),
+    };
+    match selector {
+        None => match store.request_fleet_flow_secret(machine, &call, declared, &clock) {
+            Ok(FleetFlowApproval::Forwarded) => {
+                outcome(store, store.secret_request_flow_approval(&call, clock))
+            }
+            Ok(FleetFlowApproval::Reply(reply)) => UseAnswer::Reply(reply),
+            Err(error) => entry_answer(Err(error)),
+        },
+        Some(selector) => entry_answer(store.request_entry_flow_approval_on_machine(
+            machine,
+            &call,
+            &selector,
+            declared,
+            PROVIDER_CATALOG,
+            clock,
+        )),
     }
 }
 
@@ -130,7 +168,7 @@ pub fn serve_approval_forwarded(
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
     match parse_approval(store, params, true) {
-        Ok((call, _)) => outcome(
+        Ok((call, ..)) => outcome(
             store,
             store.secret_request_flow_approval_from(&call, asking_member, pairing_id, clock),
         ),
@@ -142,7 +180,7 @@ fn parse_approval(
     store: &EncryptedStore,
     params: &Value,
     forwarded: bool,
-) -> Result<(SecretFlowApproval, Option<EntryApprovalSelector>), UseAnswer> {
+) -> Result<(SecretFlowApproval, Option<EntryApprovalSelector>, bool), UseAnswer> {
     // A query belongs to a concrete use, not to an approval target.
     if params.pointer("/target/query").is_some() {
         return Err(invalid(store, ValidationError::InvalidParams));
@@ -180,10 +218,20 @@ fn parse_approval(
         if matches!(target, UseTarget::SiteLogin { .. }) && params.get("methods").is_some() {
             return Err(ValidationError::InvalidParams);
         }
-        validate_flow_methods(&target, parsed.methods.as_deref())
+        // A present `client_features` must be a list, whichever mode reads it.
+        if params.get("client_features").is_some_and(Value::is_null) {
+            return Err(ValidationError::InvalidParams);
+        }
+        let declared =
+            flow_install_grants_declared(parsed.client_features.as_deref().unwrap_or(&[]))
+                .map_err(|_| ValidationError::InvalidParams)?;
+        Ok((
+            validate_flow_methods(&target, parsed.methods.as_deref())?,
+            declared,
+        ))
     })();
     match validation {
-        Ok(methods) => Ok((
+        Ok((methods, declared)) => Ok((
             SecretFlowApproval {
                 name: parsed.name,
                 flow: parsed.flow,
@@ -198,6 +246,7 @@ fn parse_approval(
                 (_, Some(id)) => Some(EntryApprovalSelector::Credential(id)),
                 _ => None,
             },
+            declared,
         )),
         Err(error) => Err(invalid(store, error)),
     }

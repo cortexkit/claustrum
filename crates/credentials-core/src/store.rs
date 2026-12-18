@@ -2148,6 +2148,10 @@ pub use store_agent_secrets::{
 };
 
 pub use store_agent_secrets::{
+    flow_install_grants_declared, FleetFlowApproval, FLOW_INSTALL_GRANTS_FEATURE,
+    MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
+};
+pub use store_agent_secrets::{
     prepare_token_key_fields, secret_basic_auth_status_read_only,
     secret_local_programs_status_read_only, secret_multi_host_status_read_only,
     secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,

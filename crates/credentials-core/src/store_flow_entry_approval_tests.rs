@@ -8,6 +8,9 @@ use crate::store::{
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
+#[path = "store_flow_install_grant_tests.rs"]
+mod install_grant_tests;
+
 const NOW: i64 = 1_700_000_000_000;
 const FP: &str = "00000000000000000000000000000011";
 const MEMBER: &str = "fed-computer:00000000000000000000000000000011";

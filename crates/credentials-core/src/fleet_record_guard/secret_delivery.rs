@@ -1,5 +1,5 @@
 //! On-target secret grants share the fleet verifier, but not the bot acceptance path.
-//! The `cingulate-grant` 0.3.0 payload decoder refuses an unknown action on a `secret`
+//! The `cingulate-grant` payload decoder refuses an unknown action on a `secret`
 //! row as `payload_mismatch`, before the vocabulary gate can hold it.
 
 use std::{collections::BTreeSet, sync::LazyLock};
@@ -115,6 +115,21 @@ pub(super) fn settle_verified(
     };
     if !matches!(payload.computers(), [machine] if machine == env.machine) {
         return finalize(tx, key, hash, "not_prepared");
+    }
+    // A saved key's destination is signed from the reviewed one kept with the preparation.
+    // A delivery under a prepared record's id that signs another destination is malformed;
+    // it leaves the preparation to the genuine record.
+    if row.subject().kind == SubjectKind::Credential {
+        if let Some(reviewed) = tx.prepared_destination(&key.id)? {
+            let same = row.subject().destination.as_ref().is_some_and(|signed| {
+                signed.kind == reviewed.kind
+                    && signed.r#use == reviewed.r#use
+                    && signed.machine_id == reviewed.machine_id
+            });
+            if !same {
+                return finalize(tx, key, hash, "payload_mismatch");
+            }
+        }
     }
 
     let Some(prepared) = tx.prepared_secret(

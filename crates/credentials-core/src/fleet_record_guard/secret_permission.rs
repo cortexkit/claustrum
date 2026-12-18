@@ -58,8 +58,8 @@ pub struct BuiltSecretPermission {
     pub payload_bytes: Vec<u8>,
     pub expires_at_ms: Option<i64>,
     pub deliver_until_ms: i64,
-    /// Persist this alongside the exact bytes. The pinned payload has no destination on
-    /// a credential subject, even though the vault must retain the reviewed target.
+    /// Persist this alongside the exact bytes. It equals the destination the payload's row
+    /// signs; release and the delivery check read it without decoding the payload.
     pub destination: SecretDestination,
 }
 
@@ -73,9 +73,7 @@ impl FleetRecordGuard {
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
     ) -> Result<BuiltSecretPermission, SecretError> {
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).map_err(|_| SecretError::StoreError)?;
-        let record_id = format!("{:032x}", u128::from_be_bytes(random));
+        let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
         let window_end = issued_at_ms
@@ -206,7 +204,9 @@ impl SecretPermissionInput<'_> {
             subject: Subject {
                 kind,
                 id,
-                destination: (kind == SubjectKind::Secret).then(|| destination.clone()),
+                // Every subject built here is a secret or an automation's saved key, and
+                // both sign the destination the vault reviewed.
+                destination: Some(destination.clone()),
             },
             resource: None,
             actions: vec![PUBLISHED_ACTION.clone()],

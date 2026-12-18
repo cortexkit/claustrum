@@ -38,6 +38,8 @@ pub enum EntryFlowError {
     CredentialUnavailable,
     ScopeInvalid,
     RateLimited,
+    /// The caller did not declare the reader feature this reply form needs.
+    ClientFeatureRequired(&'static str),
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -92,6 +94,9 @@ impl EntryFlowError {
             Self::ScopeInvalid => "scope_invalid",
             Self::CredentialUnavailable | Self::RateLimited => {
                 return json!({"error":{"code":self.release_refusal_detail(),"class":"transient"}});
+            }
+            Self::ClientFeatureRequired(feature) => {
+                return json!({"error":{"code":"client_feature_required","class":"permanent","detail":{"feature":feature}}});
             }
         };
         json!({"error":{"code":code,"class":"permanent"}})

@@ -53,6 +53,13 @@ pub struct FleetSecretUse {
     pub(crate) first_released: bool,
 }
 
+/// A flow preparation and the request id its reply names. A repeat request for the same
+/// binding returns the same record and request id while the preparation stays active.
+pub struct PreparedFlowGrant {
+    pub request_id: String,
+    pub record: BuiltSecretPermission,
+}
+
 impl FleetRecordGuard {
     pub(super) fn secret_catalog(&self) -> ProviderCatalog<'static> {
         #[cfg(test)]
@@ -96,6 +103,43 @@ impl FleetRecordGuard {
                         return Ok(Err(SecretError::InvalidParams.into()));
                     }
                     self.prepare_in(tx, now, now_unsigned, input)
+                },
+            )
+            .map_err(|_| SecretError::StoreError)?
+    }
+
+    /// Preparation for Automations' `secret.request_flow_approval` on a `"fleet"` vault. Like
+    /// [`Self::prepare_local_fleet_permission`], it files nothing and grants nothing; the
+    /// reply carries the unsigned record for Automations' own install card.
+    pub fn prepare_flow_install_grant(
+        &self,
+        store: &EncryptedStore,
+        now: i64,
+        input: SecretPreparation<'_>,
+    ) -> Result<PreparedFlowGrant, EntryFlowError> {
+        if matches!(input, SecretPreparation::Agent { .. }) {
+            return Err(SecretError::InvalidParams.into());
+        }
+        let now_unsigned = u64::try_from(now).map_err(|_| SecretError::InvalidParams)?;
+        store
+            .with_fleet_record_transaction_at(
+                || now_unsigned,
+                |tx, _| {
+                    if !tx.permission_mode_is_fleet()? {
+                        return Ok(Err(SecretError::InvalidParams.into()));
+                    }
+                    let record = match self.prepare_in(tx, now, now_unsigned, input)? {
+                        Ok(record) => record,
+                        Err(error) => return Ok(Err(error)),
+                    };
+                    let Some(request_id) = tx
+                        .flow_preparation_request_id(&record.record_id, || {
+                            super::fixed_ids::request_id(now)
+                        })?
+                    else {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    };
+                    Ok(Ok(PreparedFlowGrant { request_id, record }))
                 },
             )
             .map_err(|_| SecretError::StoreError)?

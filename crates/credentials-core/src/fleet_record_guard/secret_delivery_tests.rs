@@ -85,7 +85,12 @@ fn credential_input(n: u8) -> GrantInput {
     row.subject = Subject {
         kind: SubjectKind::Credential,
         id: "credential:sample".into(),
-        destination: None,
+        // An automation's saved key signs its reviewed destination since 0.4.0.
+        destination: Some(SecretDestination {
+            kind: SecretKind::AgentApiKey,
+            r#use: json!({"host":"x.test", "location":"header:X-Api-Key", "path_prefix":"/repos/a"}),
+            machine_id: None,
+        }),
     };
     row.methods = Some(vec!["GET".into(), "POST".into()]);
     input
@@ -563,6 +568,31 @@ async fn accepted_credential_snapshots_the_prepared_destination_and_signed_metho
     assert_eq!(built.destination.r#use, expected_use);
     let record = Record::decode(&built.record_bytes).unwrap();
     let key = record_key(&record);
+
+    // The same record id signing another destination is malformed, and the genuine record
+    // still applies afterwards.
+    let mut forged: Value = serde_json::from_slice(&built.payload_bytes).unwrap();
+    forged["rows"][0]["subject"]["destination"]["use"]["path_prefix"] = json!("/other");
+    let forged_payload =
+        cingulate_grant::canonicalize(&serde_json::to_vec(&forged).unwrap()).unwrap();
+    let Record::Grant(mut forged_record) = record.clone() else {
+        unreachable!()
+    };
+    forged_record.payload_digest = records::fingerprint(&forged_payload);
+    let forged_record = Record::Grant(forged_record);
+    let forged_bytes = signed(
+        &forged_record,
+        Some(&forged_payload),
+        &device(&signer),
+        &signer,
+    );
+    assert_answer(
+        deliver(&guard, &store, &forged_bytes, 2, &book, &reports).await,
+        ResultState::Refused,
+        "payload_mismatch",
+    );
+    assert_no_effect(&store, &forged_record);
+
     let bytes = signed(
         &record,
         Some(&built.payload_bytes),

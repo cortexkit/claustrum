@@ -211,10 +211,8 @@ fn permission_flow_records_bind_the_vault_box_and_exact_destinations() {
         assert_eq!(row.subject().id, subject_id);
         assert_eq!(row.methods(), signed_methods.as_deref());
         assert_eq!(built.destination.r#use, destination);
-        assert_eq!(
-            row.subject().destination.as_ref(),
-            (subject_kind == SubjectKind::Secret).then_some(&built.destination)
-        );
+        // Since cingulate-grant 0.4.0 a flow-held credential signs its destination too.
+        assert_eq!(row.subject().destination.as_ref(), Some(&built.destination));
     }
 }
 
@@ -378,6 +376,8 @@ async fn permission_forbids_unsupported_holders_and_keep_existing() {
         workers: None,
     };
     agent_credential.rows[0].methods = None;
+    // A credential held by anything but an automation has no destination.
+    agent_credential.rows[0].subject.destination = None;
     let (record, payload) = grant(agent_credential, 1, UNTIL);
     assert_not_staged(&guard, &store, &record, &payload, "payload_mismatch").await;
 

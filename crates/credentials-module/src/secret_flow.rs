@@ -247,22 +247,23 @@ pub(crate) fn strip_forwarded_name_query(params: &Value) -> Result<Option<Value>
     Ok(Some(params))
 }
 
-// Admission is performed by secret_use::serve before entering the flow parser.
+// The local dispatcher admits the caller before entering the flow parser.
 pub(super) fn serve_use(
     store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     params: &Value,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
     match parse_use(store, params) {
-        Ok(FlowUse::Named(call)) => outcome(store, store.secret_flow_use(&call, clock)),
+        Ok(FlowUse::Named(call)) => outcome(
+            store,
+            store.secret_flow_use_on_machine(&call, machine, clock),
+        ),
         Ok(FlowUse::Entry(call)) => {
             // The local secret dispatcher is already on a blocking worker for vault I/O.
             // A token read may wait for a mint already started by another caller.
-            let result = tokio::runtime::Handle::current().block_on(store.use_flow_entry(
-                &call,
-                PROVIDER_CATALOG,
-                clock,
-            ));
+            let result = tokio::runtime::Handle::current()
+                .block_on(store.use_flow_entry_on_machine(&call, PROVIDER_CATALOG, machine, clock));
             UseAnswer::Reply(result.unwrap_or_else(EntryFlowError::body))
         }
         Err(answer) => answer,

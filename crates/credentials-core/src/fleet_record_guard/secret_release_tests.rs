@@ -1,0 +1,576 @@
+use super::*;
+use crate::agent_secret::{
+    self, AskingScope, SecretError, SecretFlowUse, SecretMaterial, SecretScope, SecretSender,
+    SecretUseByTarget, UseTarget,
+};
+use crate::catalog::{AuthDescriptor, AuthScheme, ProviderCatalog, PROVIDER_CATALOG};
+use crate::secret::SecretBytes;
+use crate::store::flow_entries::EntryFlowError;
+use crate::store::{EntryFlowUse, EntryFlowUseSelector, FleetAgentUse};
+use secret_preparation_tests::flow_call;
+
+const ORIGINAL: &str = "authorization_basic:user-x";
+const DRIFTED: &str = "authorization_basic:user-y";
+
+fn set_scope(store: &EncryptedStore, location: &str) {
+    seed_secret(store);
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/repos/a".into()),
+        location: location.into(),
+    };
+    let envelope = agent_secret::seal(
+        &MasterKey::from_bytes([61; 32]),
+        SECRET_INC,
+        "sample",
+        &scope,
+        &SecretMaterial::ApiKey(SecretBytes::new(b"fixture".to_vec())),
+    )
+    .unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE agent_secrets SET location=?1, envelope=?2 WHERE name='sample'",
+                params![location, envelope],
+            )
+        })
+        .unwrap();
+}
+
+async fn apply_prepared(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    built: &BuiltSecretPermission,
+    request: Option<&str>,
+    now: u64,
+) -> (RecordKey, Vec<u8>) {
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let record = Record::decode(&built.record_bytes).unwrap();
+    let bytes = signed(
+        &record,
+        Some(&built.payload_bytes),
+        &device(&signer),
+        &signer,
+    );
+    if let Some(request) = request {
+        pending_answer(store, request, &bytes);
+    }
+    assert_eq!(
+        deliver(guard, store, &bytes, now, &book, &Reports::default()).await,
+        applied()
+    );
+    (record_key(&record), bytes)
+}
+
+fn row_state(store: &EncryptedStore, key: &RecordKey) -> (bool, Option<i64>) {
+    store.with_fleet_record_transaction(|tx| {
+        tx.test_query("SELECT destination_changed, last_use_ms FROM fleet_secret_grant_use WHERE grant_id = ?1", [&key.id], |r| Ok((r.get(0)?, r.get(1)?)))
+    }).unwrap()
+}
+
+#[tokio::test]
+async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
+    let (_dir, descriptor, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "release".into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let target = flow_call().target;
+    let by_target = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target,
+    };
+    let named = by_target.with_name("sample".into());
+    let prepare = |store: &EncryptedStore, request_id, generation, now| {
+        guard
+            .prepare_local_fleet_permission(
+                store,
+                now,
+                SecretPreparation::Agent {
+                    name: &named.name,
+                    stamp,
+                    duration: AgentPermissionDuration::Permanent { workers: false },
+                    request_id,
+                    generation,
+                },
+            )
+            .unwrap()
+    };
+    let first = prepare(&store, "first", 1, 1);
+    let (old, bytes) = apply_prepared(&guard, &store, &first, Some("first"), 2).await;
+    let run = |store: &EncryptedStore, machine, now| {
+        store
+            .fleet_agent_use(Some(machine), stamp, &named, || now)
+            .unwrap()
+    };
+    let assert_miss = |answer| {
+        assert!(
+            matches!(answer, FleetAgentUse::ApprovalRequired { name, incarnation } if name == "sample" && incarnation == SECRET_INC)
+        )
+    };
+
+    assert_miss(run(&store, OTHER, 3));
+    assert!(matches!(
+        store.fleet_agent_use(
+            Some(OTHER),
+            stamp,
+            &by_target.with_name("absent".into()),
+            || 3
+        ),
+        Err(SecretError::NotFound)
+    ));
+    assert_eq!(row_state(&store, &old), (false, None));
+    assert!(
+        matches!(store.fleet_agent_use_by_target(Some(MACHINE), stamp, &by_target, || 3).unwrap(), FleetAgentUse::Released(outcome) if outcome.reply["location"] == ORIGINAL)
+    );
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute("UPDATE secret_permission_state SET mode='forwarded'", [])
+        })
+        .unwrap();
+    assert!(matches!(
+        run(&store, MACHINE, 4),
+        FleetAgentUse::ForwardedMode
+    ));
+    assert_eq!(row_state(&store, &old), (false, Some(3)));
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute("UPDATE secret_permission_state SET mode='fleet'", [])
+        })
+        .unwrap();
+
+    set_scope(&store, DRIFTED);
+    let mut invalid = by_target.with_name("sample".into());
+    let UseTarget::ApiKey { path, .. } = &mut invalid.target else {
+        unreachable!()
+    };
+    *path = "/outside".into();
+    assert!(matches!(
+        store.fleet_agent_use(Some(MACHINE), stamp, &invalid, || 5),
+        Err(SecretError::NotFound)
+    ));
+    assert_eq!(row_state(&store, &old), (false, Some(3)));
+    assert_miss(run(&store, MACHINE, 5));
+    assert_eq!(row_state(&store, &old), (true, Some(3)));
+    let store = restart(store, &descriptor);
+    set_scope(&store, ORIGINAL);
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 6, &book, &Reports::default()).await,
+        applied()
+    );
+    assert_miss(run(&store, MACHINE, 7));
+    let next = prepare(&store, "replacement", 2, 8);
+    assert_ne!(old.id, next.record_id);
+    assert_miss(run(&store, MACHINE, 8));
+    apply_prepared(&guard, &store, &next, Some("replacement"), 9).await;
+    assert!(matches!(
+        run(&store, MACHINE, 10),
+        FleetAgentUse::Released(_)
+    ));
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(
+                tx.test_query("SELECT count(*) FROM secret_pending_requests", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn fleet_named_flow_checks_signed_methods_after_cleanup_and_restart() {
+    let (_dir, descriptor, store) = secret_rig();
+    set_scope(&store, "header:X-Api-Key");
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let approval = flow_call();
+    let first = guard
+        .prepare_local_fleet_permission(&store, 1, SecretPreparation::FlowSecret(&approval))
+        .unwrap();
+    let (old, _) = apply_prepared(&guard, &store, &first, None, 2).await;
+    let mut call = SecretFlowUse {
+        name: approval.name.clone(),
+        flow: approval.flow.clone(),
+        target: approval.target.clone(),
+        method: Some("POST".into()),
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute("DELETE FROM secret_pending_requests", [])
+        })
+        .unwrap();
+    let store = restart(store, &descriptor);
+    let run = |call: &SecretFlowUse, now| {
+        store
+            .secret_flow_use_on_machine(call, Some(MACHINE), || now)
+            .map(|result| result.reply)
+    };
+    assert_eq!(run(&call, 3), Err(SecretError::NotFound));
+    assert_eq!(row_state(&store, &old), (false, None));
+    call.method = Some("GET".into());
+    assert_eq!(run(&call, 4).unwrap()["status"], "released");
+
+    set_scope(&store, "header:X-Changed");
+    assert_eq!(run(&call, 5), Err(SecretError::NotFound));
+    assert_eq!(row_state(&store, &old), (true, Some(4)));
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(
+                tx.test_query("SELECT count(*) FROM secret_pending_requests", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    let next = guard
+        .prepare_local_fleet_permission(&store, 6, SecretPreparation::FlowSecret(&approval))
+        .unwrap();
+    assert_ne!(next.record_id, old.id);
+    apply_prepared(&guard, &store, &next, None, 7).await;
+    assert_eq!(run(&call, 8).unwrap()["location"], "header:X-Changed");
+}
+
+fn entry_call(
+    approval: &crate::agent_secret::SecretFlowApproval,
+    selector: EntryFlowUseSelector,
+) -> EntryFlowUse {
+    let UseTarget::ApiKey {
+        scheme,
+        port,
+        host,
+        path,
+        ..
+    } = &approval.target
+    else {
+        unreachable!()
+    };
+    EntryFlowUse {
+        selector,
+        flow: approval.flow.clone(),
+        scheme: scheme.clone(),
+        host: host.clone(),
+        port: *port,
+        path: path.clone(),
+        query: None,
+        method: "GET".into(),
+    }
+}
+
+#[tokio::test]
+async fn fleet_entry_target_checks_precede_drift_and_the_hold_survives_reversion() {
+    let (_dir, descriptor, store) = secret_rig();
+    let mut provider = *PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let host = provider.hosts[0];
+    provider.hosts = Box::leak(vec![host, "x.test"].into_boxed_slice());
+    let catalog = ProviderCatalog {
+        api_keys: Box::leak(Box::new([provider])),
+        logins: &[],
+        token_keys: &[],
+    };
+    let mut guard = FleetRecordGuard::new(MACHINE.into());
+    guard.secret_catalog_override = Some(catalog);
+    store
+        .create(
+            provider.default_id,
+            &crate::VaultRecord::new_static(
+                crate::CredentialKind::ApiKey,
+                "fixture",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let mut approval = flow_call();
+    let UseTarget::ApiKey {
+        host: signed_host, ..
+    } = &mut approval.target
+    else {
+        unreachable!()
+    };
+    *signed_host = host.into();
+    let built = guard
+        .prepare_local_fleet_permission(
+            &store,
+            1,
+            SecretPreparation::FlowCredential {
+                call: &approval,
+                credential_id: provider.default_id,
+                provider: provider.key,
+            },
+        )
+        .unwrap();
+    assert_eq!(built.destination.r#use["host"], host);
+    assert_eq!(built.destination.r#use["path_prefix"], "/repos/a");
+    assert!(built.destination.r#use.get("hosts").is_none());
+    let (key, _) = apply_prepared(&guard, &store, &built, None, 2).await;
+    let a_call = || {
+        entry_call(
+            &approval,
+            EntryFlowUseSelector::Provider(provider.key.into()),
+        )
+    };
+    let duplicate = crate::agent_secret::SecretFlowApproval {
+        name: "other-binding".into(),
+        flow: approval.flow.clone(),
+        target: approval.target.clone(),
+        methods: approval.methods.clone(),
+    };
+    let second = guard
+        .prepare_local_fleet_permission(
+            &store,
+            2,
+            SecretPreparation::FlowCredential {
+                call: &duplicate,
+                credential_id: provider.default_id,
+                provider: provider.key,
+            },
+        )
+        .unwrap();
+    let (other, _) = apply_prepared(&guard, &store, &second, None, 2).await;
+    let by_credential = entry_call(
+        &approval,
+        EntryFlowUseSelector::Credential(provider.default_id.into()),
+    );
+    for candidate in [a_call(), by_credential] {
+        assert_eq!(
+            store
+                .use_flow_entry_on_machine(&candidate, catalog, Some(MACHINE), || 3)
+                .await,
+            Err(EntryFlowError::Secret(SecretError::NotFound))
+        );
+    }
+    let revoke = Record::Revoke(Revoke {
+        id: id(93),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Listed(vec![MACHINE.into()]),
+        issued_at_ms: 3,
+        cancels: vec![Cancel::Grant {
+            grant_id: other.id,
+            row_key: None,
+            action_id: None,
+        }],
+    });
+    let signer = self::key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let container = signed(&revoke, None, &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &store, &container, 3, &book, &Reports::default()).await,
+        applied()
+    );
+
+    let mut invalid = [a_call(), a_call(), a_call(), a_call(), a_call()];
+    invalid[0].scheme = "http".into();
+    invalid[1].port = 444;
+    invalid[2].path.push('b');
+    invalid[3].method = "POST".into();
+    invalid[4].host = "x.test".into();
+    for call in &invalid {
+        assert_eq!(
+            store
+                .use_flow_entry_on_machine(call, catalog, Some(MACHINE), || 3)
+                .await,
+            Err(EntryFlowError::Secret(SecretError::NotFound))
+        );
+    }
+    let mut drifted = provider;
+    drifted.auth = Some(AuthDescriptor {
+        header: "X-Api-Key",
+        scheme: AuthScheme::Raw,
+    });
+    let drifted_catalog = ProviderCatalog {
+        api_keys: &[drifted],
+        ..catalog
+    };
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&invalid[2], drifted_catalog, Some(MACHINE), || 3)
+            .await,
+        Err(EntryFlowError::Secret(SecretError::NotFound))
+    );
+    let absent_catalog = ProviderCatalog {
+        api_keys: &[],
+        ..catalog
+    };
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), absent_catalog, Some(MACHINE), || 3)
+            .await,
+        Err(EntryFlowError::ProviderNotFlowUsable)
+    );
+    let unassociated = ProviderCatalog {
+        api_keys: &[crate::catalog::ApiKeyProvider {
+            default_id: "api:other",
+            ..drifted
+        }],
+        ..catalog
+    };
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), unassociated, Some(MACHINE), || 3)
+            .await,
+        Err(EntryFlowError::ProviderNotFlowUsable)
+    );
+    let test_update = |sql| {
+        assert_eq!(
+            store
+                .with_fleet_record_transaction(|tx| tx.test_execute(sql, [provider.default_id]))
+                .unwrap(),
+            1
+        );
+    };
+    test_update("UPDATE credentials SET state='needs_reauth' WHERE credential_id=?1");
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), drifted_catalog, Some(MACHINE), || 3)
+            .await,
+        Err(EntryFlowError::CredentialUnavailable)
+    );
+    test_update("UPDATE credentials SET state='active' WHERE credential_id=?1");
+    let incarnation: String = store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT incarnation FROM credentials WHERE credential_id=?1",
+                [provider.default_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    test_update("UPDATE credentials SET incarnation='ffffffffffffffffffffffffffffffff' WHERE credential_id=?1");
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), drifted_catalog, Some(MACHINE), || 3)
+            .await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE credentials SET incarnation=?2 WHERE credential_id=?1",
+                params![provider.default_id, incarnation],
+            )
+        })
+        .unwrap();
+    assert_eq!(row_state(&store, &key), (false, None));
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), catalog, Some(MACHINE), || 4)
+            .await
+            .unwrap()["status"],
+        "released"
+    );
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&a_call(), drifted_catalog, Some(MACHINE), || 5)
+            .await,
+        Err(EntryFlowError::ProviderNotFlowUsable)
+    );
+    assert_eq!(row_state(&store, &key), (true, Some(4)));
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer,
+        applied()
+    );
+    let store = restart(store, &descriptor);
+    let by_credential = entry_call(
+        &approval,
+        EntryFlowUseSelector::Credential(provider.default_id.into()),
+    );
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&by_credential, catalog, Some(MACHINE), || 6)
+            .await,
+        Err(EntryFlowError::Secret(SecretError::NotFound))
+    );
+}
+
+#[tokio::test]
+async fn fleet_token_release_rechecks_hold_after_mint_before_commit() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    use std::sync::Arc;
+
+    const NOW: i64 = 1_700_000_000_000;
+    let (_dir, _, store) = secret_rig();
+    let store = Arc::new(store);
+    let provider = PROVIDER_CATALOG
+        .token_key_provider("appstoreconnect")
+        .unwrap();
+    let pem = p256::ecdsa::SigningKey::from_slice(&[42; 32])
+        .unwrap()
+        .to_pkcs8_pem(LineEnding::LF)
+        .unwrap();
+    let fields = serde_json::to_vec(&json!({"issuer_id":"00000000-0000-0000-0000-000000000001", "key_id":"FIXTURE001", "private_key": pem.as_str()})).unwrap();
+    store
+        .store_token_key_audited(
+            provider.default_id,
+            fields,
+            &[],
+            &[],
+            crate::store::TokenKeyWriteMode::Create { media: None },
+            "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+
+    let mut approval = flow_call();
+    let UseTarget::ApiKey { host, path, .. } = &mut approval.target else {
+        unreachable!()
+    };
+    *host = provider.hosts[0].into();
+    *path = "/v1/apps".into();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let built = guard
+        .prepare_local_fleet_permission(
+            &store,
+            NOW,
+            SecretPreparation::FlowCredential {
+                call: &approval,
+                credential_id: provider.default_id,
+                provider: provider.key,
+            },
+        )
+        .unwrap();
+    let (key, _) = apply_prepared(&guard, &store, &built, None, NOW as u64 + 1).await;
+    let call = entry_call(
+        &approval,
+        EntryFlowUseSelector::Credential(provider.default_id.into()),
+    );
+    let during_mint = Arc::clone(&store);
+    let held = key.id.clone();
+    store.before_token_commit(move || during_mint.with_fleet_record_transaction(|tx| {
+        assert_eq!(tx.test_execute("UPDATE fleet_secret_grant_use SET destination_changed = 1 WHERE grant_id = ?1", [&held])?, 1);
+        Ok(())
+    }).unwrap());
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 2)
+            .await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+    assert_eq!(row_state(&store, &key), (true, None));
+}

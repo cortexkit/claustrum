@@ -4,7 +4,7 @@ use credentials_core::{
     agent_secret::*,
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
-    store::{EncryptedStore, ForwardedUse, ReleaseRequest, SealedRelease},
+    store::{EncryptedStore, FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -464,20 +464,24 @@ fn asking(stamp: &ScopeStamp) -> Option<(AskingScope, Option<AskingScope>)> {
 /// and ends at the next daemon restart.
 const PREFRONTAL_OWNER: &str = "reserved:prefrontal";
 
-fn observe_head_stamp(store: &EncryptedStore, params: &Value) -> Result<(), SecretError> {
+fn observe_head_stamp(
+    store: &EncryptedStore,
+    params: &Value,
+) -> Result<Option<ScopeStamp>, SecretError> {
     let Some(stamp) = params
         .get("stamp")
         .and_then(|v| decode_stamp(v.clone()).ok())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let Some((scope, parent)) = asking(&stamp) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(identity) = fleet_stamp(&stamp, &scope, parent.as_ref()) else {
-        return Ok(());
+        return Ok(None);
     };
-    store.record_secret_head_stamp(identity)
+    store.record_secret_head_stamp(identity)?;
+    Ok(Some(stamp))
 }
 
 fn fleet_stamp<'a>(
@@ -502,9 +506,19 @@ fn fleet_stamp<'a>(
     }
 }
 
-/// Caller admission precedes all parsing and all diagnostics, including malformed params.
 pub fn serve(
     store: &Arc<EncryptedStore>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
+    serve_on_machine(store, None, principal, params, clock)
+}
+
+/// Caller admission precedes all parsing and all diagnostics, including malformed params.
+pub fn serve_on_machine(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64,
@@ -516,7 +530,7 @@ pub fn serve(
     }
     let sender = match principal {
         Some(Principal::Reserved { module_id }) if module_id == "basal" => {
-            return flow::serve_use(store, params, clock);
+            return flow::serve_use(store, machine, params, clock);
         }
         Some(Principal::Reserved { module_id }) if module_id == "aft" => SecretSender::Aft,
         Some(Principal::Reserved { module_id }) if module_id == "cerebellum" => {
@@ -525,16 +539,37 @@ pub fn serve(
         _ => return UseAnswer::Reply(SecretError::NotFound.body()),
     };
     // Record local observations before the target, grant or approval can refuse use.
-    if let Err(error) = observe_head_stamp(store, params) {
-        return UseAnswer::Reply(error.body());
-    }
+    let stamp = match observe_head_stamp(store, params) {
+        Ok(stamp) => stamp,
+        Err(error) => return UseAnswer::Reply(error.body()),
+    };
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
         Err(answer) => return answer,
     };
-    let result = match call {
-        ParsedUse::Named(call) => store.secret_use(&call, clock),
-        ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
+    let (scope, parent) = match &call {
+        ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
+        ParsedUse::ByTarget(call) => (&call.scope, call.worker_parent.as_ref()),
+    };
+    let stamp = stamp
+        .as_ref()
+        .and_then(|stamp| fleet_stamp(stamp, scope, parent))
+        .unwrap_or(VerifiedAgentStamp::Ephemeral);
+    let fleet = match &call {
+        ParsedUse::Named(call) => store.fleet_agent_use(machine, stamp, call, &clock),
+        ParsedUse::ByTarget(call) => store.fleet_agent_use_by_target(machine, stamp, call, &clock),
+    };
+    let result = match fleet {
+        Ok(FleetAgentUse::ForwardedMode) => match call {
+            ParsedUse::Named(call) => store.secret_use(&call, clock),
+            ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
+        },
+        Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
+        Ok(FleetAgentUse::ApprovalRequired { .. }) => {
+            // Return the status without opening a request that could be approved in forwarded mode.
+            return UseAnswer::Reply(serde_json::json!({"status": "approval_required"}));
+        }
+        Err(error) => Err(error),
     };
     match result {
         Ok(outcome) => {

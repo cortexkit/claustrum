@@ -31,7 +31,7 @@ impl<'a> VerifiedAgentStamp<'a> {
         }
     }
 
-    fn matches(
+    pub(crate) fn matches(
         self,
         tx: &FleetRecordTransaction<'_, '_>,
         row: &GrantRow,
@@ -68,23 +68,34 @@ impl FleetRecordGuard {
         stamp: VerifiedAgentStamp<'_>,
         call: &SecretUse,
     ) -> rusqlite::Result<Option<FleetSecretUse>> {
-        let Some(state) = self.fleet_secret_use_state(tx, key, row_key, now)? else {
+        if call.sender == SecretSender::Basal {
+            return Ok(None);
+        }
+        let Some((incarnation, scope)) = tx.current_secret_scope(&call.name)? else {
             return Ok(None);
         };
-        if state.row.subject["kind"] != "secret"
-            || state.binding_name != call.name
-            || call.sender == SecretSender::Basal
+        // The sender is not used to select the accepted row. It still must be admitted
+        // for the secret's destination kind and call within the destination.
+        if !call.sender.admits(&scope) || !call.target.matches(&scope) {
+            return Ok(None);
+        }
+        let Some(state) = self
+            .fleet_secret_use_candidates(tx, now, |grant, row| {
+                &grant.key == key && row.row_key == row_key && row.subject["kind"] == "secret"
+            })?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        if !stamp.matches(tx, &state.row)?
+            || !state.matches_secret(&call.name, &incarnation, &call.target)
         {
             return Ok(None);
         }
-        if !stamp.matches(tx, &state.row)? {
+        if !state.matches_scope(&scope) {
+            state.hold(tx)?;
             return Ok(None);
         }
-        let Some((_, scope)) = tx.current_secret_scope(&call.name)? else {
-            return Ok(None);
-        };
-        // The sender is not part of the holder. It is still admitted only for
-        // its destination kind, and the call must be within that destination.
-        Ok((call.sender.admits(&scope) && call.target.matches(&scope)).then_some(state))
+        Ok(Some(state))
     }
 }

@@ -34,7 +34,7 @@ mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{
-    ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
+    FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
     SECRET_RELEASE_RECEIPT_LIFETIME_MS,
 };
 #[path = "store_secret_operator.rs"]

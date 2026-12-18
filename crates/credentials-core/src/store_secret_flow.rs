@@ -100,7 +100,16 @@ impl EncryptedStore {
         call: &SecretFlowUse,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
-        self.secret_flow_use_from(call, LOCAL_ASKING_MEMBER, clock)
+        self.secret_flow_use_on_machine(call, None, clock)
+    }
+
+    pub fn secret_flow_use_on_machine(
+        &self,
+        call: &SecretFlowUse,
+        machine: Option<&str>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        self.secret_flow_use_inner(call, LOCAL_ASKING_MEMBER, Some(machine), clock)
     }
 
     /// [`Self::secret_flow_use`] for a flow run that `asking_member` forwarded to this
@@ -112,6 +121,16 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
+        self.secret_flow_use_inner(call, asking_member, None, clock)
+    }
+
+    fn secret_flow_use_inner(
+        &self,
+        call: &SecretFlowUse,
+        asking_member: &str,
+        local_machine: Option<Option<&str>>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
         agent_secret::validate_name(&call.name)?;
         call.target.validate()?;
         let method = call.method.as_ref().map(std::slice::from_ref);
@@ -119,6 +138,11 @@ impl EncryptedStore {
         if call.flow.validate().is_err() {
             self.record_secret_use_refusal(SecretSender::Basal, None, "flow_identity");
             return Err(SecretError::NotFound);
+        }
+        if let Some(machine) = local_machine {
+            if self.secret_release_mode_is_fleet()? {
+                return self.release_fleet_flow_secret(machine, call, clock);
+            }
         }
         let snapshot = self
             .store

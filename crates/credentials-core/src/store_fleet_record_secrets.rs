@@ -91,6 +91,15 @@ pub(crate) struct PreparedSecret {
 pub(crate) struct AcceptedSecretUse {
     pub binding: PreparedSecret,
     pub methods: Option<Vec<String>>,
+    pub first_released: bool,
+}
+
+pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT mode = 'fleet' FROM secret_permission_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )
 }
 
 fn decode_destination(
@@ -125,7 +134,7 @@ fn credential_destination_provider(
         .then_some(provider)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum SecretPin {
     Secret(String),
     Credential(EntryPin),
@@ -205,11 +214,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub(crate) fn permission_mode_is_fleet(&self) -> rusqlite::Result<bool> {
-        self.tx.query_row(
-            "SELECT mode = 'fleet' FROM secret_permission_state WHERE singleton = 1",
-            [],
-            |r| r.get(0),
-        )
+        permission_mode_is_fleet(self.tx)
     }
 
     pub(crate) fn current_secret_scope(
@@ -258,12 +263,12 @@ impl FleetRecordTransaction<'_, '_> {
                 }
             }
             SecretPin::Credential(pin) => {
-                let Some(provider) = credential_destination_provider(
-                    catalog,
-                    prepared.resolved_provider.as_deref(),
-                    &prepared.destination,
-                ) else {
-                    return Ok(SubjectStatus::DestinationChanged);
+                let Some(provider) = prepared
+                    .resolved_provider
+                    .as_deref()
+                    .and_then(|key| FlowProvider::by_key(catalog, key))
+                else {
+                    return Ok(SubjectStatus::Changed);
                 };
                 let Some((current, kind)) =
                     self.store.local_flow_entry(self.tx, &pin.id, active_only)?
@@ -276,7 +281,8 @@ impl FleetRecordTransaction<'_, '_> {
                 {
                     return Ok(SubjectStatus::Changed);
                 }
-                true
+                credential_destination_provider(catalog, Some(provider.key), &prepared.destination)
+                    .is_some()
             }
         };
         Ok(if destination_matches {
@@ -294,10 +300,12 @@ impl FleetRecordTransaction<'_, '_> {
         catalog: ProviderCatalog<'_>,
     ) -> rusqlite::Result<()> {
         let mut stmt = self.tx.prepare(
-            "SELECT record_id, NULL, binding_name, credential_id, destination, resolved_provider
+            "SELECT record_id, NULL, binding_name, credential_id, incarnation, entry_fingerprint,
+                    entry_replaced, destination, resolved_provider
              FROM secret_prepared_records WHERE active = 1 AND deliver_until_ms >= ?1
              UNION ALL
-             SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.destination, u.resolved_provider
+             SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.incarnation,
+                    u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider
              FROM fleet_secret_grant_use u JOIN fleet_accepted_grants g ON g.grant_id = u.grant_id
              WHERE g.fleet_id = ?2 AND u.destination_changed = 0 AND (g.expires_at_ms IS NULL OR g.expires_at_ms > ?1)",
         )?;
@@ -307,23 +315,42 @@ impl FleetRecordTransaction<'_, '_> {
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    decode_destination(r, 4)?,
-                    r.get::<_, Option<String>>(5)?,
+                    SecretPin::read(r, 3)?,
+                    decode_destination(r, 7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, row, name, credential, destination, provider) in rows {
-            let changed = if credential.is_some() {
-                credential_destination_provider(catalog, provider.as_deref(), &destination)
-                    .is_none()
-            } else if let Some((_, scope)) = self.current_secret_scope(&name)? {
-                let derived = secret_destination(&scope).ok();
-                derived.as_ref().map(encode).transpose()?.as_ref() != Some(&encode(&destination)?)
-            } else {
-                // A missing subject is not destination drift. Deletion already deactivates
-                // preparations for the deleted incarnation in the same transaction.
-                false
+        for (id, row, name, pin, destination, provider) in rows {
+            let changed = match pin {
+                SecretPin::Credential(pin) => {
+                    let signed_use_unavailable =
+                        credential_destination_provider(catalog, provider.as_deref(), &destination)
+                            .is_none();
+                    if !signed_use_unavailable || row.is_none() {
+                        signed_use_unavailable
+                    } else if let Some(provider) = provider
+                        .as_deref()
+                        .and_then(|key| FlowProvider::by_key(catalog, key))
+                    {
+                        // Missing providers, broken associations, and stale pins are not drift.
+                        self.current_credential_pin(&pin.id, provider, catalog, true)?
+                            .as_ref()
+                            == Some(&pin)
+                    } else {
+                        false
+                    }
+                }
+                SecretPin::Secret(incarnation) => {
+                    if let Some((current, scope)) = self.current_secret_scope(&name)? {
+                        let derived = secret_destination(&scope).ok();
+                        current == incarnation
+                            && derived.as_ref().map(encode).transpose()?.as_ref()
+                                != Some(&encode(&destination)?)
+                    } else {
+                        false
+                    }
+                }
             };
             if changed {
                 if let Some(row) = row {
@@ -473,14 +500,15 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<Option<AcceptedSecretUse>> {
         self.tx.query_row(
             "SELECT binding_name, credential_id, incarnation, entry_fingerprint, entry_replaced,
-                    destination, resolved_provider, methods
+                    destination, resolved_provider, methods, first_released
              FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
             params![id, row], |r| Ok(AcceptedSecretUse {
                 binding: PreparedSecret {
                     answer_request_id: None, binding_name: r.get(0)?, subject: SecretPin::read(r, 1)?,
                     destination: decode_destination(r, 5)?, resolved_provider: r.get(6)?,
                 },
-                methods: if r.get::<_, Option<String>>(7)?.is_some() { Some(decode(r, 7)?) } else { None },
+                 methods: if r.get::<_, Option<String>>(7)?.is_some() { Some(decode(r, 7)?) } else { None },
+                 first_released: r.get(8)?,
             }),
         ).optional()
     }
@@ -491,6 +519,18 @@ impl FleetRecordTransaction<'_, '_> {
              WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
             params![id, row],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_secret_use(&self, id: &str, row: &str, now: i64) -> rusqlite::Result<()> {
+        if self.tx.execute(
+            "UPDATE fleet_secret_grant_use SET first_released=1, last_use_ms=?3
+             WHERE grant_id=?1 AND row_key=?2 AND destination_changed=0",
+            params![id, row, now],
+        )? != 1
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         Ok(())
     }
 

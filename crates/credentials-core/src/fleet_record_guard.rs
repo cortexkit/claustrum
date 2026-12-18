@@ -31,6 +31,7 @@ mod secret_agent_holder;
 mod secret_delivery;
 pub(crate) mod secret_permission;
 mod secret_preparation;
+mod secret_release;
 pub use secret_preparation::{FleetSecretUse, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
@@ -47,6 +48,7 @@ pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
+pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);

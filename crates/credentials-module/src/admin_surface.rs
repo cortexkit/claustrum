@@ -515,9 +515,14 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        crate::secret_use::serve(self.engine.store(), principal, params, || {
-            chrono::Utc::now().timestamp_millis()
-        })
+        let store = self.engine.store();
+        let clock = || chrono::Utc::now().timestamp_millis();
+        match &self.fleet_revokes {
+            Some((machine, _)) => {
+                crate::secret_use::serve_on_machine(store, Some(machine), principal, params, clock)
+            }
+            None => crate::secret_use::serve(store, principal, params, clock),
+        }
     }
     pub fn serve_secret_ssh_sign(
         &self,

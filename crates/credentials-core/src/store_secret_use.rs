@@ -6,8 +6,11 @@ use crate::agent_secret::{
 use base64::Engine;
 use serde_json::{json, Value};
 
+#[path = "store_fleet_secret_release.rs"]
+mod fleet_release;
 #[path = "store_secret_flow.rs"]
 mod flow;
+pub use fleet_release::FleetAgentUse;
 
 pub struct SecretUseOutcome {
     pub reply: Value,
@@ -313,11 +316,22 @@ impl EncryptedStore {
         if call.sender != SecretSender::Aft {
             return Err(SecretError::NotFound);
         }
-        if !self
+        let enabled = self
             .store
             .with_conn(|conn| Ok(phone::local_programs_enabled(conn)))
-            .map_err(|_| SecretError::StoreError)?
-        {
+            .map_err(|_| SecretError::StoreError)?;
+        Self::validate_local_use_enabled(call, enabled, now)
+    }
+
+    fn validate_local_use_enabled(
+        call: &SecretUse,
+        enabled: bool,
+        now: i64,
+    ) -> Result<(), SecretError> {
+        if call.sender != SecretSender::Aft {
+            return Err(SecretError::NotFound);
+        }
+        if !enabled {
             return Err(SecretError::SecretLocalProgramsDisabled);
         }
         if call.coverage != "scope"

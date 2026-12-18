@@ -48,6 +48,9 @@ pub struct FleetSecretUse {
     pub methods: Option<Vec<String>>,
     pub binding_name: String,
     pub resolved_provider: Option<String>,
+    pub(crate) key: RecordKey,
+    pub(crate) pin: SecretPin,
+    pub(crate) first_released: bool,
 }
 
 impl FleetRecordGuard {
@@ -72,6 +75,28 @@ impl FleetRecordGuard {
             .with_fleet_record_transaction_at(
                 || now_unsigned,
                 |tx, _| self.prepare_in(tx, now, now_unsigned, input),
+            )
+            .map_err(|_| SecretError::StoreError)?
+    }
+
+    /// Preparation for a local fleet-mode caller, not for the switch's preflight.
+    /// Persists unsigned bytes so delivery can later check exactly what was approved.
+    pub fn prepare_local_fleet_permission(
+        &self,
+        store: &EncryptedStore,
+        now: i64,
+        input: SecretPreparation<'_>,
+    ) -> Result<BuiltSecretPermission, EntryFlowError> {
+        let now_unsigned = u64::try_from(now).map_err(|_| SecretError::InvalidParams)?;
+        store
+            .with_fleet_record_transaction_at(
+                || now_unsigned,
+                |tx, _| {
+                    if !tx.permission_mode_is_fleet()? {
+                        return Ok(Err(SecretError::InvalidParams.into()));
+                    }
+                    self.prepare_in(tx, now, now_unsigned, input)
+                },
             )
             .map_err(|_| SecretError::StoreError)?
     }
@@ -306,33 +331,18 @@ impl FleetRecordGuard {
         if !tx.permission_mode_is_fleet()? {
             return Ok(None);
         }
-        let fleet = tx.current_fleet()?;
-        let grants = tx.accepted_grants(&fleet)?;
-        let Some(row) = grants
-            .iter()
-            .find(|grant| grant.key == *key && serves_on(grant, self.machine_id(), now))
-            .and_then(|grant| grant.rows.iter().find(|row| row.row_key == row_key))
+        let Some(state) = self
+            .fleet_secret_use_candidates(tx, now, |grant, row| {
+                &grant.key == key && row.row_key == row_key
+            })?
+            .pop()
         else {
             return Ok(None);
         };
-        if !is_effective_use(tx, &fleet, &grants, row, &key.id, now)? {
-            return Ok(None);
-        }
-        let Some(stored) = tx.accepted_secret_use(&key.id, row_key)? else {
-            return Ok(None);
-        };
-        match tx.subject_status(&stored.binding, self.secret_catalog(), true)? {
-            SubjectStatus::DestinationChanged => tx.hold_changed_secret_use(&key.id, row_key)?,
-            SubjectStatus::Current => {
-                return Ok(Some(FleetSecretUse {
-                    row: row.clone(),
-                    destination: stored.binding.destination,
-                    methods: stored.methods,
-                    binding_name: stored.binding.binding_name,
-                    resolved_provider: stored.binding.resolved_provider,
-                }))
-            }
-            SubjectStatus::Missing | SubjectStatus::Changed => {}
+        match tx.subject_status(&state.binding(), self.secret_catalog(), true)? {
+            SubjectStatus::DestinationChanged => state.hold(tx)?,
+            SubjectStatus::Current => return Ok(Some(state)),
+            SubjectStatus::Missing | SubjectStatus::Changed => (),
         }
         Ok(None)
     }
@@ -376,7 +386,7 @@ pub(super) fn flow_of(holder: &Holder) -> Option<FlowIdentity> {
     })
 }
 
-fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool {
+pub(super) fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool {
     !grant.display_mismatch
         && grant.expires_at_ms.is_none_or(|end| now < end)
         && matches!(&grant.computers, Computers::Listed(ids) if matches!(ids.as_slice(), [box_id] if box_id == machine))
@@ -390,15 +400,7 @@ fn is_effective_use(
     id: &str,
     now: u64,
 ) -> rusqlite::Result<bool> {
-    if !super::secret_delivery::is_secret_row(row)
-        || !row.actions.iter().any(|a| {
-            a.id == PUBLISHED_ACTION.id
-                && a.definition_digest == PUBLISHED_ACTION.definition_digest
-                && a.label == PUBLISHED_ACTION.label
-                && a.effect == PUBLISHED_ACTION.effect.as_str()
-        })
-        || effect::replacements(grants).contains_key(id)
-    {
+    if !is_checked_use(row) || effect::replacements(grants).contains_key(id) {
         return Ok(false);
     }
     let mut actions = effect::surviving_actions(tx, fleet, grants, now)?;
@@ -409,6 +411,17 @@ fn is_effective_use(
         &row.row_key,
         &PUBLISHED_ACTION.id,
     ))
+}
+
+pub(super) fn is_checked_use(row: &GrantRow) -> bool {
+    super::secret_delivery::is_secret_row(row)
+        && row.actions.iter().any(|a| {
+            a.checked
+                && a.id == PUBLISHED_ACTION.id
+                && a.definition_digest == PUBLISHED_ACTION.definition_digest
+                && a.label == PUBLISHED_ACTION.label
+                && a.effect == PUBLISHED_ACTION.effect.as_str()
+        })
 }
 
 pub(super) fn applied_flow_binding(

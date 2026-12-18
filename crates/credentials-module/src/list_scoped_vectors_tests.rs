@@ -1297,37 +1297,22 @@ fn grant_list_and_read(store: &EncryptedStore, id: &str) {
     }
 }
 
-#[tokio::test]
-async fn a_chatgpt_row_with_an_empty_stored_person_omits_person_id() {
-    const ID: &str = "chatgpt:openai";
-    let mut rig = Rig::new();
-    rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
-    // The access token names no person, so the listing falls back to the stored one.
+/// Seed a ChatGPT login whose access token names no person, sealed with an empty stored
+/// person, so every read falls back to that stored value.
+fn seed_empty_person_chatgpt(store: &EncryptedStore, id: &str) {
+    store.create(id, &chatgpt_person_record(None)).unwrap();
     let mut sealed = chatgpt_person_record(None);
     sealed.identity.person_id = Some(String::new());
-    rig.store.replace_envelope_for_test(ID, sealed);
-    grant_list_and_read(&rig.store, ID);
-    rig.bind(1, reserved(EMPTY_PERSON_READER));
-
-    let list = chatgpt_list_sample(&mut rig, "empty_person_list_scoped", 1).await;
-    let row = chatgpt_list_row(&list, ID);
-    assert_eq!(row["account_id"], "workspace-synthetic-shared");
-    assert!(row.get("person_id").is_none(), "listed {row}");
-    let get = chatgpt_get_sample(&mut rig, "empty_person_get_scoped", ID, 2).await;
-    let served = &get["reply"]["result"];
-    assert_eq!(served["account_id"], "workspace-synthetic-shared");
-    assert!(served.get("person_id").is_none(), "served {served}");
+    store.replace_envelope_for_test(id, sealed);
 }
 
-/// A Claude person id is the stored `person_id`, accepted only when the account id is
-/// exactly `<person>:<organization>`. Here both the stored person and the account id's
-/// person half are empty.
-#[tokio::test]
-async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
-    const ID: &str = "oauth:anthropic:empty-person";
+/// Seed a Claude login sealed with an empty person. A Claude person id is the stored
+/// `person_id`, accepted only when the account id is exactly `<person>:<organization>`;
+/// here both the stored person and the account id's person half are empty. Returns the
+/// stored account id.
+fn seed_empty_person_claude(store: &EncryptedStore, id: &str) -> String {
     const ORG_ID: &str = "66666666-7777-4888-9999-000000000000";
     let account_id = format!(":{ORG_ID}");
-    let mut rig = Rig::new();
     let record = VaultRecord::new_oauth(
         "vector",
         "anthropic",
@@ -1342,7 +1327,7 @@ async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
         },
         b"vector-test-key".to_vec(),
     );
-    rig.store.create(ID, &record).unwrap();
+    store.create(id, &record).unwrap();
     let mut sealed = record;
     sealed.identity = credentials_core::record::RecordIdentity {
         account_id: Some(account_id.clone()),
@@ -1350,7 +1335,33 @@ async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
         org_id: Some(ORG_ID.into()),
         ..Default::default()
     };
-    rig.store.replace_envelope_for_test(ID, sealed);
+    store.replace_envelope_for_test(id, sealed);
+    account_id
+}
+
+#[tokio::test]
+async fn a_chatgpt_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "chatgpt:openai";
+    let mut rig = Rig::new();
+    seed_empty_person_chatgpt(&rig.store, ID);
+    grant_list_and_read(&rig.store, ID);
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, ID);
+    assert_eq!(row["account_id"], "workspace-synthetic-shared");
+    assert!(row.get("person_id").is_none(), "listed {row}");
+    let get = chatgpt_get_sample(&mut rig, "empty_person_get_scoped", ID, 2).await;
+    let served = &get["reply"]["result"];
+    assert_eq!(served["account_id"], "workspace-synthetic-shared");
+    assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+#[tokio::test]
+async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "oauth:anthropic:empty-person";
+    let mut rig = Rig::new();
+    let account_id = seed_empty_person_claude(&rig.store, ID);
     grant_list_and_read(&rig.store, ID);
     rig.bind(1, reserved(EMPTY_PERSON_READER));
 
@@ -1362,6 +1373,45 @@ async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
     let served = &get["reply"]["result"];
     assert_eq!(served["account_id"], account_id);
     assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+/// The capability-handle read (`credential.get`) builds its reply separately from the
+/// principal-scoped one, so it is checked on its own: a minted handle for each login
+/// serves a reply with no `person_id` member.
+#[tokio::test]
+async fn a_handle_read_of_an_empty_stored_person_omits_person_id() {
+    const CHATGPT: &str = "chatgpt:openai";
+    const CLAUDE: &str = "oauth:anthropic:empty-person";
+    let rig = Rig::new();
+    seed_empty_person_chatgpt(&rig.store, CHATGPT);
+    let claude_account_id = seed_empty_person_claude(&rig.store, CLAUDE);
+    for (id, account_id) in [
+        (CHATGPT, "workspace-synthetic-shared".to_owned()),
+        (CLAUDE, claude_account_id),
+    ] {
+        let handle = credentials_core::store::mint_handle().unwrap();
+        rig.store
+            .put_handle_hash(&handle.hash, id, AuditCtx::admin(AuditOp::MintHandle))
+            .unwrap();
+        let outcome = rig
+            .surface
+            .get(
+                1,
+                &crate::read_surface::GetParams {
+                    handle: handle.raw.clone(),
+                    min_ttl_ms: None,
+                    force_refresh: false,
+                },
+            )
+            .await;
+        let crate::read_surface::GetOutcome::Ok(result) = outcome else {
+            panic!("the handle read of {id} was refused");
+        };
+        let reply = crate::wrap_result(result);
+        let served = &reply["result"];
+        assert_eq!(served["account_id"], account_id, "{id}");
+        assert!(served.get("person_id").is_none(), "{id} served {served}");
+    }
 }
 
 #[tokio::test]

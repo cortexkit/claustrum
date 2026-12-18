@@ -233,6 +233,13 @@ fn desktop_computer(
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
+    // After the switch a secret delete runs on every vault and reaches the others through
+    // part A sync, so the secrets home no longer refuses it.
+    if matches!(op, DesktopApprovalOp::Delete)
+        && super::removal::delete_on_any_vault(conn).map_err(|_| Err(SecretError::StoreError))?
+    {
+        return phone::self_member(conn).map_err(Err);
+    }
     // Entry grants reside on this computer, even when its agent secrets live elsewhere.
     // Other envelopes are refused locally before validation; the reply names the secrets home.
     let role = operator::secret_home_role_conn(conn);
@@ -768,8 +775,12 @@ impl EncryptedStore {
             if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
                 return Ok(Err(SecretError::NotFound));
             }
-            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
-                return Ok(refusal);
+            if !super::removal::delete_on_any_vault(tx)? {
+                if let Some(refusal) =
+                    operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
             self.secret_approval_tx(
                 tx,

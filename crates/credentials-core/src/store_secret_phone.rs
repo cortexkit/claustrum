@@ -466,10 +466,12 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
+            if !super::removal::delete_on_any_vault(tx)? {
+                if let Some(refusal) =
+                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
             self.secret_delete_request_tx(tx, name, clock())
         })
@@ -596,7 +598,11 @@ impl EncryptedStore {
             let role = super::operator::secret_home_role_conn(tx);
             let discovering_remote_home = matches!(op, PhoneOperation::Home)
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
-            let role_refusal = if discovering_remote_home { None } else { role.phone_deposit_refusal() };
+            // After the switch a secret delete runs on every vault and reaches the others
+            // through part A sync, so the secrets home no longer refuses it.
+            let any_vault_delete = matches!(op, PhoneOperation::DeleteRequest { .. } | PhoneOperation::DeleteCommit { .. })
+                && super::removal::delete_on_any_vault(tx)?;
+            let role_refusal = if discovering_remote_home || any_vault_delete { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
             if check_app_proof && role_refusal.is_none() {
                 // Refuse unproven signing operations and delete statement requests
@@ -687,7 +693,7 @@ impl EncryptedStore {
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
-                PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &device.route_id(), op_now).map(Ok),
+                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None),
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }
             };

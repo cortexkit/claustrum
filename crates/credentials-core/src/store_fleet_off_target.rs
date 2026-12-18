@@ -1,3 +1,4 @@
+use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record, Revoke};
 use rusqlite::params;
 
 use super::{
@@ -163,6 +164,65 @@ impl FleetRecordTransaction<'_, '_> {
             .tx
             .prepare("SELECT record FROM fleet_secret_off_target_revokes WHERE fleet_id = ?1")?;
         let rows = stmt.query_map([fleet], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// Queue this vault's removal of another computer's secret grant: one claustrum revoke
+    /// listing exactly `target`, cancelling `grant_id` (one row when `row_key` is set).
+    /// Connected Devices signs it with this vault's key and delivers it to the target; it
+    /// is completed when the signed revoke comes back through the off-target branch.
+    pub(crate) fn queue_off_target_removal(
+        &self,
+        fleet: &str,
+        target: &str,
+        grant_id: &str,
+        row_key: Option<&str>,
+        record_id: &str,
+        issued_at_ms: u64,
+    ) -> rusqlite::Result<()> {
+        let record = Record::Revoke(Revoke {
+            id: record_id.into(),
+            fleet_id: fleet.into(),
+            issuer: "claustrum".into(),
+            computers: Computers::Listed(vec![target.into()]),
+            issued_at_ms,
+            cancels: vec![Cancel::Grant {
+                grant_id: grant_id.into(),
+                row_key: row_key.map(str::to_owned),
+                action_id: None,
+            }],
+        });
+        let bytes = record
+            .canonical_bytes()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.tx.execute(
+            "INSERT INTO fleet_secret_off_target_removal_intents
+                 (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, row_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                fleet,
+                target,
+                record_id,
+                fingerprint(&bytes),
+                bytes,
+                grant_id,
+                row_key
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every removal this vault started for another computer's grant in `fleet`, as
+    /// (target computer, grant id, row key), whether or not its signed revoke has returned.
+    pub(crate) fn off_target_removal_intents(
+        &self,
+        fleet: &str,
+    ) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT target_computer_id, grant_id, row_key
+             FROM fleet_secret_off_target_removal_intents WHERE fleet_id = ?1",
+        )?;
+        let rows = stmt.query_map([fleet], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }
 }

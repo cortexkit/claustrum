@@ -1935,6 +1935,20 @@ impl RemoteReader {
         if crate::secret_use::is_local_entry_call(&call) {
             return SecretRoute::Local;
         }
+        // After this vault's switch to fleet permissions each computer removes its own
+        // installs' grants by signed removal, so a flow revocation is served here whatever
+        // the secrets home.
+        if matches!(call, SecretCall::RevokeFlowGrants(_)) {
+            match self.store.secret_permissions_fleet() {
+                Ok(true) => return SecretRoute::Local,
+                Ok(false) => {}
+                Err(_) => {
+                    return SecretRoute::Answer(SecretForwardAnswer::Reply(
+                        SecretError::StoreError.body(),
+                    ))
+                }
+            }
+        }
         let refused = |refusal: RemoteRefusal| {
             SecretRoute::Answer(SecretForwardAnswer::Reply(
                 json!({ "error": refusal.body() }),

@@ -490,10 +490,11 @@ impl EncryptedStore {
         grant_id: &str,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.fenced_write(|tx| {
-            super::approval::revoke(tx, &self.audit_key, grant_id, actor, now_ms())
-        })
-        .map_err(StoreOpError::from)
+        match self.fenced_write(|tx| self.revoke_grant_tx(tx, grant_id, actor, now_ms(), None))? {
+            Ok(reply) => Ok(reply),
+            Err(SecretError::InvalidParams) => Err(StoreOpError::GrantIdAmbiguous),
+            Err(_) => Err(StoreOpError::Store("secret grant revoke refused".into())),
+        }
     }
 }
 

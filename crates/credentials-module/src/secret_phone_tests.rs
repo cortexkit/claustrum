@@ -21,6 +21,27 @@ fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
     super::parse(method, params, false)
 }
 
+#[test]
+fn revoke_grant_accepts_a_local_ulid_or_a_fleet_record_id_and_nothing_else() {
+    let revoked = |id: &str| match parse("secret.revoke_grant", &json!({"grant_id": id})) {
+        Ok(PhoneOperation::Revoke { grant_id }) => Ok(grant_id),
+        Ok(_) => panic!("secret.revoke_grant parsed as another operation"),
+        Err(error) => Err(error),
+    };
+    for id in ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "0123456789abcdef0123456789abcdef"] {
+        assert_eq!(revoked(id), Ok(id.to_owned()));
+    }
+    for id in [
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdeg0123456789abcdef",
+        "",
+    ] {
+        assert_eq!(revoked(id), Err(SecretError::InvalidParams), "{id:?}");
+    }
+}
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {

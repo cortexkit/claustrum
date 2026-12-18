@@ -19,6 +19,8 @@ mod secret_catch_up_tests;
 mod secret_preparation_tests;
 #[path = "secret_release_tests.rs"]
 mod secret_release_tests;
+#[path = "secret_removal_tests.rs"]
+mod secret_removal_tests;
 
 const UNTIL: u64 = 20;
 const SECRET_INC: &str = "00000000000000000000000000000001";
@@ -167,6 +169,16 @@ fn assert_no_effect(store: &EncryptedStore, record: &Record) {
 
 fn assert_answer(answer: RecordAnswer, state: ResultState, code: &'static str) {
     assert_eq!((answer.state, answer.reason), (state, reason(code)));
+}
+
+/// A claustrum revoke listing exactly this computer, the only scope that can cut a secret
+/// grant accepted here.
+fn machine_revoke(n: u8, issued: u64, cancels: Vec<Cancel>) -> Record {
+    let Record::Revoke(mut removal) = revoke(n, issued, cancels) else {
+        unreachable!()
+    };
+    removal.computers = Computers::Listed(vec![MACHINE.into()]);
+    Record::Revoke(removal)
 }
 
 async fn recheck(guard: &FleetRecordGuard, store: &EncryptedStore, now: u64, keys: Vec<DeviceKey>) {

@@ -3,7 +3,9 @@ use std::{
     sync::LazyLock,
 };
 
-use cortexkit_fleet_records::{effective, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts};
+use cortexkit_fleet_records::{
+    effective, Cancel, Computers, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts,
+};
 
 use super::{
     answer, applied, delivery::app_id, secret_delivery::is_secret_row, vocabulary_support,
@@ -178,20 +180,73 @@ fn surviving_actions_with(
     now: u64,
     actions: impl Fn(&GrantRow) -> BTreeSet<String>,
 ) -> rusqlite::Result<EffectiveSet> {
-    let facts = grants
+    let (secret, other): (Vec<_>, Vec<_>) = grants
+        .iter()
+        .partition(|grant| grant.rows.iter().any(is_secret_row));
+    let facts = other
         .iter()
         .map(|grant| grant_facts(grant, &actions))
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let removals = tx
-        .removals(fleet)?
-        .into_iter()
+    let stored = tx.removals(fleet)?;
+    let removals = stored
+        .iter()
         .map(|r| RemovalFacts {
-            id: r.key.id,
+            id: r.key.id.clone(),
             issued_at_ms: r.issued_at_ms,
-            cancels: r.cancels,
+            cancels: r.cancels.clone(),
         })
         .collect::<Vec<_>>();
-    Ok(effective(&facts, &removals, now))
+    let mut set = effective(&facts, &removals, now);
+    // A secret grant is cut back only by a removal that lists exactly its target computers
+    // and names its own id. Subject cancels, cancels of an ancestor it replaced, and
+    // revokes addressed to other computers have no effect on it. Replacement is still
+    // decided across every grant, as the evaluator does.
+    let replaced: BTreeSet<&str> = grants
+        .iter()
+        .flat_map(|grant| grant.replaces.iter().map(String::as_str))
+        .collect();
+    for grant in secret {
+        if replaced.contains(grant.key.id.as_str()) {
+            continue;
+        }
+        let own = stored
+            .iter()
+            .filter(|r| same_computers(&r.computers, &grant.computers))
+            .map(|r| RemovalFacts {
+                id: r.key.id.clone(),
+                issued_at_ms: r.issued_at_ms,
+                cancels: r
+                    .cancels
+                    .iter()
+                    .filter(|c| matches!(c, Cancel::Grant { grant_id, .. } if grant_id == &grant.key.id))
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|r| !r.cancels.is_empty())
+            .collect::<Vec<_>>();
+        let mut facts = grant_facts(grant, &actions)?;
+        facts.replaces.clear();
+        for (row, by_action) in effective(&[facts], &own, now).0 {
+            let into = set.0.entry(row).or_default();
+            for (action, ids) in by_action {
+                into.entry(action).or_default().extend(ids);
+            }
+        }
+    }
+    Ok(set)
+}
+
+/// Whether two record scopes list the same computers, in any order.
+fn same_computers(a: &Computers, b: &Computers) -> bool {
+    match (a, b) {
+        (Computers::Listed(a), Computers::Listed(b)) => {
+            let (mut a, mut b) = (a.clone(), b.clone());
+            a.sort_unstable();
+            b.sort_unstable();
+            a == b
+        }
+        _ => a == b,
+    }
 }
 
 pub(super) fn has_holder_conflict(

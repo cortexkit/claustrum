@@ -333,6 +333,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::ApprovalStale
         | E::ApprovalRequiresVault
         | E::InvalidAgentSsh
+        | E::GrantIdAmbiguous
         | E::SigningKeyNotFound
         | E::NotSigningKey
         | E::ConditionHomeOwned
@@ -486,6 +487,7 @@ mod tests {
             (E::ModuleSecret(M::VaultLocked), "vault_locked", T, GENERIC),
             (E::ModuleSecret(M::Store), "store_error", T, STORE),
             (E::InvalidAgentSsh, "invalid_params", P, INVALID),
+            (E::GrantIdAmbiguous, "invalid_params", P, INVALID),
             (E::NotFound, "not_found", P, NOT_FOUND),
             (E::SigningKeyNotFound, "signing_key_not_found", P, GENERIC),
             (E::NotSigningKey, "not_signing_key", P, GENERIC),

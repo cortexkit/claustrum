@@ -174,6 +174,21 @@ type Revocations = BTreeMap<String, BTreeMap<String, Selectors>>;
 
 fn revocations(tx: &FleetRecordTransaction<'_, '_>, fleet: &str) -> rusqlite::Result<Revocations> {
     let mut by_target = Revocations::new();
+    // A removal this vault started narrows its copy at once, before the signed revoke
+    // returns. It always lists exactly its target and cancels the whole grant or one row.
+    for (target, grant_id, row_key) in tx.off_target_removal_intents(fleet)? {
+        let selectors = by_target
+            .entry(target)
+            .or_default()
+            .entry(grant_id)
+            .or_default();
+        match row_key {
+            Some(row_key) => {
+                selectors.row_keys.insert(row_key);
+            }
+            None => selectors.whole_or_action_wide = true,
+        }
+    }
     for record in tx.off_target_revokes(fleet)? {
         let Ok(Record::Revoke(revoke)) = Record::decode(&record) else {
             return Err(rusqlite::Error::InvalidQuery);

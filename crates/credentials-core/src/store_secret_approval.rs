@@ -221,8 +221,8 @@ impl EncryptedStore {
                 .map_err(|_| SecretError::StoreError)?;
             return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
         }
-        self.fenced_write(|tx| revoke(tx, &self.audit_key, id, actor, now))
-            .map_err(|_| SecretError::StoreError)
+        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine))
+            .map_err(|_| SecretError::StoreError)?
     }
 
     pub(super) fn secret_delete_request_tx(

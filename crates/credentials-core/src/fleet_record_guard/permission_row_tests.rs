@@ -560,7 +560,7 @@ async fn permission_revoke_received_after_grant_window_retries_without_narrowing
         applied()
     );
 
-    let revoke = revoke(44, UNTIL + 1, vec![cancel(43)]);
+    let revoke = machine_revoke(44, UNTIL + 1, vec![cancel(43)]);
     let bytes = signed(&revoke, None, &device(&signer), &signer);
     let revoke_key = record_key(&revoke);
     let grant_key = record_key(&grant);

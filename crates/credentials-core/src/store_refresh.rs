@@ -285,11 +285,11 @@ impl EncryptedStore {
         // Ordinary OAuth exchanges cannot affect sync. Use the already opened
         // previous record to skip the projection entirely in that case.
         let may_change_sync = !previous.is_some_and(|previous| {
-            !sync_local::credential_syncs(credential_id, previous)
-                && !sync_local::credential_syncs(credential_id, &new_record)
+            !sync_local::credential_syncs(credential_id, previous, false)
+                && !sync_local::credential_syncs(credential_id, &new_record, false)
         });
         let (changed, recovered) = self.fenced_write(|tx| {
-            let sync = may_change_sync
+            let sync = (may_change_sync && !this_computer_only::marked(tx, credential_id)?)
                 .then(|| self.sync_local_before_tx(tx, SyncName::Credential(credential_id)))
                 .transpose()?;
             let n = tx.execute(

@@ -219,6 +219,7 @@ fn token_key_admin_store_rejects_reserved_kind_and_ids() {
             let error = apply(
                 &store,
                 AdminOpBody::Store {
+                    this_computer_only: None,
                     items: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: id.into(),

@@ -1298,7 +1298,9 @@ tuples available. This differs from the TypeScript client's whole-reply refusal 
 
 A gateway credential is one sealed API key and non-secret, per-credential settings.
 It is created atomically by the create-only `admin.gateway_create` op, never by an
-`admin.store` fallback. Its id is `apikey:<provider-id>[:<label>]`, its kind is
+`admin.store` fallback. It uses `v: 2` without the local mark, or `v: 3` with
+optional `this_computer_only` as described below. Its id is
+`apikey:<provider-id>[:<label>]`, its kind is
 `ApiKey`, and it has no refresh adapter. Its sole provider id is
 `<fusiform-id>-gw-<slug>`, equal to the service part of the id. The prefix is one of
 the 16 model-vendor Fusiform ids, split at the first `-gw-`; the slug is 1–32 bytes,
@@ -1673,6 +1675,67 @@ Handler-recorded examples are in
 `crates/credentials-module/tests/fixtures/charge-basis-v1.1/` (v2) and
 `crates/credentials-module/tests/fixtures/charge-allowance-v1/` (v3).
 
+### `admin.set_this_computer_only`
+
+This operation is available on signed `admin.op` and in the offline CLI under
+the single-writer lease. It is not available on trusted-desktop `operator.op`.
+
+```json
+{"op":"admin.set_this_computer_only","v":1,"credential_id":"opaque:example","this_computer_only":true}
+```
+
+The result is `{ "this_computer_only": true }` (or `false` when cleared).
+`incarnation` can be supplied to bind the change to the row the caller reviewed.
+A missing credential or an incarnation mismatch returns `not_found/permanent`.
+Only otherwise syncable local API keys (including gateway keys), cookies, DSNs,
+opaque records and token keys can carry the mark. Signing keys, KEM keys, OAuth
+and other non-syncable records return `this_computer_only_not_applicable/permanent`.
+
+For a name with an owned sync item, setting the mark refuses
+`this_computer_only_synced/permanent` if this vault has a recorded publication or
+an outstanding send reservation. A reservation left after a failed send or a
+restart could mean the hub received the list but its reply was lost. If no
+publication is recorded but a send is active in this process,
+`this_computer_only_busy/transient` means to try again shortly. Otherwise the
+mark removes the unsent owned item in the same transaction, with no replace or
+delete note. These rules also apply when
+setting the mark with `ck auth put --replace`.
+
+This operation does not unpublish a key. The hub bucket is not yet live as the
+mark is introduced, so an existing key on a vault that has not reserved a send
+can still be marked. Once a vault may have sent a list, create a per-computer key
+with `ck auth put --this-computer-only` instead. If the local row is backed only
+by another computer, marking keeps the current value, discards the retained
+peer items for the name, and sends no replace or delete note. This does not
+change the owning computer's key or its sync with any other computer.
+
+Setting the existing value does nothing and writes no audit row. A change writes
+one HMAC audit row with op `set_this_computer_only` and target
+`this_computer_only:<credential-id>|<old 0/1>|<new 0/1>`. Clearing a set mark allows
+the key to sync to every computer and requires `operator.confirm` at Careful or
+Locked. Setting a mark narrows sync and never prompts.
+
+Signed `admin.op` admits these versions for the setter and the atomic writes used
+by `ck auth put`:
+
+| `op` | `v` | Params |
+|---|---|---|
+| `admin.set_this_computer_only` | 1 | `credential_id`, `this_computer_only` (boolean), `incarnation?` |
+| `admin.store` | 1, 2 | `id`, `record`, `audit_op`, `mode`, `items?`; v2 adds `this_computer_only?` |
+| `admin.store_with_categories` | 1, 2 | `id`, `record`, `categories`; v2 adds `this_computer_only?` |
+| `admin.store_with_media_choice` | 2, 3 | `id`, `record`, `audit_op`, `mode`, `media`, `items?`; v3 adds `this_computer_only?` |
+| `admin.gateway_create` | 2, 3 | `id`, `record`, `audit_op`, `base_url`, `auth_header`, `auth_scheme`, `headers`, `provider_ids`; v3 adds `this_computer_only?` |
+
+On a write, `this_computer_only: true` sets the mark in the same transaction as
+the key; an omitted or false value does not change an existing mark. A marked
+replacement does not take `items`: it edits this computer's row only and uses
+the same refusal and peer-detachment rules as the setter. `put` sends the new body
+version only when `--this-computer-only` is set. Never retry a refused new
+version without the mark. Replacing a credential keeps its mark; removing the
+row removes the mark. `ck auth list` displays the mark and `--json` includes
+`this_computer_only: true` only on marked rows. App-facing listings do not carry
+the mark.
+
 ### `admin.operator_sign` and `ck auth sign`
 
 This operator-only signing path uses the existing admin Gate 1 (direct bind) and
@@ -1746,8 +1809,9 @@ an audit row, modifies a record, or returns any private key material.
 
 ### Category and grant audit targets
 
-`admin.store_with_categories` is a create-only operator write. Its body has `v: 1`,
-`id`, `record`, and `categories` (a nonempty list of category names). The explicit
+`admin.store_with_categories` is a create-only operator write. Its original body has `v: 1`,
+`id`, `record`, and `categories` (a nonempty list of category names). V2 adds the
+optional [local mark](#adminset_this_computer_only). The explicit
 set replaces catalog defaults. The write stores the record and categories and
 appends `put` followed by `set_category` in one transaction. A refusal leaves all
 of them unchanged. The legacy `admin.store` body is unchanged; clients must not
@@ -1766,8 +1830,9 @@ remain valid audit-chain strings and are never rewritten.
 
 On the authenticated `admin.op` route, `admin.store_with_media_choice` carries
 an explicit `media` boolean for a create that resolves the provider's default
-groups. The body version is exactly `v: 2`; any other version is refused as an
-unsupported admin-op schema version. Only `mode: {"kind":"create"}` is valid;
+groups. The original body version is `v: 2`; `v: 3` adds the optional
+[local mark](#adminset_this_computer_only). Other versions are refused as
+unsupported admin-op schema versions. Only `mode: {"kind":"create"}` is valid;
 replacement modes are refused as `invalid_params`. A vault that does not know
 the discriminator refuses it; do not retry as `admin.store`, which cannot carry
 the choice.
@@ -3833,6 +3898,15 @@ set themselves. Create-only operations (`admin.secret_put`, phone secret deposit
 Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
 not projected into sync (such as state, identity and detected plan) is not part of this rule.
+
+Credentials marked [this computer only](#adminset_this_computer_only) are never
+seeded, published or re-published. Incoming items with a marked credential's name
+are ignored: their values are neither applied nor retained, and they appear in
+neither `sync.items` nor a conflict listing. They cannot block a local change with
+`sync_conflict_unresolved`. The vault logs the ignored name once per process at
+INFO, without the value. The mark never travels in a sync item. Neither the mark
+operation nor a replacement that sets it reviews `sync.items` or sends a note
+about a peer's item.
 
 | Refusal | When |
 |---|---|

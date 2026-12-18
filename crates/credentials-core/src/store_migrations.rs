@@ -1388,6 +1388,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             (basis = 'metered_api' AND allowance_amount IS NOT NULL AND allowance_unit IS NOT NULL) \
           );",
     },
+    Migration {
+        version: super::THIS_COMPUTER_ONLY_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN this_computer_only INTEGER NOT NULL \
+          DEFAULT 0 CHECK (this_computer_only IN (0,1));",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

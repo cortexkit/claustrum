@@ -519,7 +519,7 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         approval: super::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
-        self.create_audited_with_identity(credential_id, record, ctx, None, approval)
+        self.create_audited_with_identity(credential_id, record, ctx, None, approval, false)
             .map(|_| ())
     }
 
@@ -530,6 +530,7 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         media: Option<bool>,
         approval: super::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
     ) -> Result<(RecordIdentity, bool), StoreOpError> {
         self.create_with_category_selection_audited(
             credential_id,
@@ -537,7 +538,16 @@ impl EncryptedStore {
             ctx,
             CreateCategories::Defaults(media),
             approval,
-            |_, identity| Ok(Ok(identity)),
+            |tx, identity| {
+                if this_computer_only {
+                    if let Err(error) =
+                        self.mark_credential_write_tx(tx, credential_id, record, ctx)?
+                    {
+                        return Ok(Err(error));
+                    }
+                }
+                Ok(Ok(identity))
+            },
         )
     }
 
@@ -597,6 +607,7 @@ impl EncryptedStore {
         mut categories: Vec<String>,
         actor: &str,
         approval: super::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
     ) -> Result<(), StoreOpError> {
         refuse_token_key_deposit(credential_id, record.kind)?;
         if categories.is_empty()
@@ -620,13 +631,20 @@ impl EncryptedStore {
         }
         categories.sort_unstable();
         categories.dedup();
+        let ctx = AuditCtx::route_admin(AuditOp::Put, actor);
         self.create_with_category_selection_audited(
             credential_id,
             record,
-            AuditCtx::route_admin(AuditOp::Put, actor),
+            ctx,
             CreateCategories::Explicit(&categories),
             approval,
-            |_, _| Ok(Ok(())),
+            |tx, _| {
+                if this_computer_only {
+                    self.mark_credential_write_tx(tx, credential_id, record, ctx)
+                } else {
+                    Ok(Ok(()))
+                }
+            },
         )
         .map(|((), _)| ())
     }
@@ -1127,6 +1145,11 @@ impl EncryptedStore {
                 Ok(None) => return Ok(Err(StoreOpError::CasMismatch)),
                 Err(error) => return Ok(Err(error)),
             };
+            if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
+                if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &record, ctx)? {
+                    return Ok(Err(error));
+                }
+            }
             let companion = managed_github_app_companion(tx, credential_id)?;
             let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
             let n = tx.execute(
@@ -1331,6 +1354,11 @@ impl EncryptedStore {
             }
             retain_detected_plan(&mut sealed, existing_record.as_ref());
             sealed.record_version = next_version;
+            if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
+                if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &sealed, ctx)? {
+                    return Ok(Err(error));
+                }
+            }
             // seal_record is pure crypto (no DB), safe to call inside the txn.
             let blob = self
                 .seal_record(credential_id, &sealed)

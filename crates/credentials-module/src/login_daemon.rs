@@ -2186,6 +2186,7 @@ fn commit_locked(
         } else {
             let op = match (media, &mode) {
                 (Some(media), StoreMode::Create) => AdminOpBody::StoreWithMediaChoice {
+                    this_computer_only: None,
                     items: None,
                     v: ADMIN_OP_SCHEMA_V2,
                     id: id.clone(),

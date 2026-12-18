@@ -57,6 +57,13 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+fn present_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map(Some)
+}
+
 // Serde does not support deny_unknown_fields on individual variants. Decode the
 // selected recovery variant's fields as a strict struct without changing legacy ops.
 fn recovery_key_create_prepare_fields<'de, D>(deserializer: D) -> Result<(u32, bool), D::Error>
@@ -322,6 +329,12 @@ pub enum AdminOpBody {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        this_computer_only: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
             deserialize_with = "crate::store::present_sync_items"
         )]
         items: Option<Vec<crate::store::SyncResolveCandidate>>,
@@ -338,6 +351,12 @@ pub enum AdminOpBody {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        this_computer_only: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
             deserialize_with = "crate::store::present_sync_items"
         )]
         items: Option<Vec<crate::store::SyncResolveCandidate>>,
@@ -349,6 +368,12 @@ pub enum AdminOpBody {
         id: String,
         record: Box<VaultRecord>,
         categories: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        this_computer_only: Option<bool>,
     },
     /// A separate discriminator prevents an older daemon storing a plain API key.
     #[serde(rename = "admin.gateway_create")]
@@ -362,6 +387,12 @@ pub enum AdminOpBody {
         auth_scheme: String,
         headers: Vec<crate::gateway::GatewayHeader>,
         provider_ids: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        this_computer_only: Option<bool>,
     },
     /// Identity-aware replacement has its own op discriminator so a daemon that predates
     /// sticky identity rejects it instead of silently treating it as a legacy replace.
@@ -591,6 +622,18 @@ pub enum AdminOpBody {
             deserialize_with = "crate::store::present_sync_items"
         )]
         items: Option<Vec<crate::store::SyncResolveCandidate>>,
+    },
+    #[serde(rename = "admin.set_this_computer_only")]
+    SetThisComputerOnly {
+        v: u32,
+        credential_id: String,
+        this_computer_only: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_string"
+        )]
+        incarnation: Option<String>,
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
@@ -1030,6 +1073,7 @@ impl std::fmt::Debug for AdminOpBody {
                 id,
                 record,
                 categories,
+                ..
             } => f
                 .debug_struct("StoreWithCategories")
                 .field("v", v)
@@ -1062,6 +1106,7 @@ impl std::fmt::Debug for AdminOpBody {
                 auth_scheme,
                 headers,
                 provider_ids,
+                ..
             } => f
                 .debug_struct("GatewayCreate")
                 .field("v", v)
@@ -1277,6 +1322,18 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("incarnation", incarnation)
                 .field("charge_basis", charge_basis)
                 .field("has_allowance", &allowance.is_some())
+                .finish(),
+            AdminOpBody::SetThisComputerOnly {
+                v,
+                credential_id,
+                this_computer_only,
+                incarnation,
+            } => f
+                .debug_struct("SetThisComputerOnly")
+                .field("v", v)
+                .field("credential_id", credential_id)
+                .field("this_computer_only", this_computer_only)
+                .field("incarnation", incarnation)
                 .finish(),
             AdminOpBody::ClearCondition { v, credential_id } => f
                 .debug_struct("ClearCondition")
@@ -1564,6 +1621,7 @@ impl AdminOpBody {
             | AdminOpBody::SetProviders { v, .. }
             | AdminOpBody::SetPlan { v, .. }
             | AdminOpBody::SetChargeBasis { v, .. }
+            | AdminOpBody::SetThisComputerOnly { v, .. }
             | AdminOpBody::ClearCondition { v, .. }
             | AdminOpBody::SyncResolve { v, .. }
             | AdminOpBody::SyncClearCondition { v, .. }
@@ -1611,6 +1669,22 @@ impl AdminOpBody {
     /// which clears the descriptor rather than preserving it as a legacy v2 set does.
     pub const fn required_schema_version(&self) -> u32 {
         match self {
+            AdminOpBody::Store {
+                this_computer_only: Some(_),
+                ..
+            }
+            | AdminOpBody::StoreWithCategories {
+                this_computer_only: Some(_),
+                ..
+            } => ADMIN_OP_SCHEMA_V2,
+            AdminOpBody::StoreWithMediaChoice {
+                this_computer_only: Some(_),
+                ..
+            }
+            | AdminOpBody::GatewayCreate {
+                this_computer_only: Some(_),
+                ..
+            } => ADMIN_OP_SCHEMA_V3,
             AdminOpBody::SshKeyAgentAllow { .. } | AdminOpBody::SshKeyAgentDeny { .. } => {
                 ADMIN_OP_SCHEMA_V2
             }
@@ -1713,6 +1787,7 @@ impl AdminOpBody {
             | AdminOpBody::Store { .. }
             | AdminOpBody::StoreWithCategories { .. }
             | AdminOpBody::OperatorSign { .. }
+            | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
             | AdminOpBody::SetIdentity { .. }
             | AdminOpBody::Invalidate { .. }
@@ -1734,6 +1809,15 @@ impl AdminOpBody {
     }
 
     pub fn has_valid_schema_version(&self) -> bool {
+        use AdminOpBody::*;
+        let newer_write_version = match self {
+            Store { .. } | StoreWithCategories { .. } => Some(ADMIN_OP_SCHEMA_V2),
+            StoreWithMediaChoice { .. } | GatewayCreate { .. } => Some(ADMIN_OP_SCHEMA_V3),
+            _ => None,
+        };
+        if newer_write_version == Some(self.schema_version()) {
+            return true;
+        }
         if matches!(self, AdminOpBody::SetChargeBasis { .. }) {
             return matches!(
                 self.schema_version(),
@@ -1798,6 +1882,7 @@ impl AdminOpBody {
             }
             | AdminOpBody::SetPlan { credential_id: id, .. }
             | AdminOpBody::SetChargeBasis { credential_id: id, .. }
+            | AdminOpBody::SetThisComputerOnly { credential_id: id, .. }
             | AdminOpBody::ClearCondition { credential_id: id, .. }
             | AdminOpBody::SetProviders {
                 credential_id: id, ..
@@ -2001,6 +2086,7 @@ impl AdminOpBody {
             AdminOpBody::SetProviders { .. } => "admin.set_providers",
             AdminOpBody::SetPlan { .. } => "admin.set_plan",
             AdminOpBody::SetChargeBasis { .. } => "admin.set_charge_basis",
+            AdminOpBody::SetThisComputerOnly { .. } => "admin.set_this_computer_only",
             AdminOpBody::ClearCondition { .. } => "admin.clear_condition",
             AdminOpBody::SyncResolve { .. } => "admin.sync_resolve",
             AdminOpBody::SyncClearCondition { .. } => "admin.sync_clear_condition",
@@ -2099,6 +2185,7 @@ impl AdminOpBody {
             | AdminOpBody::SetProviders { .. }
             | AdminOpBody::SetPlan { .. }
             | AdminOpBody::SetChargeBasis { .. }
+            | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::ClearCondition { .. }
             | AdminOpBody::SyncResolve { .. }
             | AdminOpBody::SyncClearCondition { .. }
@@ -2316,11 +2403,21 @@ impl AdminOpBody {
         use AdminOpBody::*;
         match self {
             Store {
-                id, mode, items, ..
+                id,
+                mode,
+                items,
+                this_computer_only,
+                ..
             }
             | StoreWithMediaChoice {
-                id, mode, items, ..
-            } if !matches!(mode, StoreMode::Create) => Some(("credential", id, items)),
+                id,
+                mode,
+                items,
+                this_computer_only,
+                ..
+            } if *this_computer_only != Some(true) && !matches!(mode, StoreMode::Create) => {
+                Some(("credential", id, items))
+            }
             StoreWithIdentityPolicy { id, items, .. }
             | Remove { id, items, .. }
             | SetCategory {
@@ -2351,6 +2448,20 @@ impl AdminOpBody {
     pub fn validate_sync_items(&self) -> Result<(), StoreOpError> {
         use AdminOpBody::*;
         let items = match self {
+            Store {
+                this_computer_only: Some(true),
+                items: Some(_),
+                ..
+            }
+            | StoreWithMediaChoice {
+                this_computer_only: Some(true),
+                items: Some(_),
+                ..
+            } => {
+                return Err(StoreOpError::Encode(
+                    "invalid_params: a this-computer-only write cannot review sync items".into(),
+                ));
+            }
             Store { items, .. }
             | StoreWithMediaChoice { items, .. }
             | StoreWithIdentityPolicy { items, .. }
@@ -2422,15 +2533,27 @@ fn apply_store(
     media: Option<bool>,
     approval: ApprovalGuard<'_>,
     items: Option<&[crate::store::SyncResolveCandidate]>,
+    this_computer_only: bool,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     crate::store::refuse_token_key_deposit(id, record.kind)?;
     crate::store::validate_deposit_credential_id(id)?;
     let mut reply = serde_json::json!({"stored": true});
+    let review = if this_computer_only {
+        crate::store::SyncChangeReview::MarkThisComputerOnly
+    } else {
+        crate::store::SyncChangeReview::Person(items)
+    };
     match mode {
         StoreMode::Create => {
-            let (identity, media_dropped) =
-                store.create_audited_with_identity(id, record, ctx, media, approval)?;
+            let (identity, media_dropped) = store.create_audited_with_identity(
+                id,
+                record,
+                ctx,
+                media,
+                approval,
+                this_computer_only,
+            )?;
             *deposit_identity = Some(identity);
             if media_dropped {
                 return Ok(serde_json::json!({"stored": true, "media_dropped": true}));
@@ -2443,7 +2566,7 @@ fn apply_store(
                 true,
                 ctx,
                 approval,
-                crate::store::SyncChangeReview::Person(items),
+                review,
                 &[],
             )?;
             *deposit_identity = Some(identity);
@@ -2453,14 +2576,7 @@ fn apply_store(
             let expected = decode_hash32(&expected_hash_hex)
                 .ok_or_else(|| StoreOpError::Encode("bad expected hash hex".into()))?;
             store
-                .overwrite_cas_audited_approved(
-                    id,
-                    record,
-                    &expected,
-                    ctx,
-                    approval,
-                    crate::store::SyncChangeReview::Person(items),
-                )?
+                .overwrite_cas_audited_approved(id, record, &expected, ctx, approval, review)?
                 .report(&mut reply);
         }
     }
@@ -2812,6 +2928,7 @@ fn apply_inner(
             auth_scheme,
             headers,
             provider_ids,
+            this_computer_only,
             ..
         } => {
             let settings = crate::gateway::GatewaySettings {
@@ -2822,13 +2939,14 @@ fn apply_inner(
                 },
                 headers,
             };
-            store.gateway_create_audited(
+            store.gateway_create_with_local_mark(
                 &id,
                 &record,
                 &settings,
                 &provider_ids,
                 AuditCtx::route_admin(audit_op.to_audit_op(), actor),
                 approval,
+                this_computer_only.unwrap_or(false),
             )?;
             Ok(serde_json::json!({ "stored": true }))
         }
@@ -2839,6 +2957,7 @@ fn apply_inner(
             mode,
             media,
             items,
+            this_computer_only,
             ..
         } => apply_store(
             store,
@@ -2849,6 +2968,7 @@ fn apply_inner(
             Some(media),
             approval,
             items.as_deref(),
+            this_computer_only.unwrap_or(false),
             deposit_identity,
         ),
         AdminOpBody::Store {
@@ -2857,6 +2977,7 @@ fn apply_inner(
             audit_op,
             mode,
             items,
+            this_computer_only,
             ..
         } => apply_store(
             store,
@@ -2867,15 +2988,24 @@ fn apply_inner(
             None,
             approval,
             items.as_deref(),
+            this_computer_only.unwrap_or(false),
             deposit_identity,
         ),
         AdminOpBody::StoreWithCategories {
             id,
             record,
             categories,
+            this_computer_only,
             ..
         } => {
-            store.create_with_categories_audited(&id, &record, categories, actor, approval)?;
+            store.create_with_categories_audited(
+                &id,
+                &record,
+                categories,
+                actor,
+                approval,
+                this_computer_only.unwrap_or(false),
+            )?;
             Ok(serde_json::json!({ "stored": true }))
         }
         AdminOpBody::StoreWithIdentityPolicy {
@@ -2901,6 +3031,21 @@ fn apply_inner(
             let mut reply = serde_json::json!({"stored": true});
             pins.report(&mut reply);
             Ok(reply)
+        }
+        AdminOpBody::SetThisComputerOnly {
+            credential_id,
+            this_computer_only,
+            incarnation,
+            ..
+        } => {
+            store.set_this_computer_only_approved(
+                &credential_id,
+                incarnation.as_deref(),
+                this_computer_only,
+                actor,
+                approval,
+            )?;
+            Ok(serde_json::json!({"this_computer_only": this_computer_only}))
         }
         AdminOpBody::SetIdentity { id, identity, .. } => {
             store.set_identity_audited(
@@ -4145,6 +4290,7 @@ mod tests {
             None,
         );
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: 1,
             id: "apikey:x".to_string(),
@@ -4197,6 +4343,7 @@ mod tests {
     fn round_trips_through_bytes() {
         let record = VaultRecord::new_static(CredentialKind::ApiKey, "t", b"k".to_vec(), None);
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:x".into(),
@@ -4234,6 +4381,7 @@ mod tests {
     #[test]
     fn legacy_create_store_bytes_remain_compatible() {
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:x".into(),
@@ -4253,6 +4401,7 @@ mod tests {
     #[test]
     fn legacy_unconditional_store_bytes_remain_compatible() {
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: 1,
             id: "apikey:x".into(),
@@ -4535,6 +4684,7 @@ mod admin_schema_v2_tests {
             (
                 "Store",
                 AdminOpBody::Store {
+                    this_computer_only: None,
                     items: None,
                     v: v1,
                     id: "id".into(),
@@ -4548,6 +4698,7 @@ mod admin_schema_v2_tests {
             (
                 "StoreWithMediaChoice",
                 AdminOpBody::StoreWithMediaChoice {
+                    this_computer_only: None,
                     items: None,
                     v: v2,
                     id: "id".into(),
@@ -4562,6 +4713,7 @@ mod admin_schema_v2_tests {
             (
                 "StoreWithCategories",
                 AdminOpBody::StoreWithCategories {
+                    this_computer_only: None,
                     v: v1,
                     id: "id".into(),
                     record: record(),

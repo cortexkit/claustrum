@@ -921,6 +921,7 @@ fn migration_44_preserves_every_step_43_row_and_leaves_plan_starts_unknown() {
     crate::admin_ops::apply(
         &store,
         crate::admin_ops::AdminOpBody::GatewayCreate {
+            this_computer_only: None,
             v: crate::admin_ops::ADMIN_OP_SCHEMA_V2,
             id: "apikey:anthropic-gw-upgrade".into(),
             record: Box::new(api_record()),
@@ -1205,6 +1206,11 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     for row in after.get_mut("credentials").unwrap() {
         assert_eq!(
             row.pop(),
+            Some(rusqlite::types::Value::Integer(0)),
+            "this-computer-only mark"
+        );
+        assert_eq!(
+            row.pop(),
             Some(rusqlite::types::Value::Null),
             "own-client fingerprint"
         );
@@ -1388,6 +1394,11 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
+            assert_eq!(
+                row.pop(),
+                Some(Value::Integer(0)),
+                "{label}: this-computer-only mark"
+            );
             assert_eq!(
                 row.pop(),
                 Some(Value::Null),
@@ -3081,6 +3092,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("resource", "TEXT", false, None, false),
         column("own_client_scopes", "TEXT", false, None, false),
         column("own_client_fingerprint", "TEXT", false, None, false),
+        column("this_computer_only", "INTEGER", true, Some("0"), false),
     ]));
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

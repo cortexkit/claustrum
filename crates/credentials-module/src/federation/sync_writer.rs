@@ -741,7 +741,7 @@ impl Worker {
         let replacing = prior
             .as_ref()
             .is_some_and(|e| e.operation == HubOperation::Put);
-        if !store_work(move || {
+        let Some(_reservation) = store_work(move || {
             // An outgoing generation above the local reservation can show
             // that the vault was restored. Keep that evidence until startup
             // recovery has compared both generations.
@@ -751,14 +751,15 @@ impl Worker {
                     && replacing
                     && store.sync_transport_recovery_pending()?)
             {
-                return Ok(false);
+                return Ok(None);
             }
             store.reserve_sync_write(&reserved.peer.target(), &own_box, &reserved.write)
         })
         .await
-        .map_err(|_| ())?
-            || !self.views.current()
-        {
+        .map_err(|_| ())? else {
+            return Ok(false);
+        };
+        if !self.views.current() {
             return Ok(false);
         }
         write_entry(self.hub.as_ref(), &name, prior.as_ref(), bytes)

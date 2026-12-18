@@ -120,7 +120,7 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                 fields.expires_at_ms,
             );
             record.resource = fields.resource;
-            if !sync_local::credential_syncs(id, &record)
+            if !sync_local::credential_syncs(id, &record, false)
                 || credentials::refuse_short_term_bedrock_key(&record).is_err()
                 || fields.categories.as_ref().is_some_and(|cats| {
                     !cats.windows(2).all(|pair| pair[0] < pair[1])
@@ -346,6 +346,7 @@ pub(super) fn live_owned_items(
     conn: &Connection,
     suppressed: &impl Fn(&str, u64) -> bool,
 ) -> rusqlite::Result<Vec<LiveOwnedItem>> {
+    let local_only = this_computer_only::ids(conn)?;
     let mut stmt = conn.prepare(
         "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt, recovery_id,
                 from_owner, from_item_id, from_version
@@ -360,7 +361,11 @@ pub(super) fn live_owned_items(
         if suppressed(&id, version) {
             continue;
         }
-        let domain: String = row.get(1)?;
+        let domain = Domain::from_db(&row.get::<_, String>(1)?)?;
+        let name: String = row.get(2)?;
+        if domain == Domain::Credential && local_only.contains(&name) {
+            continue;
+        }
         let from = if let Some(owner) = row.get(8)? {
             Some(apply::ItemSource {
                 owner,
@@ -372,10 +377,7 @@ pub(super) fn live_owned_items(
         };
         items.push(LiveOwnedItem {
             id,
-            name: ItemName {
-                domain: Domain::from_db(&domain)?,
-                id: row.get(2)?,
-            },
+            name: ItemName { domain, id: name },
             version,
             created_at_ms: row.get(4)?,
             blob: row.get(5)?,
@@ -394,6 +396,7 @@ pub(super) fn read_live<'a>(
     retained: &'a [Retained],
 ) -> rusqlite::Result<Live<'a>> {
     let mut live = Live::default();
+    let local_only = this_computer_only::ids(conn)?;
     let suppressed = live_suppression(conn, retained)?;
     for item in live_owned_items(conn, &suppressed)? {
         if let Some((_, value)) = item.open(key) {
@@ -412,7 +415,9 @@ pub(super) fn read_live<'a>(
     for peer in retained {
         if let Some(list) = &peer.list {
             for item in &list.items {
-                if suppressed(&item.item_id, item.version) {
+                if (item.name.domain == Domain::Credential && local_only.contains(&item.name.id))
+                    || suppressed(&item.item_id, item.version)
+                {
                     continue;
                 }
                 if let Some(value) = decode_value(&item.name, &item.value) {
@@ -658,6 +663,7 @@ impl EncryptedStore {
         stream_key: &str,
     ) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| {
+            let local_only = this_computer_only::ids(tx)?;
             let mut stmt = tx.prepare(
                 "SELECT item_id, domain, name, version, envelope, corrupt FROM sync_owned_items",
             )?;
@@ -668,6 +674,9 @@ impl EncryptedStore {
                     domain: Domain::from_db(&row.get::<_, String>(1)?)?,
                     id: row.get(2)?,
                 };
+                if name.domain == Domain::Credential && local_only.contains(&name.id) {
+                    continue;
+                }
                 let version = get_sql_uint(row, 3)?;
                 let blob: Vec<u8> = row.get(4)?;
                 let corrupt: bool = row.get(5)?;

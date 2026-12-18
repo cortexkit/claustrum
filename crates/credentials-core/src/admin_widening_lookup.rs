@@ -189,6 +189,13 @@ fn conditional(
 ) -> rusqlite::Result<()> {
     use WideningEffect as Effect;
     match predicate {
+        Predicate::ClearThisComputerOnly(id) => {
+            if super::super::this_computer_only::marked(conn, id)? {
+                draft
+                    .effects
+                    .insert(item("Sync to all your computers", &[], Some(id)));
+            }
+        }
         Predicate::ChargeAllowance {
             id,
             incarnation,

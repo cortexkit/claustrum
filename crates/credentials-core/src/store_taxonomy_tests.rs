@@ -39,6 +39,7 @@ fn create_with_categories_rolls_back_when_the_category_audit_fails() {
         apply(
             &store,
             AdminOpBody::StoreWithCategories {
+                this_computer_only: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(api_record()),

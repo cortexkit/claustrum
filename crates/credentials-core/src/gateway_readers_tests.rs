@@ -280,6 +280,7 @@ fn gateway_header_debug_redacts_values_in_settings_admin_ops_and_metadata() {
         value: header_value.into(),
     }];
     let operation = AdminOpBody::GatewayCreate {
+        this_computer_only: None,
         v: ADMIN_OP_SCHEMA_V2,
         id: ID.into(),
         record: Box::new(api_record()),

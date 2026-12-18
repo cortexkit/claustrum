@@ -1844,6 +1844,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `set_identity` | Re-seal unchanged credential material with updated non-secret account identity. |
 | `set_plan` | Change an operator tier assertion, or clear it atomically when a replacement changes accounts. |
 | `set_charge_basis` | Change or clear an API key or gateway billing override; records the old and new basis, with `metered_api:<amount>:<unit>` for either setting that carries an allowance. |
+| `set_this_computer_only` | Keep a saved key on this computer or allow it to sync again; records `this_computer_only:<credential-id>\|<old 0/1>\|<new 0/1>`. |
 | `detected_plan` | Save a changed plan on a long-lived Claude login without changing its token or account identity. |
 | `learn_org` | Record the organization observed for the current API-key version without changing the sealed record. |
 | `invalidate` | Mark a credential as needing re-authentication. |

@@ -9,6 +9,7 @@ use super::{
     provider_id_flags, provider_id_values, put_prompt, required, store_op, AdminAuditOp,
     AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs, ParsedOptions, RecordIdentity,
     SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::gateway::{
     normalize_gateway_base_url, normalize_gateway_header_name, sort_gateway_headers, GatewayHeader,
@@ -40,7 +41,7 @@ fn put_option_values<'a>(args: &'a [String], name: &'static str) -> impl Iterato
         // The parser preserves each flag-value pair. In particular, a filename
         // spelled like a flag must still be skipped as the value of --payload-file.
         while let Some(flag) = args.next() {
-            if flag == "--replace" {
+            if matches!(flag, "--replace" | "--this-computer-only") {
                 continue;
             }
             let value = args.next()?;
@@ -256,6 +257,41 @@ pub(super) fn cmd_put(
         check_deposit_provider_flags(Some(&id), &explicit_ids)?;
     }
     let replace = options.has_flag("--replace");
+    let local_only = options.has_flag("--this-computer-only");
+    let commit_put = |mut op| {
+        if local_only {
+            match &mut op {
+                AdminOpBody::Store {
+                    v,
+                    this_computer_only,
+                    ..
+                }
+                | AdminOpBody::StoreWithCategories {
+                    v,
+                    this_computer_only,
+                    ..
+                } => {
+                    *v = ADMIN_OP_SCHEMA_V2;
+                    *this_computer_only = Some(true);
+                }
+                AdminOpBody::StoreWithMediaChoice {
+                    v,
+                    this_computer_only,
+                    ..
+                }
+                | AdminOpBody::GatewayCreate {
+                    v,
+                    this_computer_only,
+                    ..
+                } => {
+                    *v = ADMIN_OP_SCHEMA_V3;
+                    *this_computer_only = Some(true);
+                }
+                _ => unreachable!("put only constructs credential write operations"),
+            }
+        }
+        commit_admin(global, op)
+    };
     let cas = options.optional("--expected-hash");
     let media_picked = if generate_hex.is_none()
         && options
@@ -393,20 +429,18 @@ pub(super) fn cmd_put(
         ),
     };
     if let Some(settings) = gateway {
-        commit_admin(
-            global,
-            AdminOpBody::GatewayCreate {
-                v: ADMIN_OP_SCHEMA_V2,
-                id: id.clone(),
-                record: Box::new(record),
-                audit_op: AdminAuditOp::Put,
-                base_url: settings.base_url,
-                auth_header: settings.auth.header,
-                auth_scheme: settings.auth.scheme,
-                headers: settings.headers,
-                provider_ids: ids,
-            },
-        )?;
+        commit_put(AdminOpBody::GatewayCreate {
+            this_computer_only: None,
+            v: ADMIN_OP_SCHEMA_V2,
+            id: id.clone(),
+            record: Box::new(record),
+            audit_op: AdminAuditOp::Put,
+            base_url: settings.base_url,
+            auth_header: settings.auth.header,
+            auth_scheme: settings.auth.scheme,
+            headers: settings.headers,
+            provider_ids: ids,
+        })?;
         println!("created {id}");
         return Ok(());
     }
@@ -425,29 +459,23 @@ pub(super) fn cmd_put(
         }
         (Some(hex), false) => {
             let expected = decode_hash(&hex)?;
-            commit_admin(
-                global,
-                store_op(
-                    &id,
-                    record,
-                    AdminAuditOp::Overwrite,
-                    StoreMode::ReplaceCas {
-                        expected_hash_hex: hex_lower(&expected),
-                    },
-                ),
-            )?;
+            commit_put(store_op(
+                &id,
+                record,
+                AdminAuditOp::Overwrite,
+                StoreMode::ReplaceCas {
+                    expected_hash_hex: hex_lower(&expected),
+                },
+            ))?;
             println!("overwrote {id} (CAS ok)");
         }
         (None, true) => {
-            commit_admin(
-                global,
-                store_op(
-                    &id,
-                    record,
-                    AdminAuditOp::Overwrite,
-                    StoreMode::ReplaceUnconditional,
-                ),
-            )?;
+            commit_put(store_op(
+                &id,
+                record,
+                AdminAuditOp::Overwrite,
+                StoreMode::ReplaceUnconditional,
+            ))?;
             println!("replaced {id} (unconditional)");
         }
         (None, false) => {
@@ -455,13 +483,14 @@ pub(super) fn cmd_put(
                 media.create_op(&id, record, AdminAuditOp::Put)
             } else {
                 AdminOpBody::StoreWithCategories {
+                    this_computer_only: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: id.clone(),
                     record: Box::new(record),
                     categories,
                 }
             };
-            let result = commit_admin(global, op)?;
+            let result = commit_put(op)?;
             media.print_hint(&id, &result);
             println!("created {id}");
             // SAID ONLY ON THE CREATE ARM, and only when nothing already reaches the id.
@@ -501,6 +530,30 @@ pub(super) fn cmd_put(
         }
     }
     finish_provider_deposit(global, &id, &ids)?;
+    Ok(())
+}
+
+pub(super) fn cmd_this_computer_only(
+    global: &GlobalArgs,
+    options: ParsedOptions,
+) -> Result<(), CliError> {
+    let credential_id = options.required("--id")?;
+    let this_computer_only = !options.has_flag("--off");
+    let result = commit_admin(
+        global,
+        AdminOpBody::SetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V1,
+            credential_id: credential_id.clone(),
+            this_computer_only,
+            incarnation: None,
+        },
+    )?;
+    if result["this_computer_only"].as_bool() != Some(this_computer_only) {
+        return Err(CliError::LocalFailure(
+            "this-computer-only returned an invalid result".into(),
+        ));
+    }
+    println!("{credential_id}: this_computer_only={this_computer_only}");
     Ok(())
 }
 

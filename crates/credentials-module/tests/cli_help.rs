@@ -145,6 +145,7 @@ fn paths(home: &Home) -> Vec<String> {
     }
     assert!(paths.iter().any(|path| path == "federation sharing status"));
     assert!(paths.iter().any(|path| path == "secret desktop-confirm on"));
+    assert!(paths.iter().any(|path| path == "this-computer-only"));
     paths
 }
 

@@ -35,8 +35,9 @@ pub(super) fn credential_kind_syncs(id: &str, kind: CredentialKind) -> bool {
     ) && !handles::vault_managed_credential_id(id)
 }
 
-pub(super) fn credential_syncs(id: &str, record: &VaultRecord) -> bool {
-    credential_kind_syncs(id, record.kind)
+pub(super) fn credential_syncs(id: &str, record: &VaultRecord, this_computer_only: bool) -> bool {
+    !this_computer_only
+        && credential_kind_syncs(id, record.kind)
         && record.refresh_adapter.is_none()
         && record.oauth.is_none()
         && !record.audit_each_signature
@@ -105,17 +106,23 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
     let Some((version, blob, state, created_at_ms, label)) = row else {
         return Ok(RowValue::Missing);
     };
+    let marked = this_computer_only::marked(conn, id)?;
+    let unreadable = if marked {
+        RowValue::Ineligible
+    } else {
+        RowValue::Unreadable
+    };
     let binding = RecordBinding {
         credential_id: id,
         record_version: version,
     };
     let Ok(body) = envelope::open(key, &blob, &binding) else {
-        return Ok(RowValue::Unreadable);
+        return Ok(unreadable);
     };
     let Ok(record) = VaultRecord::decode(&body) else {
-        return Ok(RowValue::Unreadable);
+        return Ok(unreadable);
     };
-    if !credential_syncs(id, &record) {
+    if !credential_syncs(id, &record, marked) {
         return Ok(RowValue::Ineligible);
     }
     if RecordState::from_str(&state) == RecordState::Corrupt {
@@ -1034,9 +1041,9 @@ pub(super) mod tests {
             crate::federation::VAULT_TRANSFER_ID,
             GH_MANIFEST_ROOT_KEY_ID,
         ] {
-            assert!(!credential_syncs(id, &candidate));
+            assert!(!credential_syncs(id, &candidate, false));
         }
-        assert!(credential_syncs("opaque:ordinary", &candidate));
+        assert!(credential_syncs("opaque:ordinary", &candidate, false));
         assert!(matches!(
             store.check_vault_transfer_key_writable(sync_key::SYNC_KEY_RECORD_ID),
             Err(StoreOpError::NotFound)

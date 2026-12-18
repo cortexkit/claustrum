@@ -15,6 +15,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
         let operations = [
             store_op(id, Some(true), StoreMode::Create),
             AdminOpBody::Store {
+                this_computer_only: None,
                 items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
@@ -23,6 +24,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 mode: StoreMode::Create,
             },
             AdminOpBody::Store {
+                this_computer_only: None,
                 items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
@@ -31,6 +33,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 mode: StoreMode::ReplaceUnconditional,
             },
             AdminOpBody::Store {
+                this_computer_only: None,
                 items: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
@@ -70,6 +73,7 @@ fn store_op(id: &str, choice: Option<bool>, mode: StoreMode) -> AdminOpBody {
     let record = Box::new(api_record());
     match choice {
         Some(media) => AdminOpBody::StoreWithMediaChoice {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V2,
             id: id.into(),
@@ -79,6 +83,7 @@ fn store_op(id: &str, choice: Option<bool>, mode: StoreMode) -> AdminOpBody {
             media,
         },
         None => AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.into(),
@@ -232,6 +237,7 @@ fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or
         ["llm-provider", "media-provider"]
     );
     let explicit = AdminOpBody::StoreWithCategories {
+        this_computer_only: None,
         v: ADMIN_OP_SCHEMA_V1,
         id: new.into(),
         record: Box::new(api_record()),
@@ -255,6 +261,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     let (_root, store) = rig("replace-contract", 87);
     for operation in [
         AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
@@ -285,6 +292,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     apply(
         &store,
         AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),
@@ -311,6 +319,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
     apply(
         &store,
         AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "apikey:zai".into(),

@@ -668,7 +668,10 @@ mod tests {
             .unwrap();
         assert!(last.is_empty_abandon());
         assert_eq!(last.generation(), HubGeneration::new(i64::MAX).unwrap());
-        assert!(store.reserve_sync_write(&target(C), OWN, &last).unwrap());
+        assert!(store
+            .reserve_sync_write(&target(C), OWN, &last)
+            .unwrap()
+            .is_some());
         store.record_sync_delivery(&target(C), OWN, &last).unwrap();
         assert!(store
             .prepare_sync_write(&target(C), OWN, &public.key_id(), true, false)

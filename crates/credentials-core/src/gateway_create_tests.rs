@@ -34,6 +34,7 @@ fn op(
     provider_ids: Vec<String>,
 ) -> AdminOpBody {
     AdminOpBody::GatewayCreate {
+        this_computer_only: None,
         v: ADMIN_OP_SCHEMA_V2,
         id: id.into(),
         record: Box::new(record),
@@ -693,7 +694,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 75);
+    assert_eq!(newest_migration_version(), 76);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -768,6 +769,11 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         match table.as_str() {
             "credentials" => {
                 for row in &mut after {
+                    assert_eq!(
+                        row.pop(),
+                        Some(rusqlite::types::Value::Integer(0)),
+                        "this-computer-only mark"
+                    );
                     assert_eq!(
                         row.pop(),
                         Some(rusqlite::types::Value::Null),

@@ -141,6 +141,28 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<String, StoreOpError> {
+        self.gateway_create_with_local_mark(
+            credential_id,
+            record,
+            settings,
+            provider_ids,
+            ctx,
+            approval,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gateway_create_with_local_mark(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        settings: &GatewaySettings,
+        provider_ids: &[String],
+        ctx: AuditCtx<'_>,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
+    ) -> Result<String, StoreOpError> {
         refuse_incoming_agent_ssh(record)?;
         validate_gateway_settings(credential_id, settings, provider_ids)?;
         if record.kind != CredentialKind::ApiKey || record.refresh_adapter.is_some() {
@@ -180,7 +202,7 @@ impl EncryptedStore {
         let headers_json = serde_json::to_string(&settings.headers)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
 
-        let incarnation = self.fenced_write_approved(approval, |tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
             let n = tx.execute(
                  // Gateways are API keys without a refresh adapter, so have no token deadline.
                  "INSERT INTO credentials \
@@ -190,7 +212,7 @@ impl EncryptedStore {
                 rusqlite::params![credential_id, key_id_hex, blob, now],
             )?;
             if n == 0 {
-                return Ok(None);
+                return Ok(Err(StoreOpError::AlreadyExists));
             }
             let incarnation = tx.query_row(
                 "INSERT INTO credential_gateway_settings \
@@ -218,6 +240,11 @@ impl EncryptedStore {
             // advance grants, or append either audit row for the existing record.
             bump_grants_generation_tx(tx)?;
             clear_intent_tx(tx, credential_id)?;
+            if this_computer_only {
+                if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &record, ctx)? {
+                    return Ok(Err(error));
+                }
+            }
             self.sync_local_create_tx(tx, SyncName::Credential(credential_id))?;
             append_audit_tx(
                 tx,
@@ -241,8 +268,7 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            Ok(Some(incarnation))
-        })?;
-        incarnation.ok_or(StoreOpError::AlreadyExists)
+            Ok(Ok(incarnation))
+        })
     }
 }

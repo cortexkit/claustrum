@@ -142,6 +142,8 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
             supported: match op {
                 AdminOpBody::AgentPolicyDerive { .. } => "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release",
                 AdminOpBody::SetChargeBasis { .. } => "SetChargeBasis accepts v2 and v3",
+                AdminOpBody::Store { .. } | AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
+                AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
             },
         });
@@ -1254,10 +1256,13 @@ impl AdminSurface {
                 Err(_) => store_err(StoreOpError::Store("admin plan task failed".into())),
             };
         }
-        let is_charge_basis = matches!(op, AdminOpBody::SetChargeBasis { .. });
+        let typed_not_found = matches!(
+            op,
+            AdminOpBody::SetChargeBasis { .. } | AdminOpBody::SetThisComputerOnly { .. }
+        );
         let (op, approval) = match self.prepare_admin(op, channel, epoch).await {
             Ok(value) => value,
-            Err(AdminPreparationFailure::Store(StoreOpError::NotFound)) if is_charge_basis => {
+            Err(AdminPreparationFailure::Store(StoreOpError::NotFound)) if typed_not_found => {
                 return refused("not_found", "permanent", None)
             }
             Err(AdminPreparationFailure::Store(error)) => return store_err(error),
@@ -1273,7 +1278,7 @@ impl AdminSurface {
             .await
         {
             AdminDispatch::Local(Err(AdminApplyError::Store(StoreOpError::NotFound)))
-                if is_charge_basis =>
+                if typed_not_found =>
             {
                 refused("not_found", "permanent", None)
             }
@@ -1291,6 +1296,14 @@ impl AdminSurface {
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
+            if let AdminOpBody::SetThisComputerOnly {
+                credential_id,
+                incarnation,
+                ..
+            } = &op
+            {
+                store.check_this_computer_only_target(credential_id, incarnation.as_deref())?;
+            }
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
                 incarnation,
@@ -2572,6 +2585,7 @@ mod tests {
         let oauth_id = "opencode:openai:approval-preview";
         let static_op: AdminOpBody = serde_json::from_str(&store_op_body(static_id)).unwrap();
         let oauth_op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: 1,
             id: oauth_id.into(),
@@ -3422,6 +3436,7 @@ mod tests {
         let id = "opaque:categorized";
         for (category, expected_success) in [("test-category", true), ("other-category", false)] {
             let op = AdminOpBody::StoreWithCategories {
+                this_computer_only: None,
                 v: ADMIN_OP_SCHEMA_V1,
                 id: id.into(),
                 record: Box::new(VaultRecord::new_static(
@@ -3485,6 +3500,7 @@ mod tests {
             (2, StoreMode::Create, None),
         ] {
             let op = AdminOpBody::StoreWithMediaChoice {
+                this_computer_only: None,
                 items: None,
                 v,
                 id: id.into(),
@@ -3545,6 +3561,7 @@ mod tests {
             ..Default::default()
         });
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:anthropic".to_string(),
@@ -3601,6 +3618,7 @@ mod tests {
         let r = rig(15);
         r.admin.record_bind(5, Principal::Direct);
         let op = AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: "oauth:openai".to_string(),
@@ -4290,7 +4308,7 @@ mod tests {
             "identity":{}, "payload_b64":"", "handle":"", "handle_hash":"", "principal_id":"p",
             "credential_prefix":"apikey:", "operation":"read", "principal_kind":"reserved", "selector_kind":"exact", "selector":"id",
             "request_id":"request", "final_name":"name", "name":"name", "display_name":"label",
-            "force":false, "artifact_sha256":"00", "approver":"operator", "enabled":true, "charge_basis":null,
+            "force":false, "artifact_sha256":"00", "approver":"operator", "enabled":true, "charge_basis":null, "this_computer_only":false,
             "incarnation":"00000000000000000000000000000001",
             "kind":"agent_api_key", "material_b64url":"", "grant_id":"grant", "home":"self", "member":"member",
             "self_member":"member", "to":"member", "from":"member", "transfer_id":"id", "replace":false
@@ -4323,6 +4341,7 @@ mod tests {
             "set_providers",
             "set_plan",
             "set_charge_basis",
+            "set_this_computer_only",
             "clear_condition",
             "reclassify",
             "approval",
@@ -4375,6 +4394,8 @@ mod tests {
             };
             let expected = if op == "set_charge_basis" {
                 "unsupported admin op schema version/variant pairing 4 (SetChargeBasis accepts v2 and v3)"
+            } else if matches!(op, "store" | "store_with_categories") {
+                "unsupported admin op schema version/variant pairing 3 (credential write accepts v1 and v2; this_computer_only requires v2)"
             } else {
                 "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
             };

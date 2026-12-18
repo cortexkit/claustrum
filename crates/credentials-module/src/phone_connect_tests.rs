@@ -1042,12 +1042,13 @@ async fn carry_admin_replace(rig: &Rig) -> Frame {
 
     let challenge = result(&rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "admin.challenge", json!({})).await);
     let op = AdminOpBody::Store {
-        items: None,
-        v: ADMIN_OP_SCHEMA_V1,
-        id: SHARED_BOUND_ID.into(),
-        record: Box::new(VaultRecord::new_static(CredentialKind::ApiKey, "fixture", ROTATED_KEY.to_vec(), None)),
-        mode: StoreMode::ReplaceUnconditional,
-        audit_op: AdminAuditOp::Overwrite,
+     this_computer_only: None,
+     items: None,
+     v: ADMIN_OP_SCHEMA_V1,
+     id: SHARED_BOUND_ID.into(),
+     record: Box::new(VaultRecord::new_static(CredentialKind::ApiKey, "fixture", ROTATED_KEY.to_vec(), None)),
+     mode: StoreMode::ReplaceUnconditional,
+     audit_op: AdminAuditOp::Overwrite,
     }.to_bytes().unwrap();
     let key = MasterKey::from_bytes([FIXTURE_SEED; MASTER_KEY_LEN]);
     let nonce = sc_unhex(challenge["nonce_hex"].as_str().unwrap()).try_into().unwrap();

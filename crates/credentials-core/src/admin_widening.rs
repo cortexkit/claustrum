@@ -123,6 +123,7 @@ enum Classification<'a> {
 }
 
 enum Predicate<'a> {
+    ClearThisComputerOnly(&'a str),
     ChargeAllowance {
         id: &'a str,
         incarnation: Option<&'a str>,
@@ -276,6 +277,15 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | RecoveryKeyCreateConfirm { .. }
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
+        SetThisComputerOnly {
+            this_computer_only: true,
+            ..
+        } => Never,
+        SetThisComputerOnly {
+            credential_id,
+            this_computer_only: false,
+            ..
+        } => Conditional(Predicate::ClearThisComputerOnly(credential_id)),
         SetChargeBasis {
             credential_id,
             charge_basis,
@@ -540,6 +550,7 @@ impl AdminOpBody {
             | SetIdentity { .. }
             | SetPlan { .. }
             | SetChargeBasis { .. }
+            | SetThisComputerOnly { .. }
             | ClearCondition { .. }
             | SyncResolve { .. }
             | SyncClearCondition { .. }

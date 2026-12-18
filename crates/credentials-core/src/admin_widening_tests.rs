@@ -192,6 +192,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
         (WideningClass::Never, "agent_policy_migrate_dry_run agent_policy_migrate_status agent_policy_migrate_start agent_policy_migrate_cancel"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
+        (WideningClass::Never, "set_this_computer_only"),
     ];
     let mut tested = BTreeSet::new();
     for (class, names) in rows {
@@ -238,6 +239,7 @@ fn every_admin_variant_matches_the_widening_table() {
                     fields = json!({"peer": "b".repeat(32), "reason": "handover_unavailable"});
                 }
                 "set_charge_basis" => fields["charge_basis"] = json!("subscription_included"),
+                "set_this_computer_only" => fields["this_computer_only"] = json!(true),
                 "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
                 "secret_home_set" => fields["home"] = json!("self"),
                 "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {

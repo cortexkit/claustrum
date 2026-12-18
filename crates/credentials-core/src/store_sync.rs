@@ -22,6 +22,7 @@ mod rotation;
 mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
+pub(super) use apply::discard_peer_credential_tx;
 pub(super) use apply::Domain as ConflictDomain;
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
@@ -30,7 +31,7 @@ pub use handover::SyncRemovalTarget;
 pub(super) use live::{inventory_from_snapshot, own_box, rebuild_live_peer_refs};
 pub use live::{SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory};
 pub(super) use rotation::rotate_sync_values_tx;
-pub use transport::{SyncTransportCondition, SyncWrite, SyncWriteTarget};
+pub use transport::{ReservedSyncWrite, SyncTransportCondition, SyncWrite, SyncWriteTarget};
 
 pub(super) const MAX_ITEM_VERSION: u64 = (1 << 53) - 1;
 
@@ -50,6 +51,8 @@ pub(super) enum SyncName<'a> {
 pub(crate) enum SyncChangeReview<'a> {
     Internal,
     Person(Option<&'a [SyncResolveCandidate]>),
+    /// The replacement first detaches this name from sync without editing any peer item.
+    MarkThisComputerOnly,
 }
 
 impl SyncChangeReview<'_> {
@@ -60,7 +63,7 @@ impl SyncChangeReview<'_> {
         name: SyncName<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
-            Self::Internal => Ok(Ok(())),
+            Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
             Self::Person(expected) => store.check_person_sync_change_tx(conn, name, expected),
         }
     }
@@ -72,7 +75,7 @@ impl SyncChangeReview<'_> {
         name: SyncName<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
-            Self::Internal => Ok(Ok(())),
+            Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
             Self::Person(expected) => store.prepare_person_sync_change_tx(tx, name, expected),
         }
     }

@@ -569,7 +569,7 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 75);
+        assert_eq!(newest_migration_version(), 76);
         let after = snapshot(&store);
         assert_eq!(
             after.0.len(),
@@ -583,14 +583,19 @@ mod tests {
                 "sealed credential columns stay byte-identical"
             );
             assert_eq!(
-                after[before.len()..after.len() - 4],
+                after[before.len()..after.len() - 5],
                 [const { rusqlite::types::Value::Null }; 5]
             );
-            assert_eq!(after[after.len() - 4], rusqlite::types::Value::Integer(0));
+            assert_eq!(after[after.len() - 5], rusqlite::types::Value::Integer(0));
             assert_eq!(
-                after[after.len() - 3..],
+                after[after.len() - 4..after.len() - 1],
                 [const { rusqlite::types::Value::Null }; 3],
                 "resource, own-client scopes and own-client fingerprint"
+            );
+            assert_eq!(
+                after.last(),
+                Some(&rusqlite::types::Value::Integer(0)),
+                "this-computer-only mark"
             );
         }
         assert_eq!(after.1, before.1, "grant rows stay byte-identical");
@@ -947,7 +952,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 75);
+        assert_eq!(newest_migration_version(), 76);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

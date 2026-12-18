@@ -392,7 +392,12 @@ pub(super) fn render_inventory_row(
     } else {
         ""
     };
-    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}")
+    let local_note = if entry.is_some_and(|row| row["this_computer_only"] == true) {
+        "  (this computer only)"
+    } else {
+        ""
+    };
+    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}{local_note}")
 }
 
 fn inventory_condition_text(row: &serde_json::Value) -> Option<String> {
@@ -906,7 +911,16 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
 }
 
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    let (result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
+    let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
+    let local_only = credentials_core::store::this_computer_only_ids_read_only(&store_path(global))
+        .map_err(CliError::Store)?;
+    if let Some(rows) = result["credentials"].as_array_mut() {
+        for row in rows {
+            if row["id"].as_str().is_some_and(|id| local_only.contains(id)) {
+                row["this_computer_only"] = serde_json::json!(true);
+            }
+        }
+    }
     if has_flag(args, "--json") {
         print_inventory_json(&result, global)?;
         print_inventory_store_behind_note(store_schema);
@@ -1080,9 +1094,12 @@ fn inventory_json_rows(
                 if let Some(ends_at_ms) = entry.and_then(|row| row["token_ends_at_ms"].as_i64()) {
                     row["token_ends_at_ms"] = serde_json::json!(ends_at_ms);
                 }
-                if entry.is_some_and(|entry| entry["waiting_for_install"] == true) {
-                    row["waiting_for_install"] = serde_json::json!(true);
-                }
+                 if entry.is_some_and(|entry| entry["waiting_for_install"] == true) {
+                     row["waiting_for_install"] = serde_json::json!(true);
+                 }
+                 if entry.is_some_and(|entry| entry["this_computer_only"] == true) {
+                     row["this_computer_only"] = serde_json::json!(true);
+                 }
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();

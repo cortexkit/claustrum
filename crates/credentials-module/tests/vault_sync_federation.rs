@@ -15,7 +15,12 @@ use std::{
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
+use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor, StoreError};
 use credentials_core::{
+    admin_approval::ApprovalContext,
+    admin_ops::{
+        self, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    },
     agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
     audit::{AuditCtx, AuditOp},
     deposit_cookie::DepositCookieOutcome,
@@ -465,6 +470,35 @@ fn wait_until(mut observed: impl FnMut() -> bool) -> impl Future<Output = ()> {
     })
 }
 
+async fn reopen_after_sync_disconnect(data_dir: &Path) -> Arc<EncryptedStore> {
+    let descriptor = StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: data_dir.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let sqlite = wait_for_signal(async {
+        loop {
+            // An aborted worker may still be dropping its last store reference.
+            match open_sqlite(&descriptor) {
+                Ok(sqlite) => break sqlite,
+                Err(StoreError::Lease(_)) => tokio::task::yield_now().await,
+                Err(error) => panic!("reopen sync vault: {error}"),
+            }
+        }
+    })
+    .await;
+    Arc::new(
+        EncryptedStore::open(
+            sqlite,
+            credentials_core::key::MasterKey::from_bytes([42; 32]),
+        )
+        .expect("reopen encrypted sync vault"),
+    )
+}
+
 #[track_caller]
 fn wait_for_signal<F: Future>(event: F) -> impl Future<Output = F::Output> {
     let caller = Location::caller();
@@ -509,6 +543,273 @@ fn values<'a>(
     expected: Option<&'a str>,
 ) -> impl Future<Output = ()> + 'a {
     wait_for_stores(vaults, move || vaults.iter().all(|v| v.has(name, expected)))
+}
+
+fn set_local_mark(vault: &Vault, name: &str) -> Result<Value, StoreOpError> {
+    admin_ops::apply(
+        &vault.store,
+        AdminOpBody::SetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V1,
+            credential_id: name.into(),
+            this_computer_only: true,
+            incarnation: None,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+}
+
+fn put_local(vault: &Vault, name: &str, value: &str, mode: StoreMode) {
+    admin_ops::apply(
+        &vault.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V2,
+            id: name.into(),
+            record: Box::new(key(value)),
+            audit_op: AdminAuditOp::Put,
+            mode,
+            this_computer_only: Some(true),
+            items: None,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn this_computer_only_never_publishes_live_seeded_or_restarted_rows() {
+    const SEEDED: &str = "apikey:openrouter:local-seeded";
+    const LIVE: &str = "apikey:openrouter:local-live";
+    const CONTROL: &str = "apikey:openrouter:local-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-publish").await;
+    let [mut a, b] = rig.vaults;
+    // Put the row on disk before the first sync seed walks the credentials table.
+    a.sql.execute("DELETE FROM sync_state", []).unwrap();
+    put_local(&a, SEEDED, "seeded value", StoreMode::Create);
+    drop(a.store);
+    a.store = HomeStore::open(&a.fixture.data_dir).store;
+    assert!(
+        a.owned(SEEDED).is_empty(),
+        "seeding must not own a marked row"
+    );
+    rig.vaults = [a, b];
+    rig.mesh(2).await;
+    let [mut a, b] = rig.vaults;
+    put_local(&a, LIVE, "live value", StoreMode::Create);
+    assert!(
+        a.owned(LIVE).is_empty(),
+        "a live write must not own a marked row"
+    );
+    a.create(CONTROL, "before restart");
+    values(&[&b], CONTROL, Some("before restart")).await;
+    for id in [SEEDED, LIVE] {
+        assert!(b.has(id, None));
+    }
+    a.disconnect();
+    drop(a.store);
+    a.store = reopen_after_sync_disconnect(&a.fixture.data_dir).await;
+    a.connect(&rig.hub);
+    a.edit(CONTROL, "after restart");
+    values(&[&b], CONTROL, Some("after restart")).await;
+    let sent = outgoing(&rig.hub, &a, &b);
+    for id in [SEEDED, LIVE] {
+        assert!(a.owned(id).is_empty());
+        assert!(b.has(id, None));
+        assert!(sent["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["name"]["id"] != id));
+    }
+}
+
+#[tokio::test]
+async fn this_computer_only_ignores_peer_value_versions_and_conflicts() {
+    const CONTROL: &str = "apikey:openrouter:incoming-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-incoming").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    put_local(b, KEY, "independent local value", StoreMode::Create);
+    a.create(KEY, "peer value");
+    a.create(CONTROL, "matching round");
+    values(&[b], CONTROL, Some("matching round")).await;
+    assert!(b.has(KEY, Some("independent local value")));
+    assert_eq!(b.applied(KEY, a), 0);
+    assert!(b.store.sync_items_for("credential", KEY).unwrap().is_none());
+    assert!(b
+        .store
+        .sync_conflict_for("credential", KEY)
+        .unwrap()
+        .is_none());
+    let peer_id = a.backing(KEY).unwrap();
+    assert!(!b
+        .sql
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_item_writers WHERE item_id = ?1)",
+            [peer_id],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap());
+    admin_ops::apply(
+        &b.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: KEY.into(),
+            record: Box::new(key("rotated local value")),
+            audit_op: AdminAuditOp::Overwrite,
+            mode: StoreMode::ReplaceUnconditional,
+            this_computer_only: None,
+            items: None,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+    .unwrap();
+    assert!(b.has(KEY, Some("rotated local value")));
+    assert!(b.owned(KEY).is_empty());
+    assert_eq!(b.notes(), 0);
+}
+
+#[tokio::test]
+async fn this_computer_only_detaches_peer_materialized_rows_without_sending_notes() {
+    const REPLACED: &str = "apikey:openrouter:peer-replacement";
+    const CONTROL: &str = "apikey:openrouter:peer-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-detach").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    for id in [KEY, REPLACED] {
+        a.create(id, "first peer value");
+        values(&[b], id, Some("first peer value")).await;
+        assert_eq!(b.backing(id), a.backing(id));
+        assert!(b.backing(id).is_some());
+    }
+    set_local_mark(b, KEY).unwrap();
+    put_local(
+        b,
+        REPLACED,
+        "local replacement",
+        StoreMode::ReplaceUnconditional,
+    );
+    assert!(b.has(KEY, Some("first peer value")));
+    assert!(b.has(REPLACED, Some("local replacement")));
+    for id in [KEY, REPLACED] {
+        assert!(b.backing(id).is_none());
+        assert!(b.store.sync_items_for("credential", id).unwrap().is_none());
+        assert!(b
+            .store
+            .sync_conflict_for("credential", id)
+            .unwrap()
+            .is_none());
+        assert!(b.owned(id).is_empty());
+        let peer_item = a.backing(id).unwrap();
+        assert!(!b
+            .sql
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_item_writers WHERE item_id = ?1)",
+                [peer_item],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap());
+        a.edit(id, "second peer value");
+    }
+    a.create(CONTROL, "peer update reached receiver");
+    values(&[b], CONTROL, Some("peer update reached receiver")).await;
+    assert_eq!(b.notes(), 0);
+    assert!(b.has(KEY, Some("first peer value")));
+    assert!(b.has(REPLACED, Some("local replacement")));
+    assert_eq!(b.applied(KEY, a), 1);
+    assert_eq!(b.applied(REPLACED, a), 1);
+    assert!(a.has(KEY, Some("second peer value")));
+    assert!(a.has(REPLACED, Some("second peer value")));
+}
+
+#[tokio::test]
+async fn this_computer_only_refuses_an_acknowledged_sync_item_without_changes() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-owned").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "published value");
+    values(&[b], KEY, Some("published value")).await;
+    wait_for_stores(&[a], || {
+        a.sql
+            .query_row("SELECT ever_published FROM sync_state", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    })
+    .await;
+    let owned = a.owned(KEY);
+    let count = || {
+        a.sql
+            .query_row(
+                "SELECT count(*) FROM audit_log WHERE op = 'set_this_computer_only'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        set_local_mark(a, KEY).unwrap_err().wire_code(),
+        Some("this_computer_only_synced")
+    );
+    let replace = admin_ops::apply(
+        &a.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V2,
+            id: KEY.into(),
+            record: Box::new(key("must not replace")),
+            audit_op: AdminAuditOp::Overwrite,
+            mode: StoreMode::ReplaceUnconditional,
+            this_computer_only: Some(true),
+            items: None,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    );
+    assert_eq!(
+        replace.unwrap_err().wire_code(),
+        Some("this_computer_only_synced")
+    );
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.owned(KEY), owned);
+    assert_eq!(count(), 0);
+}
+
+#[tokio::test]
+async fn this_computer_only_discards_a_seeded_unsent_item_without_notes() {
+    const REPLACED: &str = "apikey:openrouter:local-seeded-replace";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-seeded").await;
+    let [mut a, b] = rig.vaults;
+    a.sql.execute("DELETE FROM sync_state", []).unwrap();
+    a.create(KEY, "seeded value");
+    a.create(REPLACED, "original seeded value");
+    assert!(a.owned(KEY).is_empty());
+    drop(a.store);
+    a.store = HomeStore::open(&a.fixture.data_dir).store;
+    assert_eq!(a.owned(KEY).len(), 1);
+    assert_eq!(a.owned(REPLACED).len(), 1);
+    set_local_mark(&a, KEY).unwrap();
+    put_local(
+        &a,
+        REPLACED,
+        "local replacement",
+        StoreMode::ReplaceUnconditional,
+    );
+    assert!(a.has(KEY, Some("seeded value")));
+    assert!(a.has(REPLACED, Some("local replacement")));
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.owned(REPLACED).is_empty());
+    assert_eq!(a.notes(), 0);
+    assert!(b.has(KEY, None));
+    rig.vaults = [a, b];
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    let sent = outgoing(&rig.hub, a, b);
+    assert_eq!(sent["items"].as_array().unwrap().len(), 0);
+    assert_eq!(sent["notes"].as_array().unwrap().len(), 0);
+    assert!(b.has(KEY, None));
+    assert!(b.has(REPLACED, None));
 }
 
 #[tokio::test]

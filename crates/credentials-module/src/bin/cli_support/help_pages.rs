@@ -1,3 +1,14 @@
+pub(super) const THIS_COMPUTER_ONLY: &str = "ck auth this-computer-only --id <id> [--off]\n\
+    \n\
+    \x20 --id <id>  credential to keep on this computer\n\
+    \x20 --off      clear the mark and allow the key to sync again\n\
+    \n\
+    NOTES\n\
+    A marked key never syncs or conflicts with another computer's key. Marking\n\
+    refuses if this vault already owns a sync item for the key. Clearing the\n\
+    mark requires confirmation at Careful and Locked. Use ck auth list to see\n\
+    the mark, or put --this-computer-only to set it while saving a new key.";
+
 /// Detail pages for commands whose group page doubles as an overview of its verbs.
 pub(super) fn subcommand_help(path: &str) -> Option<String> {
     let (usage, details) = match path {

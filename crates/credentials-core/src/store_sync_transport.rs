@@ -4,6 +4,10 @@ use super::{apply, handover, live, *};
 use crate::{hub_counters::HubGeneration, sync_seal::PublicKey};
 use apply::{Domain, Item, ItemName, ItemSource, List, Note, Plaintext};
 use rusqlite::{params, Connection};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 pub struct SyncWriteTarget<'a> {
     pub fingerprint: &'a str,
@@ -47,6 +51,17 @@ pub struct SyncWrite {
     written: i64,
     kind: Kind,
     active: bool,
+    credential_items: Vec<(String, String)>,
+}
+
+/// Held from reservation through the hub write and delivery recording.
+/// Dropping it does not erase the durable generation reservation.
+pub struct ReservedSyncWrite(Arc<AtomicU64>);
+
+impl Drop for ReservedSyncWrite {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SyncWrite {
@@ -419,6 +434,15 @@ impl EncryptedStore {
                 list.generation = generation.get().to_string();
                 list.for_you.floor = floor;
             }
+            let credential_items = match &plain {
+                Plaintext::List(list) => list
+                    .items
+                    .iter()
+                    .filter(|item| item.name.domain == Domain::Credential)
+                    .map(|item| (item.name.id.clone(), item.item_id.clone()))
+                    .collect(),
+                Plaintext::Ended {} => Vec::new(),
+            };
             let plaintext = Zeroizing::new(
                 serde_json::to_vec(&plain)
                     .map_err(|_| rusqlite_err("cannot encode sync plaintext"))?,
@@ -430,6 +454,7 @@ impl EncryptedStore {
                 written: stream.written,
                 kind,
                 active,
+                credential_items,
             }))
         })?)
     }
@@ -441,21 +466,37 @@ impl EncryptedStore {
         target: &SyncWriteTarget<'_>,
         own_box: &str,
         write: &SyncWrite,
-    ) -> Result<bool, StoreOpError> {
+    ) -> Result<Option<ReservedSyncWrite>, StoreOpError> {
         Ok(self.fenced_write(|tx| {
-            let Some(stream) = stream(tx, target)? else { return Ok(false) };
+            let Some(stream) = stream(tx, target)? else { return Ok(None) };
             let Some(WriteState { kind, reserved_empty, .. }) = write_state(tx, own_box, write.active, &stream)?
-            else { return Ok(false) };
-            if stream.written != write.written || kind != write.kind { return Ok(false); }
-            if reserved_empty == Some(write.generation.get()) { return Ok(true); }
-            let next = write.generation.get().to_string();
-            tx.execute(
-                "UPDATE sync_peers SET written_generation = ?3,
-                    first_abandon_generation = CASE WHEN ?4 THEN ?3 ELSE first_abandon_generation END
-                 WHERE fingerprint = ?1 AND stream_key = ?2",
-                params![target.fingerprint, target.stream_key, next, kind == Kind::EmptyAbandon],
-            )?;
-            Ok(true)
+            else { return Ok(None) };
+            if stream.written != write.written || kind != write.kind { return Ok(None); }
+            // Sealing happens outside this transaction. A mark made in between
+            // invalidates the list even if the marked row was then removed.
+            for (id, item_id) in &write.credential_items {
+                let ready: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_owned_items WHERE item_id = ?1)
+                        AND NOT EXISTS(SELECT 1 FROM credentials
+                                       WHERE credential_id = ?2 AND this_computer_only = 1)",
+                    params![item_id, id],
+                    |row| row.get(0),
+                )?;
+                if !ready {
+                    return Ok(None);
+                }
+            }
+            if reserved_empty != Some(write.generation.get()) {
+                let next = write.generation.get().to_string();
+                tx.execute(
+                    "UPDATE sync_peers SET written_generation = ?3,
+                        first_abandon_generation = CASE WHEN ?4 THEN ?3 ELSE first_abandon_generation END
+                     WHERE fingerprint = ?1 AND stream_key = ?2",
+                     params![target.fingerprint, target.stream_key, next, kind == Kind::EmptyAbandon],
+                )?;
+            }
+            self.active_sync_sends.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(ReservedSyncWrite(Arc::clone(&self.active_sync_sends))))
         })?)
     }
 
@@ -512,6 +553,7 @@ fn owned_items(
     key: &MasterKey,
     own_box: &str,
 ) -> rusqlite::Result<Option<Vec<Item>>> {
+    let local_only = this_computer_only::ids(conn)?;
     let mut stmt = conn.prepare(
         "SELECT item_id, domain, name, version, created_at_ms, from_owner, from_item_id,
                 from_version, envelope, corrupt FROM sync_owned_items ORDER BY item_id",
@@ -524,6 +566,9 @@ fn owned_items(
             domain: Domain::from_db(&row.get::<_, String>(1)?)?,
             id: row.get(2)?,
         };
+        if name.domain == Domain::Credential && local_only.contains(&name.id) {
+            continue;
+        }
         let version = get_sql_uint(row, 3)?;
         let corrupt: bool = row.get(9)?;
         let blob: Vec<u8> = row.get(8)?;
@@ -628,7 +673,10 @@ mod tests {
     }
 
     fn deliver(store: &EncryptedStore, key: &PublicKey, write: &SyncWrite) {
-        assert!(store.reserve_sync_write(&target(key), OWN, write).unwrap());
+        let _reservation = store
+            .reserve_sync_write(&target(key), OWN, write)
+            .unwrap()
+            .unwrap();
         store
             .record_sync_delivery(&target(key), OWN, write)
             .unwrap();
@@ -687,7 +735,10 @@ mod tests {
         assert_eq!(body["items"][0]["owner"], OWN);
         assert!(body["items"][0].get("from").is_none());
         assert!(body.get("abandon_id").is_none());
-        assert!(store.reserve_sync_write(&target(&key), OWN, &list).unwrap());
+        let _reservation = store
+            .reserve_sync_write(&target(&key), OWN, &list)
+            .unwrap()
+            .unwrap();
         assert!(unreadable());
         store
             .record_sync_delivery(&target(&key), OWN, &list)
@@ -712,7 +763,8 @@ mod tests {
         assert!(first.is_empty_abandon());
         assert!(store
             .reserve_sync_write(&target(&key), OWN, &first)
-            .unwrap());
+            .unwrap()
+            .is_some());
         let published = || {
             store
                 .store
@@ -754,7 +806,8 @@ mod tests {
         let first = snapshot(&store, &key, true).unwrap();
         assert!(store
             .reserve_sync_write(&target(&key), OWN, &first)
-            .unwrap());
+            .unwrap()
+            .is_some());
         store
             .fenced_write(|tx| {
                 federation_store::write_setting_tx(tx, "federation.login_sharing", "false")
@@ -773,5 +826,85 @@ mod tests {
         assert_eq!(ended.plaintext(), br#"{"kind":"ended"}"#);
         deliver(&store, &key, &ended);
         assert!(snapshot(&store, &key, false).is_none());
+    }
+
+    const LOCAL_MARK_ID: &str = "apikey:example:local-mark";
+
+    fn mark_local(store: &EncryptedStore) -> Result<(), StoreOpError> {
+        store.set_this_computer_only_approved(
+            LOCAL_MARK_ID,
+            None,
+            true,
+            "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    }
+
+    fn local_mark_snapshot(
+        label: &str,
+    ) -> (
+        crate::test_support::TestTempDir,
+        EncryptedStore,
+        PublicKey,
+        SyncWrite,
+    ) {
+        let (root, store, key) = setup(label);
+        startup_complete(&store);
+        store
+            .create(
+                LOCAL_MARK_ID,
+                &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"own".to_vec(), None),
+            )
+            .unwrap();
+        let write = snapshot(&store, &key, true).unwrap();
+        assert!(write
+            .credential_items
+            .iter()
+            .any(|(id, _)| id == LOCAL_MARK_ID));
+        (root, store, key, write)
+    }
+
+    #[test]
+    fn this_computer_only_invalidates_a_prepared_list_before_reservation() {
+        let (_root, store, key, prepared) = local_mark_snapshot("sync-local-mark-reservation");
+        mark_local(&store).unwrap();
+        assert!(store
+            .reserve_sync_write(&target(&key), OWN, &prepared)
+            .unwrap()
+            .is_none());
+        store
+            .remove_audited(LOCAL_MARK_ID, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        assert!(store
+            .reserve_sync_write(&target(&key), OWN, &prepared)
+            .unwrap()
+            .is_none());
+        let next = snapshot(&store, &key, true).unwrap();
+        assert_eq!(next.generation(), prepared.generation());
+        assert!(next.credential_items.is_empty());
+        assert!(store
+            .reserve_sync_write(&target(&key), OWN, &next)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn this_computer_only_refuses_an_active_send_as_busy_and_a_durable_gap_as_synced() {
+        let (_root, store, key, write) = local_mark_snapshot("sync-local-mark-gap");
+        let reservation = store
+            .reserve_sync_write(&target(&key), OWN, &write)
+            .unwrap()
+            .unwrap();
+        let busy = mark_local(&store).unwrap_err();
+        assert_eq!(busy.wire_code(), Some("this_computer_only_busy"));
+        assert_eq!(busy.wire_class(), Some("transient"));
+        drop(reservation);
+        let gap = mark_local(&store).unwrap_err();
+        assert_eq!(gap.wire_code(), Some("this_computer_only_synced"));
+        assert_eq!(gap.wire_class(), Some("permanent"));
+        assert!(!store
+            .store
+            .with_conn(|conn| crate::store::this_computer_only::marked(conn, LOCAL_MARK_ID))
+            .unwrap());
     }
 }

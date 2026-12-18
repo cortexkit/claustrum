@@ -68,9 +68,9 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    present_sync_items, valid_sync_items, SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome,
-    SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow, SyncInventory, SyncItem,
-    SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget, SyncResolve,
+    present_sync_items, valid_sync_items, ReservedSyncWrite, SyncAbandonOutcome, SyncAbandonPeer,
+    SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow, SyncInventory,
+    SyncItem, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget, SyncResolve,
     SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory, SyncStatus,
     SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
 };
@@ -98,6 +98,10 @@ mod credentials;
 pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
+const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
+#[path = "store_this_computer_only.rs"]
+mod this_computer_only;
+pub use this_computer_only::this_computer_only_ids_read_only;
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
@@ -962,6 +966,9 @@ pub enum StoreOpError {
     SyncConflictUnresolved {
         count: usize,
     },
+    ThisComputerOnlySynced,
+    ThisComputerOnlyBusy,
+    ThisComputerOnlyNotApplicable,
     SigningKeyNotFound,
     NotSigningKey,
     /// The record or its provider does not admit the reported condition.
@@ -1211,6 +1218,9 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::SyncChangeStale => f.write_str("the reviewed sync items are no longer current"),
             StoreOpError::SyncChangeOutdated => f.write_str("this change has no reviewed sync set but the name is synced; update the client and review the name again"),
             StoreOpError::SyncConflictUnresolved { count } => write!(f, "resolve sync conflicts for {count} name(s) first"),
+            StoreOpError::ThisComputerOnlySynced => f.write_str("this_computer_only_synced/permanent: this vault may already have published this credential"),
+            StoreOpError::ThisComputerOnlyBusy => f.write_str("this_computer_only_busy/transient: a send is in flight, try again shortly"),
+            StoreOpError::ThisComputerOnlyNotApplicable => f.write_str("this_computer_only_not_applicable/permanent: this credential is not eligible for sync"),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
             StoreOpError::ConditionLinkRefused => f.write_str("condition action link refused"),
@@ -1368,6 +1378,9 @@ impl StoreOpError {
             Self::SyncChangeStale => Some("not_found"),
             Self::SyncChangeOutdated => Some("statement_outdated"),
             Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
+            Self::ThisComputerOnlySynced => Some("this_computer_only_synced"),
+            Self::ThisComputerOnlyBusy => Some("this_computer_only_busy"),
+            Self::ThisComputerOnlyNotApplicable => Some("this_computer_only_not_applicable"),
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
@@ -1428,7 +1441,9 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
-            Self::ApprovalStale | Self::PolicyMigrationStoreUnavailable => Some("transient"),
+            Self::ApprovalStale
+            | Self::ThisComputerOnlyBusy
+            | Self::PolicyMigrationStoreUnavailable => Some("transient"),
             Self::PolicyMigrationRefused {
                 code: "grant_cards_unavailable",
                 ..
@@ -1499,6 +1514,7 @@ pub struct EncryptedStore {
     mapping_gate_writes: Mutex<()>,
     policy_token_memo: policy_token::ParsedPolicyMemo,
     token_keys: Mutex<token_serving::TokenRuntime>,
+    active_sync_sends: std::sync::Arc<AtomicU64>,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -2202,6 +2218,7 @@ impl EncryptedStore {
             mapping_gate_writes: Mutex::new(()),
             policy_token_memo: policy_token::ParsedPolicyMemo::default(),
             token_keys: Mutex::default(),
+            active_sync_sends: Default::default(),
             key,
             key_id,
             audit_key,

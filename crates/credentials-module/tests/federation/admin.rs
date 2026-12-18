@@ -248,6 +248,7 @@ async fn online_admin_replace_refuses_a_kind_change_without_writing() {
     let before = replacement_snapshot(store, &handle.raw);
     let outcome = vault
         .run(&AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: API_ID.into(),

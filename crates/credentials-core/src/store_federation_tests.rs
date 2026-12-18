@@ -1406,6 +1406,7 @@ fn store_body(
     mode: StoreMode,
 ) -> AdminOpBody {
     AdminOpBody::Store {
+        this_computer_only: None,
         items: None,
         v: ADMIN_OP_SCHEMA_V1,
         id: id.to_string(),
@@ -3884,7 +3885,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 75);
+    assert_eq!(newest_migration_version(), 76);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

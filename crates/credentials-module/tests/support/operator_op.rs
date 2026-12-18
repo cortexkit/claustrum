@@ -29,6 +29,9 @@ mod charge_basis_samples;
 #[path = "charge_basis_connectors_samples.rs"]
 mod charge_basis_connectors_samples;
 
+#[path = "this_computer_only_admin.rs"]
+mod this_computer_only_admin;
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;

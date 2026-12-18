@@ -287,6 +287,7 @@ fn store_admin(
     apply(
         store,
         AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: ID.into(),

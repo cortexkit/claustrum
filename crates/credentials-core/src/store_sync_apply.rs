@@ -252,6 +252,88 @@ pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Res
     rows.collect()
 }
 
+fn seal_retained_list(
+    key: &MasterKey,
+    fingerprint: &str,
+    list: &List,
+) -> rusqlite::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct RetainedList<'a> {
+        kind: &'static str,
+        #[serde(flatten)]
+        list: &'a List,
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *bytes, &RetainedList { kind: "list", list })
+        .map_err(|_| rusqlite_err("sync retained list encoding failed"))?;
+    envelope::seal(
+        key,
+        &bytes,
+        &RecordBinding {
+            credential_id: &retained_binding_id(fingerprint),
+            record_version: 1,
+        },
+    )
+    .map_err(|_| rusqlite_err("sync retained list seal failed"))
+}
+
+// Lose the local association without telling peers to retire their items.
+pub(in crate::store) fn discard_peer_credential_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    id: &str,
+) -> rusqlite::Result<()> {
+    for peer in load_retained(tx, key)? {
+        let Some(mut list) = peer.list else { continue };
+        let mut discarded = Vec::new();
+        list.items.retain(|item| {
+            if item.name.domain == Domain::Credential && item.name.id == id {
+                discarded.push(item.item_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !discarded.is_empty() {
+            for item_id in discarded {
+                tx.execute(
+                    "DELETE FROM sync_item_writers WHERE item_id = ?1 AND fingerprint = ?2",
+                    params![item_id, peer.fingerprint],
+                )?;
+            }
+            let blob = seal_retained_list(key, &peer.fingerprint, &list)?;
+            tx.execute(
+                "UPDATE sync_retained_lists SET envelope = ?2 WHERE fingerprint = ?1",
+                params![peer.fingerprint, blob],
+            )?;
+        }
+    }
+    for table in ["sync_name_backing", "sync_live_peer_refs", "sync_held_rows"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE domain = 'credential' AND name = ?1"),
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+fn ignore_local_only_items(tx: &Transaction<'_>, list: &mut List) -> rusqlite::Result<()> {
+    static LOGGED: std::sync::OnceLock<Mutex<BTreeSet<String>>> = std::sync::OnceLock::new();
+    let local_only = this_computer_only::ids(tx)?;
+    list.items.retain(|item| {
+        if item.name.domain == Domain::Credential && local_only.contains(&item.name.id) {
+            let mut logged = LOGGED.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+            if logged.insert(item.name.id.clone()) {
+                tracing::info!(credential_id = %item.name.id, "ignored sync item for this-computer-only credential");
+            }
+            false
+        } else {
+            true
+        }
+    });
+    Ok(())
+}
+
 pub(super) fn prune_replace_notes(
     tx: &Transaction<'_>,
     retained: &[Retained],
@@ -714,7 +796,7 @@ impl EncryptedStore {
         {
             return Ok((SyncApplyOutcome::Replay, Vec::new()));
         }
-        let list = match Plaintext::decode(plaintext) {
+        let mut list = match Plaintext::decode(plaintext) {
             Some(Plaintext::Ended {}) => {
                 record_peer(tx, ctx)?;
                 return Ok((SyncApplyOutcome::Ended, Vec::new()));
@@ -756,6 +838,7 @@ impl EncryptedStore {
             }
         }
 
+        ignore_local_only_items(tx, &mut list)?;
         let now = now_ms();
         if prior.is_some_and(|peer| peer.list.is_none()) {
             tx.execute(
@@ -781,16 +864,7 @@ impl EncryptedStore {
              WHERE singleton = 1 AND current_box IS NOT ?1",
             [ctx.own_box],
         )?;
-        let binding = retained_binding_id(ctx.fingerprint);
-        let blob = envelope::seal(
-            &self.key,
-            plaintext,
-            &RecordBinding {
-                credential_id: &binding,
-                record_version: 1,
-            },
-        )
-        .map_err(|_| rusqlite_err("sync retained list seal failed"))?;
+        let blob = seal_retained_list(&self.key, ctx.fingerprint, &list)?;
         tx.execute(
             "DELETE FROM sync_retained_lists WHERE fingerprint = ?1",
             [ctx.fingerprint],

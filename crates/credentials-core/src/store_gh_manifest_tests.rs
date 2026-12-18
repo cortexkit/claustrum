@@ -431,6 +431,7 @@ fn policy_root_mutations_are_refused_before_duplicate_or_not_found_checks() {
             let error = apply(
                 &store,
                 AdminOpBody::Store {
+                    this_computer_only: None,
                     items: None,
                     v,
                     id: id.clone(),

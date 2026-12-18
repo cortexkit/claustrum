@@ -423,6 +423,85 @@ fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
 }
 
 #[test]
+fn this_computer_only_cli_marks_put_preserves_replace_and_drops_on_remove() {
+    let vault = JsonVault::new("this-computer-only-list");
+    vault.bootstrap();
+    let id = "opaque:local-list-test";
+    let payload = payload_file("fixture material");
+    let run = |args: &[&str]| {
+        let out = vault.run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let put = [
+        "put",
+        "--id",
+        id,
+        "--kind",
+        "opaque",
+        "--payload-file",
+        payload.as_str(),
+    ];
+    let with = |flag| [put.as_slice(), &[flag]].concat();
+    let row = || {
+        vault
+            .list_json()
+            .into_iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+    };
+    run(&with("--this-computer-only"));
+    assert_eq!(row()["this_computer_only"], true);
+    assert!(run(&["list"])
+        .lines()
+        .any(|line| line.contains(id) && line.contains("(this computer only)")));
+    run(&with("--replace"));
+    assert_eq!(row()["this_computer_only"], true);
+    run(&["this-computer-only", "--id", id]);
+    run(&["remove", "--id", id]);
+    assert!(vault.list_json().iter().all(|row| row["id"] != id));
+    run(&put);
+    assert!(row().get("this_computer_only").is_none());
+}
+
+#[test]
+fn this_computer_only_cli_can_clear_the_mark_offline() {
+    let vault = JsonVault::new("this-computer-only-clear");
+    vault.bootstrap();
+    let id = "opaque:local-clear-test";
+    for args in [
+        &[
+            "put",
+            "--id",
+            id,
+            "--kind",
+            "opaque",
+            "--generate-hex",
+            "16",
+            "--this-computer-only",
+        ][..],
+        &["this-computer-only", "--id", id, "--off"][..],
+    ] {
+        let out = vault.run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let row = vault
+        .list_json()
+        .into_iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert!(row.get("this_computer_only").is_none());
+}
+
+#[test]
 fn charge_allowance_cli_requires_both_flags_and_lists_the_exact_setting() {
     use credentials_core::record::{CredentialKind, VaultRecord};
     use serde_json::json;

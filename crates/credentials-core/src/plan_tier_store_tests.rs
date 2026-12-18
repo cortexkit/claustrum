@@ -421,7 +421,7 @@ fn migration_16_adds_only_an_empty_tier_table_and_behind_readers_tolerate_absenc
     assert_eq!(store.list_meta().unwrap(), before);
     assert_eq!(store.read_audit(None).unwrap(), audit_before);
     assert_eq!(audit.len(), 1);
-    assert_eq!(newest_migration_version(), 75);
+    assert_eq!(newest_migration_version(), 76);
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 }
 
@@ -698,6 +698,7 @@ fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
                 }
             } else {
                 AdminOpBody::Store {
+                    this_computer_only: None,
                     items: None,
                     v: ADMIN_OP_SCHEMA_V1,
                     id: id.clone(),

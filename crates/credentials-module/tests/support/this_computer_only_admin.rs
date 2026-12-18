@@ -1,0 +1,193 @@
+use super::*;
+use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
+use credentials_core::settings::{MediaKeysForNewKeys, SafetySettings, TerminalWidening};
+use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
+use tokio::sync::oneshot;
+
+type Decision = Result<OperatorConfirmReply, ConfirmFailure>;
+struct HeldConfirmation(mpsc::UnboundedSender<(OperatorConfirmRequest, oneshot::Sender<Decision>)>);
+
+#[async_trait::async_trait]
+impl OperatorConfirmation for HeldConfirmation {
+    async fn confirm(&self, request: OperatorConfirmRequest) -> Decision {
+        let (decide, decided) = oneshot::channel();
+        self.0.send((request, decide)).unwrap();
+        decided.await.unwrap()
+    }
+}
+
+const KEY: &str = "opaque:admin-local-mark";
+
+fn set(id: &str, value: bool) -> Value {
+    json!({"op":"admin.set_this_computer_only", "v":1, "credential_id":id, "this_computer_only":value})
+}
+
+async fn signed(rig: &Rig, op: &Value) -> Value {
+    let response = rig
+        .request(OP_ADMIN_OP, rig.signed_admin_params(op).await)
+        .await;
+    serde_json::from_slice(&response.body).unwrap()
+}
+
+fn rig_with_unowned_row() -> Rig {
+    let rig = Rig::new(vec![]);
+    rig.db().execute("DELETE FROM sync_state", []).unwrap();
+    rig.store
+        .create(
+            KEY,
+            &VaultRecord::new_static(CredentialKind::Opaque, "fixture", vec![1], None),
+        )
+        .unwrap();
+    rig
+}
+
+fn marked(rig: &Rig) -> bool {
+    rig.db()
+        .query_row(
+            "SELECT this_computer_only FROM credentials WHERE credential_id = ?1",
+            [KEY],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn this_computer_only_write_versions_require_an_explicit_upgrade() {
+    use credentials_core::admin_ops::AdminOpBody;
+
+    for (name, old) in [
+        ("admin.store", 1),
+        ("admin.store_with_categories", 1),
+        ("admin.store_with_media_choice", 2),
+        ("admin.gateway_create", 2),
+    ] {
+        let record = VaultRecord::new_static(CredentialKind::ApiKey, "fixture", vec![1], None);
+        let mut body = json!({
+            "op":name, "v":old, "id":"apikey:fixture", "record":record,
+            "audit_op":"put", "mode":{"kind":"create"}, "categories":["llm-provider"],
+            "media":false, "base_url":"fixture", "auth_header":"Authorization",
+            "auth_scheme":"bearer", "headers":[], "provider_ids":[],
+        });
+        let accepts = |body: &Value| {
+            serde_json::from_value::<AdminOpBody>(body.clone())
+                .unwrap()
+                .has_valid_schema_version()
+        };
+        assert!(
+            accepts(&body),
+            "{name} no longer accepts its original version"
+        );
+        body["this_computer_only"] = json!(true);
+        assert!(
+            !accepts(&body),
+            "{name} accepted a mark on its original version"
+        );
+        body["v"] = json!(old + 1);
+        assert!(
+            accepts(&body),
+            "{name} refused a supported version with a mark"
+        );
+        body["v"] = json!(old + 2);
+        assert!(!accepts(&body), "{name} accepted an unknown version");
+    }
+}
+
+#[tokio::test]
+async fn this_computer_only_signed_refusals_and_repeated_values_do_not_write_audit() {
+    const OAUTH: &str = "oauth:anthropic:admin-local-mark";
+    let rig = rig_with_unowned_row();
+    rig.bind_desktop().await;
+    rig.store
+        .create(OAUTH, &oauth_record("anthropic", None))
+        .unwrap();
+    let before = rig.store.read_audit(None).unwrap();
+    let mut stale = set(KEY, true);
+    stale["incarnation"] = json!("0".repeat(32));
+    for (op, refusal) in [
+        (set("opaque:missing", true), "not_found/permanent"),
+        (stale, "not_found/permanent"),
+        (
+            set(OAUTH, true),
+            "this_computer_only_not_applicable/permanent",
+        ),
+    ] {
+        let reply = signed(&rig, &op).await;
+        assert_eq!(reply["code"], "admin_refused");
+        assert_eq!(reply["message"], refusal);
+    }
+    assert_eq!(
+        signed(&rig, &set(KEY, false)).await["result"]["this_computer_only"],
+        false
+    );
+    assert_eq!(rig.store.read_audit(None).unwrap(), before);
+    for _ in 0..2 {
+        assert_eq!(
+            signed(&rig, &set(KEY, true)).await["result"]["this_computer_only"],
+            true
+        );
+    }
+    let audit = rig.store.read_audit(None).unwrap();
+    assert_eq!(audit.len(), before.len() + 1);
+    assert!(audit
+        .iter()
+        .any(|entry| entry.op == "set_this_computer_only"
+            && entry.credential_id.as_deref()
+                == Some("this_computer_only:opaque:admin-local-mark|0|1")));
+    assert!(marked(&rig));
+    assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+
+    let reply = rig.request(OP_OPERATOR_OP, set(KEY, false)).await;
+    let reply: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(reply["result"]["error"]["code"], "operator_op_not_allowed");
+    assert!(marked(&rig));
+}
+
+#[tokio::test]
+async fn this_computer_only_only_clearing_prompts_at_careful_and_locked() {
+    for media in [MediaKeysForNewKeys::Automatic, MediaKeysForNewKeys::Ask] {
+        let rig = rig_with_unowned_row();
+        rig.bind_desktop().await;
+        rig.store
+            .record_safety_raises(SafetySettings {
+                media_keys_for_new_keys: media,
+                terminal_widening: TerminalWidening::Approve,
+            })
+            .unwrap();
+        let (prompts, mut received) = mpsc::unbounded_channel();
+        rig.admin
+            .attach_desktop_confirmation(Arc::new(HeldConfirmation(prompts)));
+        for value in [false, true, true] {
+            let op = set(KEY, value);
+            let reply = tokio::select! {
+                biased;
+                _ = received.recv() => panic!("a no-op or a narrowing change prompted"),
+                reply = signed(&rig, &op) => reply,
+            };
+            assert_eq!(reply["result"]["this_computer_only"], value);
+        }
+        assert!(marked(&rig));
+        let op = set(KEY, false);
+        let request = signed(&rig, &op);
+        tokio::pin!(request);
+        let (prompt, decide) = tokio::select! {
+            biased;
+            _ = &mut request => panic!("clearing returned without confirmation"),
+            prompt = received.recv() => prompt.unwrap(),
+        };
+        let prompt = serde_json::to_value(prompt).unwrap();
+        assert_eq!(prompt["op"], "operator.confirm");
+        assert!(prompt["summary"].as_str().unwrap().contains(KEY));
+        assert!(marked(&rig), "the mark must wait for the person");
+        assert!(decide
+            .send(Ok(serde_json::from_value(confirmed()).unwrap()))
+            .is_ok());
+        assert_eq!(request.await["result"]["this_computer_only"], false);
+        assert!(!marked(&rig));
+        let audit = rig.store.read_audit(None).unwrap();
+        assert!(audit
+            .iter()
+            .any(|entry| entry.op == "set_this_computer_only"
+                && entry.credential_id.as_deref()
+                    == Some("this_computer_only:opaque:admin-local-mark|1|0")));
+    }
+}

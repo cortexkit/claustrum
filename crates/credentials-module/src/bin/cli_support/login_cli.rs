@@ -834,6 +834,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
     commit_admin_with_key(
         global,
         AdminOpBody::GatewayCreate {
+            this_computer_only: None,
             v: ADMIN_OP_SCHEMA_V2,
             id: id.clone(),
             record: Box::new(record),

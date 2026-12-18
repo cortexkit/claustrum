@@ -1165,6 +1165,7 @@ pub(crate) fn store_op(
             clear_identity: false,
         },
         mode => AdminOpBody::Store {
+            this_computer_only: None,
             items: None,
             v: ADMIN_OP_SCHEMA_V1,
             id: id.to_string(),

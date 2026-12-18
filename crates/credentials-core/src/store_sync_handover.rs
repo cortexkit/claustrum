@@ -347,7 +347,10 @@ mod tests {
         };
         let reserved = snapshot();
         assert!(reserved.is_empty_abandon());
-        assert!(store.reserve_sync_write(&target, OWN, &reserved).unwrap());
+        assert!(store
+            .reserve_sync_write(&target, OWN, &reserved)
+            .unwrap()
+            .is_some());
 
         let former = store.sync_removal_targets().unwrap().pop().unwrap();
         assert!(store.confirm_sync_removal(OWN, &former, || true).unwrap());

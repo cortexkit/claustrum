@@ -83,7 +83,7 @@ mod help_pages;
 use credential_cli::{
     attach_import_identity, build_import_record, cmd_import, cmd_invalidate, cmd_put,
     cmd_reactivate, cmd_reclassify, cmd_remove, cmd_set_category, cmd_set_identity,
-    has_gateway_flags, parse_gateway_header, IdentityFlags,
+    cmd_this_computer_only, has_gateway_flags, parse_gateway_header, IdentityFlags,
 };
 
 #[path = "cli_support/login_cli.rs"]
@@ -726,6 +726,7 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "provider" => cmd_provider(&global, &args, options),
         "set-plan" => cmd_set_plan(&global, &args),
         "set-charge-basis" => cmd_set_charge_basis(&global, &args),
+        "this-computer-only" => cmd_this_computer_only(&global, options),
         "clear-condition" => cmd_clear_condition(&global, &args),
         "reclassify" => cmd_reclassify(&global, &args),
         "login" => cmd_login(&global, &args),
@@ -871,6 +872,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "set-providers" => &["--id"],
         "set-plan" => &["--id", "--tier", "--since"],
         "set-charge-basis" => &["--id", "--basis", "--allowance", "--unit"],
+        "this-computer-only" => &["--id"],
         "clear-condition" => &["--id"],
         "login" => &[
             "--provider",
@@ -915,7 +917,8 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     // Boolean (valueless) flags accepted per command.
     let bool_flags: &[&str] = match command {
         "set-providers" => &["--set", "--add", "--remove"],
-        "put" => &["--replace"],
+        "put" => &["--replace", "--this-computer-only"],
+        "this-computer-only" => &["--off"],
         "mint-signing-key" => &["--replace", "--audit-each-signature", "--operator-sign"],
         "sign" => &["--audit-seq"],
         "mint-kem-key" => &["--replace"],
@@ -1285,6 +1288,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            set-providers       replace/add/remove catalog provider ids\n\
            set-plan            edit plan tier and start date (syncs for synced keys)\n\
            set-charge-basis    edit charge basis and monthly free allowance (syncs)\n\
+           this-computer-only  keep a saved key off your other computers\n\
            clear-condition     clear a provider login condition\n\
           reclassify          apply registry category defaults atomically\n\
         mint-handle         mint a capability handle for a credential\n\
@@ -1535,6 +1539,7 @@ fn help_verb(verb: &str) -> String {
              raising an allowance, or changing its unit requires confirmation.\n\
              For a synced key, the edit reaches every computer."
         }
+        "this-computer-only" => help_pages::THIS_COMPUTER_ONLY,
         "clear-condition" => {
             "ck auth clear-condition --id <credential-id>\n\
              \n\
@@ -1695,7 +1700,8 @@ fn help_verb(verb: &str) -> String {
              find which credential a health probe flagged needs_reauth. The human table\n\
              is not a stable format; scripts must use --json. --json prints one JSON\n\
               document on stdout: {\"v\":1,\"credentials\":[...]} with rows sorted by id.\n\
-              A synced row includes sync.items, with IDs, versions and owners, no values.\n\
+               A synced row includes sync.items, with IDs, versions and owners, no values.\n\
+               The mark this_computer_only: true appears only for keys kept local.\n\
              Each row carries id, state, record_version, categories,\n\
               provider_ids, auth_method, plan_tier, plan_tier_source and creator.\n\
               Rows also carry provider (service name), incarnation and\n\
@@ -1966,7 +1972,7 @@ fn help_verb(verb: &str) -> String {
         "put" => {
             "ck auth put [--id <id>] [--payload-file <path> | --generate-hex <n>]\n\
              \x20           [--kind <api_key|dsn|opaque>] [--expires-ms <N>]\n\
-             \x20           [--category <name>]...\n\
+             \x20           [--category <name>]... [--this-computer-only]\n\
              \x20           [--replace | --expected-hash <hex>] [--client-id <id>]\n\
              \x20           [--gateway-base-url <url> --gateway-auth-header <name>\n\
              \x20            --gateway-auth-scheme <bearer|raw> --provider-id <id>]\n\
@@ -1987,7 +1993,8 @@ fn help_verb(verb: &str) -> String {
              \x20                              cookie ids\n\
              \x20 --replace                    rotate unconditionally; bumps record_version so\n\
              \x20                              consumers re-fetch, keeping handles\n\
-             \x20 --expected-hash <hex>        concurrency-safe CAS overwrite\n\
+              \x20 --expected-hash <hex>        concurrency-safe CAS overwrite\n\
+              \x20 --this-computer-only         keep this key off your other computers\n\
              \x20 --client-id <id>             required App JWT issuer for a github_app: deposit\n\
              \x20 --provider-id <id>           add a catalog provider id after deposit\n\
              \x20                              (repeatable)\n\
@@ -2009,7 +2016,9 @@ fn help_verb(verb: &str) -> String {
                When replacing a key used by automations, confirm on the computer to\n\
                keep them working. Without that check, they need fresh approval.\n\
                Replacing a synced key changes it on all your computers. Resolve different\n\
-               live values first. The CLI reads the latest set without an extra flag.\n\
+                live values first. The CLI reads the latest set without an extra flag.\n\
+                --this-computer-only marks the key in the same write; it refuses if\n\
+                this vault owns a sync item. Replacing a key keeps any existing mark.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\

@@ -1,0 +1,457 @@
+{
+  "cases": {
+    "anthropic_client_fields": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-anthropic-client",
+          "client_secret": "<client-secret>",
+          "id": "oauth:anthropic",
+          "provider": "anthropic",
+          "replace": false
+        }
+      }
+    },
+    "google-workspace_client_mismatch": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-other-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-other-workspace-client",
+          "client_secret": "<client-secret>",
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": []
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "reason": "client_mismatch"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "google-workspace_connect_ref": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-workspace-client",
+          "client_secret": "<client-secret>",
+          "connect_ref": "catalog-connect",
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": false,
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ]
+        }
+      }
+    },
+    "google-workspace_new_id": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-workspace-client",
+          "client_secret": "<client-secret>",
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": false,
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:google-workspace:own-client-start",
+          "identity": {
+            "account_id": "synthetic-google-subject",
+            "email": "workspace@example.test"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    },
+    "google-workspace_new_id_without_client": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": false,
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.send"
+          ]
+        }
+      }
+    },
+    "google-workspace_partial_client": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-workspace-client",
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": false
+        }
+      }
+    },
+    "google-workspace_replace_reuse": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/calendar.events"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:google-workspace:own-client-start",
+          "identity": {
+            "account_id": "synthetic-google-subject",
+            "email": "workspace@example.test"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    },
+    "google-workspace_scope_not_granted": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "04040404040404040404040404040404",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-start",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/calendar.events",
+            "https://www.googleapis.com/auth/drive.readonly"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "missing_scopes": [
+            "https://www.googleapis.com/auth/drive.readonly"
+          ],
+          "reason": "scope_not_granted"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_connect_ref": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-slack-client",
+          "client_secret": "<client-secret>",
+          "connect_ref": "catalog-connect",
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": false,
+          "scopes": [
+            "search:read"
+          ]
+        }
+      }
+    },
+    "slack_different_client": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=synthetic-other-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-other-slack-client",
+          "client_secret": "<client-secret>",
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": true,
+          "scopes": []
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "reason": "client_mismatch"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_missing_scope": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "04040404040404040404040404040404",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Cfiles%3Aread%2Csearch%3Aread&client_id=synthetic-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "search:read",
+            "channels:read",
+            "files:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "missing_scopes": [
+            "files:read"
+          ],
+          "reason": "scope_not_granted"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_new_id": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=search%3Aread&client_id=synthetic-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-slack-client",
+          "client_secret": "<client-secret>",
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": false,
+          "scopes": [
+            "search:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:slack:own-client-start",
+          "identity": {
+            "account_id": "synthetic-team:synthetic-user",
+            "org_name": "Synthetic Workspace"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_new_id_without_client": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": false,
+          "scopes": [
+            "search:read"
+          ]
+        }
+      }
+    },
+    "slack_partial_client": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "client_id": "synthetic-slack-client",
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": false
+        }
+      }
+    },
+    "slack_replace_reuse": {
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Csearch%3Aread&client_id=synthetic-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-start",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "search:read",
+            "channels:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:slack:own-client-start",
+          "identity": {
+            "account_id": "synthetic-team:synthetic-user",
+            "org_name": "Synthetic Workspace"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    }
+  },
+  "v": "ck-own-client-start-samples/v1"
+}

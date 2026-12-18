@@ -5,7 +5,7 @@ use claustrum_providers::catalog::{ProviderCatalog, PROVIDER_CATALOG};
 use cortexkit_fleet_records::Computers;
 use serde_json::Value;
 
-use super::{effect, secret_delivery::PUBLISHED_ACTION, FleetRecordGuard};
+use super::{effect, secret_delivery::PUBLISHED_ACTION, FleetRecordGuard, VerifiedAgentStamp};
 use crate::agent_secret::{self, FlowIdentity, SecretError, SecretFlowApproval, UseTarget};
 use crate::store::fleet_records::{
     secrets::{SecretPin, SubjectStatus},
@@ -27,7 +27,7 @@ use super::{
 pub enum SecretPreparation<'a> {
     Agent {
         name: &'a str,
-        agent_id: &'a str,
+        stamp: VerifiedAgentStamp<'a>,
         duration: AgentPermissionDuration,
         request_id: &'a str,
         generation: u64,
@@ -92,11 +92,14 @@ impl FleetRecordGuard {
         let (call, credential) = match input {
             SecretPreparation::Agent {
                 name,
-                agent_id,
+                stamp,
                 duration,
                 request_id,
                 generation,
             } => {
+                let Some(agent_id) = stamp.preparation_agent_id() else {
+                    return Ok(invalid());
+                };
                 if request_id.is_empty() || agent_secret::validate_name(name).is_err() {
                     return Ok(invalid());
                 }
@@ -291,8 +294,8 @@ impl FleetRecordGuard {
         Ok(Ok(record))
     }
 
-    /// Resolve an exact accepted row at the caller's check point. Use it again at release if
-    /// work between validation and release can race a replacement or revoke.
+    /// Resolve the binding of an accepted row without authenticating a caller. For agent
+    /// use, use [`Self::fleet_agent_secret_use_state`] to also check the caller and target.
     pub fn fleet_secret_use_state(
         &self,
         tx: &FleetRecordTransaction<'_, '_>,

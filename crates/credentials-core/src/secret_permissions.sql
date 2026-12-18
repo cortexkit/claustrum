@@ -49,11 +49,12 @@ CREATE TABLE secret_decline_cooldowns (
     PRIMARY KEY (computer_id, agent_id, secret_name, incarnation)
 );
 
--- The newest verified head epoch for each owner and scope survives a restart.
+-- The newest verified head stamp for each owner and scope survives a restart.
 CREATE TABLE secret_head_stamps (
     owner TEXT NOT NULL,
     scope_ref TEXT NOT NULL,
     highest_epoch INTEGER NOT NULL CHECK (typeof(highest_epoch) = 'integer' AND highest_epoch >= 0),
+    agent_id TEXT,
     PRIMARY KEY (owner, scope_ref)
 );
 

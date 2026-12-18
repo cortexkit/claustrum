@@ -9,6 +9,8 @@ use serde_json::json;
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]
 mod permission_row_tests;
+#[path = "secret_agent_holder_tests.rs"]
+mod secret_agent_holder_tests;
 #[path = "secret_catch_up_tests.rs"]
 mod secret_catch_up_tests;
 #[path = "secret_preparation_tests.rs"]

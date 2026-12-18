@@ -1,5 +1,14 @@
 use super::*;
-use crate::agent_secret::{FlowIdentity, SecretFlowApproval, UseTarget};
+use crate::agent_secret::{AskingScope, FlowIdentity, SecretFlowApproval, UseTarget};
+
+fn head_scope() -> AskingScope {
+    AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "head-scope".into(),
+        epoch: 1,
+    }
+}
 
 pub(super) fn flow_call() -> SecretFlowApproval {
     let subject = secret_input(1).rows.remove(0).subject;
@@ -223,7 +232,10 @@ async fn prepared_and_accepted_incarnations_do_not_follow_delete_and_recreate() 
             3,
             SecretPreparation::Agent {
                 name: &call.name,
-                agent_id: AGENT,
+                stamp: VerifiedAgentStamp::Head {
+                    scope: &head_scope(),
+                    agent_id: Some(AGENT),
+                },
                 duration: AgentPermissionDuration::Hour,
                 request_id: "old-incarnation",
                 generation: 1,
@@ -349,7 +361,10 @@ async fn new_agent_generation_and_exact_answer_deactivate_older_and_sibling_reco
                 1,
                 SecretPreparation::Agent {
                     name: "sample",
-                    agent_id: AGENT,
+                    stamp: VerifiedAgentStamp::Head {
+                        scope: &head_scope(),
+                        agent_id: Some(AGENT),
+                    },
                     duration,
                     request_id,
                     generation,

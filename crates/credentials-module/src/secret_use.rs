@@ -2,6 +2,7 @@
 use base64::Engine as _;
 use credentials_core::{
     agent_secret::*,
+    fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
     store::{EncryptedStore, ForwardedUse, ReleaseRequest, SealedRelease},
 };
@@ -463,6 +464,44 @@ fn asking(stamp: &ScopeStamp) -> Option<(AskingScope, Option<AskingScope>)> {
 /// and ends at the next daemon restart.
 const PREFRONTAL_OWNER: &str = "reserved:prefrontal";
 
+fn observe_head_stamp(store: &EncryptedStore, params: &Value) -> Result<(), SecretError> {
+    let Some(stamp) = params
+        .get("stamp")
+        .and_then(|v| decode_stamp(v.clone()).ok())
+    else {
+        return Ok(());
+    };
+    let Some((scope, parent)) = asking(&stamp) else {
+        return Ok(());
+    };
+    let Some(identity) = fleet_stamp(&stamp, &scope, parent.as_ref()) else {
+        return Ok(());
+    };
+    store.record_secret_head_stamp(identity)
+}
+
+fn fleet_stamp<'a>(
+    stamp: &'a ScopeStamp,
+    scope: &'a AskingScope,
+    linked_parent: Option<&'a AskingScope>,
+) -> Option<VerifiedAgentStamp<'a>> {
+    // A linked ephemeral can map to a head scope for local approvals. Only
+    // the original stamp can attest to the caller's kind.
+    match stamp.kind {
+        ScopeKind::Head => Some(VerifiedAgentStamp::Head {
+            scope,
+            agent_id: stamp.attributes.agent_id.as_deref(),
+        }),
+        ScopeKind::Worker => Some(VerifiedAgentStamp::Worker {
+            scope,
+            linked_parent,
+            on_behalf_of_agent: stamp.attributes.on_behalf_of_agent.as_deref(),
+        }),
+        ScopeKind::Ephemeral => Some(VerifiedAgentStamp::Ephemeral),
+        _ => None,
+    }
+}
+
 /// Caller admission precedes all parsing and all diagnostics, including malformed params.
 pub fn serve(
     store: &Arc<EncryptedStore>,
@@ -485,6 +524,10 @@ pub fn serve(
         }
         _ => return UseAnswer::Reply(SecretError::NotFound.body()),
     };
+    // Record local observations before the target, grant or approval can refuse use.
+    if let Err(error) = observe_head_stamp(store, params) {
+        return UseAnswer::Reply(error.body());
+    }
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
         Err(answer) => return answer,
@@ -723,3 +766,84 @@ fn local_forwarded_answer<E>(
 #[cfg(test)]
 #[path = "secret_use_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fleet_head_stamp_tests {
+    use super::*;
+    use credentials_core::{key::MasterKey, test_support::TestTempDir};
+    use serde_json::json;
+    use subc_protocol::scope::{ScopeAttributes, ScopeParent};
+
+    #[test]
+    fn fleet_use_records_verified_local_heads_even_when_answered_with_a_refusal() {
+        let root = TestTempDir::new("fleet-use-head-stamps");
+        let descriptor = cortexkit_store::StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: cortexkit_store::Isolation::Module,
+            backend: cortexkit_store::StorageBackend::Sqlite {
+                path: root.join("store.db").to_string_lossy().into_owned(),
+            },
+        };
+        let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        let store =
+            Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([91; 32])).unwrap());
+        let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+        let aft = Principal::Reserved {
+            module_id: "aft".into(),
+        };
+        let owner = Principal::Reserved {
+            module_id: "prefrontal".into(),
+        };
+        let head = |epoch, id: &str| {
+            ScopeStamp::new(owner.clone(), "H", epoch, ScopeKind::Head)
+                .with_attributes(ScopeAttributes::new().with_agent_id(Some(id.into())))
+        };
+        let mut call = json!({
+            "name": "absent",
+            "stamp": head(1, "agent-first"),
+            "target": {"scheme": "https", "host": "x.test", "path": "/"}
+        });
+        let refused = |call: &Value| {
+            let UseAnswer::Reply(reply) = serve(&store, Some(&aft), call, || 1000) else {
+                panic!("expected a refusal reply");
+            };
+            assert_eq!(reply, SecretError::NotFound.body());
+        };
+        refused(&call);
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM secret_head_stamps", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "forwarded mode does not record heads");
+        db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
+            .unwrap();
+        let recorded = || {
+            db.query_row(
+                "SELECT highest_epoch, agent_id FROM secret_head_stamps
+                 WHERE owner = 'reserved:prefrontal' AND scope_ref = 'H'",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+
+        refused(&call);
+        assert_eq!(recorded(), (1, "agent-first".into()));
+        call.as_object_mut().unwrap().remove("name");
+        call["stamp"] = json!(head(2, "agent-second"));
+        refused(&call);
+        assert_eq!(recorded(), (2, "agent-second".into()));
+
+        let ephemeral = ScopeStamp::new(owner.clone(), "E", 2, ScopeKind::Ephemeral)
+            .with_parent(Some(ScopeParent::new(owner, "H", 2)))
+            .with_parent_state(Some(ParentState::Linked))
+            .with_attributes(ScopeAttributes::new().with_agent_id(Some("agent-ephemeral".into())));
+        assert_eq!(asking(&ephemeral).unwrap().0.scope_ref, "H");
+        call["stamp"] = json!(ephemeral);
+        refused(&call);
+        assert_eq!(recorded(), (2, "agent-second".into()));
+    }
+}

@@ -22,6 +22,8 @@ mod local_revokes;
 mod off_target;
 #[path = "store_secret_catch_up.rs"]
 mod secret_catch_up;
+#[path = "store_secret_head_stamps.rs"]
+mod secret_head_stamps;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};

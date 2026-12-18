@@ -27,6 +27,7 @@ mod inventory;
 mod keybook;
 mod off_target;
 mod record_sign;
+mod secret_agent_holder;
 mod secret_delivery;
 pub(crate) mod secret_permission;
 mod secret_preparation;
@@ -41,6 +42,7 @@ pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
+pub use secret_agent_holder::VerifiedAgentStamp;
 pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,

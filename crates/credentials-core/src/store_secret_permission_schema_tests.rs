@@ -113,7 +113,7 @@ pub(super) const TABLES: [(&str, &str); 19] = [
         ("secret_decline_cooldowns", "computer_id agent_id secret_name incarnation until_ms"),
         ("secret_filed_request_generations", "request_id fingerprint registration_generation"),
         ("secret_filed_requests", "request_id statement_bytes statement_sha256 request_expires_at_ms mode filing_destination"),
-        ("secret_head_stamps", "owner scope_ref highest_epoch"),
+        ("secret_head_stamps", "owner scope_ref highest_epoch agent_id"),
         ("secret_pending_answers", "card_id request_id answered_choice_id expires_at_ms container container_hash envelope signature"),
         ("secret_permission_state", "singleton mode"),
         ("secret_prepared_cancellations", "record_id cancelled_at_ms"),
@@ -214,7 +214,7 @@ fn migration_77_constraints_keep_new_state_separate_from_live_grants() {
         for invalid in [
             "UPDATE secret_permission_state SET mode = 'unknown'",
             "INSERT INTO secret_permission_state (singleton) VALUES (2)",
-            "INSERT INTO secret_head_stamps VALUES ('owner','ref',-1)",
+            "INSERT INTO secret_head_stamps VALUES ('owner','ref',-1,NULL)",
             "INSERT INTO secret_filed_request_generations VALUES ('request','other-device',-1)",
             "INSERT INTO secret_filed_request_generations VALUES ('request','device',3)",
             "INSERT INTO secret_pending_answers (card_id,answered_choice_id,expires_at_ms,container)

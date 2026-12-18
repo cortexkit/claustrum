@@ -73,8 +73,8 @@ pub(crate) fn with_token_end(base: &str, health: &VaultHealth) -> Option<String>
         (_, true) => format!("{count} Claude logins' tokens end soon, first ended {when}"),
     };
     let ids = &health.token_ends_soon_ids;
-    // Older versions of `ck health` put only the first backticked command in
-    // a Run box. Reserve it for the login that needs re-authentication now.
+    // Older versions of `ck` offer only the first backticked command as a runnable
+    // action, so reserve it for the login that needs signing in again now.
     let reauth_has_priority = health.needs_reauth > 0;
     let remedy = ids
         .first()

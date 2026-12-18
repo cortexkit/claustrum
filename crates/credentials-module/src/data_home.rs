@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const ROAMING_HELP: &str = "ck auth help windows-roaming";
 
-/// Match the supervisor's data home rule. The CLI's golden fixture pins it.
+/// Resolve the data home the way the CortexKit service does: `XDG_DATA_HOME`, then on
+/// Windows `LOCALAPPDATA` and `USERPROFILE\AppData\Local`, then `HOME/.local/share`.
+/// The CLI's data-home golden test pins this order against the service's own.
 pub(crate) fn resolve_data_home_from(
     xdg: Option<OsString>,
     local_appdata: Option<OsString>,

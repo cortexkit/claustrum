@@ -1,4 +1,4 @@
-//! On-disk diagnostics with no daemon, custody backend, or writable store handle.
+//! On-disk diagnostics without a daemon, master-key access, or a writable store handle.
 
 use cortexkit_doctor::module::{self, CheckError, FixOutcome, FixRefusal, PreflightError};
 use cortexkit_doctor::{

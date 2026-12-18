@@ -68,7 +68,7 @@ pub fn read_key_source(data_dir: &Path) -> Result<Option<KeySource>, MasterKeyEr
     parse_key_source_record(&raw).map(Some)
 }
 
-/// Parse custody metadata without resolving or reading the key it names.
+/// Parse a key-source record without resolving or reading the key it names.
 pub fn parse_key_source_record(raw: &str) -> Result<KeySource, MasterKeyError> {
     let mut lines = raw.lines();
     let version = lines.next().unwrap_or("<missing>");

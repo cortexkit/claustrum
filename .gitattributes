@@ -35,3 +35,6 @@ docs/fusiform-provider-ids.txt -text
 # refuses if any `golden/` or `fixtures/` directory is missing from it, so the next
 # one cannot be added silently. A convention stated in a file is only followed by
 # people who open that file.
+# The doctor helper refuses an embedded manifest whose bytes are not canonical, and a
+# CRLF checkout on Windows changes them.
+crates/credentials-module/doctor-manifest.json -text

@@ -155,7 +155,7 @@ impl<'a> Delivery<'a> {
         {
             return Err("subject_invalid");
         }
-        if is_secret && !secret_permission::valid_addressed_rows(&payload, env.machine) {
+        if is_secret && !secret_permission::valid_holders(&payload, env.machine) {
             return Err("payload_mismatch");
         }
         if !is_secret

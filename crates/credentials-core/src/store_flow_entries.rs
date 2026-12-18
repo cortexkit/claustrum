@@ -99,7 +99,7 @@ impl EntryFlowError {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::store) struct FlowProvider {
+pub(crate) struct FlowProvider {
     pub key: &'static str,
     pub display_name: &'static str,
     pub default_id: &'static str,
@@ -109,7 +109,7 @@ pub(in crate::store) struct FlowProvider {
 }
 
 impl FlowProvider {
-    pub(in crate::store) fn by_key(catalog: ProviderCatalog<'_>, provider: &str) -> Option<Self> {
+    pub(crate) fn by_key(catalog: ProviderCatalog<'_>, provider: &str) -> Option<Self> {
         if let Some(row) = catalog.api_key_provider(provider) {
             Some(Self {
                 key: row.key,
@@ -154,7 +154,7 @@ impl FlowProvider {
         Self::by_key(catalog, key).filter(|row| row.kind == kind)
     }
 
-    pub(in crate::store) fn location(self) -> Option<String> {
+    pub(crate) fn location(self) -> Option<String> {
         let auth = self.auth?;
         let location = match auth.scheme {
             AuthScheme::Bearer if auth.header.eq_ignore_ascii_case("authorization") => {
@@ -173,7 +173,7 @@ impl FlowProvider {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::store) struct EntryPin {
+pub(crate) struct EntryPin {
     pub id: String,
     pub incarnation: String,
     pub fingerprint: Vec<u8>,
@@ -314,6 +314,7 @@ impl EncryptedStore {
         if old_fp == Some(new_fp) && old_incarnation == new_incarnation {
             return Ok(FlowPinReplacement::default());
         }
+        super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
 
         let plan = old_fp
             .map(|old_fp| {

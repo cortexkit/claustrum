@@ -490,6 +490,14 @@ impl CheckedEntryApproval<'_> {
                 request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
                 pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, now, envelope_hash, card_ref],
         )?;
+        if request.source.connect_ref().is_some() {
+            super::fleet_records::secrets::invalidate_connection_fence(
+                tx,
+                &request.flow,
+                &request.name,
+                &request.provider,
+            )?;
+        }
         let subject = pin
             .map(|pin| pin.id.clone())
             .unwrap_or_else(|| format!("secret-flow|{}", request.flow.install_id));

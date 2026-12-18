@@ -1,11 +1,176 @@
-use cingulate_grant::GrantPayload;
-use rusqlite::{params, OptionalExtension};
+use cingulate_grant::{GrantPayload, SecretDestination, SecretKind};
+use claustrum_providers::catalog::ProviderCatalog;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
 
-use super::{encode, sql_i64, AcceptedGrant, FleetRecordTransaction, RecordAnswer, RecordKey};
+use super::{
+    decode, encode, sql_i64, AcceptedGrant, FleetRecordTransaction, RecordAnswer, RecordKey,
+};
+use crate::agent_secret::{FlowIdentity, SecretScope};
+use crate::fleet_record_guard::{secret_permission::secret_destination, BuiltSecretPermission};
+use crate::store::flow_entries::{EntryPin, FlowProvider};
+
+pub(in crate::store) fn invalidate_secret_incarnation(
+    conn: &Connection,
+    name: &str,
+    incarnation: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE secret_prepared_records SET active = 0
+         WHERE active = 1 AND credential_id IS NULL AND binding_name = ?1 AND incarnation = ?2",
+        params![name, incarnation],
+    )?;
+    Ok(())
+}
+
+pub(in crate::store) fn invalidate_credential_pin(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE secret_prepared_records SET active = 0 WHERE active = 1 AND credential_id = ?1",
+        [id],
+    )?;
+    conn.execute(
+        "UPDATE fleet_secret_grant_use SET entry_replaced = 1 WHERE credential_id = ?1 AND entry_replaced = 0", [id],
+    )?;
+    Ok(())
+}
+
+pub(in crate::store) fn cancel_flow_preparations(
+    conn: &Connection,
+    install: &str,
+    version: Option<i64>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO secret_prepared_cancellations (record_id, cancelled_at_ms)
+         SELECT record_id, ?3 FROM secret_prepared_records
+         WHERE active = 1 AND flow_install_id = ?1 AND (?2 IS NULL OR flow_version = ?2)",
+        params![install, version, now],
+    )?;
+    conn.execute(
+        "UPDATE secret_prepared_records SET active = 0
+         WHERE active = 1 AND flow_install_id = ?1 AND (?2 IS NULL OR flow_version = ?2)",
+        params![install, version],
+    )?;
+    Ok(())
+}
+
+pub(in crate::store) fn invalidate_connection_fence(
+    conn: &Connection,
+    flow: &FlowIdentity,
+    name: &str,
+    provider: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE secret_prepared_records SET active = 0 WHERE active = 1 AND flow_install_id = ?1
+         AND (binding_name = ?2 OR (resolved_provider = ?3 AND flow_version = ?4
+             AND json_extract(CAST(payload AS TEXT), '$.rows[0].holder.flow_id') = ?5
+             AND json_extract(CAST(payload AS TEXT), '$.rows[0].holder.code_hash') = ?6))",
+        params![
+            flow.install_id,
+            name,
+            provider,
+            sql_i64(flow.version)?,
+            flow.flow_id,
+            flow.code_hash
+        ],
+    )?;
+    Ok(())
+}
 
 pub(crate) struct PreparedSecret {
     pub answer_request_id: Option<String>,
-    pub destination: String,
+    pub binding_name: String,
+    pub subject: SecretPin,
+    pub destination: SecretDestination,
+    pub resolved_provider: Option<String>,
+}
+
+pub(crate) struct AcceptedSecretUse {
+    pub binding: PreparedSecret,
+    pub methods: Option<Vec<String>>,
+}
+
+fn decode_destination(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<SecretDestination> {
+    let value: Value = decode(row, column)?;
+    let kind = match value["kind"].as_str() {
+        Some("agent_api_key") => SecretKind::AgentApiKey,
+        Some("site_login") => SecretKind::SiteLogin,
+        Some("local_program") => SecretKind::LocalProgram,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(SecretDestination {
+        kind,
+        r#use: value["use"].clone(),
+        machine_id: value["machine_id"].as_str().map(str::to_owned),
+    })
+}
+
+fn credential_destination_provider(
+    catalog: ProviderCatalog<'_>,
+    provider: Option<&str>,
+    destination: &SecretDestination,
+) -> Option<FlowProvider> {
+    let provider = FlowProvider::by_key(catalog, provider?)?;
+    let target = &destination.r#use;
+    let host = target["host"].as_str()?;
+    let location = target["location"].as_str()?;
+    provider
+        .allows_signed_use(host, location)
+        .then_some(provider)
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum SecretPin {
+    Secret(String),
+    Credential(EntryPin),
+}
+
+impl SecretPin {
+    fn read(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+        Ok(match EntryPin::read_optional(row, first)? {
+            Some(pin) => Self::Credential(pin),
+            None => Self::Secret(row.get(first + 1)?),
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum SubjectStatus {
+    Current,
+    Missing,
+    Changed,
+    DestinationChanged,
+}
+
+pub(crate) fn secret_scope(
+    conn: &Connection,
+    name: &str,
+) -> rusqlite::Result<Option<(String, SecretScope)>> {
+    conn.query_row(
+        "SELECT incarnation, kind, host, path_prefix, location, origin, scope_json
+         FROM agent_secrets WHERE name = ?1 AND state = 'active'",
+        [name],
+        |r| {
+            let scope = SecretScope::from_columns(
+                &r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.as_deref(),
+                r.get::<_, Option<String>>(3)?.as_deref(),
+                r.get::<_, Option<String>>(4)?.as_deref(),
+                r.get::<_, Option<String>>(5)?.as_deref(),
+                r.get::<_, Option<String>>(6)?.as_deref(),
+            );
+            let incarnation: String = r.get(0)?;
+            Ok(scope.ok().map(|scope| (incarnation, scope)))
+        },
+    )
+    .optional()
+    .map(Option::flatten)
 }
 
 impl FleetRecordTransaction<'_, '_> {
@@ -15,22 +180,327 @@ impl FleetRecordTransaction<'_, '_> {
         record: &[u8],
         payload_digest: &str,
         payload: &[u8],
+        now: u64,
     ) -> rusqlite::Result<Option<PreparedSecret>> {
         self.tx
             .query_row(
-                "SELECT CASE WHEN flow_install_id IS NULL THEN request_id END, destination
+                "SELECT CASE WHEN flow_install_id IS NULL THEN request_id END, binding_name,
+                        credential_id, incarnation, entry_fingerprint, entry_replaced, destination, resolved_provider
              FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?2
-               AND payload_digest = ?3 AND record = ?4 AND payload = ?5 AND active = 1
-               AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations WHERE record_id = ?1)",
-                params![key.id, key.digest, payload_digest, record, payload],
+                AND payload_digest = ?3 AND record = ?4 AND payload = ?5 AND active = 1
+                AND deliver_until_ms >= ?6
+                AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations WHERE record_id = ?1)",
+                params![key.id, key.digest, payload_digest, record, payload, sql_i64(now)?],
                 |row| {
                     Ok(PreparedSecret {
                         answer_request_id: row.get(0)?,
-                        destination: row.get(1)?,
+                        binding_name: row.get(1)?,
+                        subject: SecretPin::read(row, 2)?,
+                        destination: decode_destination(row, 6)?,
+                        resolved_provider: row.get(7)?,
                     })
                 },
             )
             .optional()
+    }
+
+    pub(crate) fn permission_mode_is_fleet(&self) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT mode = 'fleet' FROM secret_permission_state WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    pub(crate) fn current_secret_scope(
+        &self,
+        name: &str,
+    ) -> rusqlite::Result<Option<(String, SecretScope)>> {
+        secret_scope(self.tx, name)
+    }
+
+    pub(crate) fn current_credential_pin(
+        &self,
+        id: &str,
+        provider: FlowProvider,
+        catalog: ProviderCatalog<'_>,
+        active_only: bool,
+    ) -> rusqlite::Result<Option<EntryPin>> {
+        Ok(self
+            .store
+            .local_flow_entry(self.tx, id, active_only)?
+            .filter(|(_, kind)| {
+                FlowProvider::for_entry(catalog, id, *kind)
+                    .is_some_and(|resolved| resolved.key == provider.key)
+            })
+            .map(|(pin, _)| pin))
+    }
+
+    pub(crate) fn subject_status(
+        &self,
+        prepared: &PreparedSecret,
+        catalog: ProviderCatalog<'_>,
+        active_only: bool,
+    ) -> rusqlite::Result<SubjectStatus> {
+        let destination_matches = match &prepared.subject {
+            SecretPin::Secret(incarnation) => {
+                let Some((current, scope)) = self.current_secret_scope(&prepared.binding_name)?
+                else {
+                    return Ok(SubjectStatus::Missing);
+                };
+                if current != *incarnation {
+                    return Ok(SubjectStatus::Changed);
+                }
+                if let Ok(derived) = secret_destination(&scope) {
+                    encode(&derived)? == encode(&prepared.destination)?
+                } else {
+                    false
+                }
+            }
+            SecretPin::Credential(pin) => {
+                let Some(provider) = credential_destination_provider(
+                    catalog,
+                    prepared.resolved_provider.as_deref(),
+                    &prepared.destination,
+                ) else {
+                    return Ok(SubjectStatus::DestinationChanged);
+                };
+                let Some((current, kind)) =
+                    self.store.local_flow_entry(self.tx, &pin.id, active_only)?
+                else {
+                    return Ok(SubjectStatus::Missing);
+                };
+                if current != *pin
+                    || FlowProvider::for_entry(catalog, &pin.id, kind)
+                        .is_none_or(|resolved| resolved.key != provider.key)
+                {
+                    return Ok(SubjectStatus::Changed);
+                }
+                true
+            }
+        };
+        Ok(if destination_matches {
+            SubjectStatus::Current
+        } else {
+            SubjectStatus::DestinationChanged
+        })
+    }
+
+    /// Remember observed drift even when there is no verified container or use call yet.
+    pub(crate) fn hold_changed_secret_destinations(
+        &self,
+        fleet: &str,
+        now: u64,
+        catalog: ProviderCatalog<'_>,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self.tx.prepare(
+            "SELECT record_id, NULL, binding_name, credential_id, destination, resolved_provider
+             FROM secret_prepared_records WHERE active = 1 AND deliver_until_ms >= ?1
+             UNION ALL
+             SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.destination, u.resolved_provider
+             FROM fleet_secret_grant_use u JOIN fleet_accepted_grants g ON g.grant_id = u.grant_id
+             WHERE g.fleet_id = ?2 AND u.destination_changed = 0 AND (g.expires_at_ms IS NULL OR g.expires_at_ms > ?1)",
+        )?;
+        let rows = stmt
+            .query_map(params![sql_i64(now)?, fleet], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    decode_destination(r, 4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, row, name, credential, destination, provider) in rows {
+            let changed = if credential.is_some() {
+                credential_destination_provider(catalog, provider.as_deref(), &destination)
+                    .is_none()
+            } else if let Some((_, scope)) = self.current_secret_scope(&name)? {
+                let derived = secret_destination(&scope).ok();
+                derived.as_ref().map(encode).transpose()?.as_ref() != Some(&encode(&destination)?)
+            } else {
+                // A missing subject is not destination drift. Deletion already deactivates
+                // preparations for the deleted incarnation in the same transaction.
+                false
+            };
+            if changed {
+                if let Some(row) = row {
+                    self.hold_changed_secret_use(&id, &row)?;
+                } else {
+                    self.deactivate_preparation(&id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn deactivate_preparation(&self, record_id: &str) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "UPDATE secret_prepared_records SET active = 0 WHERE record_id = ?1 AND active = 1",
+            [record_id],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn save_secret_preparation(
+        &self,
+        record: &BuiltSecretPermission,
+        pin: &SecretPin,
+        binding_name: &str,
+        provider: Option<&str>,
+        flow: Option<&FlowIdentity>,
+        request: Option<(&str, u64)>,
+    ) -> rusqlite::Result<()> {
+        let (incarnation, credential) = match pin {
+            SecretPin::Secret(incarnation) => (incarnation, None),
+            SecretPin::Credential(pin) => (&pin.incarnation, Some(pin)),
+        };
+        self.tx.execute(
+            "INSERT INTO secret_prepared_records
+             (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
+              request_id, generation, incarnation, credential_id, entry_fingerprint, entry_replaced,
+              binding_name, destination, resolved_provider, flow_install_id, flow_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                record.record_id,
+                record.record_digest,
+                record.payload_digest,
+                record.record_bytes,
+                record.payload_bytes,
+                record.deliver_until_ms,
+                request.map(|r| r.0),
+                request.map(|r| sql_i64(r.1)).transpose()?,
+                incarnation,
+                credential.map(|p| &p.id),
+                credential.map(|p| &p.fingerprint),
+                credential.map(|p| p.replaced),
+                binding_name,
+                encode(&record.destination)?,
+                provider,
+                flow.map(|f| &f.install_id),
+                flow.map(|f| sql_i64(f.version)).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn previous_flow_preparation(
+        &self,
+        install_id: &str,
+        name: &str,
+    ) -> rusqlite::Result<Option<(u64, BuiltSecretPermission)>> {
+        self.tx.query_row(
+            "SELECT flow_version, record_id, record_digest, payload_digest, record, payload,
+                    deliver_until_ms, destination
+             FROM secret_prepared_records WHERE flow_install_id = ?1 AND binding_name = ?2 AND active = 1
+               AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations WHERE record_id = secret_prepared_records.record_id)",
+            params![install_id, name], |r| Ok((super::get_sql_uint(r, 0)?, BuiltSecretPermission {
+                record_id: r.get(1)?, record_digest: r.get(2)?, payload_digest: r.get(3)?,
+                record_bytes: r.get(4)?, payload_bytes: r.get(5)?, deliver_until_ms: r.get(6)?,
+                expires_at_ms: None, destination: decode_destination(r, 7)?,
+            })),
+        ).optional()
+    }
+
+    pub(crate) fn deactivate_older_agent_preparations(
+        &self,
+        agent: &str,
+        name: &str,
+        incarnation: &str,
+        request_id: &str,
+        generation: u64,
+    ) -> rusqlite::Result<bool> {
+        let generation = sql_i64(generation)?;
+        let newer: bool = self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM secret_prepared_records
+              WHERE binding_name = ?1 AND generation > ?2 AND incarnation = ?4
+                AND flow_install_id IS NULL
+                AND json_extract(CAST(payload AS TEXT), '$.rows[0].holder.agent_id') = ?3)",
+            params![name, generation, agent, incarnation],
+            |r| r.get(0),
+        )?;
+        if newer {
+            return Ok(false);
+        }
+        self.tx.execute(
+            "UPDATE secret_prepared_records SET active = 0
+             WHERE active = 1 AND binding_name = ?1 AND generation <= ?2 AND flow_install_id IS NULL AND incarnation = ?5
+               AND (generation < ?2 OR request_id IS NOT ?4)
+               AND json_extract(CAST(payload AS TEXT), '$.rows[0].holder.agent_id') = ?3",
+            params![name, generation, agent, request_id, incarnation],
+        )?;
+        Ok(true)
+    }
+
+    pub(crate) fn connection_holds_fence(
+        &self,
+        flow: &FlowIdentity,
+        name: &str,
+        provider: Option<&str>,
+        pending_at: Option<i64>,
+    ) -> rusqlite::Result<bool> {
+        let version = sql_i64(flow.version)?;
+        self.tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM flow_entry_grants WHERE connect_ref IS NOT NULL AND flow_install_id = ?1
+                   AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
+                 UNION ALL
+                 SELECT 1 FROM flow_entry_requests WHERE connect_ref IS NOT NULL AND flow_install_id = ?1
+                   AND consumed = 0 AND request_expires_at_ms > ?7
+                   AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
+             )", params![flow.install_id, name, provider, flow.flow_id, version, flow.code_hash, pending_at],
+            |r| r.get(0),
+        )
+    }
+
+    pub(crate) fn accepted_secret_binding_name(
+        &self,
+        id: &str,
+        row: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        self.tx.query_row(
+            "SELECT binding_name FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+            params![id, row], |r| r.get(0),
+        ).optional()
+    }
+
+    pub(crate) fn accepted_secret_use(
+        &self,
+        id: &str,
+        row: &str,
+    ) -> rusqlite::Result<Option<AcceptedSecretUse>> {
+        self.tx.query_row(
+            "SELECT binding_name, credential_id, incarnation, entry_fingerprint, entry_replaced,
+                    destination, resolved_provider, methods
+             FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
+            params![id, row], |r| Ok(AcceptedSecretUse {
+                binding: PreparedSecret {
+                    answer_request_id: None, binding_name: r.get(0)?, subject: SecretPin::read(r, 1)?,
+                    destination: decode_destination(r, 5)?, resolved_provider: r.get(6)?,
+                },
+                methods: if r.get::<_, Option<String>>(7)?.is_some() { Some(decode(r, 7)?) } else { None },
+            }),
+        ).optional()
+    }
+
+    pub(crate) fn hold_changed_secret_use(&self, id: &str, row: &str) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "UPDATE fleet_secret_grant_use SET destination_changed = 1
+             WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
+            params![id, row],
+        )?;
+        Ok(())
+    }
+
+    /// Decline, settle locally, or withdraw a request generation without deleting its history.
+    pub fn invalidate_secret_request_preparations(&self, request_id: &str) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "UPDATE secret_prepared_records SET active = 0 WHERE request_id = ?1 AND active = 1",
+            [request_id],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn pending_secret_answer_hashes(
@@ -82,13 +552,18 @@ impl FleetRecordTransaction<'_, '_> {
                      entry_fingerprint, entry_replaced, binding_name, resolved_provider)
                  SELECT record_id, ?2, destination, ?3, incarnation, credential_id,
                         entry_fingerprint, entry_replaced, binding_name, resolved_provider
-                 FROM secret_prepared_records WHERE record_id = ?1",
-                params![grant.key.id, row.row_key(), methods],
+                  FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?4 AND active = 1",
+                 params![grant.key.id, row.row_key(), methods, grant.key.digest],
             )? != 1
             {
                 return Err(rusqlite::Error::InvalidQuery);
             }
         }
+        self.tx.execute(
+            "UPDATE secret_prepared_records SET active = 0 WHERE active = 1 AND (record_id = ?1 OR
+              (flow_install_id IS NULL AND request_id = (SELECT request_id FROM secret_prepared_records
+                WHERE record_id = ?1 AND flow_install_id IS NULL)))", [&grant.key.id],
+        )?;
         self.discard_other_digests(&grant.key)?;
         Ok(true)
     }

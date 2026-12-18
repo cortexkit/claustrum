@@ -217,7 +217,7 @@ impl SecretPermissionInput<'_> {
     }
 }
 
-fn secret_destination(scope: &SecretScope) -> Result<SecretDestination, SecretError> {
+pub(crate) fn secret_destination(scope: &SecretScope) -> Result<SecretDestination, SecretError> {
     let kind = match scope {
         SecretScope::ApiKey { .. } | SecretScope::ApiKeyRules { .. } => SecretKind::AgentApiKey,
         SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
@@ -245,22 +245,21 @@ fn flow_holder(machine: &str, flow: &FlowIdentity) -> Result<Holder, SecretError
     })
 }
 
-pub(super) fn valid_addressed_rows(payload: &GrantPayload, machine: &str) -> bool {
-    matches!(payload.computers(), [target] if target == machine)
-        && payload.rows().iter().all(|row| {
-            row.resource().is_none()
-                && match (row.subject().kind, row.holder()) {
-                    (
-                        SubjectKind::Secret,
-                        Holder::Agent {
-                            workers: Some(_), ..
-                        },
-                    ) => true,
-                    (
-                        SubjectKind::Secret | SubjectKind::Credential,
-                        Holder::Flow { machine_id, .. },
-                    ) => machine_id == machine,
-                    _ => false,
-                }
-        })
+pub(super) fn valid_holders(payload: &GrantPayload, machine: &str) -> bool {
+    payload.rows().iter().all(|row| {
+        row.resource().is_none()
+            && match (row.subject().kind, row.holder()) {
+                (
+                    SubjectKind::Secret,
+                    Holder::Agent {
+                        workers: Some(_), ..
+                    },
+                ) => true,
+                (
+                    SubjectKind::Secret | SubjectKind::Credential,
+                    Holder::Flow { machine_id, .. },
+                ) => machine_id == machine,
+                _ => false,
+            }
+    })
 }

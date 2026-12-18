@@ -1040,6 +1040,7 @@ fn delete_secret_rows(
     incarnation: &str,
     retain_delete_requests: bool,
 ) -> rusqlite::Result<()> {
+    crate::store::fleet_records::secrets::invalidate_secret_incarnation(tx, name, incarnation)?;
     for table in ["secret_grants", "secret_flow_grants"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE incarnation=?1"),

@@ -19,7 +19,7 @@ mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
 #[path = "store_fleet_record_secrets.rs"]
-mod secrets;
+pub(crate) mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
@@ -90,6 +90,7 @@ pub enum HoldOutcome {
 
 pub struct FleetRecordTransaction<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
+    store: &'tx EncryptedStore,
     audit_key: &'tx [u8; 32],
     rolled_back_changes: Cell<u64>,
 }
@@ -311,6 +312,7 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> FleetRecordTransaction<'tx, 'conn> {
         FleetRecordTransaction {
             tx,
+            store,
             audit_key: &store.audit_key,
             rolled_back_changes: Cell::new(0),
         }

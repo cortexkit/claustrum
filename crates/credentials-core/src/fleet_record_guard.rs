@@ -27,7 +27,9 @@ mod inventory;
 mod keybook;
 mod record_sign;
 mod secret_delivery;
-mod secret_permission;
+pub(crate) mod secret_permission;
+mod secret_preparation;
+pub use secret_preparation::{FleetSecretUse, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub use inventory::{
@@ -53,6 +55,8 @@ pub struct FleetRecordGuard {
     vocabulary: &'static Vocabulary,
     #[cfg(test)]
     secret_action: Option<&'static cingulate_grant::Action>,
+    #[cfg(test)]
+    secret_catalog_override: Option<claustrum_providers::catalog::ProviderCatalog<'static>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,6 +95,7 @@ struct Evaluation<'a> {
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
     secret_action: &'a cingulate_grant::Action,
+    secret_catalog: claustrum_providers::catalog::ProviderCatalog<'a>,
 }
 
 enum Step<T> {
@@ -106,6 +111,8 @@ impl FleetRecordGuard {
             vocabulary: &DEFAULT_GITHUB_VOCABULARY,
             #[cfg(test)]
             secret_action: None,
+            #[cfg(test)]
+            secret_catalog_override: None,
         }
     }
 
@@ -245,6 +252,7 @@ impl FleetRecordGuard {
                         }
                     }
                 }
+                tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
                 // The batch compares against the inventory left by all other held rows.
                 if let Some(id) = env.migration_id {
                     held.sort_by_key(|row| row.header.key.id == id);
@@ -300,6 +308,7 @@ impl FleetRecordGuard {
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,
                     secret_action,
+                    secret_catalog: self.secret_catalog(),
                 },
                 keys.is_some(),
                 &dispatch,
@@ -453,6 +462,7 @@ fn answer(code: &str) -> RecordAnswer {
         | "signer_unknown"
         | "vocabulary_unknown"
         | "answer_pending"
+        | "awaiting_switch"
         | "subject_unknown"
         | "holder_not_bound" => State::Waiting,
         "replaced" => State::Superseded,

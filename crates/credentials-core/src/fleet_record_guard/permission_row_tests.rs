@@ -259,15 +259,98 @@ async fn assert_not_staged(
 }
 
 #[tokio::test]
-async fn permission_addressing_refuses_only_on_target_malformed_grants_at_the_payload_gate() {
+async fn permission_addressing_verifies_unprepared_addresses_without_reserving_the_id() {
     let (_dir, _, store) = secret_rig();
     let local = FleetRecordGuard::new(MACHINE.into());
     let outside = FleetRecordGuard::new(id(23));
     let mut multi = secret_input(11);
     multi.computers.push(OTHER.into());
     let (record, payload) = grant(multi, 1, UNTIL);
-    assert_not_staged(&local, &store, &record, &payload, "payload_mismatch").await;
     assert_not_staged(&outside, &store, &record, &payload, "wrong_computer").await;
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let reports = Reports::default();
+    let signed_multi = signed(&record, Some(&payload), &device(&signer), &signer);
+    assert_answer(
+        deliver(&local, &store, &signed_multi, 2, &book, &reports).await,
+        ResultState::Refused,
+        "not_prepared",
+    );
+    assert_no_effect(&store, &record);
+    assert_eq!(
+        local
+            .deliver(&store, &signed_multi, || 3, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        answer("not_prepared")
+    );
+
+    let (destination, genuine, payload) = known_secret(11);
+    let Record::Grant(mut copied_header) = genuine.clone() else {
+        unreachable!()
+    };
+    copied_header.id = id(21);
+    assert_not_staged(
+        &local,
+        &store,
+        &Record::Grant(copied_header),
+        &payload,
+        "payload_mismatch",
+    )
+    .await;
+    let mut different_holder = secret_input(11);
+    different_holder.rows[0].holder = Holder::Agent {
+        agent_id: "agent_example_b".into(),
+        workers: Some(false),
+    };
+    let (different, mismatched_payload) = grant(different_holder, 1, UNTIL);
+    prepare(&store, &genuine, &payload, None, &destination);
+    let signed_different = signed(
+        &different,
+        Some(&mismatched_payload),
+        &device(&signer),
+        &signer,
+    );
+    assert_answer(
+        deliver(&local, &store, &signed_different, 3, &book, &reports).await,
+        ResultState::Refused,
+        "not_prepared",
+    );
+    assert_no_effect(&store, &different);
+    let signed_genuine = signed(&genuine, Some(&payload), &device(&signer), &signer);
+    assert_eq!(
+        deliver(&local, &store, &signed_genuine, 3, &book, &reports).await,
+        applied()
+    );
+    assert_eq!(
+        local
+            .deliver(
+                &store,
+                &signed_genuine,
+                || 4,
+                unexpected_keybook(),
+                &reports
+            )
+            .await
+            .unwrap(),
+        applied()
+    );
+    assert_eq!(
+        local
+            .deliver(
+                &store,
+                &signed_different,
+                || 4,
+                unexpected_keybook(),
+                &reports
+            )
+            .await
+            .unwrap(),
+        answer("record_conflict")
+    );
 
     let mut wrong_flow_box = credential_input(12);
     let Holder::Flow { machine_id, .. } = &mut wrong_flow_box.rows[0].holder else {

@@ -6,8 +6,11 @@ use serde_json::json;
 
 #[path = "permission_row_tests.rs"]
 mod permission_row_tests;
+#[path = "secret_preparation_tests.rs"]
+mod secret_preparation_tests;
 
 const UNTIL: u64 = 20;
+const SECRET_INC: &str = "00000000000000000000000000000001";
 
 fn secret_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     let (dir, descriptor, store) = rig();
@@ -79,13 +82,14 @@ fn prepare(
         panic!("expected a grant")
     };
     let key = record_key(record);
+    seed_secret(store);
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(
                 "INSERT INTO secret_prepared_records
                (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
                 incarnation, binding_name, request_id, destination)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'incarnation', 'sample', ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, 'sample', ?7, ?8)",
                 params![
                     key.id,
                     key.digest,
@@ -94,11 +98,21 @@ fn prepare(
                     payload,
                     i64::try_from(grant.deliver_until_ms).unwrap(),
                     request,
-                    destination
+                    destination,
+                    SECRET_INC,
                 ],
             )
         })
         .unwrap();
+}
+
+fn seed_secret(store: &EncryptedStore) {
+    store.with_fleet_record_transaction(|tx| tx.test_execute(
+        "INSERT OR IGNORE INTO agent_secrets
+         (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
+         VALUES ('sample', 'agent_api_key', ?1, 'active', 'x.test', '/repos/a', 'header:X-Api-Key', 1, 'test', x'00', 1)",
+        [SECRET_INC],
+    )).unwrap();
 }
 
 fn known_secret(n: u8) -> (String, Record, Vec<u8>) {
@@ -493,21 +507,47 @@ async fn accepted_credential_snapshots_the_prepared_destination_and_signed_metho
     };
     let guard = FleetRecordGuard::new(MACHINE.into());
     let reports = Reports::default();
-    let (record, payload) = grant(credential_input(97), 1, UNTIL);
-    let (destination, secret, secret_payload) = known_secret(98);
-    prepare(&store, &record, &payload, None, &destination);
-    let id = record_key(&record).id;
+    let provider =
+        crate::store::flow_entries::FlowProvider::by_key(guard.secret_catalog(), "openai").unwrap();
+    let credential_id = provider.default_id;
     store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "UPDATE secret_prepared_records SET credential_id = 'credential:sample',
-            resolved_provider = 'example', entry_fingerprint = x'0102', entry_replaced = 1
-         WHERE record_id = ?1",
-                [&id],
-            )
-        })
+        .create(
+            credential_id,
+            &crate::VaultRecord::new_static(
+                crate::CredentialKind::ApiKey,
+                "operator",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
         .unwrap();
-    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    let mut call = secret_preparation_tests::flow_call();
+    call.methods = Some(vec!["GET".into(), "POST".into()]);
+    let crate::agent_secret::UseTarget::ApiKey { host, path, .. } = &mut call.target else {
+        unreachable!()
+    };
+    *host = provider.hosts[0].into();
+    let expected_use = json!({"host":host, "location":"authorization_bearer", "path_prefix":path});
+    let built = guard
+        .prepare_secret_permission(
+            &store,
+            1,
+            SecretPreparation::FlowCredential {
+                call: &call,
+                credential_id,
+                provider: provider.key,
+            },
+        )
+        .unwrap();
+    assert_eq!(built.destination.r#use, expected_use);
+    let record = Record::decode(&built.record_bytes).unwrap();
+    let key = record_key(&record);
+    let bytes = signed(
+        &record,
+        Some(&built.payload_bytes),
+        &device(&signer),
+        &signer,
+    );
     assert_eq!(
         deliver(&guard, &store, &bytes, 2, &book, &reports).await,
         applied()
@@ -522,50 +562,34 @@ async fn accepted_credential_snapshots_the_prepared_destination_and_signed_metho
     assert!(row.actions[0].checked);
     assert!(no_bot_pairs);
 
+    let live = store
+        .with_fleet_record_transaction(|tx| guard.fleet_secret_use_state(tx, &key, &row.row_key, 2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.destination.r#use, expected_use);
+    assert_eq!(live.methods.unwrap(), ["GET", "POST"]);
+
     drop(store);
     let db = open_sqlite(&descriptor).unwrap();
     db.with_conn(|conn| {
-        let persisted = conn.query_row(
-            "SELECT destination, methods, incarnation, credential_id, entry_fingerprint,
-                    entry_replaced, binding_name, resolved_provider, first_released, last_use_ms
-             FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
-            params![id, row.row_key],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Vec<u8>>(4)?,
-                    r.get::<_, bool>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, bool>(8)?,
-                    r.get::<_, Option<i64>>(9)?,
-                ))
-            },
+        let copied: bool = conn.query_row(
+            "SELECT u.destination = p.destination AND u.incarnation = p.incarnation
+                   AND u.credential_id = p.credential_id AND u.entry_fingerprint = p.entry_fingerprint
+                   AND length(u.entry_fingerprint) = 32 AND u.entry_replaced = 0 AND p.entry_replaced = 0
+                   AND u.binding_name = p.binding_name AND u.resolved_provider = p.resolved_provider
+                   AND u.first_released = 0 AND u.last_use_ms IS NULL AND p.active = 0
+             FROM fleet_secret_grant_use u JOIN secret_prepared_records p ON p.record_id = u.grant_id
+             WHERE u.grant_id = ?1 AND u.row_key = ?2",
+            params![key.id, row.row_key], |r| r.get(0),
         )?;
-        assert_eq!(
-            persisted,
-            (
-                destination.clone(),
-                r#"["GET","POST"]"#.into(),
-                "incarnation".into(),
-                "credential:sample".into(),
-                vec![1, 2],
-                true,
-                "sample".into(),
-                "example".into(),
-                false,
-                None
-            )
-        );
+        assert!(copied);
         Ok(())
     })
     .unwrap();
     drop(db);
 
     let store = reopen(&descriptor);
+    let (destination, secret, secret_payload) = known_secret(98);
     let other_destination = destination.replace("/repos/a", "/repos/b");
     assert_ne!(other_destination, destination);
     prepare(&store, &secret, &secret_payload, None, &other_destination);

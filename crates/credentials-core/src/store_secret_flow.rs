@@ -375,6 +375,11 @@ impl EncryptedStore {
                 }
             }
             let version_sql = version.map(super::sql_i64).transpose()?;
+            if asking_member == LOCAL_ASKING_MEMBER {
+                crate::store::fleet_records::secrets::cancel_flow_preparations(
+                    tx, install_id, version_sql, crate::store::now_ms(),
+                )?;
+            }
             let mut stmt = tx.prepare("SELECT grant_id,secret_name,incarnation,flow_id,flow_version FROM secret_flow_grants WHERE flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3 ORDER BY grant_id")?;
             let grants = stmt.query_map(rusqlite::params![install_id, version_sql, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?, super::get_sql_uint::<u64>(r, 4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, name, incarnation, flow_id, flow_version) in &grants {

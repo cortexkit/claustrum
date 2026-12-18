@@ -7,9 +7,15 @@ use std::{collections::BTreeSet, sync::LazyLock};
 use cingulate_grant::{Action, GrantPayload, SecretKind, SubjectKind};
 use cortexkit_fleet_records::Grant;
 
-use super::{answer, applied, delivery::accepted_grant, Evaluation};
+use super::{
+    answer, applied,
+    delivery::accepted_grant,
+    secret_preparation::{applied_flow_binding, flow_of},
+    Evaluation,
+};
 use crate::store::fleet_records::{
-    FleetRecordTransaction, GrantRow, HeldContainer, RecordAnswer, RecordHeader, RecordKey,
+    secrets::SubjectStatus, FleetRecordTransaction, GrantRow, HeldContainer, RecordAnswer,
+    RecordHeader, RecordKey,
 };
 
 pub(super) static PUBLISHED_ACTION: LazyLock<Action> = LazyLock::new(|| {
@@ -71,13 +77,6 @@ fn wait(
     Ok(result)
 }
 
-/// Preparers persist the signed bytes, canonical destination and reviewed incarnation or pin;
-/// local changes deactivate the matching preparations before scheduling a recheck. Card answer
-/// readers commit the exact container and hash for the request before offering it to the guard.
-/// Before acceptance, the live binding check belongs in this transaction: it should compare the
-/// prepared incarnation or pin, derive the current destination, and recheck `replaces` against the
-/// binding's current Applied record. Use readers consume the accepted row and its stored use state,
-/// never the preparation.
 pub(super) fn settle_verified(
     tx: &FleetRecordTransaction<'_, '_>,
     env: &Evaluation<'_>,
@@ -107,23 +106,68 @@ pub(super) fn settle_verified(
     if unknown {
         return wait(tx, key, "vocabulary_unknown");
     }
+    if !tx.permission_mode_is_fleet()? {
+        return wait(tx, key, "awaiting_switch");
+    }
+    // Preparations are minted only for a single local row and a single local computer.
+    let [row] = payload.rows() else {
+        return finalize(tx, key, hash, "not_prepared");
+    };
+    if !matches!(payload.computers(), [machine] if machine == env.machine) {
+        return finalize(tx, key, hash, "not_prepared");
+    }
 
-    let Some(prepared) =
-        tx.prepared_secret(key, record_bytes, &grant.payload_digest, &payload_bytes)?
+    let Some(prepared) = tx.prepared_secret(
+        key,
+        record_bytes,
+        &grant.payload_digest,
+        &payload_bytes,
+        env.now,
+    )?
     else {
         return finalize(tx, key, hash, "not_prepared");
     };
-    let destination: serde_json::Value = serde_json::from_str(&prepared.destination)
-        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
-    for row in payload.rows() {
-        if let Some(signed) = &row.subject().destination {
-            if signed.kind == SecretKind::LocalProgram
-                || serde_json::to_value(signed)
-                    .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?
-                    != destination
-            {
-                return finalize(tx, key, hash, "not_prepared");
-            }
+    if let Some(signed) = &row.subject().destination {
+        if signed.kind == SecretKind::LocalProgram
+            || signed.kind != prepared.destination.kind
+            || signed.r#use != prepared.destination.r#use
+            || signed.machine_id != prepared.destination.machine_id
+        {
+            tx.deactivate_preparation(&key.id)?;
+            return finalize(tx, key, hash, "not_prepared");
+        }
+    }
+    if let Some(flow) = flow_of(row.holder()) {
+        let predecessor = applied_flow_binding(
+            tx,
+            env.fleet,
+            env.machine,
+            &flow.install_id,
+            &prepared.binding_name,
+            env.now,
+        )?;
+        let matches = match predecessor {
+            Some((_, id)) => payload.replaces() == [id],
+            None => payload.replaces().is_empty(),
+        };
+        if !matches
+            || tx.connection_holds_fence(
+                &flow,
+                &prepared.binding_name,
+                prepared.resolved_provider.as_deref(),
+                None,
+            )?
+        {
+            tx.deactivate_preparation(&key.id)?;
+            return finalize(tx, key, hash, "not_prepared");
+        }
+    }
+    match tx.subject_status(&prepared, env.secret_catalog, true)? {
+        SubjectStatus::Current => {}
+        SubjectStatus::Missing => return wait(tx, key, "subject_unknown"),
+        SubjectStatus::Changed | SubjectStatus::DestinationChanged => {
+            tx.deactivate_preparation(&key.id)?;
+            return finalize(tx, key, hash, "not_prepared");
         }
     }
     let hash = if let Some(request) = prepared.answer_request_id {

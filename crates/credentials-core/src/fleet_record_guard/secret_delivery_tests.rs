@@ -5,6 +5,8 @@ use cingulate_grant::{Holder, SecretDestination, SecretKind, Subject};
 use rusqlite::params;
 use serde_json::json;
 
+#[path = "flow_binding_tests.rs"]
+mod flow_binding_tests;
 #[path = "off_target_tests.rs"]
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]

@@ -5,7 +5,13 @@ use claustrum_providers::catalog::{ProviderCatalog, PROVIDER_CATALOG};
 use cortexkit_fleet_records::Computers;
 use serde_json::Value;
 
-use super::{effect, secret_delivery::PUBLISHED_ACTION, FleetRecordGuard, VerifiedAgentStamp};
+use super::{
+    flow_bindings::{
+        applied_flow_binding, other_binding_holds_selector, retire_stale_flow_preparations,
+    },
+    secret_delivery::PUBLISHED_ACTION,
+    FleetRecordGuard, VerifiedAgentStamp,
+};
 use crate::agent_secret::{self, FlowIdentity, SecretError, SecretFlowApproval, UseTarget};
 use crate::store::fleet_records::{
     secrets::{SecretPin, SubjectStatus},
@@ -227,17 +233,26 @@ impl FleetRecordGuard {
             return Ok(invalid());
         };
         let provider_key = credential.map(|(_, provider)| provider);
+        let machine = Some(self.machine_id());
+        retire_stale_flow_preparations(tx, machine, Some(&call.flow.install_id), now_unsigned)?;
         if tx.connection_holds_fence(&call.flow, &call.name, provider_key, Some(now))? {
             return Ok(Err(EntryFlowError::GrantConflict));
         }
-        let applied = applied_flow_binding(
-            tx,
-            &fleet,
-            self.machine_id(),
-            &call.flow.install_id,
-            &call.name,
-            now_unsigned,
-        )?;
+        // Another binding of this flow that already holds the provider keeps it.
+        if let Some(provider) = provider_key {
+            if other_binding_holds_selector(
+                tx,
+                machine,
+                &call.flow,
+                &call.name,
+                provider,
+                now_unsigned,
+            )? {
+                return Ok(Err(EntryFlowError::GrantConflict));
+            }
+        }
+        let applied =
+            applied_flow_binding(tx, machine, &call.flow.install_id, &call.name, now_unsigned)?;
         let previous = tx.previous_flow_preparation(&call.flow.install_id, &call.name)?;
         if applied
             .as_ref()
@@ -436,27 +451,6 @@ pub(super) fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool 
         && matches!(&grant.computers, Computers::Listed(ids) if matches!(ids.as_slice(), [box_id] if box_id == machine))
 }
 
-fn is_effective_use(
-    tx: &FleetRecordTransaction<'_, '_>,
-    fleet: &str,
-    grants: &[AcceptedGrant],
-    row: &GrantRow,
-    id: &str,
-    now: u64,
-) -> rusqlite::Result<bool> {
-    if !is_checked_use(row) || effect::replacements(grants).contains_key(id) {
-        return Ok(false);
-    }
-    let mut actions = effect::surviving_actions(tx, fleet, grants, now)?;
-    effect::subtract_local_removals(tx, fleet, &mut actions)?;
-    Ok(effect::includes_action(
-        &actions,
-        id,
-        &row.row_key,
-        &PUBLISHED_ACTION.id,
-    ))
-}
-
 pub(super) fn is_checked_use(row: &GrantRow) -> bool {
     super::secret_delivery::is_secret_row(row)
         && row.actions.iter().any(|a| {
@@ -466,33 +460,4 @@ pub(super) fn is_checked_use(row: &GrantRow) -> bool {
                 && a.label == PUBLISHED_ACTION.label
                 && a.effect == PUBLISHED_ACTION.effect.as_str()
         })
-}
-
-pub(super) fn applied_flow_binding(
-    tx: &FleetRecordTransaction<'_, '_>,
-    fleet: &str,
-    machine: &str,
-    install_id: &str,
-    name: &str,
-    now: u64,
-) -> rusqlite::Result<Option<(u64, String)>> {
-    let grants = tx.accepted_grants(fleet)?;
-    for grant in grants.iter().filter(|grant| serves_on(grant, machine, now)) {
-        for row in &grant.rows {
-            if row.holder["kind"] == "flow"
-                && row.holder["install_id"] == install_id
-                && tx
-                    .accepted_secret_binding_name(&grant.key.id, &row.row_key)?
-                    .as_deref()
-                    == Some(name)
-                && is_effective_use(tx, fleet, &grants, row, &grant.key.id, now)?
-            {
-                let version = row.holder["version"]
-                    .as_u64()
-                    .ok_or(rusqlite::Error::InvalidQuery)?;
-                return Ok(Some((version, grant.key.id.clone())));
-            }
-        }
-    }
-    Ok(None)
 }

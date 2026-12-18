@@ -8,10 +8,8 @@ use cingulate_grant::{Action, GrantPayload, SecretKind, SubjectKind};
 use cortexkit_fleet_records::Grant;
 
 use super::{
-    answer, applied,
-    delivery::accepted_grant,
-    secret_preparation::{applied_flow_binding, flow_of},
-    Evaluation,
+    answer, applied, delivery::accepted_grant, flow_bindings::applied_flow_binding,
+    secret_preparation::flow_of, Evaluation,
 };
 use crate::store::fleet_records::{
     secrets::SubjectStatus, FleetRecordTransaction, GrantRow, HeldContainer, RecordAnswer,
@@ -155,8 +153,7 @@ pub(super) fn settle_verified(
     if let Some(flow) = flow_of(row.holder()) {
         let predecessor = applied_flow_binding(
             tx,
-            env.fleet,
-            env.machine,
+            Some(env.machine),
             &flow.install_id,
             &prepared.binding_name,
             env.now,

@@ -427,7 +427,7 @@ impl EncryptedStore {
                     continue;
                 }
                 if single_entry || (paired_batch && has_entry_request(tx, item)?) {
-                    match self.check_entry_approval(
+                    let checked = match self.check_entry_approval(
                         tx,
                         &envelope,
                         item,
@@ -435,6 +435,10 @@ impl EncryptedStore {
                         PROVIDER_CATALOG,
                         now,
                     )? {
+                        Ok(checked) => checked.check_fleet_fence(self, tx, now)?,
+                        Err(error) => Err(error),
+                    };
+                    match checked {
                         Ok(checked) => {
                             checked.apply(tx, &self.audit_key, &hash, &actor, card_ref, now)?;
                             results.push(json!({"request_id":item.request_id,"outcome":"granted"}));

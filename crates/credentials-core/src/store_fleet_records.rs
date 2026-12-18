@@ -12,6 +12,8 @@ use super::{
     get_sql_optional_uint, get_sql_uint, sha256_hex_of_bytes, sql_i64, EncryptedStore, StoreOpError,
 };
 
+#[path = "store_fleet_flow_bindings.rs"]
+pub(crate) mod flow_bindings;
 #[path = "store_fleet_record_grants.rs"]
 mod grants;
 #[path = "store_fleet_record_keys.rs"]

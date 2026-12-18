@@ -338,16 +338,43 @@ async fn fleet_entry_target_checks_precede_drift_and_the_hold_survives_reversion
         target: approval.target.clone(),
         methods: approval.methods.clone(),
     };
-    let second = guard
-        .prepare_local_fleet_permission(
-            &store,
-            2,
-            SecretPreparation::FlowCredential {
-                call: &duplicate,
-                credential_id: provider.default_id,
-                provider: provider.key,
-            },
-        )
+    // Preparation refuses a second binding for one flow and provider, but two applied
+    // bindings can still meet at use (for example records accepted before that check), so
+    // this one is saved without the preparation-time check.
+    let second = store
+        .with_fleet_record_transaction(|tx| {
+            use crate::store::flow_entries::FlowProvider;
+            let flow_provider = FlowProvider::by_key(catalog, provider.key).unwrap();
+            let built = guard
+                .build_secret_permission(
+                    FLEET,
+                    2,
+                    vec![],
+                    crate::fleet_record_guard::SecretPermissionInput::FlowCredential {
+                        credential_id: provider.default_id,
+                        flow: &duplicate.flow,
+                        methods: &["GET".to_owned()],
+                        destination: crate::fleet_record_guard::CredentialPermissionDestination {
+                            host,
+                            path_prefix: "/repos/a",
+                            location: &flow_provider.location().unwrap(),
+                        },
+                    },
+                )
+                .unwrap();
+            let pin = tx
+                .current_credential_pin(provider.default_id, flow_provider, catalog, true)?
+                .unwrap();
+            tx.save_secret_preparation(
+                &built,
+                &crate::store::fleet_records::secrets::SecretPin::Credential(pin),
+                &duplicate.name,
+                Some(provider.key),
+                Some(&duplicate.flow),
+                None,
+            )?;
+            Ok(built)
+        })
         .unwrap();
     let (other, _) = apply_prepared(&guard, &store, &second, None, 2).await;
     let by_credential = entry_call(

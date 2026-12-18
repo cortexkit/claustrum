@@ -93,7 +93,7 @@ impl EncryptedStore {
         clock: impl Fn() -> i64,
     ) -> Result<Value, EntryFlowError> {
         let now = clock();
-        match self.entry_flow_ask(call, selector, catalog, || now)? {
+        match self.entry_flow_ask(machine, call, selector, catalog, || now)? {
             EntryAsk::Filed(reply) => Ok(reply),
             EntryAsk::SavedKey {
                 credential_id,

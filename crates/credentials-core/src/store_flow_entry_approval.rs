@@ -144,7 +144,7 @@ impl EncryptedStore {
         catalog: ProviderCatalog<'_>,
         clock: impl Fn() -> i64,
     ) -> Result<Value, EntryFlowError> {
-        match self.entry_flow_ask(call, selector, catalog, clock)? {
+        match self.entry_flow_ask(None, call, selector, catalog, clock)? {
             EntryAsk::Filed(reply) => Ok(reply),
             EntryAsk::SavedKey { .. } => Err(EntryFlowError::ClientFeatureRequired(
                 install_grants::FLOW_INSTALL_GRANTS_FEATURE,
@@ -152,8 +152,12 @@ impl EncryptedStore {
         }
     }
 
+    /// `machine` is this vault's Connected Devices box id when the caller knows it; without it
+    /// every accepted fleet grant counts as this computer's (each lists only the computer that
+    /// accepted it).
     fn entry_flow_ask(
         &self,
+        machine: Option<&str>,
         call: &SecretFlowApproval,
         selector: &EntryApprovalSelector,
         catalog: ProviderCatalog<'_>,
@@ -307,6 +311,21 @@ impl EncryptedStore {
                 &request.name,
                 request.source.grant_source(binding.as_ref()),
             )? {
+                return Ok(Err(EntryFlowError::GrantConflict));
+            }
+            // A connection item may not take a binding or provider selector that a fleet grant
+            // or preparation already holds; changing source needs a revoke first.
+            if !saved_key
+                && crate::fleet_record_guard::fleet_holds_connection_fence(
+                    &super::fleet_records::FleetRecordTransaction::for_read(tx, self),
+                    machine,
+                    &request.flow,
+                    &request.name,
+                    &request.provider,
+                    u64::try_from(clock()).map_err(|_| rusqlite_err("negative clock"))?,
+                    true,
+                )?
+            {
                 return Ok(Err(EntryFlowError::GrantConflict));
             }
             Ok(entry_pending(self, tx, &request, binding.as_ref(), clock())?.map(EntryAsk::Filed))
@@ -489,6 +508,34 @@ pub(super) struct CheckedEntryApproval<'a> {
 }
 
 impl CheckedEntryApproval<'_> {
+    /// The commit-time half of the connection fence. Only one source becomes live for a
+    /// binding, so a connection row is refused `GrantConflict` while an applied fleet grant
+    /// holds either fence key. Preparations do not block it: committing the row retires them.
+    pub(super) fn check_fleet_fence(
+        self,
+        store: &EncryptedStore,
+        tx: &Transaction<'_>,
+        now: i64,
+    ) -> EntryResult<Self> {
+        if self.request.source.connect_ref().is_none() {
+            return Ok(Ok(self));
+        }
+        let held = crate::fleet_record_guard::fleet_holds_connection_fence(
+            &super::fleet_records::FleetRecordTransaction::for_read(tx, store),
+            None,
+            &self.request.flow,
+            &self.request.name,
+            &self.request.provider,
+            u64::try_from(now).map_err(|_| rusqlite_err("negative clock"))?,
+            false,
+        )?;
+        Ok(if held {
+            Err(EntryFlowError::GrantConflict)
+        } else {
+            Ok(self)
+        })
+    }
+
     pub(super) fn summary(&self) -> String {
         let flow = &self.request.flow.flow_id;
         match &self.request.source {

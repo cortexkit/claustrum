@@ -32,7 +32,7 @@ pub(super) fn flow_call() -> SecretFlowApproval {
     }
 }
 
-fn saved_key_call() -> (SecretFlowApproval, crate::catalog::ApiKeyProvider) {
+pub(super) fn saved_key_call() -> (SecretFlowApproval, crate::catalog::ApiKeyProvider) {
     let provider = *crate::catalog::PROVIDER_CATALOG
         .api_key_provider("openai")
         .unwrap();
@@ -44,7 +44,7 @@ fn saved_key_call() -> (SecretFlowApproval, crate::catalog::ApiKeyProvider) {
     (call, provider)
 }
 
-fn saved_key(bytes: &[u8]) -> crate::VaultRecord {
+pub(super) fn saved_key(bytes: &[u8]) -> crate::VaultRecord {
     crate::VaultRecord::new_static(
         crate::CredentialKind::ApiKey,
         "operator",
@@ -53,7 +53,10 @@ fn saved_key(bytes: &[u8]) -> crate::VaultRecord {
     )
 }
 
-fn signed_preparation(built: &BuiltSecretPermission, signer: &SigningKey) -> (RecordKey, Vec<u8>) {
+pub(super) fn signed_preparation(
+    built: &BuiltSecretPermission,
+    signer: &SigningKey,
+) -> (RecordKey, Vec<u8>) {
     let record = Record::decode(&built.record_bytes).unwrap();
     (
         record_key(&record),
@@ -61,7 +64,7 @@ fn signed_preparation(built: &BuiltSecretPermission, signer: &SigningKey) -> (Re
     )
 }
 
-fn assert_preparation_state(
+pub(super) fn assert_preparation_state(
     store: &EncryptedStore,
     built: &BuiltSecretPermission,
     flow: Option<&SecretFlowApproval>,
@@ -578,17 +581,32 @@ async fn committed_connection_invalidates_the_preparation_with_the_same_binding_
     let (_, bytes) = signed_preparation(&prepared, &signer);
 
     let (connection, provider) = saved_key_call();
-    let legacy = store
-        .request_entry_flow_approval(
-            &connection,
-            &EntryApprovalSelector::Provider {
-                provider: provider.key.into(),
-                connect_ref: Some("fixture-connection".into()),
-            },
-            guard.secret_catalog(),
-            || 2,
-        )
-        .unwrap();
+    let selector = EntryApprovalSelector::Provider {
+        provider: provider.key.into(),
+        connect_ref: Some("fixture-connection".into()),
+    };
+    let file =
+        || store.request_entry_flow_approval(&connection, &selector, guard.secret_catalog(), || 2);
+    // While the preparation holds the binding name, a connection request is refused.
+    assert_eq!(
+        file(),
+        Err(crate::store::flow_entries::EntryFlowError::GrantConflict)
+    );
+    // A preparation that appears between the filing and the commit is retired by the commit.
+    let set_active = |active: bool| {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "UPDATE secret_prepared_records SET active = ?2 WHERE record_id = ?1",
+                    params![prepared.record_id, active],
+                )
+            })
+            .unwrap()
+    };
+    set_active(false);
+    let legacy = file().unwrap();
+    set_active(true);
+    assert_preparation_state(&store, &prepared, Some(&call), 2, true);
     let statement = URL_SAFE_NO_PAD
         .decode(legacy["statement_b64url"].as_str().unwrap())
         .unwrap();

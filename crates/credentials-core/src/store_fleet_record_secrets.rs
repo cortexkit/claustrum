@@ -555,17 +555,6 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
-    pub(crate) fn accepted_secret_binding_name(
-        &self,
-        id: &str,
-        row: &str,
-    ) -> rusqlite::Result<Option<String>> {
-        self.tx.query_row(
-            "SELECT binding_name FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
-            params![id, row], |r| r.get(0),
-        ).optional()
-    }
-
     pub(crate) fn accepted_secret_use(
         &self,
         id: &str,

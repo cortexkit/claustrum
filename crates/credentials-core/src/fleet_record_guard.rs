@@ -24,6 +24,7 @@ mod delivery;
 mod dispatch;
 mod effect;
 mod fixed_ids;
+mod flow_bindings;
 mod inventory;
 mod keybook;
 mod off_target;
@@ -38,6 +39,7 @@ pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
+pub(crate) use flow_bindings::fleet_holds_connection_fence;
 pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
 };
@@ -270,6 +272,12 @@ impl FleetRecordGuard {
                 }
                 off_target::recheck(tx, env)?;
                 tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
+                flow_bindings::retire_stale_flow_preparations(
+                    tx,
+                    Some(env.machine),
+                    None,
+                    env.now,
+                )?;
                 // The batch compares against the inventory left by all other held rows.
                 if let Some(id) = env.migration_id {
                     held.sort_by_key(|row| row.header.key.id == id);

@@ -25,6 +25,7 @@ mod dispatch;
 mod effect;
 mod inventory;
 mod keybook;
+mod off_target;
 mod record_sign;
 mod secret_delivery;
 pub(crate) mod secret_permission;
@@ -37,6 +38,8 @@ pub use inventory::{
 };
 pub(crate) use inventory::{fleet_inventory_for, fleet_permission_rows};
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
+pub(crate) use off_target::list_inert_secret_copies;
+pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
@@ -143,6 +146,9 @@ impl FleetRecordGuard {
         let mut received_at = None;
         let mut run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
+                if let Some(route) = off_target::classify(&incoming, env.machine) {
+                    return off_target::deliver(tx, env, &incoming, bytes, route, loaded);
+                }
                 let key = &incoming.header.key;
                 match delivery::replay(tx, key)? {
                     Some(delivery::Replay::Conflict) => {
@@ -240,6 +246,9 @@ impl FleetRecordGuard {
                     tx.held_records()?
                 };
                 if !loaded && !env.fleet.is_empty() {
+                    if tx.has_off_target_containers(env.fleet)? {
+                        return Ok(Step::NeedKeys);
+                    }
                     for row in held.iter().filter(|row| {
                         row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet
                     }) {
@@ -252,6 +261,7 @@ impl FleetRecordGuard {
                         }
                     }
                 }
+                off_target::recheck(tx, env)?;
                 tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
                 // The batch compares against the inventory left by all other held rows.
                 if let Some(id) = env.migration_id {
@@ -403,6 +413,7 @@ impl FleetRecordGuard {
                 next_deadline_ms: None,
             };
             let fleet = tx.current_fleet()?;
+            work.retry |= !fleet.is_empty() && tx.has_off_target_containers(&fleet)?;
             let mut deadline = |time| {
                 if time > now_ms {
                     work.next_deadline_ms =

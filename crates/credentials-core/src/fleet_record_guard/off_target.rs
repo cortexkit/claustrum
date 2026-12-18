@@ -1,0 +1,259 @@
+//! Verified deliveries for another computer are inventory, never local authority.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cingulate_grant::{Decision, SubjectKind};
+use cortexkit_fleet_records::{self as records, Cancel, Computers, Kind, Record, Refusal, Signer};
+
+use super::{
+    answer,
+    delivery::{decode_grant_payload, Delivery},
+    effect::fleet_gate,
+    secret_delivery::is_secret,
+    Evaluation, Step,
+};
+use crate::store::{
+    fleet_records::{FleetRecordTransaction, RecordAnswer, RecordKey},
+    sha256_hex_of_bytes,
+};
+
+pub(super) enum OffTarget<'a> {
+    Refuse,
+    Verify { first_computer: &'a str },
+}
+
+pub(super) fn classify<'a>(incoming: &'a Delivery<'_>, machine: &str) -> Option<OffTarget<'a>> {
+    let (issuer, scope) = match &incoming.record {
+        Record::Grant(grant) => (&grant.issuer, &grant.computers),
+        Record::Revoke(revoke) => (&revoke.issuer, &revoke.computers),
+        _ => return None,
+    };
+    let Computers::Listed(computers) = scope else {
+        return None;
+    };
+    if issuer != "claustrum" || computers.iter().any(|id| id == machine) {
+        return None;
+    }
+    let first_computer = computers.first()?;
+    if let Record::Grant(grant) = &incoming.record {
+        // Decode only to select the branch. Neither this classification nor a matching
+        // local record is proof that this container is authentic.
+        let payload = decode_grant_payload(grant, computers, incoming.payload.as_deref()).ok()?;
+        if !is_secret(&payload) {
+            return None;
+        }
+        if computers.len() != 1
+            || !matches!(incoming.signer, Some(Signer::Device { .. }))
+            || payload.decision() != Decision::Use
+        {
+            return Some(OffTarget::Refuse);
+        }
+    }
+    Some(OffTarget::Verify { first_computer })
+}
+
+pub(super) fn deliver(
+    tx: &FleetRecordTransaction<'_, '_>,
+    env: &Evaluation<'_>,
+    incoming: &Delivery<'_>,
+    bytes: &[u8],
+    route: OffTarget<'_>,
+    keys_loaded: bool,
+) -> rusqlite::Result<Step<RecordAnswer>> {
+    if let OffTarget::Verify { first_computer } = route {
+        let fleet = &incoming.header.fleet_id;
+        if !keys_loaded && fleet_gate(env.fleet, fleet).is_none() {
+            return Ok(Step::NeedKeys);
+        }
+        let hash = sha256_hex_of_bytes(bytes);
+        if !settle(tx, env, incoming, bytes, &hash, first_computer)? {
+            tx.hold_off_target_container(fleet, &hash, bytes)?;
+        }
+    }
+    Ok(Step::Done(answer("wrong_computer"), None))
+}
+
+pub(super) fn recheck(
+    tx: &FleetRecordTransaction<'_, '_>,
+    env: &Evaluation<'_>,
+) -> rusqlite::Result<()> {
+    if env.fleet.is_empty() || env.keys.is_none() {
+        return Ok(());
+    }
+    for container in tx.off_target_containers(env.fleet)? {
+        let incoming =
+            Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if let Some(OffTarget::Verify { first_computer }) = classify(&incoming, env.machine) {
+            settle(
+                tx,
+                env,
+                &incoming,
+                &container.bytes,
+                &container.hash,
+                first_computer,
+            )?;
+        } else {
+            tx.drop_off_target_container(env.fleet, &container.hash)?;
+        }
+    }
+    Ok(())
+}
+
+// Returns false only if a later attempt can still verify this container.
+fn settle(
+    tx: &FleetRecordTransaction<'_, '_>,
+    env: &Evaluation<'_>,
+    incoming: &Delivery<'_>,
+    bytes: &[u8],
+    hash: &str,
+    first_computer: &str,
+) -> rusqlite::Result<bool> {
+    let header = &incoming.header;
+    let Some(keys) = env
+        .keys
+        .filter(|_| fleet_gate(env.fleet, &header.fleet_id).is_none())
+    else {
+        return Ok(false);
+    };
+    match records::verify(
+        bytes,
+        &records::Context {
+            expected_kinds: &[Kind::Grant, Kind::Revoke],
+            fleet_id: env.fleet,
+            machine_id: first_computer,
+            now_ms: env.now,
+            keys,
+            // Late copies still verify; the delivery window limits authority on the target.
+            first_apply: header.deliver_until_ms.is_some_and(|end| env.now <= end),
+        },
+    ) {
+        Ok(verified) => match (verified.record, verified.payload) {
+            (Record::Grant(_), Some(payload)) => {
+                tx.keep_inert_copy(header, first_computer, incoming.raw, &payload)?;
+            }
+            (Record::Revoke(_), None) => {
+                tx.keep_off_target_revoke(header, incoming.raw, env.now)?
+            }
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        Err(Refusal::SignerUnknown) => return Ok(false),
+        // Signer removal, bad signatures and all other terminal refusals discard only
+        // this container. A different container for the same record can still verify.
+        Err(_) => {}
+    }
+    tx.drop_off_target_container(env.fleet, hash)?;
+    Ok(true)
+}
+
+/// A Secrets-page inventory entry, not an accepted grant or a source of permissions.
+#[derive(Debug, Eq, PartialEq)]
+pub struct InertSecretCopy {
+    pub fleet_id: String,
+    pub target_computer_id: String,
+    pub key: RecordKey,
+    /// True when no row remains unremoved.
+    pub removed: bool,
+    pub rows: Vec<InertSecretCopyRow>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct InertSecretCopyRow {
+    pub row_key: String,
+    pub subject_kind: SubjectKind,
+    pub subject_id: String,
+    pub removed: bool,
+}
+
+#[derive(Default)]
+struct Selectors {
+    whole_or_action_wide: bool,
+    row_keys: BTreeSet<String>,
+}
+
+type Revocations = BTreeMap<String, BTreeMap<String, Selectors>>;
+
+fn revocations(tx: &FleetRecordTransaction<'_, '_>, fleet: &str) -> rusqlite::Result<Revocations> {
+    let mut by_target = Revocations::new();
+    for record in tx.off_target_revokes(fleet)? {
+        let Ok(Record::Revoke(revoke)) = Record::decode(&record) else {
+            return Err(rusqlite::Error::InvalidQuery);
+        };
+        let Computers::Listed(targets) = revoke.computers else {
+            continue;
+        };
+        let [target] = targets.as_slice() else {
+            continue;
+        };
+        let grants = by_target.entry(target.clone()).or_default();
+        for cancel in revoke.cancels {
+            if let Cancel::Grant {
+                grant_id,
+                row_key,
+                action_id,
+            } = cancel
+            {
+                if action_id.as_deref().is_none_or(|action| action == "use") {
+                    let selectors = grants.entry(grant_id).or_default();
+                    if let Some(row_key) = row_key {
+                        selectors.row_keys.insert(row_key);
+                    } else {
+                        selectors.whole_or_action_wide = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(by_target)
+}
+
+pub(crate) fn list_inert_secret_copies(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+) -> rusqlite::Result<Vec<InertSecretCopy>> {
+    let copies = tx.inert_copies(fleet)?;
+    if copies.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Both sides are read in one snapshot. A revoke kept before its copy arrived
+    // already affects the copy the first time a reader can see it.
+    let revocations = revocations(tx, fleet)?;
+    copies
+        .into_iter()
+        .map(|copy| {
+            let Ok(Record::Grant(grant)) = Record::decode(&copy.record) else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            let payload = decode_grant_payload(
+                &grant,
+                std::slice::from_ref(&copy.target_computer_id),
+                Some(&copy.payload),
+            )
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let selectors = revocations
+                .get(&copy.target_computer_id)
+                .and_then(|grants| grants.get(&copy.key.id));
+            let rows: Vec<_> = payload
+                .rows()
+                .iter()
+                .map(|row| {
+                    let row_key = row.row_key().to_owned();
+                    InertSecretCopyRow {
+                        removed: selectors.is_some_and(|s| {
+                            s.whole_or_action_wide || s.row_keys.contains(&row_key)
+                        }),
+                        row_key,
+                        subject_kind: row.subject().kind,
+                        subject_id: row.subject().id.clone(),
+                    }
+                })
+                .collect();
+            Ok(InertSecretCopy {
+                fleet_id: fleet.into(),
+                target_computer_id: copy.target_computer_id,
+                key: copy.key,
+                removed: rows.iter().all(|row| row.removed),
+                rows,
+            })
+        })
+        .collect()
+}

@@ -4,6 +4,8 @@ use cingulate_grant::{Holder, SecretDestination, SecretKind, Subject};
 use rusqlite::params;
 use serde_json::json;
 
+#[path = "off_target_tests.rs"]
+mod off_target_tests;
 #[path = "permission_row_tests.rs"]
 mod permission_row_tests;
 #[path = "secret_preparation_tests.rs"]

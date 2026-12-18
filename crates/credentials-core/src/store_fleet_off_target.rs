@@ -1,0 +1,158 @@
+use rusqlite::params;
+
+use super::{
+    sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, RecordHeader, RecordKey,
+};
+use crate::{fleet_record_guard::InertSecretCopy, StoreOpError};
+
+pub(crate) struct StoredCopy {
+    pub target_computer_id: String,
+    pub key: RecordKey,
+    pub record: Vec<u8>,
+    pub payload: Vec<u8>,
+}
+
+impl EncryptedStore {
+    /// Metadata for the Secrets page's inert-copy listing. Only verified copies for the
+    /// current fleet are visible. A vault in `forwarded` mode still sends secret requests
+    /// to its home; it keeps copies but does not list them yet.
+    /// This read does not consult the live-grant inventory or emit any wire fields.
+    pub fn fleet_secret_inert_copies(&self) -> Result<Vec<InertSecretCopy>, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let tx = FleetRecordTransaction::for_read(&read, self);
+                let fleet = tx.current_fleet()?;
+                if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
+                    return Ok(Vec::new());
+                }
+                crate::fleet_record_guard::list_inert_secret_copies(&tx, &fleet)
+            })
+            .map_err(Into::into)
+    }
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn hold_off_target_container(
+        &self,
+        fleet: &str,
+        hash: &str,
+        bytes: &[u8],
+    ) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "INSERT INTO fleet_secret_off_target_containers (fleet_id, container_hash, container)
+             VALUES (?1, ?2, ?3) ON CONFLICT (fleet_id, container_hash) DO NOTHING",
+            params![fleet, hash, bytes],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn drop_off_target_container(
+        &self,
+        fleet: &str,
+        hash: &str,
+    ) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "DELETE FROM fleet_secret_off_target_containers WHERE fleet_id = ?1 AND container_hash = ?2",
+            params![fleet, hash],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn has_off_target_containers(&self, fleet: &str) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fleet_secret_off_target_containers WHERE fleet_id = ?1)",
+            [fleet],
+            |r| r.get(0),
+        )
+    }
+
+    pub(crate) fn off_target_containers(
+        &self,
+        fleet: &str,
+    ) -> rusqlite::Result<Vec<HeldContainer>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT container_hash, container FROM fleet_secret_off_target_containers WHERE fleet_id = ?1",
+        )?;
+        let rows = stmt.query_map([fleet], |r| {
+            Ok(HeldContainer {
+                hash: r.get(0)?,
+                bytes: r.get(1)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub(crate) fn keep_inert_copy(
+        &self,
+        header: &RecordHeader,
+        target: &str,
+        record: &[u8],
+        payload: &[u8],
+    ) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "INSERT INTO fleet_secret_inert_copies
+                 (fleet_id, target_computer_id, record_id, record_digest, record, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (fleet_id, target_computer_id, record_id, record_digest) DO NOTHING",
+            params![
+                header.fleet_id,
+                target,
+                header.key.id,
+                header.key.digest,
+                record,
+                payload
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn keep_off_target_revoke(
+        &self,
+        header: &RecordHeader,
+        record: &[u8],
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let RecordHeader { fleet_id, key, .. } = header;
+        self.tx.execute(
+            "INSERT INTO fleet_secret_off_target_revokes (fleet_id, record_id, record_digest, record)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (fleet_id, record_id, record_digest) DO NOTHING",
+            params![fleet_id, key.id, key.digest, record],
+        )?;
+        self.tx.execute(
+            "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
+             WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4
+                 AND completed_at_ms IS NULL",
+            params![fleet_id, key.id, key.digest, record, sql_i64(now)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn inert_copies(&self, fleet: &str) -> rusqlite::Result<Vec<StoredCopy>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT target_computer_id, record_id, record_digest, record, payload
+             FROM fleet_secret_inert_copies WHERE fleet_id = ?1
+             ORDER BY target_computer_id, record_id, record_digest",
+        )?;
+        let rows = stmt.query_map([fleet], |r| {
+            Ok(StoredCopy {
+                target_computer_id: r.get(0)?,
+                key: RecordKey {
+                    id: r.get(1)?,
+                    digest: r.get(2)?,
+                },
+                record: r.get(3)?,
+                payload: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub(crate) fn off_target_revokes(&self, fleet: &str) -> rusqlite::Result<Vec<Vec<u8>>> {
+        let mut stmt = self
+            .tx
+            .prepare("SELECT record FROM fleet_secret_off_target_revokes WHERE fleet_id = ?1")?;
+        let rows = stmt.query_map([fleet], |r| r.get(0))?;
+        rows.collect()
+    }
+}

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
-use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal, Signer};
+use cortexkit_fleet_records::{self as records, Computers, Grant, Kind, Record, Refusal, Signer};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -37,10 +37,10 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
 
 pub(super) struct Delivery<'a> {
     pub header: RecordHeader,
-    raw: &'a [u8],
-    record: Record,
-    signer: Option<Signer>,
-    payload: Option<Vec<u8>>,
+    pub(super) raw: &'a [u8],
+    pub(super) record: Record,
+    pub(super) signer: Option<Signer>,
+    pub(super) payload: Option<Vec<u8>>,
 }
 
 impl<'a> Delivery<'a> {
@@ -134,19 +134,7 @@ impl<'a> Delivery<'a> {
         let Computers::Listed(computers) = computers else {
             return Err("grant_fleet_scope");
         };
-        let payload = GrantPayload::decode(
-            self.payload.as_deref().ok_or("payload_mismatch")?,
-            RecordFacts {
-                id: &grant.id,
-                computers,
-                payload_digest: &grant.payload_digest,
-                issued_at_ms: grant.issued_at_ms as i64,
-            },
-        )
-        .map_err(|_| "payload_mismatch")?;
-        if payload.issuer() != grant.issuer {
-            return Err("payload_mismatch");
-        }
+        let payload = decode_grant_payload(grant, computers, self.payload.as_deref())?;
         let is_secret = secret_delivery::is_secret(&payload);
         if !is_secret
             && payload.rows().iter().any(|row| {
@@ -191,6 +179,27 @@ impl<'a> Delivery<'a> {
         }
         Ok(Some(payload))
     }
+}
+
+pub(super) fn decode_grant_payload(
+    grant: &Grant,
+    computers: &[String],
+    bytes: Option<&[u8]>,
+) -> Result<GrantPayload, &'static str> {
+    let payload = GrantPayload::decode(
+        bytes.ok_or("payload_mismatch")?,
+        RecordFacts {
+            id: &grant.id,
+            computers,
+            payload_digest: &grant.payload_digest,
+            issued_at_ms: grant.issued_at_ms as i64,
+        },
+    )
+    .map_err(|_| "payload_mismatch")?;
+    if payload.issuer() != grant.issuer {
+        return Err("payload_mismatch");
+    }
+    Ok(payload)
 }
 
 pub(super) fn app_id(subject: &str) -> Option<&str> {

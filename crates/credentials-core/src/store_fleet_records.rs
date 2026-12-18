@@ -26,6 +26,8 @@ mod off_target;
 mod secret_catch_up;
 #[path = "store_secret_head_stamps.rs"]
 mod secret_head_stamps;
+#[path = "store_secret_switch.rs"]
+pub(crate) mod secret_switch;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
@@ -37,6 +39,11 @@ pub use keys::{
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 pub use off_target::InertSecretListing;
 pub use secret_catch_up::SecretCatchUpStatus;
+pub use secret_switch::{
+    card::{SecretSwitchCardAttempt, SecretSwitchCardStatus},
+    LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,
+    SwitchRole, VerifiedHead,
+};
 
 #[cfg(test)]
 #[path = "store_fleet_record_tests.rs"]

@@ -220,7 +220,9 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let now = clock();
-                if super::store_agent_secrets::fleet_agent_cards::feed_needed(conn, now)? {
+                if super::store_agent_secrets::fleet_agent_cards::feed_needed(conn, now)?
+                    || super::fleet_records::secret_switch::card::feed_needed(conn, now)?
+                {
                     return Ok(true);
                 }
                 conn.query_row(
@@ -317,6 +319,7 @@ impl EncryptedStore {
                 super::store_agent_secrets::fleet_agent_cards::observe_feed_record(
                     tx, record, now,
                 )?;
+                super::fleet_records::secret_switch::card::observe_feed_record(tx, record)?;
             }
             if cursor != since {
                 let changed = tx.execute(

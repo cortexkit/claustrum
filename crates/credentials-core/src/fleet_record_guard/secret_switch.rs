@@ -1,0 +1,319 @@
+//! Prepare the secrets switch's re-approval records and check the reviewed baseline.
+//!
+//! Each vault inventories its own legacy grants and prepares one record per mappable
+//! permission, addressed to this computer alone, for a card it files after its commit. The
+//! records are prepared while the vault still forwards; the guard holds their containers
+//! with no authority until the switch commits and catches up.
+
+use serde_json::{json, Value};
+
+use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+
+use super::{
+    AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
+    FleetRecordGuard, SecretPermissionInput,
+};
+use crate::store::fleet_records::{
+    secret_switch::{
+        changed_grant_ids, BaselineRecord, SwitchBaseline, SwitchItem, SwitchPlan,
+    },
+    FleetRecordTransaction, SecretSwitchRefusal, SwitchInventoryEntry, SwitchRole, VerifiedHead,
+};
+use crate::{EncryptedStore, StoreOpError};
+
+/// The most records one batch grant card carries.
+pub const MAX_SWITCH_CARD_RECORDS: usize = 32;
+
+/// What a switch run prepared, for the command to show before the operator confirms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretSwitchPreparation {
+    pub run_id: String,
+    pub role: SwitchRole,
+    /// Every qualifying grant in inventory order. Mapped entries are on the card in this
+    /// order; the command prints each unmappable one as `permission_unmappable`.
+    pub entries: Vec<SwitchInventoryEntry>,
+    pub card: SwitchCard,
+}
+
+/// The card the vault files after its commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchCard {
+    /// No permission maps, so no card is filed.
+    None,
+    /// One record, filed as an ordinary grant card.
+    Single { deadline_ms: i64 },
+    /// Two to 32 records, filed as one batch grant card.
+    Batch { records: usize, deadline_ms: i64 },
+}
+
+impl SecretSwitchPreparation {
+    /// Each grant left off the card, with the reason it could not become a fleet row.
+    pub fn unmappable(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().filter_map(|entry| match &entry.outcome {
+            crate::store::fleet_records::SwitchOutcome::Unmappable { reason } => {
+                Some((entry.grant_id.as_str(), reason.as_str()))
+            }
+            crate::store::fleet_records::SwitchOutcome::Mapped { .. } => None,
+        })
+    }
+}
+
+/// The consent request for the run's records: none, an ordinary grant card or a batch grant
+/// card. There is no `expires_in_ms`: Approvals expires the card at the earliest record
+/// `deliver_until_ms`, and a lifetime computed on this clock could land past that deadline on
+/// Approvals' clock, which Approvals refuses.
+fn card_request(run_id: &str, records: &[BuiltSecretPermission]) -> Option<Value> {
+    let entry = |record: &BuiltSecretPermission| {
+        json!({
+            "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(&record.record_bytes),
+            "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(&record.payload_bytes),
+        })
+    };
+    let grant = match records {
+        [] => return None,
+        [record] => entry(record),
+        records => json!({"records": records.iter().map(entry).collect::<Vec<_>>()}),
+    };
+    Some(json!({"kind": "grant", "dedup_key": run_id, "grant": grant}))
+}
+
+impl FleetRecordGuard {
+    /// Inventory this vault's legacy grants, map them with the verified heads, and build an
+    /// unsaved record for each mappable one. A mapped grant whose record cannot be built is
+    /// left off the card, so preparation and the commit's check map every row alike.
+    fn switch_inventory(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        fleet: &str,
+        heads: &[VerifiedHead],
+        now: i64,
+    ) -> rusqlite::Result<Vec<(SwitchItem, Option<BuiltSecretPermission>)>> {
+        let items = tx.secret_switch_inventory(self.secret_catalog(), heads, self.machine_id())?;
+        Ok(items
+            .into_iter()
+            .map(|mut item| {
+                let built = item
+                    .plan
+                    .as_ref()
+                    .map(|plan| self.build_switch_record(fleet, now, plan));
+                match built {
+                    Some(Ok(record)) => (item, Some(record)),
+                    Some(Err(_)) => {
+                        item.unmap("invalid_destination");
+                        (item, None)
+                    }
+                    None => (item, None),
+                }
+            })
+            .collect())
+    }
+
+    fn build_switch_record(
+        &self,
+        fleet: &str,
+        now: i64,
+        plan: &SwitchPlan,
+    ) -> Result<BuiltSecretPermission, crate::agent_secret::SecretError> {
+        let input = match plan {
+            SwitchPlan::Agent {
+                name,
+                agent_id,
+                workers,
+                scope,
+                ..
+            } => SecretPermissionInput::Agent {
+                name,
+                agent_id,
+                duration: AgentPermissionDuration::Permanent { workers: *workers },
+                destination: scope,
+            },
+            SwitchPlan::FlowSecret {
+                name,
+                flow,
+                scope,
+                methods,
+                ..
+            } => SecretPermissionInput::FlowSecret {
+                name,
+                flow,
+                destination: scope,
+                methods: methods.as_deref(),
+            },
+            SwitchPlan::FlowCredential {
+                flow,
+                pin,
+                host,
+                path_prefix,
+                location,
+                methods,
+                ..
+            } => SecretPermissionInput::FlowCredential {
+                credential_id: &pin.id,
+                flow,
+                destination: CredentialPermissionDestination {
+                    host,
+                    path_prefix,
+                    location,
+                },
+                methods,
+            },
+        };
+        self.build_secret_permission(fleet, now, Vec::new(), input)
+    }
+
+    /// Start a switch run: inventory, map, prepare and record the baseline in one
+    /// transaction, and keep the card body to file after the commit. Any earlier uncommitted
+    /// run is discarded first, so a rerun prepares fresh records. A refusal writes nothing.
+    ///
+    /// `heads` is the live head set the command read from `agent.fleet_identity`; an agent
+    /// permission maps only if its stored `agent_id` is one of them.
+    pub fn prepare_secret_switch(
+        &self,
+        store: &EncryptedStore,
+        now: i64,
+        heads: &[VerifiedHead],
+    ) -> Result<Result<SecretSwitchPreparation, SecretSwitchRefusal>, StoreOpError> {
+        let now_unsigned = u64::try_from(now)
+            .map_err(|_| StoreOpError::Store("switch preparation time is negative".into()))?;
+        store.with_fleet_record_transaction_at(
+            || now_unsigned,
+            |tx, _| {
+                if tx.permission_mode_is_fleet()? {
+                    return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
+                }
+                let role = match tx.secret_switch_role() {
+                    Ok(role) => role,
+                    Err(refusal) => return Ok(Err(refusal)),
+                };
+                let fleet = tx.current_fleet()?;
+                let inventory = self.switch_inventory(tx, &fleet, heads, now)?;
+                let mappable = inventory.iter().filter(|(_, built)| built.is_some()).count();
+                if mappable > MAX_SWITCH_CARD_RECORDS {
+                    return Ok(Err(SecretSwitchRefusal::BatchTooLarge { mappable }));
+                }
+                if mappable > 0 && fleet.is_empty() {
+                    return Ok(Err(SecretSwitchRefusal::NoCurrentFleet));
+                }
+                tx.reset_open_secret_switch_runs(now_unsigned)?;
+                let run_id = super::fixed_ids::record_id()
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                let mut entries = Vec::with_capacity(inventory.len());
+                let mut records = Vec::new();
+                let mut built_records = Vec::new();
+                for (item, built) in inventory {
+                    if let (Some(plan), Some(built)) = (&item.plan, built) {
+                        self.save_switch_preparation(tx, plan, &built)?;
+                        records.push(BaselineRecord {
+                            table: item.entry.table,
+                            grant_id: item.entry.grant_id.clone(),
+                            record_id: built.record_id.clone(),
+                            record_digest: built.record_digest.clone(),
+                            deliver_until_ms: built.deliver_until_ms,
+                        });
+                        built_records.push(built);
+                    }
+                    entries.push(item.entry);
+                }
+                let deadline_ms = built_records.iter().map(|r| r.deliver_until_ms).min();
+                let card = match (built_records.len(), deadline_ms) {
+                    (1, Some(deadline_ms)) => SwitchCard::Single { deadline_ms },
+                    (records, Some(deadline_ms)) => SwitchCard::Batch {
+                        records,
+                        deadline_ms,
+                    },
+                    (_, None) => SwitchCard::None,
+                };
+                let baseline = SwitchBaseline {
+                    role,
+                    fleet_id: fleet,
+                    verified_heads: heads.to_vec(),
+                    entries: entries.clone(),
+                    records,
+                };
+                tx.insert_secret_switch_run(
+                    &run_id,
+                    &baseline,
+                    card_request(&run_id, &built_records).as_ref(),
+                )?;
+                Ok(Ok(SecretSwitchPreparation {
+                    run_id,
+                    role,
+                    entries,
+                    card,
+                }))
+            },
+        )
+    }
+
+    fn save_switch_preparation(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        plan: &SwitchPlan,
+        built: &BuiltSecretPermission,
+    ) -> rusqlite::Result<()> {
+        let (name, provider, flow) = match plan {
+            SwitchPlan::Agent { name, .. } => (name, None, None),
+            SwitchPlan::FlowSecret { name, flow, .. } => (name, None, Some(flow)),
+            SwitchPlan::FlowCredential {
+                name,
+                flow,
+                provider,
+                ..
+            } => (name, Some(*provider), Some(flow)),
+        };
+        if let Some(flow) = flow {
+            tx.deactivate_flow_binding_preparation(&flow.install_id, name)?;
+        }
+        // No request id: a switch record answers no agent card, so its container applies on
+        // delivery without waiting for a feed answer.
+        tx.save_secret_preparation(built, &plan.pin(), name, provider, flow, None)
+    }
+
+    /// For the switch commit, inside its one transaction and before it writes anything:
+    /// compare a fresh inventory, mapped with the heads recorded at preparation, against the
+    /// run's baseline. It refuses `inventory_changed` when the role or current fleet changed,
+    /// the run is no longer open, a grant was added, removed or changed in any recorded
+    /// field or mapping, or a prepared record is no longer held active by this vault with its
+    /// `deliver_until_ms` still ahead. Reads only. On a refusal the caller rolls the commit
+    /// back and then discards the run with `reset_open_secret_switch_runs`.
+    pub fn check_secret_switch_baseline(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        run_id: &str,
+        now: u64,
+    ) -> rusqlite::Result<Result<(), SecretSwitchRefusal>> {
+        let role_changed = || {
+            Err(SecretSwitchRefusal::InventoryChanged {
+                ids: Vec::new(),
+                role_changed: true,
+            })
+        };
+        let Some(baseline) = tx.open_secret_switch_run(run_id)? else {
+            return Ok(role_changed());
+        };
+        let fleet = tx.current_fleet()?;
+        if tx.secret_switch_role().ok() != Some(baseline.role) || fleet != baseline.fleet_id {
+            return Ok(role_changed());
+        }
+        let now_signed = i64::try_from(now).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let current: Vec<SwitchInventoryEntry> = self
+            .switch_inventory(tx, &fleet, &baseline.verified_heads, now_signed)?
+            .into_iter()
+            .map(|(item, _)| item.entry)
+            .collect();
+        let mut ids = changed_grant_ids(&baseline.entries, &current);
+        for record in &baseline.records {
+            if !tx.secret_switch_record_held(record, now)? {
+                ids.insert(record.grant_id.clone());
+            }
+        }
+        Ok(if ids.is_empty() {
+            Ok(())
+        } else {
+            Err(SecretSwitchRefusal::InventoryChanged {
+                ids: ids.into_iter().collect(),
+                role_changed: false,
+            })
+        })
+    }
+}

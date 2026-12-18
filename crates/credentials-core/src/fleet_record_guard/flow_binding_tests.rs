@@ -161,7 +161,10 @@ async fn a_two_key_upgrade_moves_each_binding_alone_and_a_late_record_leaves_ver
     assert_ne!(answer, applied());
     assert_no_effect(&store, &Record::decode(&a8_late.record_bytes).unwrap());
     assert_eq!(state(&store, &a7_key), applied());
-    assert_eq!(serving(&guard, &store, &sample7, late), [a7_key.id.clone()]);
+    assert_eq!(
+        serving(&guard, &store, &sample7, late),
+        std::slice::from_ref(&a7_key.id)
+    );
     assert_ne!(state(&store, &a8_late_key), applied());
 
     // Only the `sample` entry moves to version 8; `other` was dropped from the manifest.

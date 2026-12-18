@@ -255,8 +255,8 @@ fn derived(scope: &SecretScope) -> Option<(Value, bool)> {
 }
 
 impl FleetRecordTransaction<'_, '_> {
-    /// The role a switch run prepares under. A role that cannot become a holder or remote
-    /// refuses before anything else is read.
+    /// The role a switch run prepares under. A remote whose setup is incomplete, or a role
+    /// that cannot be read, refuses before anything else is read.
     pub(crate) fn secret_switch_role(&self) -> Result<SwitchRole, SecretSwitchRefusal> {
         match secret_home_role_conn(self.tx) {
             SecretHomeRole::Single => Ok(SwitchRole::Single),
@@ -747,11 +747,9 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
+    /// The stored card body and filing state of a run.
     #[cfg(test)]
-    pub(crate) fn test_switch_run(
-        &self,
-        run_id: &str,
-    ) -> rusqlite::Result<Option<(Option<Vec<u8>>, Option<String>)>> {
+    pub(crate) fn test_switch_run(&self, run_id: &str) -> rusqlite::Result<Option<TestSwitchRun>> {
         self.tx
             .query_row(
                 "SELECT card_request, card_filing_state FROM secret_switch_runs WHERE run_id = ?1",
@@ -818,6 +816,9 @@ pub(crate) fn changed_grant_ids(
         .map(|(_, id)| id.clone())
         .collect()
 }
+
+#[cfg(test)]
+pub(crate) type TestSwitchRun = (Option<Vec<u8>>, Option<String>);
 
 fn to_json_bytes<T: Serialize>(value: &T) -> rusqlite::Result<Vec<u8>> {
     serde_json::to_vec(value)

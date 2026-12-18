@@ -149,7 +149,7 @@ async fn switch_card_files_only_after_commit_and_when_approvals_reads_the_batch_
         .set_catalog_modules(fleet_agent_catalog(SWITCH_CAPABILITIES));
     fleet_agent_card_pass(&f, &mut ack).await;
     let body = stored_body(&f, &run);
-    assert_eq!(f.requests(FILINGS), [body.clone()]);
+    assert_eq!(f.requests(FILINGS), std::slice::from_ref(&body));
     assert_eq!(body["kind"], "grant");
     assert_eq!(body["dedup_key"], run.as_str());
     assert!(body.get("expires_in_ms").is_none());

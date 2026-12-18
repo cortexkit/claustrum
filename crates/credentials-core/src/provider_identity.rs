@@ -45,6 +45,18 @@ pub fn person_id_for_adapter(
     result
 }
 
+/// The person id a reply row may carry, for every provider and every row shape.
+///
+/// Consumers decode `person_id` with the bounded ASCII provider-id rule and refuse the
+/// whole row when the value fails it, so one empty or malformed stored person would
+/// drop a credential from their roster. The member's contract is "absent means not
+/// known yet": a value that fails the rule (an empty string included) becomes `None`
+/// here, and the row omits the member. Every projection that puts `person_id` on a
+/// reply row passes its value through this function.
+pub fn wire_person_id(person_id: Option<String>) -> Option<String> {
+    person_id.filter(|person| crate::record::is_valid_org_id(person))
+}
+
 /// Project the person belonging to this exact record. Claude keeps its established
 /// sealed identity rule. ChatGPT reads the current access token first, falling back
 /// to login-time identity only when that token establishes no person; contradictory

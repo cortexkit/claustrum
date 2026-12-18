@@ -1283,3 +1283,120 @@ fn pin_chatgpt_person_identity_v1(produced: &[(&str, &[u8])]) {
         assert_eq!(std::fs::read_to_string(directory.join("SHA256SUMS")).unwrap(), sums);
     }
 }
+
+// Rows whose stored person id is the empty string. Write-time validation refuses an
+// empty person, so each record here is sealed underneath it, as a record stored before
+// that validation existed could be. Consumers refuse a row whose `person_id` is not a
+// valid provider id and drop it from their roster, so the member must be absent.
+
+const EMPTY_PERSON_READER: &str = "empty-person-reader";
+
+fn grant_list_and_read(store: &EncryptedStore, id: &str) {
+    for operation in [GrantOperation::List, GrantOperation::Read] {
+        grant_for(store, EMPTY_PERSON_READER, id, operation);
+    }
+}
+
+#[tokio::test]
+async fn a_chatgpt_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "chatgpt:openai";
+    let mut rig = Rig::new();
+    rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
+    // The access token names no person, so the listing falls back to the stored one.
+    let mut sealed = chatgpt_person_record(None);
+    sealed.identity.person_id = Some(String::new());
+    rig.store.replace_envelope_for_test(ID, sealed);
+    grant_list_and_read(&rig.store, ID);
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, ID);
+    assert_eq!(row["account_id"], "workspace-synthetic-shared");
+    assert!(row.get("person_id").is_none(), "listed {row}");
+    let get = chatgpt_get_sample(&mut rig, "empty_person_get_scoped", ID, 2).await;
+    let served = &get["reply"]["result"];
+    assert_eq!(served["account_id"], "workspace-synthetic-shared");
+    assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+/// A Claude person id is the stored `person_id`, accepted only when the account id is
+/// exactly `<person>:<organization>`. Here both the stored person and the account id's
+/// person half are empty.
+#[tokio::test]
+async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "oauth:anthropic:empty-person";
+    const ORG_ID: &str = "66666666-7777-4888-9999-000000000000";
+    let account_id = format!(":{ORG_ID}");
+    let mut rig = Rig::new();
+    let record = VaultRecord::new_oauth(
+        "vector",
+        "anthropic",
+        credentials_core::oauth::OAuthCredential {
+            access_token: "vector-test-access".to_owned().into(),
+            refresh_token: "vector-test-refresh".to_owned().into(),
+            expires_at_ms: Some(4_102_444_800_000),
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"vector-test-key".to_vec(),
+    );
+    rig.store.create(ID, &record).unwrap();
+    let mut sealed = record;
+    sealed.identity = credentials_core::record::RecordIdentity {
+        account_id: Some(account_id.clone()),
+        person_id: Some(String::new()),
+        org_id: Some(ORG_ID.into()),
+        ..Default::default()
+    };
+    rig.store.replace_envelope_for_test(ID, sealed);
+    grant_list_and_read(&rig.store, ID);
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_claude_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, ID);
+    assert_eq!(row["account_id"], account_id);
+    assert!(row.get("person_id").is_none(), "listed {row}");
+    let get = chatgpt_get_sample(&mut rig, "empty_claude_person_get_scoped", ID, 2).await;
+    let served = &get["reply"]["result"];
+    assert_eq!(served["account_id"], account_id);
+    assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+#[tokio::test]
+async fn a_shared_copy_with_an_empty_stored_person_omits_person_id() {
+    const COPY: &str = "chatgpt:openai:shared-copy";
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    let mut rig = Rig::new();
+    grant_list_and_read(&rig.store, COPY);
+    rig.store
+        .remote_watch_apply_audited(
+            "fed-computer:0123456789abcdef0123456789abcdef",
+            "pair",
+            &[credentials_core::federation::RemoteWatchRow {
+                credential_id: COPY.into(),
+                state: credentials_core::federation::RemoteHomeState::Active,
+                refresh_adapter: Some("openai".into()),
+                identity: credentials_core::record::RecordIdentity {
+                    account_id: Some(ACCOUNT.into()),
+                    ..Default::default()
+                },
+                categories: Vec::new(),
+                provider_ids: Some(Vec::new()),
+                detected_plan: None,
+                home_version: 1,
+                condition: None,
+            }],
+            credentials_core::federation::RemoteWatchApplyMode::Full,
+            &[],
+        )
+        .unwrap();
+    rig.store.force_remote_person_id_for_test(COPY, "");
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_copy_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, COPY);
+    assert_eq!(row["account_id"], ACCOUNT);
+    assert!(row.get("person_id").is_none(), "listed {row}");
+}

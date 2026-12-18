@@ -2785,7 +2785,7 @@ fn project_list_scoped_with_providers(
                     .collect(),
                 account_id: identity.account_id,
                 person_id: if claude_identity || login_adapter == Some("openai") {
-                    identity.person_id
+                    credentials_core::provider_identity::wire_person_id(identity.person_id)
                 } else {
                     None
                 },
@@ -3865,9 +3865,11 @@ impl ReadSurface {
                 .or_else(|| record.identity.account_id.clone());
                 let claude_identity =
                     record.is_claude_login() && record.identity.has_claude_org_identity();
-                let person_id = credentials_core::provider_identity::person_id_for_record(
-                    &credential_id,
-                    &record,
+                let person_id = credentials_core::provider_identity::wire_person_id(
+                    credentials_core::provider_identity::person_id_for_record(
+                        &credential_id,
+                        &record,
+                    ),
                 );
                 GetOutcome::Ok(GetResult {
                     payload: record.payload.into_inner().to_vec(),
@@ -4768,9 +4770,11 @@ impl ReadSurface {
                 .or_else(|| record.identity.account_id.clone());
                 let claude_identity =
                     record.is_claude_login() && record.identity.has_claude_org_identity();
-                let person_id = credentials_core::provider_identity::person_id_for_record(
-                    &params.credential_id,
-                    &record,
+                let person_id = credentials_core::provider_identity::wire_person_id(
+                    credentials_core::provider_identity::person_id_for_record(
+                        &params.credential_id,
+                        &record,
+                    ),
                 );
                 #[cfg(test)]
                 self.run_incarnation_hook("gateway_settings");

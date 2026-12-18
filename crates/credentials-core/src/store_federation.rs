@@ -792,6 +792,22 @@ impl EncryptedStore {
         assert_eq!(changed, 1, "no remote record {credential_id}");
     }
 
+    /// Write a remote row's stored person id directly, bypassing the rule a received
+    /// snapshot is held to, so a test can model a row whose column holds a value no
+    /// current write path would store (an empty string, say).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn force_remote_person_id_for_test(&self, credential_id: &str, person_id: &str) {
+        let changed = self
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE remote_records SET person_id = ?1 WHERE credential_id = ?2",
+                    rusqlite::params![person_id, credential_id],
+                )
+            })
+            .unwrap();
+        assert_eq!(changed, 1, "no remote record {credential_id}");
+    }
+
     /// Register a remote record from one validated home reply, with a fresh
     /// incarnation. Seed categories from the home and provider ids from the caller.
     ///

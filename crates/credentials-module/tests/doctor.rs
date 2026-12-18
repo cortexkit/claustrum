@@ -340,6 +340,36 @@ fn store_corrupt_rows_points_to_replacement_in_place() {
     );
 }
 
+/// SQLite refuses a no-follow open when any folder above the store is a link,
+/// and macOS reaches its temporary folders through one. A data home behind a
+/// linked folder must still be read, with nothing to report in either mode.
+#[cfg(unix)]
+#[test]
+fn data_home_behind_a_linked_folder_is_read() {
+    let vault = Vault::new();
+    let real = vault.root.join("real");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, vault.root.join("linked")).unwrap();
+    let data = vault.root.join("linked").join("data ? #");
+    drop(seed(&data).unwrap());
+    let config = vault.root.join("config");
+    fs::create_dir_all(&config).unwrap();
+    for (label, mode) in [("quick", Mode::Quick), ("full", Mode::Full)] {
+        let output = runner::check(
+            PROGRAM,
+            mode,
+            &runner::Options::new()
+                .with_data_home(&data)
+                .with_config_home(&config),
+        )
+        .unwrap();
+        assert!(
+            output.findings().is_empty(),
+            "{label} check reported findings"
+        );
+    }
+}
+
 #[test]
 fn store_quick_check_reports_a_damaged_page_only_in_full_mode() {
     let vault = Vault::new();

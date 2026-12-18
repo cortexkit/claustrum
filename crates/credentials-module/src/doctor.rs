@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -296,7 +296,7 @@ fn inspect_store(
         // SQLite's header version is not the vault's migration version. Keep
         // both available, but only the namespace's migration ledger decides compatibility.
         let _header_user_version = u32::from_be_bytes(version);
-        let uri = immutable_uri(path)?;
+        let uri = immutable_uri(&sqlite_path(path)?)?;
         let vault = path.parent().ok_or(LocalError)?;
         if sidecar_exists(vault)? {
             return Ok(None);
@@ -354,6 +354,24 @@ fn store_in_use() -> Finding {
         "The Credential Vault's store is in use, so this check skipped it. Run `ck health claustrum` to see its live state.",
         vec![],
     )
+}
+
+/// SQLite's Unix file layer refuses `SQLITE_OPEN_NOFOLLOW` when any folder on
+/// the path is a symbolic link, not only the file itself. A data home can sit
+/// behind one (macOS's temporary folders are under `/var`, a link to
+/// `/private/var`). Resolve the folders above the store so the flag only refuses
+/// a link at `store.db`, which `open_regular` has already refused.
+#[cfg(unix)]
+fn sqlite_path(path: &Path) -> Result<PathBuf, LocalError> {
+    let folder = path.parent().ok_or(LocalError)?;
+    let name = path.file_name().ok_or(LocalError)?;
+    Ok(fs::canonicalize(folder).map_err(|_| LocalError)?.join(name))
+}
+
+/// Windows' SQLite file layer does not check the folders above the file.
+#[cfg(windows)]
+fn sqlite_path(path: &Path) -> Result<PathBuf, LocalError> {
+    Ok(path.to_path_buf())
 }
 
 fn immutable_uri(path: &Path) -> Result<String, LocalError> {

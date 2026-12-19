@@ -522,9 +522,17 @@ impl Worker {
                 }
             };
             let mut dirty = true;
+            // Whether the pending round was asked for by something outside this vault:
+            // a peer's entry, a bucket reset, or a binding or pairing view change. Such a
+            // round runs at once even while paced, so a peer's real write is applied
+            // without waiting out the pace. Only repeats this vault drives itself are
+            // paced: a round asking again, the retry timer, and this vault's own store
+            // writes. Outside wakes stay bounded because a peer writing in a loop is
+            // paced on its own side.
+            let mut outside = false;
             let mut retry = None;
             loop {
-                if dirty {
+                if dirty && !outside {
                     if let Some(until) = pace.gate(tokio::time::Instant::now()) {
                         dirty = false;
                         retry = Some((until, false));
@@ -532,6 +540,7 @@ impl Worker {
                 }
                 if dirty {
                     dirty = false;
+                    outside = false;
                     match self.reconcile().await {
                         Ok(again) => {
                             if std::mem::take(&mut round_failed) {
@@ -575,13 +584,13 @@ impl Worker {
                     }
                     result = self.views.bindings.changed() => {
                         if result.is_ok() {
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         } else { Wake::Stop }
                     },
                     result = self.views.pairings.changed() => {
                         if result.is_ok() {
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         } else { Wake::Stop }
                     },
@@ -591,13 +600,13 @@ impl Worker {
                     },
                     event = bucket.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
-                            if !permission_retry && entry.key != own_key && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; }
+                            if !permission_retry && entry.key != own_key && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; outside = true; }
                             Wake::Again
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == SYNC_BUCKET => {
                             self.progress.reset_pending = true;
                             self.progress.reconnected();
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         }
                         Some(Ok(_)) => Wake::Again,
@@ -2929,14 +2938,15 @@ mod round_pace_tests {
         }
     }
 
-    /// This vault's client on the StandIn hub, through which peer B appears to rewrite
-    /// its key entry right after every read of it, alternating between two sync keys
-    /// that B's fleet key signed. Each round therefore finds B's key moved when the
-    /// restore check reads it again. Each round reads B's entry addressed to this vault
-    /// once; that read reports the paused clock's time.
+    /// This vault's client on the StandIn hub. Reads of peer B's key entry alternate
+    /// between two sync keys that B's fleet key signed, without writing anything to the
+    /// hub, so no watch event reports a change: the churn is visible only to this
+    /// vault's own reads, and each round finds B's key moved when the restore check
+    /// reads it again. Every repeat is therefore one the rounds drive themselves. Each
+    /// round reads B's entry addressed to this vault once; that read reports the paused
+    /// clock's time.
     struct ChurningPeerKey {
         client: StandInClient,
-        stand_in: StandIn,
         keys: [Vec<u8>; 2],
         reads: AtomicUsize,
         rounds: mpsc::UnboundedSender<Instant>,
@@ -2957,12 +2967,12 @@ mod round_pace_tests {
         }
 
         async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
-            let entry = self.client.entry(bucket, key).await;
+            let mut entry = self.client.entry(bucket, key).await;
             if key == format!("{B}.key") {
-                let reads = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
-                self.stand_in
-                    .tamper(SYNC_BUCKET, key, &self.keys[reads % 2])
-                    .unwrap();
+                let reads = self.reads.fetch_add(1, Ordering::Relaxed);
+                if let Ok(Some(entry)) = &mut entry {
+                    entry.value.clone_from(&self.keys[reads % 2]);
+                }
             } else if key == format!("{B}.{A}") {
                 let _ = self.rounds.send(Instant::now());
             }
@@ -2984,57 +2994,109 @@ mod round_pace_tests {
         }
     }
 
+    /// A sync worker for vault A whose rounds never settle because B's key keeps
+    /// moving between reads (see [`ChurningPeerKey`]).
+    struct Churning {
+        _dir: TestTempDir,
+        stand_in: StandIn,
+        /// B's first signed key entry, as stored on the hub.
+        b_key: Vec<u8>,
+        bindings: watch::Sender<Option<HubBindings>>,
+        _pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+        started: mpsc::UnboundedReceiver<Instant>,
+        capture: Capture,
+        task: tokio::task::JoinHandle<()>,
+        released: std::sync::Weak<EncryptedStore>,
+    }
+
+    impl Churning {
+        async fn start(name: &str) -> Self {
+            let dir = TestTempDir::new(name);
+            let b_pem = signing_pem(32);
+            let keys = [
+                vault(&dir, "b1", &b_pem).ensure_sync_key().unwrap(),
+                vault(&dir, "b2", &b_pem).ensure_sync_key().unwrap(),
+            ]
+            .map(|public| sign_key(B, &public, SecretsMode::Forwarded, &b_pem).unwrap());
+            let stand_in = StandIn::new();
+            put(&stand_in.client(B), &format!("{B}.key"), &keys[0])
+                .await
+                .unwrap();
+            let b_key = keys[0].clone();
+            let listed = roster(true, "pair");
+            let (bindings, bound) =
+                watch::channel(Some(binding(&listed, "pair", &fleet_public(&b_pem))));
+            let (pairings, paired) = watch::channel(Some(listed));
+            let (rounds, started) = mpsc::unbounded_channel();
+            let store = vault(&dir, "a", &signing_pem(31));
+            let released = Arc::downgrade(&store);
+            let worker = Worker {
+                store,
+                hub: Arc::new(ChurningPeerKey {
+                    client: stand_in.client(A),
+                    keys,
+                    reads: AtomicUsize::new(0),
+                    rounds,
+                }),
+                views: Views {
+                    bindings: bound,
+                    pairings: paired,
+                },
+                keys: Arc::default(),
+                progress: Progress::default(),
+                outgoing: Arc::default(),
+            };
+            let (capture, _signals) = Capture::new();
+            let task = tokio::spawn(worker.run().with_subscriber(capture.clone()));
+            Self {
+                _dir: dir,
+                stand_in,
+                b_key,
+                bindings,
+                _pairings: pairings,
+                started,
+                capture,
+                task,
+                released,
+            }
+        }
+
+        /// When the next round started.
+        async fn next_round(&mut self) -> Instant {
+            self.started.recv().await.unwrap()
+        }
+
+        async fn stop(self) {
+            self.task.abort();
+            assert!(self.task.await.unwrap_err().is_cancelled());
+            // Rounds run back to back here, so a store call can still be running on a
+            // blocking thread when the task is cancelled. Wait for it to let go of the
+            // store: on Windows an open store file keeps the test directory from being
+            // removed, and the next run of this test then finds it in place.
+            for _ in 0..1_000 {
+                if self.released.strong_count() == 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the worker's store was still held ten seconds after the task was cancelled");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_peer_key_that_keeps_moving_paces_rounds_instead_of_repeating_them() {
-        let dir = TestTempDir::new("sync-round-pace");
-        let b_pem = signing_pem(32);
-        let keys = [
-            vault(&dir, "b1", &b_pem).ensure_sync_key().unwrap(),
-            vault(&dir, "b2", &b_pem).ensure_sync_key().unwrap(),
-        ]
-        .map(|public| sign_key(B, &public, SecretsMode::Forwarded, &b_pem).unwrap());
-        let stand_in = StandIn::new();
-        put(&stand_in.client(B), &format!("{B}.key"), &keys[0])
-            .await
-            .unwrap();
-        let listed = roster(true, "pair");
-        let (_bindings, bound) =
-            watch::channel(Some(binding(&listed, "pair", &fleet_public(&b_pem))));
-        let (_pairings, paired) = watch::channel(Some(listed));
-        let (rounds, mut started) = mpsc::unbounded_channel();
-        let store = vault(&dir, "a", &signing_pem(31));
-        let released = Arc::downgrade(&store);
-        let worker = Worker {
-            store,
-            hub: Arc::new(ChurningPeerKey {
-                client: stand_in.client(A),
-                stand_in: stand_in.clone(),
-                keys,
-                reads: AtomicUsize::new(0),
-                rounds,
-            }),
-            views: Views {
-                bindings: bound,
-                pairings: paired,
-            },
-            keys: Arc::default(),
-            progress: Progress::default(),
-            outgoing: Arc::default(),
-        };
-        let (capture, _signals) = Capture::new();
-        let task = tokio::spawn(worker.run().with_subscriber(capture.clone()));
-
-        let mut times = vec![started.recv().await.unwrap()];
+        let mut rig = Churning::start("sync-round-pace").await;
+        let mut times = vec![rig.next_round().await];
         let free = RoundPace::FREE_REPEATS as usize;
         for _ in 0..free + PACED_MS.len() - 1 {
-            times.push(started.recv().await.unwrap());
+            times.push(rig.next_round().await);
         }
         let gaps: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
         let mut expected = vec![Duration::ZERO; free];
         expected.extend(PACED_MS[..PACED_MS.len() - 1].iter().map(|&millis| ms(millis)));
         assert_eq!(gaps, expected, "rounds between starts");
 
-        let lines = capture.logs.lock().unwrap().clone();
+        let lines = rig.capture.logs.lock().unwrap().clone();
         let warnings: Vec<_> = lines.iter().filter(|(level, _)| level == "WARN").collect();
         assert_eq!(warnings.len(), 1, "{lines:?}");
         assert!(
@@ -3048,18 +3110,41 @@ mod round_pace_tests {
                 && fields.contains("reasons=restore_peer_key_moved=8;")),
             "{lines:?}"
         );
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        // Rounds run back to back here, so a store call can still be running on a
-        // blocking thread when the task is cancelled. Wait for it to let go of the
-        // store: on Windows an open store file keeps the test directory from being
-        // removed, and the next run of this test then finds it in place.
-        for _ in 0..1_000 {
-            if released.strong_count() == 0 {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_write_or_view_change_starts_a_round_at_once_while_paced() {
+        let mut rig = Churning::start("sync-round-pace-outside").await;
+        let free = RoundPace::FREE_REPEATS as usize;
+        // Run until the last round asked again and was paced 16 s out.
+        let sixteen = PACED_MS.iter().position(|&millis| millis == 16_000).unwrap();
+        let mut last = rig.next_round().await;
+        for _ in 0..free + sixteen {
+            last = rig.next_round().await;
         }
-        panic!("the worker's store was still held ten seconds after the task was cancelled");
+
+        // Half way through that wait, peer B rewrites its key entry. The round that
+        // reads it starts at once instead of waiting out the pace.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        rig.stand_in
+            .tamper(SYNC_BUCKET, &format!("{B}.key"), &rig.b_key)
+            .unwrap();
+        let peer_round = rig.next_round().await;
+        assert_eq!(peer_round - last, Duration::from_secs(8), "peer write");
+
+        // That round asked again on its own; the repeat is still paced, at the next
+        // step rather than from the start.
+        let repeat = rig.next_round().await;
+        assert_eq!(repeat - peer_round, ms(PACED_MS[sixteen + 1]), "repeat");
+
+        // A binding view change during the next paced wait also starts a round at once.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        rig.bindings.send_modify(|_| {});
+        let view_round = rig.next_round().await;
+        assert_eq!(view_round - repeat, Duration::from_secs(5), "view change");
+        let repeat = rig.next_round().await;
+        assert_eq!(repeat - view_round, ms(30_000), "repeat after view change");
+        rig.stop().await;
     }
 }

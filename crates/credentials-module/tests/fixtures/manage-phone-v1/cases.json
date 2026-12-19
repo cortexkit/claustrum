@@ -13,6 +13,7 @@
               "incarnation": "<incarnation>",
               "kind": "api_key",
               "name": "apikey:active",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -48,6 +49,7 @@
               "kind": "api_key",
               "label": "manage-unpriced",
               "name": "Anthropic",
+              "permission_labels": [],
               "permissions": [],
               "plan": {
                 "source": "operator",
@@ -82,6 +84,7 @@
               "incarnation": "<incarnation>",
               "kind": "api_key",
               "name": "apikey:dead",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -121,6 +124,12 @@
               "kind": "api_key",
               "label": "manage-fixture",
               "name": "OpenAI",
+              "permission_labels": [
+                {
+                  "id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259",
+                  "label": "plexus"
+                }
+              ],
               "permissions": [
                 "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
               ],
@@ -138,17 +147,6 @@
               ],
               "status": {
                 "state": "ok"
-              },
-              "sync": {
-                "items": [
-                  {
-                    "created_at_ms": 1704067200000,
-                    "in_use": true,
-                    "item_id": "<item_id>",
-                    "owner": "cccccccccccccccccccccccccccccccc",
-                    "version": 2
-                  }
-                ]
               }
             },
             {
@@ -158,6 +156,7 @@
               "incarnation": "<incarnation>",
               "kind": "api_key",
               "name": "apikey:sync-listing",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -216,6 +215,7 @@
               "kind": "account",
               "label": "manage-copy",
               "name": "Claude",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -244,6 +244,7 @@
               "kind": "account",
               "label": "manage-imac",
               "name": "Claude",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -275,6 +276,7 @@
               "kind": "account",
               "label": "manage-condition",
               "name": "oauth:antigravity:manage-condition",
+              "permission_labels": [],
               "permissions": [],
               "setup": [
                 {
@@ -666,7 +668,7 @@
             "route_epoch": 3,
             "summary": "Clear the problem reported for OpenAI (manage-fixture) on Work MacBook."
           },
-          "given": "A key held on this computer; the phone confirms.",
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
           "reply": {
             "body": {
               "result": {
@@ -1001,7 +1003,7 @@
             "route_epoch": 3,
             "summary": "Sign out of OpenAI (manage-fixture) on Work MacBook."
           },
-          "given": "A key held on this computer; the phone confirms.",
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
           "reply": {
             "body": {
               "result": {
@@ -1338,7 +1340,7 @@
             "route_epoch": 3,
             "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
           },
-          "given": "A key held on this computer; the phone confirms.",
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
           "reply": {
             "body": {
               "result": {
@@ -1732,7 +1734,7 @@
             "route_epoch": 3,
             "summary": "Delete OpenAI (manage-fixture) on Work MacBook. This can't be undone."
           },
-          "given": "A key held on this computer; the phone confirms.",
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
           "reply": {
             "body": {
               "result": {
@@ -2480,6 +2482,60 @@
             }
           }
         },
+        "success.allowance": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as paid per use with 10 usd free each month on Work MacBook."
+          },
+          "given": "At Careful, metered_api with an allowance added asks the phone, which confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "allowance": {
+                  "amount": "10",
+                  "unit": "usd"
+                },
+                "charge_basis": "metered_api"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "allowance": {
+                "amount": "10",
+                "unit": "usd"
+              },
+              "charge_basis": "metered_api",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.cleared": {
+          "given": "At Careful, a null charge_basis drops the person's choice and its allowance, so the catalog's value applies again, without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": null
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": null,
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
         "success.confirmed": {
           "confirm": {
             "kind": "operation",
@@ -2502,6 +2558,25 @@
             "method": "manage.set_charge_basis",
             "params": {
               "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.metered": {
+          "given": "At Careful, metered_api without an allowance applies without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "metered_api"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "metered_api",
               "credential_id": "apikey:openai:manage-fixture",
               "incarnation": "<incarnation>"
             }
@@ -2824,7 +2899,7 @@
       },
       "success": {
         "success": {
-          "given": "A key held on this computer; no level asks the phone.",
+          "given": "A this-computer-only key, so the body has no items; no level asks the phone.",
           "reply": {
             "body": {
               "result": {

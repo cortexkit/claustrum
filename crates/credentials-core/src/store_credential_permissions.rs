@@ -1,8 +1,8 @@
 use super::*;
-use crate::{ConnectorInventory, ConnectorRecordMetadata, ConnectorRow};
+use crate::{ConnectorInventory, ConnectorRecordMetadata, ConnectorRow, PermissionHolder};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The category an operator puts on a stored secret that a module needs in order to run
 /// at all, such as Broca's session-storage key. Grants on such a record are left out of
@@ -128,7 +128,21 @@ impl EncryptedStore {
         let runtime = runtime_ids(conn)?;
         #[cfg(test)]
         tests::after_first_read()?;
-        let permissions = PermissionIndex::new(visible_grants_for_runtime(conn, &runtime)?);
+        let grants = visible_grants_for_runtime(conn, &runtime)?;
+        let mut permission_holders = BTreeMap::new();
+        // Audience grants never reach a row, so no row lists their ids.
+        for grant in grants
+            .iter()
+            .filter(|grant| grant.selector_kind != SelectorKind::Audience)
+        {
+            let holder = PermissionHolder {
+                principal_kind: grant.principal_kind.clone(),
+                principal_id: grant.principal_id.clone(),
+                label: holder_label(conn, grant)?,
+            };
+            permission_holders.insert(grant_id(grant), holder);
+        }
+        let permissions = PermissionIndex::new(grants);
         let mut local = Vec::new();
         let schema_version = read_schema_version(conn)?;
         let mut sync =
@@ -255,6 +269,7 @@ impl EncryptedStore {
         Ok(ConnectorInventory {
             local,
             remote,
+            permission_holders,
             providers,
             gateways,
             charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,

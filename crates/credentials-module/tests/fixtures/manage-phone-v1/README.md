@@ -19,9 +19,11 @@ holds:
 - `connectors_list`: the `connectors.list` request (`{}`) the phone sends on its
   production route and the whole frame the daemon's route dispatcher sends
   back, from one fixture vault built like the ones the `ops` cases use. Its
-  rows hold the fixture key `apikey:openai:manage-fixture` with the `plus` plan,
-  which the vault prices (`charge_basis` `subscription_included` from `plan`),
-  and one permission for `plexus`; `apikey:anthropic:manage-unpriced` with the
+  rows hold the fixture key `apikey:openai:manage-fixture`, marked
+  this-computer-only so sync never shares it (its row has no `sync`), with the
+  `plus` plan, which the vault prices (`charge_basis` `subscription_included`
+  from `plan`), and one permission for `plexus`;
+  `apikey:anthropic:manage-unpriced` with the
   `max` plan, which the vault can't price, so the row has no `charge_basis`
   (`connectors.list` omits the charge basis when it is unknown); two login
   copies held on other computers, each with `home_computer`:
@@ -34,13 +36,27 @@ holds:
   Every time the vault stamps while the fixture is built (a row's
   `added_at_ms`, a problem's `since_ms`, and when this computer saved a version
   for sync) is set to `1704067200000` (1 Jan 2024); the sync fixture's other
-  computers keep their own times.
+  computers keep their own times. On this phone route every row also carries
+  `permission_labels`: one `{id, label}` for each id in `permissions`, in the
+  same order, labelled as the confirmation names a removed permission's holder
+  (below). The samples have no catalog names, so the `plexus` permission is
+  labelled `plexus`. Other routes' rows don't carry it.
 - `ops`: for each of the eight operations, a `success` map and a `refusals`
   map. Each case holds `given` (a one-line description of the setup), the
   `request` (`method` and `params`), and the `reply` (`frame` and `body`). A
   case where the vault asked the phone also holds `confirm`: the one
   `operator.confirm` request the vault sent, with its `summary`, `kind`,
   `operation` and the phone route's `route_channel` and `route_epoch`.
+
+The phone sends `items` exactly when the listing row it acts on carries a
+`sync` member, copying `sync.items` as `{item_id, version}`. The samples
+follow that rule: every plain case acts on the this-computer-only fixture key,
+whose row has no `sync`, and sends no `items`; every `success.synced` and
+`reviewed_set.*` case acts on the sync fixture's `apikey:sync-listing`, whose
+row has `sync`, and sends `items` (read from that case's own vault, so the
+versions can differ from the listing's). Only the `invalid_params.items`
+refusals break the rule, on purpose. The test checks this for every recorded
+request that names a credential.
 
 The phone is `fed-phone:11111111111111111111111111111111`. The vault's own
 `fed-computer:` id comes from the `self` key in Callosum's pairing roster. All
@@ -119,7 +135,13 @@ recorded at Open. `manage.set_plan` never asks. `manage.set_charge_basis` asks
 only at Careful and Locked when the change sets `subscription_included`, adds
 or raises an allowance, or changes its unit: `success` is recorded at Open with
 no confirmation, and `success.confirmed` and the confirmation refusals at
-Careful. A `success.synced` case acts on a key that sync shares; the
+Careful. Its other successes are recorded at Careful, in turn on one vault:
+`success.metered` sets `metered_api` with no allowance and doesn't ask,
+`success.allowance` sets `metered_api` with the allowance
+`{"amount":"10","unit":"usd"}` added and asks, and `success.cleared` sends
+`"charge_basis": null`, which drops the person's choice and its allowance so
+the catalog's value applies again (as `admin.set_charge_basis` does), and
+doesn't ask. A `success.synced` case acts on a key that sync shares; the
 `manage.remove` one asks the phone with a summary saying the key is deleted
 from all your computers. The fixture key has no reported
 problem, so `manage.clear_condition` replies `"cleared": false`.

@@ -8,14 +8,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use credentials_core::admin_auth::AdminMacKey;
-use credentials_core::agent_secret::{FlowIdentity, SecretScope};
+use credentials_core::agent_secret::{
+    FlowIdentity, LocalProgram, LocalProgramTarget, LocalProgramUse, LocalUse, SecretScope,
+};
 use credentials_core::engine::RefreshEngine;
 use credentials_core::key::MasterKey;
+use credentials_core::record::AgentSshTarget;
 use credentials_core::store::fleet_records::{
     CopyKey, GrantStateReport, RecordKey, ReportedGrantState,
 };
 use credentials_core::store::{EncryptedStore, PhoneOperation};
-use credentials_core::test_support::{secret_page as seed, TestTempDir};
+use credentials_core::test_support::secret_page::{self as seed, LocalUseRequest};
+use credentials_core::test_support::TestTempDir;
 use serde_json::{json, Map, Value};
 
 use crate::admin_surface::AdminSurface;
@@ -32,6 +36,12 @@ const STUDIO: &str = "3333cccc3333cccc3333cccc3333cccc";
 const PHONE: &str = "44444444444444444444444444444444";
 const INCARNATION: &str = "0123456789abcdef0123456789abcdef";
 const SECRET: &str = "deploy-key";
+/// A `sudo` password, the local program secret.
+const SUDO_SECRET: &str = "root-sudo";
+const SUDO_INCARNATION: &str = "00112233445566778899aabbccddeeff";
+/// An enrolled SSH signing key.
+const SSH_KEY: &str = "signing:deploy-ssh";
+const SSH_INCARNATION: &str = "fedcba9876543210fedcba9876543210";
 
 fn scope() -> SecretScope {
     SecretScope::ApiKey {
@@ -39,6 +49,31 @@ fn scope() -> SecretScope {
         path_prefix: Some("/v1".into()),
         location: "authorization_bearer".into(),
     }
+}
+
+fn sudo_scope() -> SecretScope {
+    SecretScope::LocalProgram {
+        program: LocalProgram::Sudo,
+        r#use: LocalProgramUse::SudoPassword,
+        targets: vec![LocalProgramTarget::Sudo {
+            user: "root".into(),
+        }],
+    }
+}
+
+/// The members of a `sudo` request, as the local-use sample pack
+/// (`credentials-core/tests/vectors/secret-local-use-vectors-v1.2`) records them.
+fn sudo_request() -> Value {
+    json!({"program": "sudo", "use": "sudo_password", "target": {"user": "root"},
+        "command": "apt upgrade", "workdir": "/home/alice", "purpose": "update packages",
+        "expects": "password prompt", "undoable": "no"})
+}
+
+/// The members of an SSH signing request, as the local-use sample pack records them.
+fn ssh_request() -> Value {
+    json!({"program": "ssh", "use": "ssh_sign",
+        "target": {"user": "alice", "host": "127.0.0.1", "port": 22},
+        "command": "ssh alice@127.0.0.1", "workdir": "/home/alice"})
 }
 
 fn record_id(n: u8) -> String {
@@ -276,6 +311,7 @@ async fn record(cases: &mut Map<String, Value>) {
         Some(vec!["GET".into(), "POST".into()]),
     ));
     seed::mark_used(store, &flow_grant.id, NOW - 120_000);
+    // An API key's local grant records no local use.
     seed::local_secret_grant(
         store,
         "01JFWD00000000000000001NCE",
@@ -283,7 +319,7 @@ async fn record(cases: &mut Map<String, Value>) {
         INCARNATION,
         "once",
         Some("agent_head"),
-        Some(r#"{"program":"curl","use":"header","target":"https://api.example.test"}"#),
+        None,
         NOW + 300_000,
         None,
     );
@@ -298,17 +334,46 @@ async fn record(cases: &mut Map<String, Value>) {
         NOW + 3_600_000,
         Some(NOW - 30_000),
     );
+    // A `sudo` once grant on the local program secret.
+    seed::agent_secret(store, SUDO_SECRET, SUDO_INCARNATION, &sudo_scope());
+    let sudo = sudo_request();
+    seed::local_secret_grant(
+        store,
+        "01JFWD0000000000000000R00T",
+        SUDO_SECRET,
+        SUDO_INCARNATION,
+        "once",
+        Some("agent_head"),
+        Some(LocalUseRequest::Program(&sudo)),
+        NOW + 300_000,
+        None,
+    );
+    // An SSH session grant on an enrolled key. The key is the local-use sample pack's
+    // (seed 11), so its fingerprint is the one that pack records.
+    let ssh = ssh_request();
+    let fingerprint = seed::enrolled_ssh_key(
+        store,
+        SSH_KEY,
+        SSH_INCARNATION,
+        &seed::ed25519_pem([11; 32]),
+        vec![AgentSshTarget {
+            user: Some("alice".into()),
+            host: "127.0.0.1".into(),
+            port: Some(22),
+        }],
+    );
     seed::local_secret_grant(
         store,
         "01JFWD00000000000000000SSH",
-        "signing:deploy-ssh",
-        "fedcba9876543210fedcba9876543210",
-        "once",
+        SSH_KEY,
+        SSH_INCARNATION,
+        "session",
         Some("agent_head"),
-        Some(
-            r#"{"program":"ssh","use":"sign","target":"git@git.example.test","key":{"credential_id":"signing:deploy-ssh","fingerprint":"SHA256:sample-fingerprint"}}"#,
-        ),
-        NOW + 300_000,
+        Some(LocalUseRequest::Ssh {
+            request: &ssh,
+            fingerprint: &fingerprint,
+        }),
+        NOW + 86_400_000,
         None,
     );
     let listed = record_list(cases, "fleet_own_grants", &own).await;
@@ -320,7 +385,18 @@ async fn record(cases: &mut Map<String, Value>) {
         6,
         "{listed}"
     );
-    assert!(listed["result"]["ssh_keys"][0]["fleet_grants"][0]["local_use"].is_object());
+    assert_eq!(
+        listed["result"]["secrets"][1]["fleet_grants"][0]["local_use"],
+        json!({"program": "sudo", "use": "sudo_password", "target": {"user": "root"}}),
+        "{listed}"
+    );
+    assert_eq!(
+        listed["result"]["ssh_keys"][0]["fleet_grants"][0]["local_use"],
+        json!({"program": "ssh", "use": "ssh_sign",
+            "target": {"user": "alice", "host": "127.0.0.1", "port": 22}}),
+        "{listed}"
+    );
+    assert_eq!(listed["result"]["ssh_keys"][0]["fingerprint"], fingerprint);
 
     // The other computer reported within five minutes that it serves the copy.
     let live = fleet_vault("copy-live", true);
@@ -501,4 +577,82 @@ fn secrets_page_fleet_samples_are_pinned() {
         }
         pin(&cases);
     });
+}
+
+/// Every `local_use` in the recorded samples is one today's vault writes: the
+/// `{program, use, target}` listing of a request the vault's own `LocalUse` parser
+/// accepts. A listing leaves out the request's other members (command, working directory
+/// and, for `sudo`, purpose, expectation and undoability), so the check adds placeholders
+/// for those, parses, and requires the parsed use to list back exactly as recorded.
+#[test]
+fn secrets_page_fleet_samples_list_only_local_uses_the_vault_parses() {
+    fn walk(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::Object(members) => {
+                for (name, member) in members {
+                    if name == "local_use" {
+                        found.push(member.clone());
+                    } else {
+                        walk(member, found);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/secrets-page-fleet-v1/cases.json");
+    let cases: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut found = Vec::new();
+    walk(&cases, &mut found);
+    let mut programs = std::collections::BTreeSet::new();
+    for listed in &found {
+        let members = listed.as_object().unwrap_or_else(|| panic!("{listed}"));
+        assert_eq!(
+            members.len(),
+            3,
+            "a listed local use is exactly program, use and target: {listed}"
+        );
+        let mut request = listed.clone();
+        request["command"] = json!("placeholder");
+        request["workdir"] = json!("/");
+        if listed["program"] == "sudo" {
+            request["purpose"] = json!("placeholder");
+            request["expects"] = json!("placeholder");
+            request["undoable"] = json!("no");
+        }
+        let local = LocalUse::from_value(&request)
+            .unwrap_or_else(|error| panic!("{listed} does not parse: {error:?}"));
+        assert_eq!(local.triple(), *listed);
+        programs.insert(listed["program"].as_str().unwrap().to_owned());
+    }
+    // Both local programs appear, in both the phone and the Desktop reply.
+    assert_eq!(
+        programs.into_iter().collect::<Vec<_>>(),
+        ["ssh", "sudo"],
+        "{found:?}"
+    );
+    assert_eq!(found.len(), 4, "{found:?}");
+    // Each listed SSH key carries a fingerprint in the vault's format: `SHA256:` and the
+    // unpadded standard base64 of a 32-byte digest.
+    let own = &cases["fleet_own_grants"];
+    for route in ["phone", "desktop"] {
+        let keys = own[route]["reply"]["result"]["ssh_keys"]
+            .as_array()
+            .unwrap();
+        assert!(!keys.is_empty());
+        for key in keys {
+            use base64::Engine;
+            let digest = key["fingerprint"]
+                .as_str()
+                .and_then(|fingerprint| fingerprint.strip_prefix("SHA256:"))
+                .and_then(|digest| {
+                    base64::engine::general_purpose::STANDARD_NO_PAD
+                        .decode(digest)
+                        .ok()
+                });
+            assert_eq!(digest.map(|digest| digest.len()), Some(32), "{key}");
+        }
+    }
 }

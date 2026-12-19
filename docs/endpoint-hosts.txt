@@ -1282,8 +1282,6 @@ crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_TOKEN_URL auth.x.a
 crates/claustrum-providers/src/refresh_adapters/xai.rs TOKEN_URL auth.x.ai
 crates/claustrum-providers/src/slack.rs AUTHORIZE_URL slack.com
 crates/claustrum-providers/src/slack.rs TOKEN_URL slack.com
-crates/credentials-core/src/fleet_record_guard/secret_listing_tests.rs INLINE_001 x.test
-crates/credentials-core/src/fleet_record_guard/secret_listing_tests.rs INLINE_002 x.test
 crates/credentials-core/src/settings.rs INLINE_001 json-schema.org
 crates/credentials-core/src/store_condition_tests.rs INLINE_001 ACCOUNTS.GOOGLE.COM
 crates/credentials-core/src/store_condition_tests.rs INLINE_002 accounts.google.com.evil.test

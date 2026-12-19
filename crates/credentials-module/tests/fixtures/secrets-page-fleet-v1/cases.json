@@ -567,11 +567,6 @@
                     "kind": "agent",
                     "workers": false
                   },
-                  "local_use": {
-                    "program": "curl",
-                    "target": "https://api.example.test",
-                    "use": "header"
-                  },
                   "state": "live"
                 },
                 {
@@ -636,16 +631,51 @@
               "name": "deploy-key",
               "path_prefix": "/v1",
               "state": "active"
+            },
+            {
+              "fleet_grants": [
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD0000000000000000R00T",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "sudo",
+                    "target": {
+                      "user": "root"
+                    },
+                    "use": "sudo_password"
+                  },
+                  "state": "live"
+                }
+              ],
+              "flow_grants": [],
+              "grants": [],
+              "incarnation": "00112233445566778899aabbccddeeff",
+              "kind": "local_program",
+              "name": "root-sudo",
+              "program": "sudo",
+              "state": "active",
+              "targets": [
+                {
+                  "user": "root"
+                }
+              ],
+              "use": "sudo_password"
             }
           ],
           "ssh_keys": [
             {
               "credential_id": "signing:deploy-ssh",
-              "fingerprint": "SHA256:sample-fingerprint",
+              "fingerprint": "SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg",
               "fleet_grants": [
                 {
-                  "duration": "once",
-                  "expires_at_ms": 1766000300000,
+                  "duration": "session",
+                  "expires_at_ms": 1766086400000,
                   "grant_id": "01JFWD00000000000000000SSH",
                   "holder": {
                     "agent_id": "agent_head",
@@ -654,8 +684,12 @@
                   },
                   "local_use": {
                     "program": "ssh",
-                    "target": "git@git.example.test",
-                    "use": "sign"
+                    "target": {
+                      "host": "127.0.0.1",
+                      "port": 22,
+                      "user": "alice"
+                    },
+                    "use": "ssh_sign"
                   },
                   "state": "live"
                 }
@@ -701,11 +735,6 @@
                     "kind": "agent",
                     "workers": false
                   },
-                  "local_use": {
-                    "program": "curl",
-                    "target": "https://api.example.test",
-                    "use": "header"
-                  },
                   "state": "live"
                 },
                 {
@@ -770,16 +799,51 @@
               "name": "deploy-key",
               "path_prefix": "/v1",
               "state": "active"
+            },
+            {
+              "fleet_grants": [
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD0000000000000000R00T",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "sudo",
+                    "target": {
+                      "user": "root"
+                    },
+                    "use": "sudo_password"
+                  },
+                  "state": "live"
+                }
+              ],
+              "flow_grants": [],
+              "grants": [],
+              "incarnation": "00112233445566778899aabbccddeeff",
+              "kind": "local_program",
+              "name": "root-sudo",
+              "program": "sudo",
+              "state": "active",
+              "targets": [
+                {
+                  "user": "root"
+                }
+              ],
+              "use": "sudo_password"
             }
           ],
           "ssh_keys": [
             {
               "credential_id": "signing:deploy-ssh",
-              "fingerprint": "SHA256:sample-fingerprint",
+              "fingerprint": "SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg",
               "fleet_grants": [
                 {
-                  "duration": "once",
-                  "expires_at_ms": 1766000300000,
+                  "duration": "session",
+                  "expires_at_ms": 1766086400000,
                   "grant_id": "01JFWD00000000000000000SSH",
                   "holder": {
                     "agent_id": "agent_head",
@@ -788,8 +852,12 @@
                   },
                   "local_use": {
                     "program": "ssh",
-                    "target": "git@git.example.test",
-                    "use": "sign"
+                    "target": {
+                      "host": "127.0.0.1",
+                      "port": 22,
+                      "user": "alice"
+                    },
+                    "use": "ssh_sign"
                   },
                   "state": "live"
                 }

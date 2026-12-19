@@ -1,14 +1,18 @@
 //! Fleet-mode Secrets page state for tests and recorded samples in the vault and its daemon:
-//! the switch and its catch-up, stored secrets, accepted secret grants, local `once` and
-//! `session` grants, and inert copies of other computers' grants. Each helper writes
-//! straight to the tables the page reads, skipping signature checks, so it is for tests
-//! only.
+//! the switch and its catch-up, stored secrets, enrolled SSH keys, accepted secret grants,
+//! local `once` and `session` grants, and inert copies of other computers' grants. Each
+//! helper writes straight to the tables the page reads, skipping signature checks, so it
+//! is for tests only.
 
+use base64::Engine;
 use cingulate_grant::{GrantInput, GrantPayload, Holder, RowInput, Subject, SubjectKind};
 use cortexkit_fleet_records::{fingerprint, Computers, Grant, Record};
 use rusqlite::params;
+use serde_json::{json, Value};
 
-use crate::agent_secret::{FlowIdentity, SecretScope};
+use crate::agent_secret::{FlowIdentity, LocalUse, SecretScope};
+use crate::audit::{AuditCtx, AuditOp};
+use crate::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 use crate::store::fleet_records::{RecordKey, StoredAction};
 use crate::EncryptedStore;
 
@@ -285,9 +289,116 @@ pub fn keep_inert_copy(
     key
 }
 
+/// The reviewed use behind a local grant, given as the members of the request the agent
+/// sent. A grant on an API key or a login has none.
+#[derive(Clone, Copy, Debug)]
+pub enum LocalUseRequest<'a> {
+    /// A local program request (`sudo` / `sudo_password`): `program`, `use`, `target`,
+    /// `command`, `workdir`, `purpose`, `expects` and `undoable`.
+    Program(&'a Value),
+    /// An SSH signing request (`ssh` / `ssh_sign`): `program`, `use`, `target`, `command`
+    /// and `workdir`, with the SSH fingerprint of the enrolled key that signs.
+    Ssh {
+        request: &'a Value,
+        fingerprint: &'a str,
+    },
+}
+
+/// The `local_use` text a real approval stores for a grant on `name`. The request goes
+/// through the vault's own `LocalUse` parser and member projection, so a malformed or
+/// outdated shape panics here instead of reaching a sample. An SSH grant also records
+/// the key it signs with, as the vault's SSH approvals do.
+pub fn stored_local_use(name: &str, request: LocalUseRequest<'_>) -> String {
+    let (members, fingerprint) = match request {
+        LocalUseRequest::Program(members) => (members, None),
+        LocalUseRequest::Ssh {
+            request,
+            fingerprint,
+        } => (request, Some(fingerprint)),
+    };
+    let local = LocalUse::from_value(members)
+        .unwrap_or_else(|error| panic!("not a valid local-use request: {error:?}"));
+    assert_eq!(
+        local.is_ssh(),
+        fingerprint.is_some(),
+        "an SSH request needs the key fingerprint, and only an SSH request takes one"
+    );
+    let mut stored = local.members();
+    if let Some(fingerprint) = fingerprint {
+        stored["key"] = json!({"credential_id": name, "fingerprint": fingerprint});
+    }
+    stored.to_string()
+}
+
+/// A test-only Ed25519 signing key in PKCS#8 v1 PEM (RFC 8410), derived from `seed`.
+pub fn ed25519_pem(seed: [u8; 32]) -> String {
+    let mut der = vec![
+        0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
+    ];
+    der.extend_from_slice(&seed);
+    format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    )
+}
+
+/// The SSH fingerprint the vault gives the Ed25519 key in `pem`: `SHA256:` and the
+/// unpadded standard base64 of the SHA-256 of the key's SSH public-key blob.
+pub fn ssh_fingerprint(pem: &str) -> String {
+    let public = crate::signing::public_key_ed25519(pem).unwrap();
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    for pair in public.public_key_hex.as_bytes().as_chunks::<2>().0 {
+        blob.push(u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap());
+    }
+    format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(crate::store::payload_hash(&blob))
+    )
+}
+
+/// Store `pem` as the signing key `id`, enrolled for agent SSH signing to `targets`, with
+/// local programs turned on as enrollment requires. Its incarnation is then set to
+/// `incarnation`, because the vault picks a random one and recorded samples must not
+/// change between runs. Returns the key's SSH fingerprint.
+pub fn enrolled_ssh_key(
+    store: &EncryptedStore,
+    id: &str,
+    incarnation: &str,
+    pem: &str,
+    targets: Vec<AgentSshTarget>,
+) -> String {
+    store
+        .create_audited(
+            id,
+            &VaultRecord::new_static(
+                CredentialKind::SigningKey,
+                "test",
+                pem.as_bytes().to_vec(),
+                None,
+            ),
+            AuditCtx::admin(AuditOp::Put),
+        )
+        .unwrap();
+    store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    store
+        .set_agent_ssh_audited(id, Some(AgentSsh { targets }), "operator")
+        .unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE credentials SET incarnation = ?2 WHERE credential_id = ?1",
+                [id, incarnation],
+            )
+        })
+        .unwrap();
+    ssh_fingerprint(pem)
+}
+
 /// A local `once` or `session` grant, the kind a phone's answer to a fleet-mode card
-/// stores, for the agent (if any) asking from one scope, optionally with the reviewed
-/// local-program use.
+/// stores, for the agent (if any) asking from one scope. A grant for a local program or
+/// an SSH key also stores the reviewed use, built by [`stored_local_use`].
 #[allow(clippy::too_many_arguments)]
 pub fn local_secret_grant(
     store: &EncryptedStore,
@@ -296,10 +407,11 @@ pub fn local_secret_grant(
     incarnation: &str,
     duration: &str,
     agent_id: Option<&str>,
-    local_use: Option<&str>,
+    local_use: Option<LocalUseRequest<'_>>,
     expires_at_ms: i64,
     last_use_ms: Option<i64>,
 ) {
+    let local_use = local_use.map(|request| stored_local_use(name, request));
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(
@@ -326,4 +438,55 @@ pub fn local_secret_grant(
 /// Serialize a stored column the way the store writes it.
 fn json<T: serde::Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string(value).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fingerprint helper agrees with the vault: the local-use sample pack records the
+    /// fingerprint the vault itself computed for the key with seed 11.
+    #[test]
+    fn ssh_fingerprint_matches_the_vault_recorded_one() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/secret-local-use-vectors-v1.2/vectors.json");
+        let pack: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let recorded = &pack["list"]["json"]["ssh_keys"][0]["fingerprint"];
+        assert!(recorded.is_string(), "{recorded}");
+        assert_eq!(ssh_fingerprint(&ed25519_pem([11; 32])), *recorded);
+    }
+
+    #[test]
+    fn stored_local_use_keeps_the_request_members_and_adds_the_ssh_key() {
+        let sudo = json!({"program": "sudo", "use": "sudo_password", "target": {"user": "root"},
+            "command": "apt upgrade", "workdir": "/home/alice", "purpose": "update packages",
+            "expects": "password prompt", "undoable": "no"});
+        let stored: Value =
+            serde_json::from_str(&stored_local_use("sudo", LocalUseRequest::Program(&sudo)))
+                .unwrap();
+        assert_eq!(stored, sudo);
+        let ssh = json!({"program": "ssh", "use": "ssh_sign",
+            "target": {"user": "alice", "host": "127.0.0.1", "port": 22},
+            "command": "ssh alice@127.0.0.1", "workdir": "/home/alice"});
+        let stored: Value = serde_json::from_str(&stored_local_use(
+            "signing:key",
+            LocalUseRequest::Ssh {
+                request: &ssh,
+                fingerprint: "SHA256:fp",
+            },
+        ))
+        .unwrap();
+        let mut expected = ssh.clone();
+        expected["key"] = json!({"credential_id": "signing:key", "fingerprint": "SHA256:fp"});
+        assert_eq!(stored, expected);
+    }
+
+    /// A shape today's vault never stores is refused rather than written into a sample.
+    #[test]
+    #[should_panic(expected = "not a valid local-use request")]
+    fn stored_local_use_refuses_a_shape_the_vault_never_stores() {
+        let curl = json!({"program": "curl", "use": "header", "target": "https://x.test",
+            "command": "curl -H", "workdir": "/"});
+        stored_local_use("sample", LocalUseRequest::Program(&curl));
+    }
 }

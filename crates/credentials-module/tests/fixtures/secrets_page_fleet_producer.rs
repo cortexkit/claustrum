@@ -278,7 +278,7 @@ async fn record(cases: &mut Map<String, Value>) {
     seed::mark_used(store, &flow_grant.id, NOW - 120_000);
     seed::local_secret_grant(
         store,
-        "01JFWD0000000000000000ONCE",
+        "01JFWD00000000000000001NCE",
         SECRET,
         INCARNATION,
         "once",

@@ -113,7 +113,7 @@ impl FleetSecretUse {
     }
 }
 
-fn signed_scope(destination: &SecretDestination) -> Option<SecretScope> {
+pub(super) fn signed_scope(destination: &SecretDestination) -> Option<SecretScope> {
     let fields = &destination.r#use;
     let (kind, extended) = match destination.kind {
         SecretKind::AgentApiKey => ("agent_api_key", fields.get("rules")),

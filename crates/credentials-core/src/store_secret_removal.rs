@@ -7,7 +7,9 @@
 
 use super::*;
 use crate::agent_secret::SecretError;
-use crate::fleet_record_guard::{remove_flow_install_grants, remove_secret_grant, SecretRemoval};
+use crate::fleet_record_guard::{
+    remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
+};
 use crate::store::fleet_records::{secrets::permission_mode_is_fleet, FleetRecordTransaction};
 use serde_json::{json, Value};
 
@@ -53,6 +55,40 @@ impl EncryptedStore {
             }
         }
         super::approval::revoke(tx, &self.audit_key, id, actor, now).map(Ok)
+    }
+
+    /// Remove the fleet secret row `id` (a `fleet:` id that `permissions.list` returned) in
+    /// the caller's transaction, by the same signed removal as a grant id. Returns `None`
+    /// when no secret grant of this computer carries that row, including on a vault that
+    /// has not switched, so the caller can try the bot-grant rows and keep their outcome.
+    pub(super) fn revoke_fleet_secret_row_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        actor: &str,
+        now: i64,
+        machine: Option<&str>,
+    ) -> rusqlite::Result<Option<Result<Value, SecretError>>> {
+        if !permission_mode_is_fleet(tx)? {
+            return Ok(None);
+        }
+        let records = FleetRecordTransaction::for_read(tx, self);
+        let now_ms = u64::try_from(now).unwrap_or_default();
+        match remove_secret_row(&records, id, machine, now_ms)? {
+            SecretRemoval::Removed => {
+                phone::audit(
+                    tx,
+                    &self.audit_key,
+                    AuditOp::SecretGrantRevoke,
+                    None,
+                    actor,
+                    &[b"fleet", id.as_bytes()],
+                )?;
+                Ok(Some(Ok(json!({"outcome":"revoked"}))))
+            }
+            SecretRemoval::Ambiguous => Ok(Some(Err(SecretError::InvalidParams))),
+            SecretRemoval::NotFound => Ok(None),
+        }
     }
 
     /// In fleet mode, remove this computer's accepted fleet grants for a flow install, of

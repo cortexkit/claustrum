@@ -185,11 +185,17 @@ impl EncryptedStore {
                 grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
             }
             grants.extend(local_permission_rows(conn, agent_id, now)?);
-            grants.extend(crate::fleet_record_guard::fleet_permission_rows(
-                &super::super::fleet_records::FleetRecordTransaction::for_read(&read, self),
-                agent_id,
-                u64::try_from(now).unwrap_or_default(),
+            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
+            let now_ms = u64::try_from(now).unwrap_or_default();
+            // Bot and secret fleet rows share the `fleet:` id space and list together,
+            // sorted by id. Bot rows alone come out in the order they always had.
+            let mut fleet_rows =
+                crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
+            fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
+                &records, agent_id, now_ms,
             )?);
+            fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            grants.extend(fleet_rows);
             Ok(json!({"grants":grants}))
         }).map_err(|_|SecretError::StoreError)
     }
@@ -213,6 +219,14 @@ impl EncryptedStore {
         machine: Option<&str>,
     ) -> Result<Value, SecretError> {
         if crate::fleet_record_guard::is_fleet_permission_id(id) {
+            // A secret row takes the signed secret removal; any other `fleet:` id is a bot
+            // row, revoked exactly as before.
+            if let Some(reply) = self
+                .fenced_write(|tx| self.revoke_fleet_secret_row_tx(tx, id, actor, now, machine))
+                .map_err(|_| SecretError::StoreError)?
+            {
+                return reply;
+            }
             let removed = self
                 .with_fleet_record_transaction_at(
                     || u64::try_from(now).unwrap_or_default(),

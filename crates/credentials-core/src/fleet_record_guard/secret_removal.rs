@@ -25,8 +25,9 @@ pub(crate) enum SecretRemoval {
 
 /// This computer's accepted secret grants that still allow use, each with the row keys
 /// that still do: not replaced, not expired, not cancelled by a signed revoke and not
-/// narrowed by an earlier local removal.
-fn live_own_grants(
+/// narrowed by an earlier local removal. `permissions.list` lists exactly these rows, so a
+/// listed fleet secret row is always one a removal can find.
+pub(super) fn live_own_grants(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,
     now: u64,
@@ -101,6 +102,47 @@ pub(crate) fn remove_secret_grant(
             Ok(SecretRemoval::Removed)
         }
     }
+}
+
+/// Remove the `permissions.list` row `id` (`fleet:` followed by a row key): every accepted
+/// secret grant of this computer that still allows use through that row stops serving here
+/// before this returns, and each gets one queued whole-grant revoke, the same way as
+/// [`remove_secret_grant`]. Inert copies of other computers' grants are never matched,
+/// even when they carry the same row key.
+///
+/// A secret grant this vault accepts always has exactly one row: preparation builds a
+/// single row, and delivery finalizes a record with any other row count as `not_prepared`.
+/// So cancelling such a grant as a whole removes exactly the listed row and nothing
+/// beside it. A matching grant with more than one row would break that, so it refuses
+/// `Ambiguous` and changes nothing rather than cancel sibling rows too. `NotFound` means
+/// no own secret grant carries the row; the caller then tries the bot-grant rows.
+pub(crate) fn remove_secret_row(
+    tx: &FleetRecordTransaction<'_, '_>,
+    id: &str,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<SecretRemoval> {
+    let fleet = tx.current_fleet()?;
+    if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
+        return Ok(SecretRemoval::NotFound);
+    }
+    let matching: Vec<_> = live_own_grants(tx, &fleet, now)?
+        .into_iter()
+        .filter(|(_, rows)| {
+            rows.iter()
+                .any(|row_key| super::fleet_permission_id(row_key) == id)
+        })
+        .collect();
+    if matching.is_empty() {
+        return Ok(SecretRemoval::NotFound);
+    }
+    if matching.iter().any(|(grant, _)| grant.rows.len() != 1) {
+        return Ok(SecretRemoval::Ambiguous);
+    }
+    for (grant, rows) in matching {
+        tx.queue_local_grant_revoke(&fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
+    }
+    Ok(SecretRemoval::Removed)
 }
 
 /// Remove every accepted fleet grant this computer holds for an install of a flow, of one

@@ -2473,11 +2473,11 @@ fn route_open_body(consumer_module_id: &str) -> Result<Value, CredentialResolver
     ))
 }
 
-/// Return the launch nonce from the read result. Missing or blank nonces are
-/// `AuthRequired`; an I/O failure while reading one is `Transport`. Without the
-/// nonce the route would open unscoped, so the caller must stop before sending
-/// anything; returning an error (never panicking) lets a module process refuse
-/// cleanly and report why.
+/// The nonce from a read of it, or an `AuthRequired` refusal when there is none or
+/// it can't be read. The nonce is handed over once at launch, so a failed read does
+/// not recover by retrying. Without the nonce the route would open unscoped, so the
+/// caller must stop before sending anything; returning an error (never panicking)
+/// lets a module process refuse cleanly and report why, instead of crashing.
 #[cfg(feature = "transport")]
 fn required_launch_nonce(
     read: Result<Option<String>, String>,
@@ -2488,9 +2488,12 @@ fn required_launch_nonce(
             CredentialErrorClass::AuthRequired,
             "credential consumer requires a non-empty launch nonce for the reserved principal",
         )),
-        Err(error) => Err(CredentialResolverError::transport(format!(
-            "credential consumer could not read the launch nonce for the reserved principal: {error}"
-        ))),
+        Err(error) => Err(CredentialResolverError::new(
+            CredentialErrorClass::AuthRequired,
+            format!(
+                "credential consumer could not read the launch nonce for the reserved principal: {error}"
+            ),
+        )),
     }
 }
 
@@ -3760,7 +3763,11 @@ mod tests {
             required_launch_nonce(Ok(Some("nonce".to_string()))).unwrap(),
             "nonce"
         );
-        for read in [Ok(None), Ok(Some("  ".to_string()))] {
+        for read in [
+            Ok(None),
+            Ok(Some("  ".to_string())),
+            Err("descriptor 3 is not open".to_string()),
+        ] {
             let result = std::panic::catch_unwind(|| required_launch_nonce(read.clone()));
             let refusal = result
                 .unwrap_or_else(|_| panic!("{read:?} panicked instead of refusing"))
@@ -3773,11 +3780,6 @@ mod tests {
             assert!(!refusal.retryable(), "{read:?}");
         }
 
-        let read = Err("descriptor 3 is not open".to_string());
-        let refusal = required_launch_nonce(read)
-            .expect_err("an unreadable nonce must not open an unscoped route");
-        assert_eq!(refusal.class, CredentialErrorClass::Transport);
-        assert!(refusal.retryable());
     }
 
     #[test]

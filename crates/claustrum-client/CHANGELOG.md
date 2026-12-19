@@ -9,8 +9,6 @@
 - Oversized or undecodable handshake messages report `InvalidResponse`, outbound
   handshake encoding failures report `Permanent`, and random-source failures
   report `Unavailable`: none is evidence that the caller must reauthenticate.
-- A launch-nonce read failure now reports `Transport`; an absent or blank nonce
-  remains `AuthRequired` because opening without one would silently lose scope.
 
 ## 0.23.0
 

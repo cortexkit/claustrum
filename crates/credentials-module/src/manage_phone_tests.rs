@@ -152,8 +152,19 @@ async fn call_as(
 
 async fn call_named(
     rig: &Rig,
-    (phone, roster): (&PhoneCaller, RosterReply),
+    caller: (&PhoneCaller, RosterReply),
     names: ComputerNames,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    let modules = ModuleNames::default();
+    call_with(rig, caller, (names, modules), method, params).await
+}
+
+async fn call_with(
+    rig: &Rig,
+    (phone, roster): (&PhoneCaller, RosterReply),
+    (names, modules): (ComputerNames, ModuleNames),
     method: &str,
     params: Value,
 ) -> Option<Value> {
@@ -164,7 +175,7 @@ async fn call_named(
     };
     let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
     let roster = (std::future::ready(roster), deadline);
-    let names = std::future::ready(names);
+    let names = (std::future::ready(names), std::future::ready(modules));
     serve_with_roster(&rig.admin, phone, &route, (method, &params), roster, names).await
 }
 
@@ -329,10 +340,20 @@ fn assert_one_phone_request(request: &Value, method: &str) {
     assert_eq!(request["route_epoch"], EPOCH, "{method}");
     assert_eq!(request["kind"], "operation", "{method}");
     assert_eq!(request["operation"], method, "{method}");
-    assert!(
-        request["summary"].as_str().unwrap().len() <= MAX_MANAGE_SUMMARY_BYTES,
-        "{method}"
-    );
+    let summary = request["summary"].as_str().unwrap();
+    assert!(daemon_accepts(summary), "{method}: {summary}");
+}
+
+/// Whether the daemon shows `summary` in its `operator.confirm` prompt, by the same
+/// three checks it applies: 1 to 200 characters, no whitespace at either end, and
+/// every character one a single printable line may hold.
+fn daemon_accepts(summary: &str) -> bool {
+    (1..=200).contains(&summary.chars().count())
+        && !summary.starts_with(char::is_whitespace)
+        && !summary.ends_with(char::is_whitespace)
+        && summary
+            .chars()
+            .all(subc_protocol::manifest::is_display_safe_char)
 }
 
 #[test]
@@ -411,7 +432,10 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
         epochs: &rig.epochs,
     };
     let late = (std::future::pending(), tokio::time::Instant::now());
-    let names = std::future::ready(ComputerNames::default());
+    let names = (
+        std::future::ready(ComputerNames::default()),
+        std::future::ready(ModuleNames::default()),
+    );
     let reply = serve_with_roster(&rig.admin, &phone(), &route, (LOGOUT, &good), late, names).await;
     assert_eq!(code(&reply.unwrap()), "pairing_unavailable");
 
@@ -1042,16 +1066,34 @@ fn each_row_operation_reaches_what_its_mechanism_reaches() {
     );
 }
 
-/// A removed permission names its holder, what it allowed and what it covered.
+/// A removed permission is named by its holder's label, as the permission list shows
+/// it: an enrolled consumer's display name, else a module's display name from the
+/// daemon's catalog. Without either it names the principal id and what it covers.
 #[tokio::test]
-async fn a_revoke_grant_summary_names_the_holder_the_action_and_the_subject() {
-    let rig = rig(120);
+async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
+    let declined = refused(error_codes::OPERATOR_DECLINED, json!({"reason":"person"}));
+    let rig = rig_with(120, Some(Ok(declined)), |_, _| None);
     let _ = key(&rig.store);
     let body = json!({"grant_id":grant(&rig.store)});
-    call(&rig, REVOKE_GRANT, body).await;
+    call(&rig, REVOKE_GRANT, body.clone()).await;
+    let catalog = decode_module_names(&json!({"modules":[
+        {"module_id":"plexus","display_name":"Plexus","ready":true},
+        {"module_id":"engram"},
+    ]}));
+    let names = (decode_computer_names(&computers()), catalog);
+    call_with(&rig, (&phone(), Ok(roster())), names, REVOKE_GRANT, body).await;
+    let summaries: Vec<Value> = requests(&rig)
+        .iter()
+        .map(|request| request["summary"].clone())
+        .collect();
     assert_eq!(
-        requests(&rig)[0]["summary"],
-        format!("Remove a permission on {THIS_NAME}: plexus can use {ROW}.")
+        summaries,
+        [
+            json!(format!(
+                "Remove a permission on {THIS_NAME}: plexus access to {ROW}."
+            )),
+            json!(format!("Remove a permission on {THIS_NAME}: Plexus.")),
+        ]
     );
 
     let grant = |kind: &str, selector_kind, selector: &str, operation| ReadGrant {
@@ -1070,8 +1112,11 @@ async fn a_revoke_grant_summary_names_the_holder_the_action_and_the_subject() {
     );
     assert_eq!(
         grant_summary(&category, Some("ChatGPT for Pi"), None, None),
-        "Remove a permission on the computer it was sent to: ChatGPT for Pi can see every \
-         key in llm-provider."
+        "Remove a permission on the computer it was sent to: ChatGPT for Pi."
+    );
+    assert_eq!(
+        grant_summary(&category, None, None, Some("Den")),
+        "Remove a permission on Den: openai-auth-pi access to every key in llm-provider."
     );
     let audience = grant(
         "enrolled",
@@ -1081,17 +1126,47 @@ async fn a_revoke_grant_summary_names_the_holder_the_action_and_the_subject() {
     );
     assert_eq!(
         grant_summary(&audience, None, None, Some("Den")),
-        "Remove a permission on Den: openai-auth-pi can get account tokens for engram."
+        "Remove a permission on Den: openai-auth-pi access to engram."
     );
     let exact = grant("reserved", SelectorKind::Exact, ID, GrantOperation::Seal);
     assert_eq!(
         grant_summary(&exact, None, None, Some("Den")),
-        format!("Remove a permission on Den: openai-auth-pi can seal messages for {ID}.")
+        format!("Remove a permission on Den: openai-auth-pi access to {ID}.")
+    );
+    let account = grant(
+        "reserved",
+        SelectorKind::Exact,
+        "cortexkit-account",
+        GrantOperation::AccountIdentity,
+    );
+    assert_eq!(
+        grant_summary(&account, None, None, Some("Den")),
+        "Remove a permission on Den: openai-auth-pi access to this computer's CortexKit \
+         account."
     );
 }
 
+/// The daemon's catalog is read tolerantly: an entry without a module id or a usable
+/// display name names nothing, a name is cleaned, and a refusal names nothing.
+#[test]
+fn module_names_decode_tolerantly() {
+    let names = decode_module_names(&json!({"modules":[
+        {"module_id":"plexus","display_name":"Plexus\nRouter"},
+        {"module_id":"engram","display_name":"\u{202e}"},
+        {"module_id":"aft","display_name":7},
+        {"display_name":"Orphan"},
+        "not an object",
+    ]}));
+    assert_eq!(names.name("plexus"), Some("Plexus Router"));
+    for module in ["engram", "aft", "Orphan"] {
+        assert_eq!(names.name(module), None, "{module}");
+    }
+    let refused = json!({"error":{"code":"not_authorized","class":"permanent"}});
+    assert_eq!(decode_module_names(&refused), ModuleNames::default());
+}
 /// Connected Devices' reply is read tolerantly: entries without a usable name or
-/// fingerprint name nothing, and a refusal names nothing at all.
+/// fingerprint name nothing, a name is cleaned of characters a summary can't hold,
+/// and a refusal names nothing at all.
 #[test]
 fn computer_names_decode_tolerantly() {
     let names = decode_computer_names(&json!({
@@ -1110,7 +1185,9 @@ fn computer_names_decode_tolerantly() {
     let member = |digit: &str| format!("{MEMBER_ID_PREFIX}{}", digit.repeat(32));
     assert_eq!(names.name(&member("0")), Some("Work MacBook"));
     assert_eq!(names.name(&member("1")), Some("Home iMac"));
-    for digit in ["2", "3", "4", "5"] {
+    // A character the daemon refuses is cleaned out of a name, not a reason to drop it.
+    assert_eq!(names.name(&member("4")), Some("Den"));
+    for digit in ["2", "3", "5"] {
         assert_eq!(names.name(&member(digit)), None, "{digit}");
     }
     assert_eq!(names.this_computer(&Roster(None)), Some("Work MacBook"));
@@ -1129,13 +1206,13 @@ fn computer_names_decode_tolerantly() {
     assert_eq!(decode_computer_names(&json!([])), ComputerNames::default());
 }
 
+/// A version is named by its UTC date only: the vault doesn't know the person's time
+/// zone, so it shows no time of day.
 #[test]
-fn times_read_as_day_month_year_and_utc_minutes() {
-    assert_eq!(shown_time(1_797_631_980_000), "18 Dec 2026, 22:13 UTC");
-    assert_eq!(
-        shown_time(1_797_631_980_000 - 22 * 3_600_000),
-        "18 Dec 2026, 00:13 UTC"
-    );
+fn dates_read_as_day_month_year_from_the_utc_date() {
+    // 22:13 UTC on 18 Dec 2026, and two hours later, past midnight UTC.
+    assert_eq!(shown_date(1_797_631_980_000), "18 Dec 2026");
+    assert_eq!(shown_date(1_797_631_980_000 + 2 * 3_600_000), "19 Dec 2026");
 }
 
 fn versions(count: usize) -> Vec<Version> {
@@ -1149,54 +1226,330 @@ fn versions(count: usize) -> Vec<Version> {
 }
 
 #[test]
-fn a_sync_resolve_summary_names_the_kept_and_replaced_versions() {
-    let mut versions = versions(2);
-    versions[1].computer = ANOTHER_COMPUTER.into();
+fn a_sync_resolve_summary_names_the_kept_copy_and_counts_the_others() {
+    let mut two = versions(2);
+    two[1].computer = ANOTHER_COMPUTER.into();
     assert_eq!(
-        resolve_summary("OpenAI (work)", &versions),
-        "Keep one version of OpenAI (work) on all your computers and replace the others. \
-         Keep: saved on Computer 0 on 14 Nov 2023, 22:13 UTC. Replace: saved on another \
-         computer on 14 Nov 2023, 22:13 UTC."
+        resolve_summary("OpenAI (work)", &two),
+        "Keep the copy of OpenAI (work) saved on Computer 0 on 14 Nov 2023 and replace the \
+         copy saved on another computer."
+    );
+    assert_eq!(
+        resolve_summary("OpenAI (work)", &versions(3)),
+        "Keep the copy of OpenAI (work) saved on Computer 0 on 14 Nov 2023 and replace 2 \
+         other copies."
     );
 }
 
-/// At the 256-candidate maximum the summary keeps whole entries, ends with
-/// "and N more", and the kept entry, the listed entries and N are every candidate.
+/// At the 256-candidate maximum the summary is still one sentence: it counts the
+/// replaced copies and lists none of them.
 #[test]
-fn a_full_sync_resolve_summary_stays_within_the_bound() {
+fn a_full_sync_resolve_summary_counts_the_replaced_copies() {
     let summary = resolve_summary("credential:apikey:many", &versions(256));
-    assert!(
-        summary.len() <= MAX_MANAGE_SUMMARY_BYTES,
-        "{}",
-        summary.len()
+    assert_eq!(
+        summary,
+        "Keep the copy of credential:apikey:many saved on Computer 0 on 14 Nov 2023 and \
+         replace 255 other copies."
     );
-    let (listed, rest) = summary.rsplit_once("; and ").unwrap();
-    let more: usize = rest.strip_suffix(" more.").unwrap().parse().unwrap();
-    assert_eq!(listed.matches("saved on ").count() + more, 256);
-    assert!(more > 0);
 }
 
-/// A summary of exactly `MAX_MANAGE_SUMMARY_BYTES` is kept whole; one byte more drops the
-/// last entry for "and 1 more".
+fn clear_plan() -> AdminOpBody {
+    AdminOpBody::SetPlan {
+        v: 2,
+        credential_id: ID.into(),
+        plan_tier: None,
+        since_ms: None,
+        items: None,
+    }
+}
+
+fn logout() -> AdminOpBody {
+    AdminOpBody::Logout {
+        v: 1,
+        id: ID.into(),
+    }
+}
+
+/// A summary of exactly `MAX_MANAGE_SUMMARY_CHARS` characters is kept whole; one more
+/// character cuts the row. Characters are counted, not bytes: each "é" is two bytes.
 #[test]
-fn manage_summary_keeps_2048_bytes_and_shortens_2049() {
-    let mut count = 1;
-    let base = loop {
-        let length = resolve_summary("k", &versions(count)).len();
-        if MAX_MANAGE_SUMMARY_BYTES - length < 150 {
-            break MAX_MANAGE_SUMMARY_BYTES - length;
-        }
-        count += 1;
-    };
-    let exact = "k".repeat(1 + base);
-    let whole = resolve_summary(&exact, &versions(count));
-    assert_eq!(whole.len(), MAX_MANAGE_SUMMARY_BYTES);
-    assert!(!whole.contains(" more."));
-    let over = resolve_summary(&format!("{exact}k"), &versions(count));
-    assert!(over.len() <= MAX_MANAGE_SUMMARY_BYTES);
-    assert!(over.ends_with(" and 1 more."), "{over}");
+fn manage_summary_keeps_200_chars_and_shortens_201() {
+    // "Clear the plan for " and " on all your computers." are 42 characters.
+    let exact = "é".repeat(MAX_MANAGE_SUMMARY_CHARS - 42);
+    let whole = row_summary(&clear_plan(), &exact, None, &Reach::Sync);
+    assert_eq!(
+        whole,
+        format!("Clear the plan for {exact} on all your computers.")
+    );
+    assert_eq!(whole.chars().count(), 200);
+    assert!(daemon_accepts(&whole));
+    let over = row_summary(&clear_plan(), &format!("{exact}é"), None, &Reach::Sync);
+    assert_eq!(
+        over,
+        format!(
+            "Clear the plan for {}… on all your computers.",
+            "é".repeat(47)
+        )
+    );
+    assert!(daemon_accepts(&over));
 }
 
+/// Every operation's summary passes the daemon's rule with each name at its
+/// longest: an 80-character row name with a 64-byte label, a 40-character computer
+/// name, a holder longer than the whole summary, a long audience, the longest plan
+/// tier and allowance, and a 256-candidate same-name choice. Names use characters
+/// wider than one byte where their grammar allows it.
+#[test]
+fn every_summary_from_the_longest_names_passes_the_daemons_rule() {
+    let label = "l".repeat(64);
+    let words = RowWords {
+        name: "名".repeat(80),
+        label: Some(label.clone()),
+        plan_name: None,
+    };
+    let id = format!("apikey:openai:{label}");
+    let row = row_text(Some(&words), &id);
+    assert_eq!(row.chars().count(), 80 + 64 + 3);
+    let computer = "電".repeat(40);
+    let tier = format!("t{}", "0".repeat(31));
+    let row_ops = [
+        logout(),
+        AdminOpBody::Reactivate {
+            v: 1,
+            id: id.clone(),
+        },
+        AdminOpBody::ClearCondition {
+            v: 1,
+            credential_id: id.clone(),
+        },
+        AdminOpBody::Remove {
+            v: 1,
+            id: id.clone(),
+            items: None,
+        },
+        AdminOpBody::SetPlan {
+            v: 2,
+            credential_id: id.clone(),
+            plan_tier: Some(tier),
+            since_ms: None,
+            items: None,
+        },
+        clear_plan(),
+        AdminOpBody::SetChargeBasis {
+            v: 3,
+            credential_id: id.clone(),
+            incarnation: None,
+            charge_basis: Some(ChargeBasis::MeteredApi),
+            allowance: Some(json!({"amount":"12345678901234567.99","unit":"u".repeat(32)})),
+            items: None,
+        },
+        AdminOpBody::SetChargeBasis {
+            v: 3,
+            credential_id: id.clone(),
+            incarnation: None,
+            charge_basis: None,
+            allowance: None,
+            items: None,
+        },
+    ];
+    let reaches = [
+        Reach::Sync,
+        Reach::Copies,
+        Reach::Here(Some(computer.clone())),
+        Reach::Here(None),
+    ];
+    let mut summaries = Vec::new();
+    for op in &row_ops {
+        for reach in &reaches {
+            summaries.push(row_summary(op, &row, Some(&words), reach));
+        }
+    }
+    let operations = [
+        GrantOperation::Read,
+        GrantOperation::List,
+        GrantOperation::Sign,
+        GrantOperation::Open,
+        GrantOperation::Seal,
+        GrantOperation::Deposit,
+        GrantOperation::AccountToken,
+        GrantOperation::PolicyToken,
+        GrantOperation::InstallationToken,
+        GrantOperation::AccountIdentity,
+    ];
+    let audience = "a".repeat(300);
+    let selectors = [
+        (SelectorKind::Exact, id.as_str()),
+        (SelectorKind::Category, "llm-provider-with-a-long-name-xy"),
+        (SelectorKind::Audience, audience.as_str()),
+    ];
+    // A reserved module id has no length bound; a display name holds up to 40
+    // characters, and a catalog name is not bounded here.
+    let holder = "m".repeat(300);
+    for operation in operations {
+        for (selector_kind, selector) in selectors {
+            let grant = ReadGrant {
+                principal_kind: "reserved".into(),
+                principal_id: holder.clone(),
+                selector_kind,
+                selector: selector.into(),
+                operation,
+                created_at_ms: 0,
+            };
+            for label in [None, Some("名".repeat(300))] {
+                summaries.push(grant_summary(
+                    &grant,
+                    label.as_deref(),
+                    Some(&words),
+                    Some(&computer),
+                ));
+            }
+        }
+    }
+    for count in [2, 256] {
+        let named: Vec<Version> = versions(count)
+            .into_iter()
+            .map(|version| Version {
+                computer: computer.clone(),
+                ..version
+            })
+            .collect();
+        summaries.push(resolve_summary(&row, &named));
+    }
+    for summary in &summaries {
+        assert!(daemon_accepts(summary), "{summary}");
+    }
+}
+
+/// A newline, a tab or a right-to-left override inside a row name, label, computer
+/// name or holder name becomes a space, and each run of spaces becomes one.
+#[test]
+fn names_are_cleaned_of_characters_the_daemon_refuses() {
+    let words = RowWords {
+        name: "Open\nAI".into(),
+        label: Some("work\t \u{202e}team".into()),
+        plan_name: None,
+    };
+    let row = row_text(Some(&words), "apikey:openai:x");
+    assert_eq!(row, "Open AI (work team)");
+    let names = decode_computer_names(&json!({
+        "self":{"machine_id":"m","fingerprint":"0".repeat(32),"name":"\tWork\nMac\u{202e}Book "},
+    }));
+    let computer = names.this_computer(&Roster(None)).map(str::to_owned);
+    assert_eq!(computer.as_deref(), Some("Work Mac Book"));
+    let summary = row_summary(&logout(), &row, Some(&words), &Reach::Here(computer));
+    assert_eq!(summary, "Sign out of Open AI (work team) on Work Mac Book.");
+    assert!(daemon_accepts(&summary));
+    let grant = ReadGrant {
+        principal_kind: "enrolled".into(),
+        principal_id: "anthropic-auth-pi".into(),
+        selector_kind: SelectorKind::Exact,
+        selector: ID.into(),
+        operation: GrantOperation::Read,
+        created_at_ms: 0,
+    };
+    let summary = grant_summary(&grant, Some("My\nClaude\t\u{202e}"), None, Some("Den"));
+    assert_eq!(summary, "Remove a permission on Den: My Claude.");
+    // A name with nothing printable left falls back as if it had none.
+    let summary = grant_summary(&grant, Some("\u{202e}\n"), None, Some("Den"));
+    assert_eq!(
+        summary,
+        format!("Remove a permission on Den: anthropic-auth-pi access to {ID}.")
+    );
+}
+
+/// Shortening cuts the row to 48 characters and each computer to 32 first, the holder
+/// to 32 only if that is not enough, and the row further only as the last resort.
+/// Each cut name ends in "…"; the words around the names are never cut.
+#[test]
+fn shortening_cuts_names_in_order_and_keeps_the_fixed_words() {
+    let (r, c, h) = ("R".repeat(150), "C".repeat(40), "H".repeat(60));
+    let summary = row_summary(&logout(), &r, None, &Reach::Here(Some(c.clone())));
+    assert_eq!(
+        summary,
+        format!("Sign out of {}… on {}….", "R".repeat(47), "C".repeat(31))
+    );
+    let grant = ReadGrant {
+        principal_kind: "reserved".into(),
+        principal_id: h.clone(),
+        selector_kind: SelectorKind::Exact,
+        selector: r.clone(),
+        operation: GrantOperation::Read,
+        created_at_ms: 0,
+    };
+    // The row and computer cuts are enough, so the holder stays whole.
+    assert_eq!(
+        grant_summary(&grant, None, None, Some(&c)),
+        format!(
+            "Remove a permission on {}…: {h} access to {}….",
+            "C".repeat(31),
+            "R".repeat(47)
+        )
+    );
+    // With no row to cut, the holder is cut next.
+    let long_holder = "H".repeat(170);
+    assert_eq!(
+        grant_summary(&grant, Some(&long_holder), None, Some(&c)),
+        format!(
+            "Remove a permission on {}…: {}….",
+            "C".repeat(31),
+            "H".repeat(31)
+        )
+    );
+    // Past every fixed cut, the row is cut as far as it takes and the words stay.
+    let words = "w".repeat(180);
+    let fitted = Sentence::default()
+        .words(&words)
+        .name(Fill::Row, &"r".repeat(60))
+        .words(".")
+        .fit();
+    assert_eq!(fitted, format!("{words}{}….", "r".repeat(18)));
+    assert_eq!(fitted.chars().count(), 200);
+}
+
+/// A company gateway row is named the way Sign-ins & keys titles it: by the
+/// `gateway.name` that `connectors.list` shows, never by its credential id.
+#[tokio::test]
+async fn a_gateway_row_is_named_by_its_gateway_name() {
+    const GATEWAY: &str = "apikey:openai-gw-acme:team";
+    let rig = rig(121);
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"inert".to_vec(), None);
+    rig.store
+        .gateway_create_audited(
+            GATEWAY,
+            &record,
+            &credentials_core::GatewaySettings {
+                base_url: "https://gateway.example.com/v1".into(),
+                auth: credentials_core::GatewayAuth {
+                    header: "authorization".into(),
+                    scheme: "bearer".into(),
+                },
+                headers: vec![],
+            },
+            &["openai-gw-acme".into()],
+            AuditCtx::admin(AuditOp::Put),
+            credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    let (list, _) = crate::connectors::list(&rig.store, 0).unwrap();
+    let listed = list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == GATEWAY)
+        .unwrap();
+    assert_eq!(listed["gateway"]["name"], "acme");
+    let incarnation = rig.store.credential_incarnation(GATEWAY).unwrap();
+    call(
+        &rig,
+        LOGOUT,
+        json!({"id":GATEWAY,"incarnation":incarnation}),
+    )
+    .await;
+    assert_eq!(
+        requests(&rig)[0]["summary"],
+        format!("Sign out of acme (team) on {THIS_NAME}.")
+    );
+}
 /// No value, payload or digest of a stored key reaches a reply, refusal or summary.
 #[tokio::test]
 async fn no_secret_bytes_reach_a_reply_a_refusal_or_a_summary() {

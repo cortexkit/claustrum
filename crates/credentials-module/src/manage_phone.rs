@@ -33,7 +33,7 @@ use credentials_core::store::{
     SyncResolveCandidate,
 };
 use serde_json::{json, Map, Value};
-use subc_protocol::manifest::{ManagementOperation, ManagementOperationKind};
+use subc_protocol::manifest::{is_display_safe_char, ManagementOperation, ManagementOperationKind};
 use subc_protocol::session::{OperatorConfirmKind, OperatorConfirmRequest};
 use subc_protocol::EnvelopeHeader;
 
@@ -128,8 +128,9 @@ pub(crate) fn with_operations(
     operations
 }
 
-// THRESHOLD: bound the UTF-8 bytes of one phone confirmation summary.
-pub(crate) const MAX_MANAGE_SUMMARY_BYTES: usize = 2048;
+// THRESHOLD: the daemon refuses an `operator.confirm` summary longer than this many
+// characters (Unicode scalar values), so the phone would never see the prompt.
+pub(crate) const MAX_MANAGE_SUMMARY_CHARS: usize = 200;
 
 /// Serve one `manage.*` request on a phone route. `None` means the route was rebound
 /// while the change waited, so nothing was applied and nothing is sent.
@@ -170,28 +171,34 @@ pub(crate) async fn serve_on(
     let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
     let outbound = admin.home().outbound();
     let roster = federation::callosum_lookup(outbound, "callosum.paired_devices_read", deadline);
-    // Not sent until a summary needs it, so a change that never prompts asks nothing.
+    // Neither is sent until a summary needs it, so a change that never prompts asks
+    // nothing.
     let names = read_computer_names(outbound, deadline);
+    let modules = read_module_names(outbound, deadline);
     serve_with_roster(
         admin,
         phone,
         route,
         (method, params),
         (roster, deadline),
-        names,
+        (names, modules),
     )
     .await
 }
 
-/// [`serve_on`] with the pairing roster read and the computer names supplied by the
-/// caller, so tests can script Callosum's and Connected Devices' answers.
+/// [`serve_on`] with the pairing roster read, the computer names and the module names
+/// supplied by the caller, so tests can script Callosum's, Connected Devices' and the
+/// daemon's answers.
 pub(crate) async fn serve_with_roster(
     admin: &AdminSurface,
     phone: &PhoneCaller,
     route: &Route<'_>,
     (method, params): (&str, &Value),
     roster: (impl Future<Output = RosterReply>, tokio::time::Instant),
-    names: impl Future<Output = ComputerNames>,
+    names: (
+        impl Future<Output = ComputerNames>,
+        impl Future<Output = ModuleNames>,
+    ),
 ) -> Option<Value> {
     match admit(admin, phone, method, params, roster).await {
         Ok((change, roster)) => change.run(admin, phone, route, &roster, names).await,
@@ -411,7 +418,10 @@ impl Change {
         phone: &PhoneCaller,
         route: &Route<'_>,
         roster: &Roster,
-        names: impl Future<Output = ComputerNames>,
+        (names, modules): (
+            impl Future<Output = ComputerNames>,
+            impl Future<Output = ModuleNames>,
+        ),
     ) -> Option<Value> {
         let store = std::sync::Arc::clone(admin.manage_store());
         let actor = format!("operator_device:{}", phone.device().route_id());
@@ -437,6 +447,14 @@ impl Change {
                     Ok(Ok(Some(found))) => found,
                     Ok(Ok(None)) => return Some(not_found()),
                     _ => return Some(SecretError::StoreError.body()),
+                };
+                // A module holder has no stored label; the daemon's catalog may name it.
+                let holder = match holder {
+                    Some(label) => Some(label),
+                    None if grant.principal_kind == "reserved" => {
+                        modules.await.name(&grant.principal_id).map(str::to_owned)
+                    }
+                    None => None,
                 };
                 let names = names.await;
                 let summary = grant_summary(
@@ -757,9 +775,10 @@ pub(crate) async fn read_computer_names(
 /// Decode a `callosum.computers_read` reply,
 /// `{"self":{"machine_id","fingerprint","name"?},"computers":[{"machine_id","fingerprint","name"?}]}`.
 /// `fingerprint` is the 32 lowercase hex of the computer's `fed-computer:` member
-/// id. An entry whose `name` is missing, not a string or not safe to show names
-/// nothing, as does an entry without a usable fingerprint (except that the `self`
-/// entry still names this computer). A refusal names nothing.
+/// id. A `name` is cleaned by [`sanitized`]; an entry whose `name` is missing, not a
+/// string or empty once cleaned names nothing, as does an entry without a usable
+/// fingerprint (except that the `self` entry still names this computer). A refusal
+/// names nothing.
 pub(crate) fn decode_computer_names(reply: &Value) -> ComputerNames {
     let mut names = ComputerNames::default();
     if reply.get("error").is_some() {
@@ -773,11 +792,15 @@ pub(crate) fn decode_computer_names(reply: &Value) -> ComputerNames {
         .flatten()
         .map(|entry| (entry, false));
     for (entry, is_self) in own.chain(others) {
-        let Some(name) = entry.get("name").and_then(Value::as_str).and_then(shown) else {
+        let Some(name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(sanitized)
+        else {
             continue;
         };
         if is_self {
-            names.own = Some(name.to_owned());
+            names.own = Some(name.clone());
         }
         let fingerprint = entry
             .get("fingerprint")
@@ -788,14 +811,66 @@ pub(crate) fn decode_computer_names(reply: &Value) -> ComputerNames {
         if let Some(fingerprint) = fingerprint {
             names
                 .by_member
-                .insert(format!("{MEMBER_ID_PREFIX}{fingerprint}"), name.to_owned());
+                .insert(format!("{MEMBER_ID_PREFIX}{fingerprint}"), name);
         }
     }
     names
 }
 
+/// Modules' display names by module id, as the daemon's `catalog.list` gives them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModuleNames(BTreeMap<String, String>);
+
+impl ModuleNames {
+    /// The display name of the module whose id is `module_id`.
+    pub(crate) fn name(&self, module_id: &str) -> Option<&str> {
+        self.0.get(module_id).map(String::as_str)
+    }
+}
+
+/// Every module's display name from the daemon's `catalog.list`, read before
+/// `deadline`. A refusal or no answer leaves every module unnamed.
+pub(crate) async fn read_module_names(
+    outbound: Option<&federation::OutboundClient>,
+    deadline: tokio::time::Instant,
+) -> ModuleNames {
+    let left = deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .filter(|left| !left.is_zero());
+    let (Some(outbound), Some(left)) = (outbound, left) else {
+        return ModuleNames::default();
+    };
+    match outbound
+        .control_request(&json!({"op":"catalog.list"}), left)
+        .await
+    {
+        Ok(reply) => decode_module_names(&reply),
+        Err(_) => ModuleNames::default(),
+    }
+}
+
+/// Decode a `catalog.list` reply, `{"modules":[{"module_id","display_name"?,…}]}`.
+/// A `display_name` is cleaned by [`sanitized`]; an entry without a string
+/// `module_id`, or whose name is missing or empty once cleaned, names nothing.
+pub(crate) fn decode_module_names(reply: &Value) -> ModuleNames {
+    let modules = reply.get("modules").and_then(Value::as_array);
+    ModuleNames(
+        modules
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.get("module_id")?.as_str()?;
+                let name = sanitized(entry.get("display_name")?.as_str()?)?;
+                Some((id.to_owned(), name))
+            })
+            .collect(),
+    )
+}
+
 /// `text` when the phone's system prompt can show it: not empty, not padded, at
-/// most 200 characters and free of invisible or control characters.
+/// most 200 characters and free of invisible or control characters. Used for short
+/// values with a fixed grammar (a plan tier, an allowance); names go through
+/// [`sanitized`] instead.
 fn shown(text: &str) -> Option<&str> {
     (!text.is_empty()
         && text.trim() == text
@@ -803,21 +878,135 @@ fn shown(text: &str) -> Option<&str> {
     .then_some(text)
 }
 
-fn on_computer(name: Option<&str>) -> String {
-    format!("on {}", name.unwrap_or(SENT_TO))
+/// A name as one printable line: each character the daemon refuses in a summary
+/// becomes a space, each run of whitespace becomes one space, and the ends are
+/// trimmed. `None` when nothing is left.
+fn sanitized(text: &str) -> Option<String> {
+    let safe: String = text
+        .chars()
+        .map(|c| if is_display_safe_char(c) { c } else { ' ' })
+        .collect();
+    let line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// What a name in a summary stands for, which decides how it is shortened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fill {
+    /// A row, or what a permission covers.
+    Row,
+    Computer,
+    /// Who holds a permission.
+    Holder,
+}
+
+/// How many characters a row, computer or holder name is cut to when a summary is
+/// too long, counting the closing "…".
+const ROW_SHORT_CHARS: usize = 48;
+const COMPUTER_SHORT_CHARS: usize = 32;
+const HOLDER_SHORT_CHARS: usize = 32;
+
+/// A summary sentence as its fixed words and the names between them. Only names are
+/// ever shortened, so the fixed words always read whole.
+#[derive(Default)]
+struct Sentence(Vec<(Option<Fill>, String)>);
+
+impl Sentence {
+    fn words(mut self, text: &str) -> Self {
+        self.0.push((None, text.to_owned()));
+        self
+    }
+
+    fn name(mut self, fill: Fill, text: &str) -> Self {
+        self.0.push((Some(fill), text.to_owned()));
+        self
+    }
+
+    /// "on <computer>", or "on the computer it was sent to" without a name.
+    fn on(self, computer: Option<&str>) -> Self {
+        match computer {
+            Some(name) => self.words("on ").name(Fill::Computer, name),
+            None => self.words("on ").words(SENT_TO),
+        }
+    }
+
+    /// Where a row change applies.
+    fn place(self, reach: &Reach) -> Self {
+        match reach {
+            Reach::Sync | Reach::Copies => self.words("on all your computers"),
+            Reach::Here(computer) => self.on(computer.as_deref()),
+        }
+    }
+
+    fn chars(&self) -> usize {
+        self.0.iter().map(|(_, text)| text.chars().count()).sum()
+    }
+
+    /// Cut every `fill` name longer than `width` characters to `width`.
+    fn cut(&mut self, fill: Fill, width: usize) {
+        for (part, text) in &mut self.0 {
+            if *part == Some(fill) && text.chars().count() > width {
+                *text = shortened(text, width);
+            }
+        }
+    }
+
+    /// The sentence within [`MAX_MANAGE_SUMMARY_CHARS`]. Past it, the row is cut to
+    /// [`ROW_SHORT_CHARS`] and each computer to [`COMPUTER_SHORT_CHARS`], then the
+    /// holder to [`HOLDER_SHORT_CHARS`], each step only while the sentence is still
+    /// too long; last, the row is cut as far as it takes to fit.
+    fn fit(mut self) -> String {
+        let steps: [&[(Fill, usize)]; 2] = [
+            &[
+                (Fill::Row, ROW_SHORT_CHARS),
+                (Fill::Computer, COMPUTER_SHORT_CHARS),
+            ],
+            &[(Fill::Holder, HOLDER_SHORT_CHARS)],
+        ];
+        for step in steps {
+            if self.chars() <= MAX_MANAGE_SUMMARY_CHARS {
+                break;
+            }
+            for &(fill, width) in step {
+                self.cut(fill, width);
+            }
+        }
+        let over = self.chars().saturating_sub(MAX_MANAGE_SUMMARY_CHARS);
+        if over > 0 {
+            let row = self
+                .0
+                .iter()
+                .filter(|(part, _)| *part == Some(Fill::Row))
+                .map(|(_, text)| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            self.cut(Fill::Row, row.saturating_sub(over).max(1));
+        }
+        let summary: String = self.0.into_iter().map(|(_, text)| text).collect();
+        debug_assert!(summary.chars().count() <= MAX_MANAGE_SUMMARY_CHARS);
+        summary
+    }
+}
+
+/// `text` cut to `width` characters at a character boundary, ending in "…".
+fn shortened(text: &str, width: usize) -> String {
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// A row the way `connectors.list` names it, `name (label)`, or its id when nothing
-/// else names it.
+/// else names it. Each part is cleaned by [`sanitized`].
 fn row_text(words: Option<&RowWords>, id: &str) -> String {
-    let text = match words {
-        Some(words) if words.named(id) => match &words.label {
-            Some(label) => format!("{} ({label})", words.name),
-            None => words.name.clone(),
-        },
-        _ => id.to_owned(),
-    };
-    shown(&text).map_or_else(|| "a saved sign-in or key".to_owned(), str::to_owned)
+    let named = words.filter(|words| words.named(id)).and_then(|words| {
+        let name = sanitized(&words.name)?;
+        Some(match words.label.as_deref().and_then(sanitized) {
+            Some(label) => format!("{name} ({label})"),
+            None => name,
+        })
+    });
+    named
+        .or_else(|| sanitized(id))
+        .unwrap_or_else(|| "a saved sign-in or key".to_owned())
 }
 
 /// Where a row change applies.
@@ -864,20 +1053,20 @@ fn plan_tier(op: &AdminOpBody) -> Option<&str> {
 }
 
 fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Reach) -> String {
-    let place = match reach {
-        Reach::Sync | Reach::Copies => "on all your computers".to_owned(),
-        Reach::Here(computer) => on_computer(computer.as_deref()),
-    };
-    match op {
-        AdminOpBody::Logout { .. } => format!("Sign out of {row} {place}."),
-        AdminOpBody::Reactivate { .. } => format!("Turn on {row} again {place}."),
-        AdminOpBody::ClearCondition { .. } => {
-            format!("Clear the problem reported for {row} {place}.")
-        }
+    let lead = |words: &str| Sentence::default().words(words).name(Fill::Row, row);
+    let sentence = match op {
+        AdminOpBody::Logout { .. } => lead("Sign out of ").words(" ").place(reach),
+        AdminOpBody::Reactivate { .. } => lead("Turn on ").words(" again ").place(reach),
+        AdminOpBody::ClearCondition { .. } => lead("Clear the problem reported for ")
+            .words(" ")
+            .place(reach),
         AdminOpBody::Remove { .. } if *reach == Reach::Sync => {
-            format!("Delete {row} from all your computers. This can't be undone.")
+            lead("Delete ").words(" from all your computers. This can't be undone")
         }
-        AdminOpBody::Remove { .. } => format!("Delete {row} {place}. This can't be undone."),
+        AdminOpBody::Remove { .. } => lead("Delete ")
+            .words(" ")
+            .place(reach)
+            .words(". This can't be undone"),
         AdminOpBody::SetPlan {
             plan_tier: Some(tier),
             ..
@@ -886,9 +1075,11 @@ fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Re
                 .and_then(|words| words.plan_name)
                 .or_else(|| shown(tier))
                 .unwrap_or("the chosen plan");
-            format!("Set the plan for {row} to {plan} {place}.")
+            lead("Set the plan for ")
+                .words(&format!(" to {plan} "))
+                .place(reach)
         }
-        AdminOpBody::SetPlan { .. } => format!("Clear the plan for {row} {place}."),
+        AdminOpBody::SetPlan { .. } => lead("Clear the plan for ").words(" ").place(reach),
         AdminOpBody::SetChargeBasis {
             charge_basis: Some(basis),
             allowance,
@@ -908,18 +1099,22 @@ fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Re
                     ))
                 })
                 .unwrap_or_default();
-            format!("Count {row} as {basis}{allowance} {place}.")
+            lead("Count ")
+                .words(&format!(" as {basis}{allowance} "))
+                .place(reach)
         }
         AdminOpBody::SetChargeBasis { .. } => {
-            format!("Clear the cost setting for {row} {place}.")
+            lead("Clear the cost setting for ").words(" ").place(reach)
         }
-        _ => format!("Change {row} {place}."),
-    }
+        _ => lead("Change ").words(" ").place(reach),
+    };
+    sentence.words(".").fit()
 }
 
-/// "Remove a permission on <computer>: <holder> can <action> <subject>." The holder
-/// is an enrolled consumer's display name, else its principal id; the vault has no
-/// display names for modules.
+/// "Remove a permission on <computer>: <label>.", where the label is the holder's
+/// name as the permission list shows it: an enrolled consumer's display name, or a
+/// module's display name from the daemon's catalog. Without one it reads "<principal
+/// id> access to <subject>".
 fn grant_summary(
     grant: &ReadGrant,
     holder: Option<&str>,
@@ -927,39 +1122,32 @@ fn grant_summary(
     this_computer: Option<&str>,
 ) -> String {
     // A permission is a row of this vault's own grants, which sync never carries.
-    let place = on_computer(this_computer);
-    let holder = holder
-        .and_then(shown)
-        .or_else(|| shown(&grant.principal_id))
-        .unwrap_or("an app");
-    let subject = match grant.selector_kind {
-        SelectorKind::Exact => row_text(subject, &grant.selector),
-        SelectorKind::Category => {
-            format!(
-                "every key in {}",
-                shown(&grant.selector).unwrap_or("a group")
-            )
-        }
-        SelectorKind::Audience => shown(&grant.selector).unwrap_or("an audience").to_owned(),
-    };
-    let action = match grant.operation {
-        GrantOperation::Read => "use",
-        GrantOperation::List => "see",
-        GrantOperation::Sign => "sign with",
-        GrantOperation::Open => "open messages for",
-        GrantOperation::Seal => "seal messages for",
-        GrantOperation::Deposit => "save",
-        GrantOperation::AccountToken => "get account tokens for",
-        GrantOperation::PolicyToken => "get policy-limited GitHub tokens for",
-        GrantOperation::InstallationToken => "get repository tokens for",
-        GrantOperation::AccountIdentity => {
-            return format!(
-                "Remove a permission {place}: {holder} can see the CortexKit account this \
-                 computer is signed into."
-            )
+    let sentence = Sentence::default()
+        .words("Remove a permission ")
+        .on(this_computer)
+        .words(": ");
+    let sentence = match holder.and_then(sanitized) {
+        Some(label) => sentence.name(Fill::Holder, &label),
+        None => {
+            let principal = sanitized(&grant.principal_id).unwrap_or_else(|| "an app".to_owned());
+            let sentence = sentence.name(Fill::Holder, &principal).words(" access to ");
+            let named =
+                |fallback: &str| sanitized(&grant.selector).unwrap_or_else(|| fallback.to_owned());
+            match (&grant.operation, &grant.selector_kind) {
+                (GrantOperation::AccountIdentity, _) => {
+                    sentence.words("this computer's CortexKit account")
+                }
+                (_, SelectorKind::Exact) => {
+                    sentence.name(Fill::Row, &row_text(subject, &grant.selector))
+                }
+                (_, SelectorKind::Category) => sentence
+                    .words("every key in ")
+                    .name(Fill::Row, &named("a group")),
+                (_, SelectorKind::Audience) => sentence.name(Fill::Row, &named("an audience")),
+            }
         }
     };
-    format!("Remove a permission {place}: {holder} can {action} {subject}.")
+    sentence.words(".").fit()
 }
 
 /// One version of a synced name, as the same-name choice shows it: the computer
@@ -971,48 +1159,39 @@ pub(crate) struct Version {
     pub(crate) kept: bool,
 }
 
-/// A time as the phone shows it, for example `18 Dec 2026, 22:13 UTC`.
-fn shown_time(at_ms: i64) -> String {
+/// A date as the phone shows it, for example `14 Nov 2023`. The vault doesn't know
+/// the person's time zone, so this is the UTC date with no time of day.
+fn shown_date(at_ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(at_ms).map_or_else(
-        || "an unknown time".to_owned(),
-        |at| at.format("%-d %b %Y, %H:%M UTC").to_string(),
+        || "an unknown date".to_owned(),
+        |at| at.format("%-d %b %Y").to_string(),
     )
 }
 
-/// Name the kept version, then each replaced one until the summary would pass
-/// [`MAX_MANAGE_SUMMARY_BYTES`]; past it, drop whole replaced entries from the end
-/// until the summary ends with "and N more" and fits.
+/// "Keep the copy of <row> saved on <computer> on <date> and replace the copy saved
+/// on <computer>.", or "… and replace <N> other copies." when more than one is
+/// replaced. The phone lists every version on its own screen.
 pub(crate) fn resolve_summary(row: &str, versions: &[Version]) -> String {
-    let entry = |version: &Version| {
-        format!(
-            "saved on {} on {}",
-            version.computer,
-            shown_time(version.saved_at_ms)
-        )
+    let sentence = Sentence::default()
+        .words("Keep the copy of ")
+        .name(Fill::Row, row);
+    let sentence = match versions.iter().find(|version| version.kept) {
+        Some(kept) => sentence
+            .words(" saved on ")
+            .name(Fill::Computer, &kept.computer)
+            .words(&format!(" on {}", shown_date(kept.saved_at_ms))),
+        None => sentence,
     };
-    let kept: Vec<String> = versions.iter().filter(|v| v.kept).map(entry).collect();
-    // Sync replaces the other versions on every computer that shares the name.
-    let head = format!(
-        "Keep one version of {row} on all your computers and replace the others. Keep: {}.",
-        kept.join("; ")
-    );
-    let replaced: Vec<String> = versions.iter().filter(|v| !v.kept).map(entry).collect();
-    let whole = format!("{head} Replace: {}.", replaced.join("; "));
-    if whole.len() <= MAX_MANAGE_SUMMARY_BYTES {
-        return whole;
-    }
-    for listed in (1..replaced.len()).rev() {
-        let summary = format!(
-            "{head} Replace: {}; and {} more.",
-            replaced[..listed].join("; "),
-            replaced.len() - listed
-        );
-        if summary.len() <= MAX_MANAGE_SUMMARY_BYTES {
-            return summary;
-        }
-    }
-    format!("{head} Replace: {} other versions.", replaced.len())
+    let replaced: Vec<&Version> = versions.iter().filter(|version| !version.kept).collect();
+    let sentence = match replaced.as_slice() {
+        [one] => sentence
+            .words(" and replace the copy saved on ")
+            .name(Fill::Computer, &one.computer),
+        more => sentence.words(&format!(" and replace {} other copies", more.len())),
+    };
+    sentence.words(".").fit()
 }
+
 #[cfg(test)]
 #[path = "manage_phone_tests.rs"]
 mod tests;

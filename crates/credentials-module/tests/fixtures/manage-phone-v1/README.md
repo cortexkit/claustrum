@@ -48,8 +48,19 @@ recorded with this reply, which names this computer "Work MacBook" and the
 Without a name, this computer reads "the computer it was sent to" and any
 other computer "another computer". A change applies "on all your computers"
 when sync carries it or when the login's copies on other computers follow
-this computer's row; otherwise it applies on this computer. Times read
-`14 Nov 2023, 22:13 UTC`.
+this computer's row; otherwise it applies on this computer. A same-name
+choice names the kept copy by computer and UTC date only (`14 Nov 2023`),
+and the replaced copy by computer, or counts the replaced copies when there
+are several; it never lists versions. A removed permission is named by its
+holder's label: an enrolled consumer's display name, else the module's
+display name from the daemon's `catalog.list`. The samples are recorded with
+no catalog names, so the module `plexus` reads "plexus access to" the row.
+
+Every summary passes the daemon's own `operator.confirm` rule: 1 to 200
+characters, no whitespace at either end, and each character accepted by
+`subc_protocol::manifest::is_display_safe_char`. Names are cleaned of
+characters that fail it, and a sentence that is too long shortens its names,
+never its fixed words; each cut name ends in "…".
 
 Refusal names are the refusal code, with a suffix where one code has several
 causes:
@@ -92,8 +103,9 @@ from all your computers. The fixture key has no reported
 problem, so `manage.clear_condition` replies `"cleared": false`.
 
 The test compares the samples to fresh handler output and checks the
-`SHA256SUMS` pin. A second test scans every recorded summary for member ids,
-`cg_` ids, charge-basis wire values and the id of a row that has a name.
+`SHA256SUMS` pin. A second test checks every recorded summary against the
+daemon's rule and scans it for member ids, `cg_` ids, charge-basis wire values
+and the id of a row that has a name.
 Regenerate both files from the handlers, not by hand:
 
 ```sh

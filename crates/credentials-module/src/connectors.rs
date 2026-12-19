@@ -261,6 +261,12 @@ pub(crate) fn row_name(
     )
 }
 
+/// The vendor and name of a gateway row, from the service part of its id
+/// (`apikey:<vendor>-gw-<name>[:<label>]`).
+fn gateway_vendor_and_name(id: &str) -> Option<(&str, &str)> {
+    id.split(':').nth(1).and_then(|s| s.split_once("-gw-"))
+}
+
 /// A row's `label`: the part of its id after the second `:`, when there is one.
 fn row_label(id: &str) -> Option<&str> {
     id.splitn(3, ':').nth(2).filter(|label| !label.is_empty())
@@ -320,6 +326,7 @@ pub(crate) fn row_words(
             record.kind,
             record.incarnation.as_str(),
             record.provider_ids.as_slice(),
+            true,
         )
     });
     let remote = inventory.remote.iter().map(|entry| {
@@ -329,24 +336,31 @@ pub(crate) fn row_words(
             "account",
             record.incarnation.as_str(),
             entry.record.provider_ids.as_slice(),
+            false,
         )
     });
-    let Some((id, kind, incarnation, provider_ids)) =
+    let Some((id, kind, incarnation, provider_ids, is_local)) =
         local.chain(remote).find(|(row, ..)| *row == id)
     else {
         return Ok(None);
     };
-    let (name, _) = row_name(id, kind, token_key_provider(id, kind), provider_ids);
-    let plan_name = tier.and_then(|tier| {
-        let provider = project_inventory_provider(
-            id,
-            incarnation,
-            None,
-            &inventory.providers,
-            &inventory.gateways,
-        );
-        tier_name(kind, &provider, provider_ids, tier)
-    });
+    let provider = project_inventory_provider(
+        id,
+        incarnation,
+        None,
+        &inventory.providers,
+        &inventory.gateways,
+    );
+    // A company gateway row is titled by its `gateway.name`, as `list` shows it.
+    let gateway = match (is_local && kind != "token_key", &provider) {
+        (true, InventoryProviderProjection::Gateway(_)) => gateway_vendor_and_name(id),
+        _ => None,
+    };
+    let name = match gateway {
+        Some((_, name)) => name.to_owned(),
+        None => row_name(id, kind, token_key_provider(id, kind), provider_ids).0,
+    };
+    let plan_name = tier.and_then(|tier| tier_name(kind, &provider, provider_ids, tier));
     Ok(Some(RowWords {
         name,
         label: row_label(id).map(str::to_owned),
@@ -476,7 +490,7 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
             (local, display_provider)
         {
             // The gateway validator matches this service to the stored provider id.
-            if let Some((vendor, name)) = id.split(':').nth(1).and_then(|s| s.split_once("-gw-")) {
+            if let Some((vendor, name)) = gateway_vendor_and_name(id) {
                 let settings = &gateway.settings;
                 row["gateway"] = json!({
                     "name": name,

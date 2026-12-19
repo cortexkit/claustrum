@@ -555,9 +555,9 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
     ]);
 }
 
-/// Every recorded summary names things the way a person sees them: no member id,
-/// permission id or charge-basis wire value, and a row's id only when nothing else
-/// names the row.
+/// Every recorded summary passes the daemon's own rule and names things the way a
+/// person sees them: no member id, permission id or charge-basis wire value, and a
+/// row's id only when nothing else names the row.
 #[test]
 fn recorded_summaries_carry_no_raw_ids() {
     fn summaries(value: &Value, found: &mut Vec<String>) {
@@ -581,6 +581,7 @@ fn recorded_summaries_carry_no_raw_ids() {
     summaries(&corpus, &mut found);
     assert!(found.len() >= 8, "{}", found.len());
     for summary in &found {
+        assert!(daemon_accepts(summary), "the daemon refuses {summary}");
         for raw in [
             "fed-computer:",
             "cg_",

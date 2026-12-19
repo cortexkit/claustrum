@@ -4518,13 +4518,18 @@ no change and no reply. No `manage.*` name is in the manifest's `confirm_operati
 The summary says the change in plain words and never carries a value or a raw id
 (`fed-computer:`, `cg_`, a credential id when the row has a name, or a wire value
 such as `subscription_included`). A row is named as `connectors.list` names it,
-`name (label)`. Computers are named from Connected Devices' `callosum.computers_read`
-(params `{}`), read within `PHONE_OP_DEADLINE` only when a summary is built; a
-refusal, no answer or a computer without a `name` leaves it unnamed. A change says
-"on all your computers" when sync carries it (a synced key's removal, plan or cost
-setting) or when other computers' copies of the login follow this row (signing out,
-turning on again, clearing a problem or removing a login); otherwise it names this
-computer. For example:
+`name (label)`; a company gateway row's name is its `gateway.name`. Computers are
+named from Connected Devices' `callosum.computers_read` (params `{}`), read within
+`PHONE_OP_DEADLINE` only when a summary is built; a refusal, no answer or a computer
+without a `name` leaves it unnamed. A change says "on all your computers" when sync
+carries it (a synced key's removal, plan or cost setting) or when other computers'
+copies of the login follow this row (signing out, turning on again, clearing a
+problem or removing a login); otherwise it names this computer. A removed
+permission is named by its holder's label: an enrolled consumer's display name, else
+the module's `display_name` from the daemon's `catalog.list` (read only for a
+module holder), else `<principal id> access to <subject>`. A same-name choice names
+the kept copy's computer and UTC date, with no time of day, and lists no versions.
+For example:
 
 | op | summary |
 |---|---|
@@ -4534,13 +4539,19 @@ computer. For example:
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
 | `set_plan` | `Set the plan for OpenAI (work) to Pro on all your computers.` |
 | `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
-| `revoke_grant` | `Remove a permission on Work MacBook: plexus can use OpenAI (work).` |
-| `sync_resolve` | `Keep one version of OpenAI (work) on all your computers and replace the others. Keep: saved on Home iMac on 18 Dec 2026, 22:13 UTC. Replace: saved on another computer on 18 Dec 2026, 21:40 UTC.` |
+| `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
+| `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 
-A summary is at most 2,048 UTF-8 bytes (`MAX_MANAGE_SUMMARY_BYTES`); past the bound,
-whole replaced-version entries are dropped from the end and the summary ends with
-"and N more.".
-
+The daemon shows a summary only if it is 1 to 200 characters (Unicode scalar
+values, `MAX_MANAGE_SUMMARY_CHARS`), has no whitespace at either end, and every
+character passes `subc_protocol::manifest::is_display_safe_char`; otherwise it
+refuses `operator_summary_invalid` and no prompt appears. So every summary is one
+line within that rule. In a row name, label, computer name or holder name, each
+character that fails `is_display_safe_char` becomes a space, runs of whitespace
+become one space, and the ends are trimmed. A sentence still longer than 200
+characters cuts the row name to 48 characters and each computer name to 32, then
+the holder name to 32, then the row name further until it fits; a cut name ends in
+"…" and the words around the names are never cut.
 ### Phone operations: closed key sets and golden examples
 
 All base64url is strict and unpadded and rejects nonzero trailing bits. Names are 1–64

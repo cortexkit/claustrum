@@ -524,11 +524,11 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
     list_with_holders(store, now_ms).map(|(reply, expiry, _)| (reply, expiry))
 }
 
+/// The listing reply, its next charge-basis expiry, and each listed permission's holder.
+type Listing = (Value, Option<u64>, BTreeMap<String, PermissionHolder>);
+
 /// [`list`], with the holder of each permission id the rows list.
-pub(crate) fn list_with_holders(
-    store: &EncryptedStore,
-    now_ms: u64,
-) -> Result<(Value, Option<u64>, BTreeMap<String, PermissionHolder>), ReadError> {
+pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<Listing, ReadError> {
     let mut inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;

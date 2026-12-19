@@ -262,8 +262,9 @@ type AdminBinds = Mutex<HashMap<u16, BindState>>;
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
     Direct(DirectApproval),
-    /// A desktop `operator.op` prepared like the signed route: any confirmation it
-    /// needed was given, and the approval is rechecked when it applies.
+    /// A desktop `operator.op` prepared as `admin.op` prepares a master-key-signed
+    /// request: any confirmation it needed was given, and the approval is rechecked
+    /// when it applies.
     OperatorConfirmed(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
 }
 

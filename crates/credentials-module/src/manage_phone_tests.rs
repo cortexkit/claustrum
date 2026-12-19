@@ -13,6 +13,7 @@ use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::settings::{MediaKeysForNewKeys, SafetySettings, TerminalWidening};
 use credentials_core::store::{EncryptedStore, GrantOperation, SelectorKind};
 use credentials_core::test_support::TestTempDir;
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use subc_protocol::error_codes;
@@ -37,6 +38,12 @@ const KEY_CANARY: &[u8] = b"manage-fixture-key-canary";
 const COPY: &str = "oauth:anthropic:manage-copy";
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const SELF_KEY: [u8; 32] = [0xab; 32];
+const COMPUTERS_READ_CASES: &[u8] =
+    include_bytes!("../tests/fixtures/callosum/computers-read-v1.2/cases.json");
+const COMPUTERS_READ_README: &[u8] =
+    include_bytes!("../tests/fixtures/callosum/computers-read-v1.2/README.md");
+const COMPUTERS_READ_SUMS: &[u8] =
+    include_bytes!("../tests/fixtures/callosum/computers-read-v1.2/SHA256SUMS");
 const PROMPTING: [&str; 6] = [
     LOGOUT,
     REMOVE,
@@ -121,9 +128,22 @@ fn this_computer() -> String {
     federation::ingress::member_id_for_static_key(&SELF_KEY)
 }
 
-/// A `callosum.computers_read` reply in Connected Devices' shape. It names this
-/// computer and the sync fixture's `aaaa…` computer, and has no name for the
-/// `bbbb…` one.
+fn recorded_computer_reply(name: &str) -> Value {
+    let file: Value =
+        serde_json::from_slice(COMPUTERS_READ_CASES).expect("recorded replies are JSON");
+    let case = file["cases"]
+        .as_array()
+        .expect("recorded replies have a cases list")
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("recorded replies have no {name} case"));
+    assert_eq!(case["request"]["method"], COMPUTERS_READ, "{name}");
+    case["reply"].clone()
+}
+
+/// A reply with this rig's roster member and sync fixture's owner ids, which the
+/// published recording's synthetic ids cannot cover. It names this computer and the
+/// `aaaa…` computer, and has no name for the `bbbb…` one.
 fn computers() -> Value {
     let own = this_computer();
     json!({
@@ -1164,6 +1184,85 @@ fn module_names_decode_tolerantly() {
     let refused = json!({"error":{"code":"not_authorized","class":"permanent"}});
     assert_eq!(decode_module_names(&refused), ModuleNames::default());
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[test]
+fn computers_read_v1_2_files_match_published_sha256sums() {
+    assert_eq!(
+        sha256_hex(COMPUTERS_READ_SUMS),
+        "804ae0834d2bea969f84ba735b11dac6468d938e6175f6564236add266ff5a0d"
+    );
+    let sums = std::str::from_utf8(COMPUTERS_READ_SUMS).expect("SHA256SUMS is UTF-8");
+    let listed: BTreeMap<&str, &str> = sums
+        .lines()
+        .map(|line| {
+            let (digest, file) = line.split_once("  ").expect("checksum row has two spaces");
+            (file, digest)
+        })
+        .collect();
+    assert_eq!(
+        listed.keys().copied().collect::<Vec<_>>(),
+        ["README.md", "cases.json"]
+    );
+    for (file, bytes) in [
+        ("README.md", COMPUTERS_READ_README),
+        ("cases.json", COMPUTERS_READ_CASES),
+    ] {
+        let actual = sha256_hex(bytes);
+        assert_eq!(listed.get(file).copied(), Some(actual.as_str()), "{file}");
+    }
+}
+
+fn expected_computer_names(own: Option<&str>, named: &[(&str, &str)]) -> ComputerNames {
+    ComputerNames {
+        own: own.map(str::to_owned),
+        by_member: named
+            .iter()
+            .map(|(fingerprint, name)| {
+                (
+                    format!("{MEMBER_ID_PREFIX}{fingerprint}"),
+                    (*name).to_owned(),
+                )
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn recorded_computer_replies_decode_to_exact_names() {
+    let populated = expected_computer_names(
+        Some("Home Desk"),
+        &[
+            ("8faeadd8c23bc1ef227b41daafb525ba", "Home Desk"),
+            ("75877bb41d393b5fb8455ce60ecd8dda", "Work Desk"),
+        ],
+    );
+    for name in ["all", "cerebellum", "claustrum", "filtered"] {
+        assert_eq!(
+            decode_computer_names(&recorded_computer_reply(name)),
+            populated,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        decode_computer_names(&recorded_computer_reply("empty_filter")),
+        expected_computer_names(
+            Some("Home Desk"),
+            &[("8faeadd8c23bc1ef227b41daafb525ba", "Home Desk")],
+        )
+    );
+}
+
+#[test]
+fn recorded_computer_refusal_yields_no_names() {
+    let reply = recorded_computer_reply("refused");
+    assert_eq!(reply["code"], "fed_not_authorized");
+    assert_eq!(decode_computer_names(&reply), ComputerNames::default());
+}
+
 /// Connected Devices' reply is read tolerantly: entries without a usable name or
 /// fingerprint name nothing, a name is cleaned of characters a summary can't hold,
 /// and a refusal names nothing at all.

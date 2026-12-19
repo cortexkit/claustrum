@@ -1241,6 +1241,160 @@ async fn secret_created_this_computer_only_is_never_published_until_the_mark_is_
     assert_eq!(mark_audits(a), 2);
 }
 
+/// Turn `secrets_sync` off on `vault` and wait until its stream to `reader` on the
+/// hub says `ended`: the writer has paused.
+async fn pause_secrets_sync(hub: &HubFixture, vault: &Vault, reader: &Vault) {
+    let before = hub.sync_revision(&vault.box_id, &reader.box_id).unwrap();
+    vault.store.record_secrets_sync(false).unwrap();
+    wait_for_signal(hub.wait_for_sync_entry(
+        &vault.box_id,
+        &reader.box_id,
+        &reader.store,
+        before,
+        |entry| entry == &json!({"kind":"ended"}),
+    ))
+    .await;
+}
+
+/// `writer`, still syncing, publishes `name` to the paused `paused`. Once its list
+/// carrying `name` is on the hub, `writer` has had a full round with its peer.
+async fn round_from(hub: &HubFixture, writer: &Vault, paused: &Vault, name: &str) {
+    let before = hub.sync_revision(&writer.box_id, &paused.box_id).unwrap();
+    writer.create(name, "written while the other computer is paused");
+    wait_for_signal(hub.wait_for_sync_entry(
+        &writer.box_id,
+        &paused.box_id,
+        &paused.store,
+        before,
+        |entry| {
+            entry["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["name"]["id"] == name))
+        },
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_while_secrets_sync_is_off_deletes_peer_copies_after_resume() {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-owner-peer-round";
+    const CONTROL: &str = "apikey:openrouter:paused-owner-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-paused-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "published value");
+    values(&[b], KEY, Some("published value")).await;
+    wait_published(a).await;
+    pause_secrets_sync(&rig.hub, a, b).await;
+
+    let before = a.store.meta(KEY).unwrap();
+    let items = reviewed(a, KEY);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        keep_here(a, KEY, items).unwrap()["this_computer_only"],
+        true
+    );
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(a, KEY));
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.backing(KEY).is_none());
+
+    // While A is paused its stream stays ended, so B keeps its copy.
+    round_from(&rig.hub, b, a, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, a, b), json!({"kind":"ended"}));
+    assert!(b.has(KEY, Some("published value")));
+    assert!(a.has(PEER_ROUND, None), "a paused vault applied a peer list");
+
+    // Resuming publishes a list without the name, and B deletes its copy.
+    a.store.record_secrets_sync(true).unwrap();
+    values(&[b], KEY, None).await;
+    values(&[a], PEER_ROUND, Some("written while the other computer is paused")).await;
+    a.create(CONTROL, "after the resume");
+    values(&[b], CONTROL, Some("after the resume")).await;
+    let sent = names_sent(&outgoing(&rig.hub, a, b));
+    assert!(sent.contains(&CONTROL.to_owned()));
+    assert!(!sent.contains(&KEY.to_owned()), "the kept key was published");
+    assert!(b.has(KEY, None));
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_on_a_received_copy_while_secrets_sync_is_off_deletes_the_original_after_resume(
+) {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-receiver-peer-round";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-paused-receiver").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "owner value");
+    values(&[b], KEY, Some("owner value")).await;
+    pause_secrets_sync(&rig.hub, b, a).await;
+
+    let before = b.store.meta(KEY).unwrap();
+    let items = reviewed(b, KEY);
+    assert!(items.is_some());
+    keep_here(b, KEY, items).unwrap();
+    assert!(b.has(KEY, Some("owner value")));
+    assert_eq!(b.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(b, KEY));
+    assert_eq!(b.notes(), 1, "the owner's item needs a delete note");
+
+    // While B is paused the note waits on B, and A keeps its original.
+    let owned = a.owned(KEY);
+    assert_eq!(owned.len(), 1);
+    round_from(&rig.hub, a, b, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, b, a), json!({"kind":"ended"}));
+    assert!(a.has(KEY, Some("owner value")));
+    assert_eq!(a.owned(KEY), owned);
+    assert_eq!(b.notes(), 1);
+
+    // Resuming sends the note, and A deletes its original.
+    b.store.record_secrets_sync(true).unwrap();
+    values(&[a], KEY, None).await;
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    values(&[b], PEER_ROUND, Some("written while the other computer is paused")).await;
+    assert!(b.has(KEY, Some("owner value")));
+    assert!(b.owned(KEY).is_empty());
+    assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&KEY.to_owned()));
+    // The owner acknowledged the note and no longer lists the item, so it is pruned.
+    wait_for_stores(&[b], || b.notes() == 0).await;
+}
+
+#[tokio::test]
+async fn secret_this_computer_only_while_secrets_sync_is_off_deletes_peer_copies_after_resume() {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-secret-peer-round";
+    let mut rig = Rig::<2>::new("sync-secret-keep-paused-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.scoped_secret("/v1", "published secret");
+    wait_until(|| b.secret_incarnation().is_some()).await;
+    wait_published(a).await;
+    pause_secrets_sync(&rig.hub, a, b).await;
+
+    let before = secret_row(a);
+    let items = reviewed_secret(a);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        set_secret_mark(a, true, items).unwrap()["this_computer_only"],
+        true
+    );
+    assert_eq!(secret_row(a), before);
+    assert!(secret_mark(a));
+    assert!(a.owned(AGENT).is_empty());
+
+    // While A is paused, B keeps its copy.
+    round_from(&rig.hub, b, a, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, a, b), json!({"kind":"ended"}));
+    assert!(b.secret_incarnation().is_some());
+
+    a.store.record_secrets_sync(true).unwrap();
+    wait_until(|| b.secret_incarnation().is_none()).await;
+    values(&[a], PEER_ROUND, Some("written while the other computer is paused")).await;
+    assert!(!names_sent(&outgoing(&rig.hub, a, b)).contains(&AGENT.to_owned()));
+    assert_eq!(secret_row(a), before);
+}
+
 #[tokio::test]
 async fn sync_basic_ownership_edit_delete_and_offline_return() {
     let mut rig = Rig::<3>::new("sync-basic").await;

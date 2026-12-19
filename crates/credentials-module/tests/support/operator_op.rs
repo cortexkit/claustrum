@@ -1029,16 +1029,24 @@ async fn operator_op_applies_agent_secret_put_v3_like_v2() {
     // The desktop samples record a successful marked create.
     let v2 = json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key",
         "host":"x.test","location":"authorization_bearer","material_b64url":"inert"});
-    let expected: Value = serde_json::from_slice(&rig.request(OP_OPERATOR_OP, v2.clone()).await.body).unwrap();
-    assert!(expected["result"]["error"]["code"].is_string(), "{expected}");
-    assert_ne!(expected["result"]["error"]["code"], "operator_op_not_allowed");
+    let expected: Value =
+        serde_json::from_slice(&rig.request(OP_OPERATOR_OP, v2.clone()).await.body).unwrap();
+    assert!(
+        expected["result"]["error"]["code"].is_string(),
+        "{expected}"
+    );
+    assert_ne!(
+        expected["result"]["error"]["code"],
+        "operator_op_not_allowed"
+    );
     for mark in [Some(true), None] {
         let mut body = v2.clone();
         body["v"] = json!(3);
         if let Some(mark) = mark {
             body["this_computer_only"] = json!(mark);
         }
-        let reply: Value = serde_json::from_slice(&rig.request(OP_OPERATOR_OP, body).await.body).unwrap();
+        let reply: Value =
+            serde_json::from_slice(&rig.request(OP_OPERATOR_OP, body).await.body).unwrap();
         assert_eq!(reply, expected);
     }
     let secrets: i64 = rig

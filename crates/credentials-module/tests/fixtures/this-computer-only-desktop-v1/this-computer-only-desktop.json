@@ -1,0 +1,483 @@
+{
+  "cases": {
+    "key.clear": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Sync to all your computers apikey:openai:desk-local"
+      },
+      "params": {
+        "credential_id": "apikey:openai:desk-local",
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": false,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": false
+        }
+      }
+    },
+    "key.set_never_synced": {
+      "params": {
+        "credential_id": "apikey:openai:desk-local",
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
+    "key.set_synced": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
+    "key.set_synced_declined": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_declined",
+            "message": "The operator declined this change."
+          }
+        }
+      }
+    },
+    "key.stale_items": {
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "ffffffffffffffffffffffffffffffff",
+            "version": 1
+          }
+        ],
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      }
+    },
+    "key.statement_outdated": {
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_outdated",
+            "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+          }
+        }
+      }
+    },
+    "key.sync_conflict": {
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          },
+          {
+            "item_id": "22222222222222222222222222222222",
+            "version": 1
+          }
+        ],
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "sync_conflict_unresolved",
+            "message": "Resolve the different synced values before making this change."
+          }
+        }
+      }
+    },
+    "listings": {
+      "connectors.list": {
+        "params": {},
+        "reply": {
+          "result": {
+            "rows": [
+              {
+                "added_at_ms": 1700000000000,
+                "category": "ai_models",
+                "fusiform_provider_id": "openai",
+                "groups": [
+                  "llm-provider",
+                  "media-provider"
+                ],
+                "id": "apikey:openai:desk-local",
+                "incarnation": "000000000000000000000000000000a1",
+                "kind": "api_key",
+                "label": "desk-local",
+                "name": "OpenAI",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                },
+                "this_computer_only": true
+              },
+              {
+                "added_at_ms": 1700000000000,
+                "category": "ai_models",
+                "fusiform_provider_id": "openai",
+                "groups": [
+                  "llm-provider",
+                  "media-provider"
+                ],
+                "id": "apikey:openai:desk-plain",
+                "incarnation": "000000000000000000000000000000a2",
+                "kind": "api_key",
+                "label": "desk-plain",
+                "name": "OpenAI",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                }
+              },
+              {
+                "added_at_ms": 1700000000000,
+                "groups": [],
+                "id": "apikey:sync-listing",
+                "incarnation": "000000000000000000000000000000a0",
+                "kind": "api_key",
+                "name": "apikey:sync-listing",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                },
+                "this_computer_only": true
+              }
+            ],
+            "version": "28a517b21a9cd54ee34f212073822a6d055b85c2c66c1211c18d582998eb7d49",
+            "watch": true
+          }
+        }
+      },
+      "secret.list": {
+        "params": {},
+        "reply": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "host": "x.test",
+                "incarnation": "000000000000000000000000000000b0",
+                "kind": "agent_api_key",
+                "location": "authorization_bearer",
+                "name": "desk-local",
+                "state": "active",
+                "this_computer_only": true
+              },
+              {
+                "flow_grants": [],
+                "grants": [],
+                "host": "x.test",
+                "incarnation": "000000000000000000000000000000b1",
+                "kind": "agent_api_key",
+                "location": "authorization_bearer",
+                "name": "desk-new",
+                "state": "active",
+                "this_computer_only": true
+              },
+              {
+                "flow_grants": [],
+                "grants": [],
+                "host": "x.test",
+                "incarnation": "000000000000000000000000000000b2",
+                "kind": "agent_api_key",
+                "location": "authorization_bearer",
+                "name": "desk-plain",
+                "state": "active"
+              },
+              {
+                "flow_grants": [],
+                "grants": [],
+                "host": "x.test",
+                "incarnation": "000000000000000000000000000000b3",
+                "kind": "agent_api_key",
+                "location": "authorization_bearer",
+                "name": "sync-listing-secret",
+                "path_prefix": "/demo",
+                "state": "active",
+                "this_computer_only": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    "secret.clear": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Sync to all your computers secret desk-local"
+      },
+      "params": {
+        "name": "desk-local",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": false,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": false
+        }
+      }
+    },
+    "secret.set_never_synced": {
+      "params": {
+        "name": "desk-local",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
+    "secret.set_synced": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "items": [
+          {
+            "item_id": "33333333333333333333333333333333",
+            "version": 1
+          }
+        ],
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
+    "secret.set_synced_declined": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "items": [
+          {
+            "item_id": "33333333333333333333333333333333",
+            "version": 1
+          }
+        ],
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "approval_declined",
+            "message": "The operator declined this change."
+          }
+        }
+      }
+    },
+    "secret.stale_items": {
+      "params": {
+        "items": [
+          {
+            "item_id": "ffffffffffffffffffffffffffffffff",
+            "version": 1
+          }
+        ],
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found",
+            "message": "The requested item was not found."
+          }
+        }
+      }
+    },
+    "secret.statement_outdated": {
+      "params": {
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "statement_outdated",
+            "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+          }
+        }
+      }
+    },
+    "secret.sync_conflict": {
+      "params": {
+        "items": [
+          {
+            "item_id": "33333333333333333333333333333333",
+            "version": 1
+          },
+          {
+            "item_id": "44444444444444444444444444444444",
+            "version": 1
+          }
+        ],
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "sync_conflict_unresolved",
+            "message": "Resolve the different synced values before making this change."
+          }
+        }
+      }
+    },
+    "secret_put_v3": {
+      "params": {
+        "host": "x.test",
+        "kind": "agent_api_key",
+        "location": "authorization_bearer",
+        "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGRlc2stbmV3LXN5bnRoZXRpYy12YWx1ZQ",
+        "name": "desk-new",
+        "op": "admin.secret_put",
+        "this_computer_only": true,
+        "v": 3
+      },
+      "reply": {
+        "result": {
+          "incarnation": "000000000000000000000000000000b1",
+          "status": "stored"
+        }
+      }
+    },
+    "set_v1_refused": {
+      "params": {
+        "credential_id": "apikey:openai:desk-plain",
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "operator_op_not_allowed",
+            "message": "This operation is not available from the desktop app."
+          }
+        }
+      }
+    }
+  },
+  "v": "ck-this-computer-only-desktop-samples/v1"
+}

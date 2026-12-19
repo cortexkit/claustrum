@@ -146,7 +146,11 @@ async fn with_prompt(
     };
     let prompt = serde_json::to_value(prompt).unwrap();
     assert_eq!(prompt["op"], "operator.confirm");
-    assert_eq!(state(), before, "{op} changed the vault before the person answered");
+    assert_eq!(
+        state(),
+        before,
+        "{op} changed the vault before the person answered"
+    );
     let decision = if confirm {
         Ok(serde_json::from_value(confirmed()).unwrap())
     } else {
@@ -204,7 +208,12 @@ async fn desktop_rig() -> (Rig, mpsc::UnboundedReceiver<Prompt>) {
         rig.store
             .create(
                 id,
-                &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"inert".to_vec(), None),
+                &VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "fixture",
+                    b"inert".to_vec(),
+                    None,
+                ),
             )
             .unwrap();
     }
@@ -271,11 +280,23 @@ async fn this_computer_only_listings_carry_the_member_only_on_marked_rows() {
         marked["result"]["version"], version,
         "marking a key must move the connectors version"
     );
+    // The member is the only change: without it the rows are the earlier rows,
+    // so the version moved because the digest covers the member.
+    let mut unmarked = marked["result"]["rows"].clone();
+    for row in unmarked.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("this_computer_only");
+    }
+    assert_eq!(unmarked, connectors["result"]["rows"]);
     let marked_secrets = listing(&rig, "secret.list").await;
-    assert_marked_rows(&marked_secrets["result"]["secrets"], "name", &[LOCAL_SECRET]);
+    assert_marked_rows(
+        &marked_secrets["result"]["secrets"],
+        "name",
+        &[LOCAL_SECRET],
+    );
 
-    // At the default safety level clearing does not ask. With the marks cleared
-    // the rows, and so the version, are what they were before.
+    // At the default safety level clearing does not ask. Clearing removes the
+    // member and moves the version again (it also publishes the name, so the
+    // row now carries `sync` as well).
     for op in [
         set_key(LOCAL_KEY, false, None),
         set_secret(LOCAL_SECRET, false, None),
@@ -285,7 +306,7 @@ async fn this_computer_only_listings_carry_the_member_only_on_marked_rows() {
     }
     let cleared = listing(&rig, "connectors.list").await;
     assert_marked_rows(&cleared["result"]["rows"], "id", &[]);
-    assert_eq!(cleared["result"]["version"], version);
+    assert_ne!(cleared["result"]["version"], marked["result"]["version"]);
     let cleared_secrets = listing(&rig, "secret.list").await;
     assert_marked_rows(&cleared_secrets["result"]["secrets"], "name", &[]);
 }
@@ -431,9 +452,13 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     );
 
     // Clearing a mark asks at Careful, even for a name that never synced.
-    let case = with_prompt(&rig, &mut asked, &set_key(LOCAL_KEY, false, None), true, || {
-        key_marked(&rig, LOCAL_KEY)
-    })
+    let case = with_prompt(
+        &rig,
+        &mut asked,
+        &set_key(LOCAL_KEY, false, None),
+        true,
+        || key_marked(&rig, LOCAL_KEY),
+    )
     .await;
     assert!(case["confirmation"]["summary"]
         .as_str()
@@ -467,7 +492,11 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     for (name, op) in [
         (
             "key.sync_conflict",
-            set_key(KEY_ID, true, Some(&items(&conflicted, "credential", KEY_ID))),
+            set_key(
+                KEY_ID,
+                true,
+                Some(&items(&conflicted, "credential", KEY_ID)),
+            ),
         ),
         (
             "secret.sync_conflict",
@@ -505,8 +534,8 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
 /// Write the files and `SHA256SUMS` with `CK_EMIT_SECRET_VECTORS=1`; otherwise check
 /// that each file and its checksum line match the recording byte for byte.
 fn pin_samples(files: &[(&str, &[u8])]) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/this-computer-only-desktop-v1");
+    let directory =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/this-computer-only-desktop-v1");
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     let mut sums = String::new();
     for (filename, bytes) in files {
@@ -517,20 +546,23 @@ fn pin_samples(files: &[(&str, &[u8])]) {
             .collect();
         sums.push_str(&format!("{digest}  {filename}\n"));
         let path = directory.join(filename);
-        if emit {
+        let current = fs::read(&path).unwrap_or_default();
+        // Rewrite only a changed file: an unchanged one may be read-only here.
+        if emit && current != *bytes {
             fs::write(&path, bytes).unwrap();
         } else {
             assert!(
-                fs::read(&path).unwrap_or_default() == *bytes,
+                current == *bytes,
                 "desktop sample {} changed",
                 path.display()
             );
         }
     }
     let sums_path = directory.join("SHA256SUMS");
-    if emit {
+    let current = fs::read_to_string(&sums_path).unwrap_or_default();
+    if emit && current != sums {
         fs::write(sums_path, &sums).unwrap();
     } else {
-        assert_eq!(fs::read_to_string(sums_path).unwrap(), sums);
+        assert_eq!(current, sums);
     }
 }

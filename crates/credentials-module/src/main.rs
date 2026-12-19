@@ -83,6 +83,9 @@ mod operator_confirmation;
 #[path = "../tests/support/operator_op.rs"]
 mod operator_op_tests;
 mod org_learner;
+#[cfg(test)]
+#[path = "../tests/support/phone_sample_pin.rs"]
+mod phone_sample_pin;
 mod plan_warnings;
 mod plugin_reads;
 mod policy_token;

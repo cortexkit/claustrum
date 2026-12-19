@@ -7,6 +7,9 @@ use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::fleet_record_guard::with_fixed_ids;
 
+#[path = "../tests/support/phone_fleet_connect_samples.rs"]
+mod phone_fleet_connect_samples;
+
 const MACHINE: &str = "deadbeef100000000000000000000000";
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER: &str = "fed-computer:deadbeef100000000000000000000000";

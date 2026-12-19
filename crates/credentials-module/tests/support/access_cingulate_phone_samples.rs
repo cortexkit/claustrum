@@ -377,30 +377,7 @@ impl Placeholders {
     }
 }
 
-/// Write `cases.json` and `SHA256SUMS` under `folder` when `emit` is `1`; otherwise
-/// compare both files byte for byte.
-fn pin(folder: &str, emit: &str, cases: &Value) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(folder);
-    let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
-    let sums = format!("{}  cases.json\n", sha256_hex(bytes.as_bytes()));
-    for (name, expected) in [("cases.json", bytes), ("SHA256SUMS", sums)] {
-        let path = dir.join(name);
-        if std::env::var(emit).as_deref() == Ok("1") {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(&path, expected).unwrap();
-        } else {
-            let actual = std::fs::read(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            assert!(
-                actual == expected.as_bytes(),
-                "{} differs from the phone sample producer's output",
-                path.display()
-            );
-        }
-    }
-}
+use crate::phone_sample_pin::pin;
 
 /// One case: the calls the phone (or the operator) made, in order.
 fn case(steps: Vec<Value>) -> Value {

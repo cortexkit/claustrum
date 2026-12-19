@@ -1,14 +1,16 @@
 //! The vault's non-secret account and key connector inventory.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use credentials_core::{
     catalog::{connector_metadata, CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG},
+    federation::ApproverClass,
     fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
     record::{RecordIdentity, RecordState},
     store::{Condition, EncryptedStore, StoreOpError},
-    ListAuthMethod,
+    ListAuthMethod, PermissionHolder,
 };
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame, FrameType};
@@ -16,6 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     admin_surface::{AdminSurface, ConnectorAdmission as Admission},
+    manage_phone::ModuleNames,
     read_surface::{
         project_inventory_provider, InventoryProviderProjection, ReadError, ReadSurface,
     },
@@ -84,17 +87,77 @@ pub(crate) async fn serve(
         )
         .await;
     }
+    let phone_route = matches!(
+        admin.route_caller(header.channel),
+        crate::federation::RouteCaller::Phone(phone) if phone.class == ApproverClass::Phone
+    );
     let surface = Arc::clone(surface);
     let reply = tokio::task::spawn_blocking(move || {
-        list(surface.store(), surface.watches.charge_basis_now())
+        list_with_holders(surface.store(), surface.watches.charge_basis_now())
     })
     .await
     .unwrap_or(Err(ReadError::StoreError));
     let body = match reply {
-        Ok((reply, _)) => reply,
+        Ok((mut reply, _, holders)) => {
+            if phone_route {
+                let modules = if names_a_module(&reply, &holders) {
+                    let deadline =
+                        tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
+                    crate::manage_phone::read_module_names(admin.home().outbound(), deadline).await
+                } else {
+                    ModuleNames::default()
+                };
+                attach_permission_labels(&mut reply, &holders, &modules);
+            }
+            reply
+        }
         Err(code) => json!({"error":{"code":code,"class":code.class()}}),
     };
     crate::send_route_result(writer, header, crate::wrap_result(body)).await
+}
+
+/// Whether a row lists a permission held by a module, whose name only the daemon's
+/// `catalog.list` has.
+fn names_a_module(reply: &Value, holders: &BTreeMap<String, PermissionHolder>) -> bool {
+    permission_ids(reply).any(|id| {
+        holders
+            .get(id)
+            .is_some_and(|holder| holder.principal_kind == "reserved" && holder.label.is_none())
+    })
+}
+
+fn permission_ids(reply: &Value) -> impl Iterator<Item = &str> {
+    reply["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row["permissions"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+}
+
+/// Give each row `permission_labels`: one `{id, label}` for each id in its
+/// `permissions`, in the same order, labelled as the phone's confirmation names the
+/// permission's holder. Only the phone route's listing carries it.
+pub(crate) fn attach_permission_labels(
+    reply: &mut Value,
+    holders: &BTreeMap<String, PermissionHolder>,
+    modules: &ModuleNames,
+) {
+    for row in reply["rows"].as_array_mut().into_iter().flatten() {
+        let labels: Vec<Value> = row["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|id| {
+                // The holders come from the same store snapshot as the rows, so
+                // every listed id has one.
+                let holder = holders.get(id)?;
+                Some(json!({"id":id, "label":crate::manage_phone::permission_label(holder, modules)}))
+            })
+            .collect();
+        row["permission_labels"] = json!(labels);
+    }
 }
 
 fn open_watch(
@@ -458,9 +521,18 @@ fn attach_condition(row: &mut Value, condition: Option<Condition>) {
 }
 
 pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option<u64>), ReadError> {
-    let inventory = store
+    list_with_holders(store, now_ms).map(|(reply, expiry, _)| (reply, expiry))
+}
+
+/// The listing reply, its next charge-basis expiry, and each listed permission's holder.
+type Listing = (Value, Option<u64>, BTreeMap<String, PermissionHolder>);
+
+/// [`list`], with the holder of each permission id the rows list.
+pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<Listing, ReadError> {
+    let mut inventory = store
         .connector_inventory()
         .map_err(|_| ReadError::StoreError)?;
+    let holders = std::mem::take(&mut inventory.permission_holders);
     let attach_provider = |row: &mut Value,
                            id: &str,
                            incarnation: &str,
@@ -637,7 +709,7 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
     if let Some(computer) = inventory.computer {
         reply["computer"] = json!(computer);
     }
-    Ok((reply, next_expiry))
+    Ok((reply, next_expiry, holders))
 }
 
 #[cfg(test)]

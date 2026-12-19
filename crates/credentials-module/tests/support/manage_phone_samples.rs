@@ -226,7 +226,7 @@ async fn record_row(record: &mut Recorder, op: &'static str, seed: u8) {
     if op == SET_CHARGE_BASIS {
         Level::Careful.apply(&rig.store);
     }
-    let incarnation = record.remember(&key(&rig.store));
+    let incarnation = record.remember(&local_key(&rig.store));
     let copied = record.remember(&copy(&rig.store));
     if op == REACTIVATE {
         rig.store
@@ -277,12 +277,12 @@ async fn record_row(record: &mut Recorder, op: &'static str, seed: u8) {
     } else if op == SET_PLAN {
         (
             "success",
-            "A key held on this computer; no level asks the phone.",
+            "A this-computer-only key, so the body has no items; no level asks the phone.",
         )
     } else {
         (
             "success",
-            "A key held on this computer; the phone confirms.",
+            "A this-computer-only key, so the body has no items; the phone confirms.",
         )
     };
     let case = from_phone(&rig, given, op, body).await;
@@ -295,6 +295,23 @@ fn local_incarnation(store: &EncryptedStore, id: &str) -> String {
         ManageTarget::Local { incarnation } => incarnation,
         other => panic!("{id} is not held here: {other:?}"),
     }
+}
+
+/// Store the fixture key marked this-computer-only, so sync never shares it: its
+/// `connectors.list` row has no `sync` member and the phone sends no `items` for it.
+/// The listing's vault and every vault the plain cases run on hold it this way.
+fn local_key(store: &EncryptedStore) -> String {
+    use credentials_core::admin_approval::ApprovalContext;
+    use credentials_core::admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V1};
+    key(store);
+    let mark = AdminOpBody::SetThisComputerOnly {
+        v: ADMIN_OP_SCHEMA_V1,
+        credential_id: ID.into(),
+        this_computer_only: true,
+        incarnation: None,
+    };
+    apply(store, mark, "manage-fixture", ApprovalContext::Exempt).unwrap();
+    local_incarnation(store, ID)
 }
 
 /// The reviewed set the phone read for the synced key.
@@ -352,11 +369,54 @@ async fn record_reviewed_set(record: &mut Recorder, op: &'static str, seed: u8) 
 
 async fn record_charge_basis_without_prompt(record: &mut Recorder, seed: u8) {
     let rig = rig(seed);
-    let incarnation = record.remember(&key(&rig.store));
+    let incarnation = record.remember(&local_key(&rig.store));
     let given = "At Open, a charge-basis change applies without asking the phone.";
     let body = row_body(SET_CHARGE_BASIS, ID, &incarnation);
     let case = from_phone(&rig, given, SET_CHARGE_BASIS, body).await;
     record.success(SET_CHARGE_BASIS, "success", case);
+}
+
+/// The other charge-basis choices, in turn on one vault at Careful: paid per use and
+/// back to the catalog's value apply without asking the phone, and an allowance added
+/// asks it.
+async fn record_charge_basis_choices(record: &mut Recorder, seed: u8) {
+    let rig = rig(seed);
+    Level::Careful.apply(&rig.store);
+    let incarnation = record.remember(&local_key(&rig.store));
+    let allowance = json!({"amount":"10", "unit":"usd"});
+    let cases = [
+        (
+            "success.metered",
+            "At Careful, metered_api without an allowance applies without asking the phone.",
+            json!("metered_api"),
+            None,
+            false,
+        ),
+        (
+            "success.allowance",
+            "At Careful, metered_api with an allowance added asks the phone, which confirms.",
+            json!("metered_api"),
+            Some(allowance),
+            true,
+        ),
+        (
+            "success.cleared",
+            "At Careful, a null charge_basis drops the person's choice and its allowance, so \
+             the catalog's value applies again, without asking the phone.",
+            Value::Null,
+            None,
+            false,
+        ),
+    ];
+    for (name, given, basis, allowance, asks) in cases {
+        let mut body = json!({"credential_id":ID, "charge_basis":basis, "incarnation":incarnation});
+        if let Some(allowance) = allowance {
+            body["allowance"] = allowance;
+        }
+        let case = from_phone(&rig, given, SET_CHARGE_BASIS, body).await;
+        assert_eq!(case.get("confirm").is_some(), asks, "{name}: {case}");
+        record.success(SET_CHARGE_BASIS, name, case);
+    }
 }
 
 async fn record_revoke_grant(record: &mut Recorder, seed: u8) {
@@ -491,21 +551,28 @@ async fn record_routes() -> Value {
 const NAMED_COPY: &str = "oauth:anthropic:manage-imac";
 /// A key with a plan the catalog copy has no rate for, so the vault can't price it.
 const UNPRICED: &str = "apikey:anthropic:manage-unpriced";
-/// A login with a reported provider problem that `manage.clear_condition` clears.
-const CONDITION: &str = "oauth:antigravity:manage-condition";
+/// A login with a reported provider problem that `manage.clear_condition` clears,
+/// under a real Antigravity catalog id so its row is named like a live one.
+const CONDITION: &str = "antigravity:google:manage-condition";
+/// The id a live Antigravity sign-in is saved under, before any `:<label>`.
+const LIVE_ANTIGRAVITY: &str = "antigravity:google";
+/// Rows from fixtures the manage producer shares rather than seeds: the base test
+/// vault's two keys and the sync fixture's key. Nothing names them, so their `name`
+/// falls back to the id, which readers must handle.
+const NAMED_BY_ID: [&str; 3] = ["apikey:active", "apikey:dead", KEY_ID];
 /// Written in place of each wall-clock time the vault stamps while the fixture is built:
 /// when a row was added and since when its problem has stood. 2024-01-01T00:00:00Z.
 const FIXED_MS: i64 = 1_704_067_200_000;
 const TOKEN_CANARY: &str = "manage-fixture-token-canary";
 
 /// The store state behind the `connectors_list` sample, on the manage samples' fixture
-/// vault: the fixture key with a plan and a permission, two login copies held on other
-/// computers, a key the vault can't price, a login with a reported problem, the
-/// fixture's `needs_reauth` key, and the sync fixture's same-name choice.
+/// vault: the fixture key, this-computer-only, with a plan and a permission, two login
+/// copies held on other computers, a key the vault can't price, a login with a reported
+/// problem, the fixture's `needs_reauth` key, and the sync fixture's same-name choice.
 fn seed_inventory(rig: &Rig) {
     use credentials_core::charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines};
     use credentials_core::store::{AuthEventPrincipal, ConditionReport};
-    key(&rig.store);
+    local_key(&rig.store);
     copy(&rig.store);
     rig.store
         .remote_add_audited(&NewRemoteRecord {
@@ -604,26 +671,7 @@ fn seed_inventory(rig: &Rig) {
 async fn record_connectors_list(record: &mut Recorder, seed: u8) -> Value {
     let rig = rig(seed);
     seed_inventory(&rig);
-    rig.store
-        .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
-        .unwrap();
-    rig.admin.record_connector_bind(
-        CHANNEL,
-        EPOCH,
-        subc_protocol::Principal::Reserved {
-            module_id: "callosum".into(),
-        },
-        &format!("fed-phone:{PHONE}"),
-        None,
-        None,
-        None,
-        Some("production".into()),
-    );
-    let caller = rig.admin.route_caller(CHANNEL);
-    let federation::RouteCaller::Phone(bound) = &caller else {
-        panic!("the bind is not a phone route");
-    };
-    assert_eq!(*bound, phone());
+    let caller = bind_phone_route(&rig);
     let params = json!({});
     let mut reply = dispatch(
         (&rig.surface, &rig.admin),
@@ -657,6 +705,67 @@ async fn record_connectors_list(record: &mut Recorder, seed: u8) -> Value {
     })
 }
 
+/// Bind the paired production phone's route on [`CHANNEL`] at [`EPOCH`], with the
+/// phone setting on, and return the caller the daemon's dispatcher sees there.
+fn bind_phone_route(rig: &Rig) -> federation::RouteCaller {
+    rig.store
+        .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+        .unwrap();
+    rig.admin.record_connector_bind(
+        CHANNEL,
+        EPOCH,
+        subc_protocol::Principal::Reserved {
+            module_id: "callosum".into(),
+        },
+        &format!("fed-phone:{PHONE}"),
+        None,
+        None,
+        None,
+        Some("production".into()),
+    );
+    let caller = rig.admin.route_caller(CHANNEL);
+    let federation::RouteCaller::Phone(bound) = &caller else {
+        panic!("the bind is not a phone route");
+    };
+    assert_eq!(*bound, phone());
+    caller
+}
+
+/// Only the phone route's `connectors.list` rows carry `permission_labels`; another
+/// route reading the same vault gets the same rows without it.
+#[tokio::test]
+async fn only_the_phone_route_lists_permission_labels() {
+    const DESKTOP_CHANNEL: u16 = CHANNEL + 1;
+    let rig = rig(175);
+    key(&rig.store);
+    let id = grant(&rig.store);
+    let phone = bind_phone_route(&rig);
+    rig.admin.record_bind(
+        DESKTOP_CHANNEL,
+        subc_protocol::Principal::Reserved {
+            module_id: "cingulate".into(),
+        },
+    );
+    let other = rig.admin.route_caller(DESKTOP_CHANNEL);
+    assert!(matches!(other, federation::RouteCaller::Principal(_)));
+    let routes = (&rig.surface, &rig.admin);
+    let phone = dispatch(routes, phone, (CHANNEL, EPOCH), LIST, &json!({})).await;
+    let other = dispatch(routes, other, (DESKTOP_CHANNEL, 0), LIST, &json!({})).await;
+    let rows = |reply: &Value| reply["body"]["result"]["rows"].as_array().unwrap().clone();
+    let mut phone_rows = rows(&phone);
+    let row = phone_rows.iter().find(|row| row["id"] == ID).unwrap();
+    assert_eq!(row["permissions"], json!([id]));
+    assert_eq!(
+        row["permission_labels"],
+        json!([{"id":id, "label":"plexus"}])
+    );
+    for row in &mut phone_rows {
+        let labels = row.as_object_mut().unwrap().remove("permission_labels");
+        assert!(labels.is_some(), "{row}");
+    }
+    assert_eq!(rows(&other), phone_rows);
+}
+
 /// The listing shows each kind of row the phone draws, so a fixture change can't drop
 /// one without this check naming it.
 fn assert_inventory(result: &Value) {
@@ -683,9 +792,40 @@ fn assert_inventory(result: &Value) {
         row(CONDITION)["condition"]["reason"],
         "provider_verification_required"
     );
+    // Every row this producer seeds has a name other than its id.
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        assert!(
+            NAMED_BY_ID.contains(&id) || row["name"] != id,
+            "the row {id} is named by its id: {row}"
+        );
+    }
+    // The problem login is named and mapped as a live Antigravity sign-in is.
+    let (live_name, _) = crate::connectors::row_name(LIVE_ANTIGRAVITY, "account", None, &[]);
+    assert_eq!(row(CONDITION)["name"], live_name);
+    assert_eq!(row(CONDITION)["fusiform_provider_id"], "google");
     // The fixture vault's invalidated key is in needs_reauth.
     assert_eq!(row("apikey:dead")["status"]["state"], "key_refused");
     assert_eq!(row(ID)["permissions"].as_array().unwrap().len(), 1);
+    // The phone route names each permission beside its id, in the same order.
+    for row in rows {
+        let ids: Vec<&Value> = row["permission_labels"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no permission_labels in {row}"))
+            .iter()
+            .map(|entry| &entry["id"])
+            .collect();
+        let listed: Vec<&Value> = row["permissions"].as_array().unwrap().iter().collect();
+        assert_eq!(ids, listed, "{row}");
+    }
+    assert_eq!(
+        row(ID)["permission_labels"][0]["label"],
+        "plexus",
+        "a module the catalog doesn't name is labelled by its id"
+    );
+    // The key the plain cases act on is this-computer-only; the synced key is shared.
+    assert!(row(ID).get("sync").is_none(), "{}", row(ID));
+    assert!(row(KEY_ID).get("sync").is_some(), "{}", row(KEY_ID));
     assert_eq!(
         row(KEY_ID)["sync_conflict"]["candidates"]
             .as_array()
@@ -725,6 +865,42 @@ fn scrub(value: &mut Value, real: &[String], placeholder: &str) {
     }
 }
 
+/// The phone sends `items` exactly when the row it acts on carries a `sync` member in
+/// `connectors.list`. Every recorded request naming a credential follows that rule,
+/// except the `invalid_params.items` refusals, which break it on purpose.
+fn assert_items_follow_the_listing(corpus: &Value) {
+    let rows = corpus["connectors_list"]["reply"]["body"]["result"]["rows"]
+        .as_array()
+        .unwrap();
+    let synced = |id: &str| {
+        rows.iter()
+            .any(|row| row["id"] == id && row.get("sync").is_some())
+    };
+    let mut checked = 0;
+    for (op, sections) in corpus["ops"].as_object().unwrap() {
+        for section in ["success", "refusals"] {
+            for (name, case) in sections[section].as_object().unwrap() {
+                let params = &case["request"]["params"];
+                let named = params.get("id").or_else(|| params.get("credential_id"));
+                let Some(id) = named.and_then(Value::as_str) else {
+                    continue;
+                };
+                if name == "invalid_params.items" {
+                    continue;
+                }
+                assert_eq!(
+                    params.get("items").is_some(),
+                    synced(id),
+                    "{op} {section} {name}: items must be sent exactly when the listing \
+                     row for {id} has sync"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
 /// Compare `files` with the sample directory, or write them when
 /// `CK_EMIT_SECRET_VECTORS=1`, and the same for their `SHA256SUMS`.
 fn pin(files: &[(&str, &[u8])]) {
@@ -762,6 +938,7 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
         record_reviewed_set(&mut record, op, 160 + 3 * index as u8).await;
     }
     record_charge_basis_without_prompt(&mut record, 170).await;
+    record_charge_basis_choices(&mut record, 174).await;
     record_revoke_grant(&mut record, 171).await;
     record_sync_resolve(&mut record, 172).await;
     assert_eq!(record.ops.len(), OPS.len());
@@ -776,6 +953,7 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
     });
     scrub(&mut corpus, &record.incarnations, INCARNATION);
     scrub(&mut corpus, &record.item_ids, ITEM_ID);
+    assert_items_follow_the_listing(&corpus);
     let bytes = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
     assert_no_material(&bytes);
     assert!(!bytes.contains(std::str::from_utf8(KEY_CANARY).unwrap()));

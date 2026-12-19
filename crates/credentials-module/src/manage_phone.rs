@@ -33,6 +33,7 @@ use credentials_core::store::{
     GrantOperation, ManageTarget, ReadGrant, SelectorKind, StoreOpError, SyncResolve,
     SyncResolveCandidate,
 };
+use credentials_core::PermissionHolder;
 use serde_json::{json, Map, Value};
 use subc_protocol::manifest::{is_display_safe_char, ManagementOperation, ManagementOperationKind};
 use subc_protocol::session::{OperatorConfirmKind, OperatorConfirmRequest};
@@ -458,13 +459,17 @@ impl Change {
                     _ => return Some(SecretError::StoreError.body()),
                 };
                 // A module holder has no stored label; the daemon's catalog may name it.
-                let holder = match holder {
-                    Some(label) => Some(label),
-                    None if grant.principal_kind == "reserved" => {
-                        modules.await.name(&grant.principal_id).map(str::to_owned)
-                    }
-                    None => None,
+                let modules = if holder.is_none() && grant.principal_kind == "reserved" {
+                    modules.await
+                } else {
+                    ModuleNames::default()
                 };
+                let holder = holder_name(
+                    &grant.principal_kind,
+                    &grant.principal_id,
+                    holder.as_deref(),
+                    &modules,
+                );
                 let names = names.await;
                 let summary = grant_summary(
                     &grant,
@@ -1120,6 +1125,42 @@ fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Re
     sentence.words(".").fit()
 }
 
+/// A permission holder's name, the same in a confirmation and beside the permission's
+/// id on the phone's `connectors.list` rows: an enrolled consumer's display name
+/// (`stored`), else a module's display name from the daemon's `catalog.list`, cleaned
+/// by [`sanitized`]. `None` when neither is known.
+pub(crate) fn holder_name(
+    principal_kind: &str,
+    principal_id: &str,
+    stored: Option<&str>,
+    modules: &ModuleNames,
+) -> Option<String> {
+    stored.and_then(sanitized).or_else(|| {
+        (principal_kind == "reserved")
+            .then(|| modules.name(principal_id))
+            .flatten()
+            .and_then(sanitized)
+    })
+}
+
+/// A holder without a name, shown by its principal id.
+fn principal_text(principal_id: &str) -> String {
+    sanitized(principal_id).unwrap_or_else(|| "an app".to_owned())
+}
+
+/// The label beside a permission's id on the phone's `connectors.list` rows: the
+/// holder's name from [`holder_name`], else its principal id, which is how a
+/// confirmation names the holder too.
+pub(crate) fn permission_label(holder: &PermissionHolder, modules: &ModuleNames) -> String {
+    holder_name(
+        &holder.principal_kind,
+        &holder.principal_id,
+        holder.label.as_deref(),
+        modules,
+    )
+    .unwrap_or_else(|| principal_text(&holder.principal_id))
+}
+
 /// "Remove a permission on <computer>: <label>.", where the label is the holder's
 /// name as the permission list shows it: an enrolled consumer's display name, or a
 /// module's display name from the daemon's catalog. Without one it reads "<principal
@@ -1138,7 +1179,7 @@ fn grant_summary(
     let sentence = match holder.and_then(sanitized) {
         Some(label) => sentence.name(Fill::Holder, &label),
         None => {
-            let principal = sanitized(&grant.principal_id).unwrap_or_else(|| "an app".to_owned());
+            let principal = principal_text(&grant.principal_id);
             let sentence = sentence.name(Fill::Holder, &principal).words(" access to ");
             let named =
                 |fallback: &str| sanitized(&grant.selector).unwrap_or_else(|| fallback.to_owned());

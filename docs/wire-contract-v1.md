@@ -4592,7 +4592,26 @@ reply unchanged.
 
 ¹ `items` is the reviewed `{item_id, version}` set. It is required when the row is a
 synced name and refused `invalid_params` when it isn't. `items` on `logout`,
-`reactivate` or `clear_condition` is `invalid_params`.
+`reactivate` or `clear_condition` is `invalid_params`. The phone sends `items`
+exactly when the `connectors.list` row it acts on carries a `sync` member, copying
+`sync.items` as `{item_id, version}`; a this-computer-only row has no `sync`.
+
+`manage.set_charge_basis` takes the counterpart's `charge_basis` values:
+`subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,
+which drops the person's choice and its allowance so the catalog's value applies
+again. `null` and `metered_api` without a new or larger allowance never ask the
+phone.
+
+On the phone route (`fed-phone:` with `ApproverClass::Phone`), every
+`connectors.list` row also carries `permission_labels`: one `{id, label}` for each
+id in `permissions`, in the same order. `permissions` is unchanged. `label` names
+the holder as a `manage.revoke_grant` confirmation does: an enrolled consumer's
+display name, else the module's `display_name` from the daemon's `catalog.list`,
+else the principal id, cleaned like a summary's names. The listing reads
+`catalog.list` within `PHONE_OP_DEADLINE`, only when a row lists a module's
+permission; a refusal or no answer labels that permission with its principal id
+and never fails the listing. Other routes' rows, and `connectors.watch` snapshots
+on every route, don't carry `permission_labels`.
 
 The operations are served only on a `fed-phone:` route with `ApproverClass::Phone`,
 ahead of the paired-device preflight above, with no secrets-home or approval-key
@@ -6439,6 +6458,7 @@ and the vault's health counts.
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
+| `permission_labels?` | Phone route's `connectors.list` only: `[{id, label}]`, one per `permissions` id in the same order, naming each permission's holder. See [Phone changes](#phone-changes-manage). |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `charge_basis?`, `charge_basis_source?` | Local rows only. The same [effective charge basis and source as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method): `metered_api` or `subscription_included` from `override`, `plan` or `method`. Both are omitted when unknown and on all copies. |
@@ -6465,7 +6485,8 @@ fetch (`ok`), needed otherwise. Unknown never means done.
 
 Rows carry no `description`, `can`, `usedBy`, `settings`, `counts`, payload, token,
 handle, key material or masked fragment. Reading computes stored metadata only:
-no refresh, network call, OS permission prompt or background timer is started.
+no refresh, network call, OS permission prompt or background timer is started. The
+one exception is the phone route's `catalog.list` read for `permission_labels`.
 A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching

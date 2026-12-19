@@ -1171,6 +1171,70 @@ async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
     );
 }
 
+/// The phone's listing labels each permission the way its removal's confirmation
+/// names the holder: an enrolled consumer's display name, else the module's catalog
+/// name, else the principal id. The labels follow the order of `permissions`.
+#[tokio::test]
+async fn listed_permission_labels_name_the_holder_like_the_confirmation() {
+    use credentials_core::admin_approval::ApprovalContext;
+    use credentials_core::admin_ops::{apply, ADMIN_OP_SCHEMA_V2};
+    let rig = rig(121);
+    let _ = key(&rig.store);
+    let module = grant(&rig.store);
+    let name = "openai-auth-pi";
+    let request = rig.store.propose_enrollment(name, &"a".repeat(64)).unwrap();
+    rig.store
+        .approve_enrollment(&request.request_id, name, "operator")
+        .unwrap();
+    rig.store
+        .create_read_grant_audited(
+            "enrolled",
+            name,
+            SelectorKind::Exact,
+            ID,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let label = AdminOpBody::EnrollLabel {
+        v: ADMIN_OP_SCHEMA_V2,
+        name: name.into(),
+        display_name: Some("My ChatGPT".into()),
+    };
+    apply(&rig.store, label, "operator", ApprovalContext::Exempt).unwrap();
+    let labelled = |modules: &ModuleNames| {
+        let (mut reply, _, holders) = crate::connectors::list_with_holders(&rig.store, 0).unwrap();
+        crate::connectors::attach_permission_labels(&mut reply, &holders, modules);
+        let row = reply["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == ID)
+            .unwrap()
+            .clone();
+        let ids = row["permissions"].as_array().unwrap().clone();
+        assert_eq!(ids.len(), 2, "{row}");
+        let labels = &row["permission_labels"];
+        for (index, id) in ids.iter().enumerate() {
+            assert_eq!(labels[index]["id"], *id, "{row}");
+        }
+        let label = |id: &str| {
+            let entry = labels.as_array().unwrap().iter().find(|e| e["id"] == id);
+            entry.unwrap()["label"].clone()
+        };
+        let enrolled = ids.iter().find(|id| **id != module).unwrap();
+        (label(&module), label(enrolled.as_str().unwrap()))
+    };
+    let catalog = decode_module_names(&json!({"modules":[
+        {"module_id":"plexus","display_name":"Plexus"},
+    ]}));
+    assert_eq!(labelled(&catalog), (json!("Plexus"), json!("My ChatGPT")));
+    assert_eq!(
+        labelled(&ModuleNames::default()),
+        (json!("plexus"), json!("My ChatGPT"))
+    );
+}
+
 /// The daemon's catalog is read tolerantly: an entry without a module id or a usable
 /// display name names nothing, a name is cleaned, and a refusal names nothing.
 #[test]

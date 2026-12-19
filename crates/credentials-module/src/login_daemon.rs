@@ -21,7 +21,7 @@ use credentials_core::gateway::{
     sort_gateway_headers, GatewayAuth, GatewayHeader, GatewaySettings, GatewaySettingsRule,
     GATEWAY_KINDS,
 };
-use credentials_core::google_login::GoogleLoginProvider;
+use credentials_core::google_login::{self as google_login, GoogleLoginProvider};
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
@@ -411,11 +411,6 @@ impl StartParams {
             {
                 return Err(Refusal::InvalidParams);
             }
-            // The catalog has Google-family entries for metadata, but the CLI
-            // uses a separate Google OAuth flow the daemon does not serve.
-            if google_id.is_some() {
-                return Err(Refusal::ProviderUnsupported);
-            }
             let wire = wire.ok_or(Refusal::ProviderUnsupported)?;
             if login_shared::uses_device_login(wire, device) {
                 Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
@@ -481,6 +476,9 @@ struct Browser {
     verifier: SecretString,
     challenge: String,
     own_client: Option<OwnClientSignIn>,
+    /// Set for Gemini CLI and Antigravity, whose exchange uses the client secret
+    /// instead of the PKCE verifier above.
+    google: Option<GoogleLoginProvider>,
 }
 
 enum InputMode {
@@ -1541,6 +1539,7 @@ async fn start(
                     verifier,
                     challenge: pkce.challenge,
                     own_client: None,
+                    google: None,
                 };
                 bind.while_live(&routes.0, || {
                     publish_browser(sessions, key, target, browser, Some(listener))
@@ -1640,6 +1639,7 @@ fn start_own_client_browser(
         verifier: pkce.verifier.into(),
         challenge: pkce.challenge,
         own_client: Some(sign_in),
+        google: None,
     };
     publish_browser(sessions, key, target, browser, Some(listener))
 }
@@ -1650,6 +1650,9 @@ fn start_browser(
     target: Target,
     wire: &'static LoginProvider,
 ) -> Result<(Value, Instant, Option<String>), Refusal> {
+    if let Some(google) = GoogleLoginProvider::parse(wire.key) {
+        return start_google_browser(sessions, key, target, wire, google);
+    }
     #[cfg(all(debug_assertions, feature = "test-support"))]
     let wire = sessions.hooks.browser_wire.as_ref().unwrap_or(wire);
     let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
@@ -1679,8 +1682,40 @@ fn start_browser(
         verifier,
         challenge: pkce.challenge,
         own_client: None,
+        google: None,
     };
     publish_browser(sessions, key, target, browser, listener)
+}
+
+/// Start a Gemini CLI or Antigravity sign-in. Each Google client is registered for
+/// one fixed loopback redirect and Google shows no code to paste, so the daemon
+/// binds exactly that port or refuses with `login_port_busy`, as the terminal
+/// sign-in does. Pasting the browser's callback URL into `login.complete` still
+/// works while the listener waits.
+fn start_google_browser(
+    sessions: &LoginSessions,
+    key: &SessionKey,
+    target: Target,
+    wire: &'static LoginProvider,
+    google: GoogleLoginProvider,
+) -> Result<(Value, Instant, Option<String>), Refusal> {
+    let redirect = google.redirect_uri();
+    let listener = sessions.bind(redirect).ok_or(Refusal::PortBusy)?;
+    let state = generate_state().map_err(|_| Refusal::StartFailed)?;
+    let plan =
+        login_shared::plan_google_login_wire(google, google_login::AUTHORIZE_URL, redirect, &state)
+            .map_err(|_| Refusal::StartFailed)?;
+    let browser = Browser {
+        wire: *wire,
+        plan,
+        state,
+        // Google's installed-app exchange sends no PKCE verifier.
+        verifier: String::new().into(),
+        challenge: String::new(),
+        own_client: None,
+        google: Some(google),
+    };
+    publish_browser(sessions, key, target, browser, Some(listener))
 }
 
 fn publish_browser(
@@ -1964,6 +1999,30 @@ async fn prepare_record(
                     )
                     .await
                     .map_err(PrepareError::OwnClient)?;
+                return Ok(PreparedRecord { record, key, notes });
+            }
+            if let Some(google) = browser.google {
+                let record = login_shared::google_sign_in(
+                    http.as_ref(),
+                    google,
+                    google_login::TOKEN_URL,
+                    &browser.plan,
+                    &callback,
+                    &browser.state,
+                    sessions.clock().now_ms(),
+                )
+                .await
+                .map_err(|error| match error {
+                    // Google answers a bad, expired or reused code with a 400; the
+                    // helper keeps only the status, never the provider's body.
+                    login_shared::GoogleSignInError::Exchange(
+                        LoginError::Status(400, _)
+                        | LoginError::Unparseable
+                        | LoginError::StateMismatch,
+                    ) => "callback_invalid",
+                    login_shared::GoogleSignInError::Exchange(_)
+                    | login_shared::GoogleSignInError::Discovery(_) => "provider_error",
+                })?;
                 return Ok(PreparedRecord { record, key, notes });
             }
             let tokens = login_shared::exchange_code_with_pkce(

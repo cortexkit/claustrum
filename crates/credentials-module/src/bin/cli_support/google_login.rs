@@ -3,18 +3,13 @@
 //! The core crate owns the provider wire helpers; this module owns only the
 //! interactive browser/listener and admin-store integration.
 
-use credentials_core::google_login::{
-    self as google, GoogleLoginProvider, AUTHORIZE_URL, TOKEN_URL,
-};
-use credentials_core::oauth_login::{
-    build_authorize_url_google, exchange_authorization_code_google, generate_pkce, generate_state,
-};
+use credentials_core::google_login::{GoogleLoginProvider, AUTHORIZE_URL, TOKEN_URL};
+use credentials_core::oauth_login::{generate_pkce, generate_state};
 use credentials_core::own_client::{self, Error as OwnClientError, Provider as OwnClientProvider};
-use credentials_core::record::{RecordIdentity, VaultRecord};
 
 use super::{
-    commit_login_admin, has_flag, login_id_is_valid, optional, preflight_login, CliError,
-    GlobalArgs,
+    commit_login_admin, has_flag, login_id_is_valid, login_shared, optional, preflight_login,
+    CliError, GlobalArgs,
 };
 
 /// Whether a provider flag belongs to one of the Google-family login flows.
@@ -52,7 +47,6 @@ pub fn cmd_login(
     replace_override: bool,
 ) -> Result<(), CliError> {
     let wire = GoogleLoginProvider::parse(provider).expect("caller checked Google provider");
-    let (client_id, client_secret) = (wire.client_id(), wire.client_secret());
     let id = optional(args, "--id")
         .or(id_override)
         .unwrap_or_else(|| wire.default_id().to_string());
@@ -83,18 +77,11 @@ pub fn cmd_login(
         super::browser_login::test_endpoint("token_url", token_endpoint),
         super::browser_login::test_endpoint("redirect_uri", redirect_uri),
     );
-    let build_url = |redirect_uri: &str| {
-        build_authorize_url_google(
-            authorize_endpoint,
-            &client_id,
-            redirect_uri,
-            wire.scopes(),
-            &state,
-            google::AUTHORIZE_EXTRA_PARAMS,
-        )
-        .map_err(|error| CliError::Io(format!("building authorize url: {error}")))
+    let plan_for = |redirect_uri: &str| {
+        login_shared::plan_google_login_wire(wire, authorize_endpoint, redirect_uri, &state)
+            .map_err(|error| CliError::Io(format!("building authorize url: {error}")))
     };
-    let authorize_url = build_url(redirect_uri)?;
+    let plan = plan_for(redirect_uri)?;
 
     let listener = if approve_on == super::browser_login::ApproveOn::Other
         || has_flag(args, "--no-listener")
@@ -111,96 +98,40 @@ pub fn cmd_login(
     };
 
     #[cfg(all(debug_assertions, feature = "test-support"))]
-    let (redirect_uri, authorize_url) = {
+    let plan = {
         let bound_redirect =
             super::browser_login::test_redirect_for_listener(redirect_uri, listener.as_ref())?;
-        let authorize_url = if bound_redirect != redirect_uri {
-            build_url(bound_redirect)?
+        if bound_redirect != redirect_uri {
+            plan_for(bound_redirect)?
         } else {
-            authorize_url
-        };
-        (bound_redirect, authorize_url)
+            plan
+        }
     };
 
-    super::browser_login::choose_and_present(args, approve_on, &authorize_url, None)?;
+    super::browser_login::choose_and_present(args, approve_on, &plan.authorize_url, None)?;
     let callback = super::tokio_block_on(super::browser_login::read_callback(
         listener,
-        redirect_uri,
-        "Copy the full callback URL from the browser's address bar and paste it here, then Enter:",
+        &plan.redirect_uri,
+        plan.paste_prompt,
         &state,
     ))?;
 
     let http = credentials_core::http::ReqwestTransport::new()
         .map_err(|error| CliError::Io(error.to_string()))?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let tokens = super::tokio_block_on(exchange_authorization_code_google(
+    let record = super::tokio_block_on(login_shared::google_sign_in(
         &http,
+        wire,
         token_endpoint,
-        &client_id,
-        &client_secret,
-        redirect_uri,
+        &plan,
         &callback,
         &state,
         now_ms,
     ))
     .map_err(|error| CliError::Io(error.to_string()))?;
-
-    let project = if wire == GoogleLoginProvider::Antigravity {
-        Some(
-            super::tokio_block_on(google::discover_antigravity_project(
-                &http,
-                &tokens.access_token,
-            ))
-            .map_err(|error| CliError::Io(error.to_string()))?,
-        )
-    } else {
-        None
-    };
-    let email = super::tokio_block_on(google::google_userinfo_email(&http, &tokens.access_token));
-    if let Some(email) = email.as_deref() {
+    if let Some(email) = record.identity.email.as_deref() {
         println!("account: {email}");
     }
-
-    let record = {
-        let refresh_token = match project.as_ref() {
-            Some(project) => google::pack_antigravity_refresh(&tokens.refresh_token, project),
-            None => tokens.refresh_token.clone(),
-        };
-        let oauth = credentials_core::oauth::OAuthCredential {
-            access_token: tokens.access_token.clone().into(),
-            refresh_token: refresh_token.into(),
-            expires_at_ms: tokens.expires_at_ms,
-            token_url: TOKEN_URL.to_string(),
-            client_id: Some(client_id),
-            client_secret: None,
-            scopes: wire
-                .scopes()
-                .iter()
-                .map(|scope| (*scope).to_string())
-                .collect(),
-        };
-        VaultRecord::new_oauth(
-            "login",
-            wire.adapter_name(),
-            oauth,
-            tokens.access_token.into_bytes(),
-        )
-        .with_identity(RecordIdentity {
-            // The email is the identity, not just a label. The read surface serves
-            // `account_id` as the field consumers join on and treats `email` as display
-            // metadata, so populating only `email` yields a record that renders a value
-            // while resolving no identity -- a consumer labelling per account collapses
-            // its accounts into one unlabelled entry and the wire looks unchanged. The
-            // read surface states the invariant: email never ships without account_id.
-            //
-            // Google/antigravity access tokens are opaque rather than JWTs, so there is no
-            // claim to parse live and no other stable per-account identifier available.
-            account_id: email.clone(),
-            email,
-            org_name: None,
-            ..Default::default()
-        })
-    };
 
     if replace {
         commit_login_admin(

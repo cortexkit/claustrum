@@ -188,7 +188,7 @@ async fn capture_login_refusals() -> Map<String, Value> {
         ),
         (
             "login_provider_unsupported",
-            json!({"provider":"google", "replace":false}),
+            json!({"provider":"cursor", "replace":false}),
         ),
         ("exists", start_key_params()),
         ("login_port_busy", start_browser_params(false)),

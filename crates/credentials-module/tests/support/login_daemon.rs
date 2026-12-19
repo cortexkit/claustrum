@@ -37,6 +37,9 @@ mod workspace_samples;
 #[path = "slack_signin_samples.rs"]
 mod slack_signin_samples;
 
+#[path = "google_login_samples.rs"]
+mod google_login_samples;
+
 #[path = "own_client_start_samples.rs"]
 mod own_client_start_samples;
 
@@ -663,14 +666,6 @@ async fn modes_and_start_validation_match_the_catalog_without_provider_io() {
     }
     let audit = rig.store.read_audit(None).unwrap();
     for (params, code) in [
-        (
-            json!({"provider":"google", "replace":false}),
-            "login_provider_unsupported",
-        ),
-        (
-            json!({"provider":"antigravity", "replace":false}),
-            "login_provider_unsupported",
-        ),
         (
             json!({"provider":"cursor", "replace":false}),
             "login_provider_unsupported",
@@ -1684,9 +1679,23 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         }
         assert_eq!(row(&id), expected);
     }
-    for id in ["oauth:google", "antigravity:google", "oauth:snowflake"] {
-        assert!(!ids.contains(&id), "{id} must not be listed");
+    // Gemini CLI and Antigravity sign in through the browser like any other OAuth row.
+    for (id, provider, name) in [
+        ("oauth:google", "google", "Gemini"),
+        ("antigravity:google", "antigravity", "Antigravity"),
+    ] {
+        assert_eq!(
+            row(id),
+            json!({
+                "id": id, "provider": provider, "display_name": name,
+                "mode": "browser", "device_option": false, "account_id": "none",
+            })
+        );
     }
+    assert!(
+        !ids.contains(&"oauth:snowflake"),
+        "oauth:snowflake must not be listed"
+    );
     for proprietary in ["cursor", "devin", "snowflake", "digitalocean"] {
         assert!(
             rows.iter().all(|row| row["provider"] != proprietary),

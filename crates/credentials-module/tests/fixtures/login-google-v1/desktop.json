@@ -1,0 +1,380 @@
+{
+  "antigravity": {
+    "first_sign_in": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "00000000000000000000000000000000",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "antigravity:google",
+            "identity": {
+              "account_id": "fixture-person@example.com",
+              "email": "fixture-person@example.com"
+            },
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "sign_in_again_by_id": {
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "antigravity:google",
+            "identity": {
+              "account_id": "fixture-person@example.com",
+              "email": "fixture-person@example.com"
+            },
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "start_exists": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "A credential already exists for this id."
+          }
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "gemini": {
+    "first_sign_in": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "00000000000000000000000000000000",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "oauth:google",
+            "identity": {
+              "account_id": "fixture-person@example.com",
+              "email": "fixture-person@example.com"
+            },
+            "notes": [
+              "no_provider_ids"
+            ]
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "login_providers_rows": [
+    {
+      "account_id": "none",
+      "device_option": false,
+      "display_name": "Antigravity",
+      "id": "antigravity:google",
+      "mode": "browser",
+      "provider": "antigravity"
+    },
+    {
+      "account_id": "none",
+      "device_option": false,
+      "display_name": "Gemini",
+      "id": "oauth:google",
+      "mode": "browser",
+      "provider": "google"
+    }
+  ],
+  "refusals": {
+    "browser_denied": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "provider_denied"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "code_rejected": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "00000000000000000000000000000000",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "callback_invalid"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "complete_state_mismatch": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "callback_invalid",
+            "message": "The login callback is invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "project_discovery_failed": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "provider_error"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "start_device": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "start_other_providers_id": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "start_own_client_fields": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "start_port_busy_antigravity": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "login_port_busy",
+            "message": "The local login port is unavailable."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "start_port_busy_google": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "login_port_busy",
+            "message": "The local login port is unavailable."
+          }
+        }
+      },
+      "frame": "Response"
+    },
+    "token_endpoint_failed": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "provider_error"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  }
+}

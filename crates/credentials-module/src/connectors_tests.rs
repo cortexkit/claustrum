@@ -1425,6 +1425,172 @@ mod connectors_contract {
         assert!(!warning.contains("narrowing-canary"));
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn bind_attestation_logs_once_per_module_and_outcome_without_the_declaration() {
+        use subc_protocol::peer::{CallerAttestation, CallerClaim, CallerOrigin};
+        const CHILD: &str = "CK_BIND_ATTESTATION_LOG_CAPTURE_CHILD";
+        const TEST: &str = "tests::connectors_contract::bind_attestation_logs_once_per_module_and_outcome_without_the_declaration";
+        if std::env::var(CHILD).as_deref() != Ok("1") {
+            // A child process gives the process-wide log memory and tracing callsite a clean start.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
+            return;
+        }
+        /// Records each INFO line as its fields in order, `name=value` separated by spaces.
+        #[derive(Clone)]
+        struct InfoLines(Arc<std::sync::Mutex<Vec<String>>>);
+        impl tracing::Subscriber for InfoLines {
+            fn register_callsite(
+                &self,
+                _: &'static tracing::Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                tracing::subscriber::Interest::always()
+            }
+            fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+                Some(tracing::metadata::LevelFilter::TRACE)
+            }
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                struct Fields(Vec<String>);
+                impl tracing::field::Visit for Fields {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        self.0.push(format!("{}={value:?}", field.name()));
+                    }
+                }
+                if *event.metadata().level() == tracing::Level::INFO {
+                    let mut fields = Fields(Vec::new());
+                    event.record(&mut fields);
+                    self.0.lock().unwrap().push(fields.0.join(" "));
+                }
+            }
+        }
+        let attestation = |claim: CallerClaim, first_party: bool, declared: bool| {
+            let caller = CallerAttestation::new(
+                "attestation-log-test",
+                1,
+                1,
+                claim,
+                first_party,
+                CallerOrigin::Development,
+                "approved",
+            )
+            .unwrap();
+            let caller = if declared {
+                caller.with_declaration(
+                    json!({"v":1,"grants":[{"category":"llm-provider","operation":"read"}]})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    "digest-canary",
+                )
+            } else {
+                caller
+            };
+            serde_json::to_value(caller).unwrap()
+        };
+        let (surface, admin, _store, _db, _root) = rig(234);
+        let lines = InfoLines(Arc::default());
+        let _subscriber = tracing::subscriber::set_default(lines.clone());
+        let take = || {
+            lines
+                .0
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter(|line| line.starts_with("message=bind attestation "))
+                .collect::<Vec<_>>()
+        };
+        let line = |module: &str, claim: &str, first_party: bool, declaration: &str, admitted: bool| {
+            format!(
+                "message=bind attestation module={module} claim={claim} \
+                 first_party={first_party} declaration={declaration} \
+                 admitted={admitted} origin=development"
+            )
+        };
+        // Each new outcome is logged on its first bind and never again, even when an
+        // earlier outcome comes back after a different one.
+        for (module, claim, first_party, declared, expected) in [
+            (
+                "attested-a",
+                CallerClaim::Own,
+                false,
+                true,
+                Some(line("attested-a", "own", false, "present", false)),
+            ),
+            ("attested-a", CallerClaim::Own, false, true, None),
+            (
+                "attested-a",
+                CallerClaim::Own,
+                true,
+                true,
+                Some(line("attested-a", "own", true, "present", true)),
+            ),
+            ("attested-a", CallerClaim::Own, true, true, None),
+            ("attested-a", CallerClaim::Own, false, true, None),
+            (
+                "attested-a",
+                CallerClaim::Brokered,
+                true,
+                false,
+                Some(line("attested-a", "brokered", true, "absent", false)),
+            ),
+            ("attested-a", CallerClaim::Brokered, true, false, None),
+            // The same outcome for another module is that module's first.
+            (
+                "attested-b",
+                CallerClaim::Own,
+                false,
+                true,
+                Some(line("attested-b", "own", false, "present", false)),
+            ),
+        ] {
+            let admitted = claim == CallerClaim::Own && first_party && declared;
+            declared_bind(
+                &surface,
+                &admin,
+                77,
+                Some(reserved(module)),
+                "self",
+                Some(attestation(claim, first_party, declared)),
+            )
+            .await;
+            let logged = take();
+            assert_eq!(logged, expected.into_iter().collect::<Vec<_>>());
+            for logged in logged {
+                assert!(
+                    !logged.contains("digest-canary") && !logged.contains("llm-provider"),
+                    "{logged}"
+                );
+            }
+            // The log reports what admission decided; it does not change it.
+            let grants = declared_set(&admin, 77).grants().len();
+            assert_eq!(grants, usize::from(admitted));
+        }
+    }
+
     #[tokio::test]
     async fn declared_read_and_list_are_independent_and_a_different_resolved_principal_gets_neither(
     ) {

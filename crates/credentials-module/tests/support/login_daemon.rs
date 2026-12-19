@@ -2008,6 +2008,64 @@ async fn login_start_by_id_derives_the_provider_of_an_existing_record() {
 }
 
 #[tokio::test]
+async fn key_login_start_refuses_a_label_that_key_create_would_refuse() {
+    // Every catalog key row's own default id must still start a key session.
+    for row in credentials_core::catalog::PROVIDER_CATALOG.api_keys {
+        let name = row.default_id.strip_prefix("apikey:").unwrap();
+        assert!(
+            crate::login_shared::api_key_id(name).is_ok(),
+            "{}",
+            row.default_id
+        );
+    }
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let audit = rig.store.read_audit(None).unwrap();
+    for id in [
+        "apikey:openai:two words",
+        "apikey:openai:tab\there",
+        "apikey:openai:bell\u{7}",
+        "apikey:openai:pipe|label",
+    ] {
+        for replace in [false, true] {
+            let params = json!({"provider":"openai", "id":id, "replace":replace});
+            let reply = call(&rig, "login.start", params).await;
+            error(&reply, "invalid_params", "permanent");
+        }
+        assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
+    }
+    assert_no_session(&rig);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    // A record stored under such an id by another path cannot be signed in to
+    // again by id either.
+    create_record(&rig, "apikey:openai:two words");
+    let audit = rig.store.read_audit(None).unwrap();
+    error(
+        &call(
+            &rig,
+            "login.start",
+            json!({"id":"apikey:openai:two words", "replace":true}),
+        )
+        .await,
+        "invalid_params",
+        "permanent",
+    );
+    assert_no_session(&rig);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    let started = call(
+        &rig,
+        "login.start",
+        json!({"provider":"openai", "id":"apikey:openai:work", "replace":false}),
+    )
+    .await;
+    assert_eq!(started["mode"], "key");
+    call(&rig, "login.cancel", json!({"session": id(&started)})).await;
+}
+
+#[tokio::test]
 async fn login_start_by_id_starts_a_device_login_where_the_entry_has_one() {
     for (params, event) in [
         (

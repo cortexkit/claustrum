@@ -118,6 +118,10 @@ credentials-module = { path = ".", features = ["test-support"] }
 subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
 cortexkit-doctor-conformance = "=0.6.0"
+# Regenerates `doctor-manifest.json` from the daemon's log call sites, so a test can
+# refuse a committed manifest that no longer matches the source. Keep this pin equal
+# to the generator version named in that test's regenerate command.
+cortexkit-log-manifest = "=0.3.4"
 credentials-core = { path = "../credentials-core", features = ["test-support"] }
 # `test-util` gives the federation tests a paused clock, so a deadline is checked in
 # virtual time rather than against the build machine's load.

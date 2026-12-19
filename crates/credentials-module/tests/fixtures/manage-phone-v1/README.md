@@ -29,10 +29,16 @@ holds:
   copies held on other computers, each with `home_computer`:
   `oauth:anthropic:manage-imac` on the `aaaa…` computer and
   `oauth:anthropic:manage-copy` on `fed-computer:0123456789abcdef0123456789abcdef`,
-  which is on no list the phone reads; `oauth:antigravity:manage-condition`
-  with the reported problem `provider_verification_required`; the fixture
+  which is on no list the phone reads; `antigravity:google:manage-condition`,
+  an Antigravity sign-in under its real catalog id, so its row carries the
+  same `name` and `fusiform_provider_id` (`google`) a live Antigravity row
+  does, with the reported problem `provider_verification_required`; the fixture
   vault's `apikey:dead`, which is in `needs_reauth` (`key_refused`); and the
   sync fixture's `apikey:sync-listing` with its two same-name candidates.
+  Every row the producer seeds has a `name` other than its id. Only the three
+  rows it takes from shared fixtures, `apikey:active`, `apikey:dead` and
+  `apikey:sync-listing`, match no catalog entry, so their `name` falls back
+  to the id; the phone must handle such rows.
   Every time the vault stamps while the fixture is built (a row's
   `added_at_ms`, a problem's `since_ms`, and when this computer saved a version
   for sync) is set to `1704067200000` (1 Jan 2024); the sync fixture's other

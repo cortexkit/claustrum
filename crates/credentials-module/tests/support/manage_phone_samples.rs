@@ -551,8 +551,15 @@ async fn record_routes() -> Value {
 const NAMED_COPY: &str = "oauth:anthropic:manage-imac";
 /// A key with a plan the catalog copy has no rate for, so the vault can't price it.
 const UNPRICED: &str = "apikey:anthropic:manage-unpriced";
-/// A login with a reported provider problem that `manage.clear_condition` clears.
-const CONDITION: &str = "oauth:antigravity:manage-condition";
+/// A login with a reported provider problem that `manage.clear_condition` clears,
+/// under a real Antigravity catalog id so its row is named like a live one.
+const CONDITION: &str = "antigravity:google:manage-condition";
+/// The id a live Antigravity sign-in is saved under, before any `:<label>`.
+const LIVE_ANTIGRAVITY: &str = "antigravity:google";
+/// Rows from fixtures the manage producer shares rather than seeds: the base test
+/// vault's two keys and the sync fixture's key. Nothing names them, so their `name`
+/// falls back to the id, which readers must handle.
+const NAMED_BY_ID: [&str; 3] = ["apikey:active", "apikey:dead", KEY_ID];
 /// Written in place of each wall-clock time the vault stamps while the fixture is built:
 /// when a row was added and since when its problem has stood. 2024-01-01T00:00:00Z.
 const FIXED_MS: i64 = 1_704_067_200_000;
@@ -785,6 +792,18 @@ fn assert_inventory(result: &Value) {
         row(CONDITION)["condition"]["reason"],
         "provider_verification_required"
     );
+    // Every row this producer seeds has a name other than its id.
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        assert!(
+            NAMED_BY_ID.contains(&id) || row["name"] != id,
+            "the row {id} is named by its id: {row}"
+        );
+    }
+    // The problem login is named and mapped as a live Antigravity sign-in is.
+    let (live_name, _) = crate::connectors::row_name(LIVE_ANTIGRAVITY, "account", None, &[]);
+    assert_eq!(row(CONDITION)["name"], live_name);
+    assert_eq!(row(CONDITION)["fusiform_provider_id"], "google");
     // The fixture vault's invalidated key is in needs_reauth.
     assert_eq!(row("apikey:dead")["status"]["state"], "key_refused");
     assert_eq!(row(ID)["permissions"].as_array().unwrap().len(), 1);

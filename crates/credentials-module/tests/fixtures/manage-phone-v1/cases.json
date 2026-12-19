@@ -8,6 +8,36 @@
           "rows": [
             {
               "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "condition": {
+                "reason": "provider_verification_required",
+                "since_ms": 1704067200000
+              },
+              "fusiform_provider_id": "google",
+              "groups": [
+                "antigravity-native",
+                "llm-provider"
+              ],
+              "id": "antigravity:google:manage-condition",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-condition",
+              "name": "Antigravity",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
               "groups": [],
               "id": "apikey:active",
               "incarnation": "<incarnation>",
@@ -255,33 +285,6 @@
                 {
                   "state": "unknown",
                   "step": "home",
-                  "where": "computer"
-                }
-              ],
-              "status": {
-                "state": "ok"
-              }
-            },
-            {
-              "added_at_ms": 1704067200000,
-              "condition": {
-                "reason": "provider_verification_required",
-                "since_ms": 1704067200000
-              },
-              "groups": [
-                "antigravity-native"
-              ],
-              "id": "oauth:antigravity:manage-condition",
-              "incarnation": "<incarnation>",
-              "kind": "account",
-              "label": "manage-condition",
-              "name": "oauth:antigravity:manage-condition",
-              "permission_labels": [],
-              "permissions": [],
-              "setup": [
-                {
-                  "state": "done",
-                  "step": "sign_in",
                   "where": "computer"
                 }
               ],

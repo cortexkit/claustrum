@@ -44,7 +44,7 @@ use subc_protocol::{ErrorBody, Flags};
 #[cfg(feature = "transport")]
 use subc_protocol::{Frame, FrameType, Priority};
 #[cfg(feature = "transport")]
-use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
+use subc_transport::{authenticate_client, connection_file, read_frame, write_frame, AuthError};
 #[cfg(feature = "transport")]
 use tokio::net::TcpStream;
 #[cfg(feature = "transport")]
@@ -1629,6 +1629,47 @@ struct ClaustrumConsumer {
 }
 
 #[cfg(feature = "transport")]
+fn classify_handshake_error(error: AuthError) -> CredentialResolverError {
+    // A failed proof is authentication; a handshake that could not exchange or
+    // decode its messages is not. Do not append the source errors: safe messages
+    // need the stage and failure kind, not wire contents or connection material.
+    match error {
+        AuthError::Io { stage, .. } => CredentialResolverError::transport(format!(
+            "credential route authentication {stage:?} I/O failed"
+        )),
+        AuthError::Timeout { stage, .. } => CredentialResolverError::transport(format!(
+            "credential route authentication {stage:?} timed out"
+        )),
+        AuthError::UnexpectedEof { stage, .. } => CredentialResolverError::transport(format!(
+            "credential route authentication {stage:?} ended early"
+        )),
+        AuthError::MessageTooLarge { stage, .. } => CredentialResolverError::new(
+            CredentialErrorClass::InvalidResponse,
+            format!("credential route authentication {stage:?} message exceeds the protocol limit"),
+        ),
+        AuthError::JsonDecode { stage, .. } => CredentialResolverError::new(
+            CredentialErrorClass::InvalidResponse,
+            format!("credential route authentication {stage:?} message is not valid JSON"),
+        ),
+        AuthError::JsonEncode { stage, .. } => CredentialResolverError::new(
+            CredentialErrorClass::Permanent,
+            format!("credential route authentication {stage:?} message encoding failed"),
+        ),
+        AuthError::Random(_) => CredentialResolverError::new(
+            CredentialErrorClass::Unavailable,
+            "credential route authentication randomness is unavailable",
+        ),
+        AuthError::InvalidServerProof
+        | AuthError::DaemonIdMismatch
+        | AuthError::InvalidClientAuth
+        | AuthError::KeyTooShort { .. } => CredentialResolverError::new(
+            CredentialErrorClass::AuthRequired,
+            "credential route authentication failed",
+        ),
+    }
+}
+
+#[cfg(feature = "transport")]
 impl ClaustrumConsumer {
     async fn connect(
         connection_file_path: &Path,
@@ -1658,12 +1699,7 @@ impl ClaustrumConsumer {
                 })?;
         authenticate_client(&mut stream, &connection, CREDENTIAL_READ_TIMEOUT)
             .await
-            .map_err(|_| {
-                CredentialResolverError::new(
-                    CredentialErrorClass::AuthRequired,
-                    "credential route authentication failed",
-                )
-            })?;
+            .map_err(classify_handshake_error)?;
         let mut consumer = Self {
             stream,
             route_channel: 0,
@@ -2437,10 +2473,11 @@ fn route_open_body(consumer_module_id: &str) -> Result<Value, CredentialResolver
     ))
 }
 
-/// The nonce from a read of it, or an `AuthRequired` refusal when there is none.
-/// Without the nonce the route would open unscoped, so the caller must stop before
-/// sending anything; returning an error (never panicking) lets a module process
-/// refuse cleanly and report why, instead of crashing.
+/// Return the launch nonce from the read result. Missing or blank nonces are
+/// `AuthRequired`; an I/O failure while reading one is `Transport`. Without the
+/// nonce the route would open unscoped, so the caller must stop before sending
+/// anything; returning an error (never panicking) lets a module process refuse
+/// cleanly and report why.
 #[cfg(feature = "transport")]
 fn required_launch_nonce(
     read: Result<Option<String>, String>,
@@ -2451,12 +2488,9 @@ fn required_launch_nonce(
             CredentialErrorClass::AuthRequired,
             "credential consumer requires a non-empty launch nonce for the reserved principal",
         )),
-        Err(error) => Err(CredentialResolverError::new(
-            CredentialErrorClass::AuthRequired,
-            format!(
-                "credential consumer could not read the launch nonce for the reserved principal: {error}"
-            ),
-        )),
+        Err(error) => Err(CredentialResolverError::transport(format!(
+            "credential consumer could not read the launch nonce for the reserved principal: {error}"
+        ))),
     }
 }
 
@@ -3726,11 +3760,7 @@ mod tests {
             required_launch_nonce(Ok(Some("nonce".to_string()))).unwrap(),
             "nonce"
         );
-        for read in [
-            Ok(None),
-            Ok(Some("  ".to_string())),
-            Err("descriptor 3 is not open".to_string()),
-        ] {
+        for read in [Ok(None), Ok(Some("  ".to_string()))] {
             let result = std::panic::catch_unwind(|| required_launch_nonce(read.clone()));
             let refusal = result
                 .unwrap_or_else(|_| panic!("{read:?} panicked instead of refusing"))
@@ -3742,6 +3772,12 @@ mod tests {
             );
             assert!(!refusal.retryable(), "{read:?}");
         }
+
+        let read = Err("descriptor 3 is not open".to_string());
+        let refusal = required_launch_nonce(read)
+            .expect_err("an unreadable nonce must not open an unscoped route");
+        assert_eq!(refusal.class, CredentialErrorClass::Transport);
+        assert!(refusal.retryable());
     }
 
     #[test]

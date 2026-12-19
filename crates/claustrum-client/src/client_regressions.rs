@@ -474,3 +474,188 @@ mod retry {
         }
     }
 }
+
+#[cfg(feature = "transport")]
+mod handshake {
+    use super::*;
+    use std::path::PathBuf;
+    use subc_transport::{
+        authenticate_server,
+        connection_file::{write_atomic, ConnectionInfo, Endpoint},
+        AuthError, AuthStage,
+    };
+    use tokio::net::TcpListener;
+
+    struct ConnectionFixture {
+        path: PathBuf,
+        daemon_id: [u8; subc_transport::DAEMON_ID_LEN],
+    }
+
+    impl ConnectionFixture {
+        fn new(address: std::net::SocketAddr) -> Self {
+            static NEXT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let sequence = NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "claustrum-client-handshake-{}-{sequence}.json",
+                std::process::id()
+            ));
+            let daemon_id = [0x6b; subc_transport::DAEMON_ID_LEN];
+            let info = ConnectionInfo {
+                schema: subc_transport::SCHEMA_VERSION,
+                wire_version: None,
+                endpoints: vec![Endpoint {
+                    host: address.ip().to_string(),
+                    port: address.port(),
+                }],
+                key: vec![0x5a; subc_transport::KEY_LEN],
+                daemon_id,
+                pid: std::process::id(),
+                daemon_ver: "handshake-fixture".to_owned(),
+            };
+            write_atomic(&path, &info).expect("write the test connection file");
+            Self { path, daemon_id }
+        }
+    }
+
+    impl Drop for ConnectionFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    async fn listener() -> (TcpListener, ConnectionFixture) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind the test listener");
+        let fixture = ConnectionFixture::new(listener.local_addr().unwrap());
+        (listener, fixture)
+    }
+
+    #[test]
+    fn handshake_errors_keep_their_stage_without_source_details() {
+        const SOURCE_DETAIL: &str = "fixture-sensitive-source";
+        fn json_error() -> serde_json::Error {
+            serde_json::Error::io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                SOURCE_DETAIL,
+            ))
+        }
+
+        let cases = [
+            (
+                AuthError::Io {
+                    stage: AuthStage::ClientHello,
+                    source: std::io::Error::new(std::io::ErrorKind::ConnectionReset, SOURCE_DETAIL),
+                },
+                CredentialErrorClass::Transport,
+                "ClientHello",
+            ),
+            (
+                AuthError::Timeout {
+                    stage: AuthStage::ServerProof,
+                    deadline: Duration::from_millis(1),
+                },
+                CredentialErrorClass::Transport,
+                "ServerProof",
+            ),
+            (
+                AuthError::UnexpectedEof {
+                    stage: AuthStage::ClientAuth,
+                    expected: 4,
+                    actual: 0,
+                },
+                CredentialErrorClass::Transport,
+                "ClientAuth",
+            ),
+            (
+                AuthError::MessageTooLarge {
+                    stage: AuthStage::ServerProof,
+                    len: 4097,
+                    max: 4096,
+                },
+                CredentialErrorClass::InvalidResponse,
+                "ServerProof",
+            ),
+            (
+                AuthError::JsonDecode {
+                    stage: AuthStage::ServerProof,
+                    source: json_error(),
+                },
+                CredentialErrorClass::InvalidResponse,
+                "ServerProof",
+            ),
+            (
+                AuthError::JsonEncode {
+                    stage: AuthStage::ClientAuth,
+                    source: json_error(),
+                },
+                CredentialErrorClass::Permanent,
+                "ClientAuth",
+            ),
+        ];
+        for (error, class, stage) in cases {
+            let classified = classify_handshake_error(error);
+            assert_eq!(classified.class, class);
+            assert!(classified.to_string().contains(stage));
+            assert!(!classified.to_string().contains(SOURCE_DETAIL));
+        }
+
+        for error in [
+            AuthError::InvalidServerProof,
+            AuthError::DaemonIdMismatch,
+            AuthError::InvalidClientAuth,
+            AuthError::KeyTooShort { len: 1, min: 32 },
+        ] {
+            let classified = classify_handshake_error(error);
+            assert_eq!(classified.class, CredentialErrorClass::AuthRequired);
+            assert!(!classified.retryable());
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_then_dropped_handshake_is_transport() {
+        let (listener, fixture) = listener().await;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept the test connection");
+            drop(stream);
+        });
+
+        let result = ClaustrumConsumer::connect(&fixture.path, "consumer").await;
+        let error = match result {
+            Ok(_) => panic!("a dropped handshake must not connect"),
+            Err(error) => error,
+        };
+        server.await.expect("join the test listener");
+        assert_eq!(error.class, CredentialErrorClass::Transport);
+        assert!(error.retryable());
+        assert!(error
+            .to_string()
+            .contains("credential route authentication"));
+    }
+
+    #[tokio::test]
+    async fn invalid_server_proof_remains_auth_required() {
+        let (listener, fixture) = listener().await;
+        let daemon_id = fixture.daemon_id;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept the test connection");
+            authenticate_server(
+                &mut stream,
+                &[0xa5; subc_transport::KEY_LEN],
+                &daemon_id,
+                "handshake-fixture",
+                CREDENTIAL_READ_TIMEOUT,
+            )
+            .await
+        });
+
+        let result = ClaustrumConsumer::connect(&fixture.path, "consumer").await;
+        let error = match result {
+            Ok(_) => panic!("a server with the wrong key must not connect"),
+            Err(error) => error,
+        };
+        assert_eq!(error.class, CredentialErrorClass::AuthRequired);
+        assert!(!error.retryable());
+        assert!(server.await.expect("join the test server").is_err());
+    }
+}

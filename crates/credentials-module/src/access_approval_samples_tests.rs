@@ -1834,7 +1834,10 @@ async fn login_cases(s: &mut Samples) -> Value {
     wait_for_signal(rig.request("login.cancel", json!({"session":session}))).await;
     for (name, id) in [
         // No catalog entry names this id, so the vault cannot tell its provider.
-        ("login_start_by_id_provider_required", "oauth:fixture-unlisted"),
+        (
+            "login_start_by_id_provider_required",
+            "oauth:fixture-unlisted",
+        ),
         ("login_start_by_id_unsupported_provider", "oauth:snowflake"),
     ] {
         s.desktop(

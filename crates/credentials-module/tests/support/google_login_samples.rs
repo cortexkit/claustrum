@@ -86,7 +86,10 @@ async fn sign_in(
             ("access_type".to_owned(), "offline".to_owned()),
             ("client_id".to_owned(), provider.client_id()),
             ("prompt".to_owned(), "consent".to_owned()),
-            ("redirect_uri".to_owned(), provider.redirect_uri().to_owned()),
+            (
+                "redirect_uri".to_owned(),
+                provider.redirect_uri().to_owned()
+            ),
             ("response_type".to_owned(), "code".to_owned()),
             ("scope".to_owned(), google_login::SCOPES.join(" ")),
             ("state".to_owned(), state.clone()),
@@ -166,7 +169,10 @@ fn assert_exchange(http: &FixtureTransport, index: usize, provider: GoogleLoginP
             ("client_secret".to_owned(), provider.client_secret()),
             ("code".to_owned(), CODE.to_owned()),
             ("grant_type".to_owned(), "authorization_code".to_owned()),
-            ("redirect_uri".to_owned(), provider.redirect_uri().to_owned()),
+            (
+                "redirect_uri".to_owned(),
+                provider.redirect_uri().to_owned()
+            ),
         ])
     );
 }
@@ -188,7 +194,10 @@ fn assert_record(rig: &Rig, id: &str, provider: GoogleLoginProvider, refresh: &s
     assert!(oauth.access_token.expose() == ACCESS);
     assert!(oauth.refresh_token.expose() == refresh);
     assert_eq!(oauth.token_url, google_login::TOKEN_URL);
-    assert_eq!(oauth.client_id.as_deref(), Some(provider.client_id().as_str()));
+    assert_eq!(
+        oauth.client_id.as_deref(),
+        Some(provider.client_id().as_str())
+    );
     assert!(oauth.client_secret.is_none());
     assert_eq!(oauth.scopes, google_login::SCOPES);
     assert_eq!(stored.identity.account_id.as_deref(), Some(EMAIL));
@@ -207,7 +216,6 @@ fn google_rig(http: Arc<FixtureTransport>, hooks: TestHooks) -> Rig {
         ..hooks
     })
 }
-
 
 /// Antigravity: first sign-in with project discovery, a refused second create, and
 /// signing in again by id through the loopback listener.
@@ -427,7 +435,10 @@ async fn google_desktop_sign_in_refusals_store_nothing() {
 /// real handlers with synthetic values.
 #[tokio::test]
 async fn google_desktop_wire_samples() {
-    let rig = google_rig(Arc::new(FixtureTransport::new(vec![])), TestHooks::default());
+    let rig = google_rig(
+        Arc::new(FixtureTransport::new(vec![])),
+        TestHooks::default(),
+    );
     bind_desktop(&rig).await;
     let providers = call(&rig, "login.providers", json!({})).await;
     let rows: Vec<Value> = providers["providers"]

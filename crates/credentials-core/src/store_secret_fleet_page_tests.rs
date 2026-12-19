@@ -256,9 +256,10 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
         Ok(json!({"status":"stored"}))
     );
     assert_eq!(phone(&store, &page_ops[1].1).unwrap()["member_id"], SELF);
+    // The fleet-mode page: no secrets yet, and no catch-up receipt since the switch.
     assert_eq!(
         phone(&store, &PhoneOperation::List),
-        Ok(json!({"secrets":[]}))
+        Ok(json!({"mode":"fleet","catch_up":{"complete":false},"secrets":[]}))
     );
     assert_eq!(phone(&store, &page_ops[3].1).unwrap()["status"], "stored");
     let listed = phone(&store, &PhoneOperation::List).unwrap();
@@ -365,7 +366,10 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
     );
 
     set_mode(&store, "fleet");
-    assert_eq!(store.secret_desktop_list(|| NOW), Ok(json!({"secrets":[]})));
+    assert_eq!(
+        store.secret_desktop_list(|| NOW),
+        Ok(json!({"mode":"fleet","catch_up":{"complete":false},"secrets":[]}))
+    );
     let confirmed = filed(
         store
             .request_access(

@@ -10,9 +10,14 @@ pub struct TestTempDir {
 }
 
 impl TestTempDir {
+    /// A fresh directory under the system temp directory. The name gets this process's
+    /// id and a per-process sequence number, so two test binaries, two jobs sharing one
+    /// runner's temp directory, or a directory a crashed run left behind never collide.
     pub fn new(name: impl AsRef<str>) -> Self {
-        let path = std::env::temp_dir().join(name.as_ref());
-        Self::from_path(path)
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let unique = format!("{}-{}-{sequence}", name.as_ref(), std::process::id());
+        Self::from_path(std::env::temp_dir().join(unique))
     }
 
     pub fn from_path(path: PathBuf) -> Self {

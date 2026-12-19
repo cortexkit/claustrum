@@ -1728,6 +1728,9 @@ items are discarded. Every other computer then deletes its copy as it does for
 a synced delete. On a computer that holds only a received copy, the copy stays
 here and the owner's item gets a delete note, so the owner deletes its original.
 A name with no sync state is only marked, with no notes.
+With `secrets_sync` off the setting works the same and replies the same: the key
+stays here, and the retirements and delete notes wait on this vault until
+`secrets_sync` is turned back on, when the other computers delete their copies.
 
 When the name has live sync items, the request carries `items`, the reviewed set
 from the row's `sync.items`, checked as for `admin.remove`. The refusals are

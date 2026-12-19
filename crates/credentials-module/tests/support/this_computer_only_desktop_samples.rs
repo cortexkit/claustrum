@@ -514,6 +514,63 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     assert!(!key_marked(&conflicted, KEY_ID));
     assert!(!secret_marked(&conflicted, SECRET_NAME));
 
+    // With `secrets_sync` off the setters reply and ask as when it is on. The delete
+    // notes for the received copies wait on this vault until sync is turned back on.
+    // A third vault, so the first one's recorded listing stays as it is.
+    let (paused, mut paused_asked) = desktop_rig().await;
+    apply_copy(&paused.store, 0);
+    careful(&paused);
+    paused.store.record_secrets_sync(false).unwrap();
+    for (name, op) in [
+        ("key.set_never_synced_sync_off", set_key(LOCAL_KEY, true, None)),
+        (
+            "secret.set_never_synced_sync_off",
+            set_secret(LOCAL_SECRET, true, None),
+        ),
+    ] {
+        let case = without_prompt(&paused, &mut paused_asked, &op).await;
+        assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
+        record(name, case);
+    }
+    assert!(key_marked(&paused, LOCAL_KEY));
+    assert!(secret_marked(&paused, LOCAL_SECRET));
+    let keep_key = set_key(KEY_ID, true, Some(&items(&paused, "credential", KEY_ID)));
+    let case = with_prompt(&paused, &mut paused_asked, &keep_key, true, || {
+        key_marked(&paused, KEY_ID)
+    })
+    .await;
+    assert_eq!(
+        case["confirmation"]["summary"],
+        format!("Keep {KEY_ID} on this computer only and delete it from your other computers")
+    );
+    assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
+    assert!(key_marked(&paused, KEY_ID));
+    record("key.set_synced_sync_off", case);
+    let keep_secret = set_secret(
+        SECRET_NAME,
+        true,
+        Some(&items(&paused, "secret", SECRET_NAME)),
+    );
+    let case = with_prompt(&paused, &mut paused_asked, &keep_secret, true, || {
+        secret_marked(&paused, SECRET_NAME)
+    })
+    .await;
+    assert_eq!(
+        case["confirmation"]["summary"],
+        format!(
+            "Keep secret {SECRET_NAME} on this computer only and delete it from your other computers"
+        )
+    );
+    assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
+    assert!(secret_marked(&paused, SECRET_NAME));
+    record("secret.set_synced_sync_off", case);
+    let waiting_notes: i64 = paused
+        .db()
+        .query_row("SELECT count(*) FROM sync_replace_notes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(waiting_notes, 2, "one delete note for each received copy");
+    assert!(!paused.store.secrets_sync().unwrap());
+
     let corpus = json!({"v":"ck-this-computer-only-desktop-samples/v1", "cases":cases});
     let mut text = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
     // The vault generates each secret's incarnation; show a fixed placeholder.

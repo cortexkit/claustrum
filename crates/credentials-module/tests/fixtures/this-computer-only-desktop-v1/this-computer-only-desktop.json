@@ -32,6 +32,19 @@
         }
       }
     },
+    "key.set_never_synced_sync_off": {
+      "params": {
+        "credential_id": "apikey:openai:desk-local",
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
     "key.set_synced": {
       "confirmation": {
         "op": "operator.confirm",
@@ -83,6 +96,31 @@
             "code": "approval_declined",
             "message": "The operator declined this change."
           }
+        }
+      }
+    },
+    "key.set_synced_sync_off": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "credential_id": "apikey:sync-listing",
+        "items": [
+          {
+            "item_id": "11111111111111111111111111111111",
+            "version": 1
+          }
+        ],
+        "op": "admin.set_this_computer_only",
+        "this_computer_only": true,
+        "v": 2
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
         }
       }
     },
@@ -322,6 +360,19 @@
         }
       }
     },
+    "secret.set_never_synced_sync_off": {
+      "params": {
+        "name": "desk-local",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
+        }
+      }
+    },
     "secret.set_synced": {
       "confirmation": {
         "op": "operator.confirm",
@@ -373,6 +424,31 @@
             "code": "approval_declined",
             "message": "The operator declined this change."
           }
+        }
+      }
+    },
+    "secret.set_synced_sync_off": {
+      "confirmation": {
+        "op": "operator.confirm",
+        "route_channel": 7,
+        "route_epoch": 1,
+        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+      },
+      "params": {
+        "items": [
+          {
+            "item_id": "33333333333333333333333333333333",
+            "version": 1
+          }
+        ],
+        "name": "sync-listing-secret",
+        "op": "admin.secret_set_this_computer_only",
+        "this_computer_only": true,
+        "v": 1
+      },
+      "reply": {
+        "result": {
+          "this_computer_only": true
         }
       }
     },

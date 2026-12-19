@@ -24,6 +24,11 @@ body) and, when the vault asked the person, the `confirmation` it sent as
 - `key.set_synced`: Careful asks, the person confirms; the key stays here and
   is deleted from the other computers.
 - `key.clear`: clearing a mark at Careful asks first.
+- `key.set_never_synced_sync_off` and `key.set_synced_sync_off`: the same two
+  settings with the vault setting `secrets_sync` off. The replies and the prompt
+  are as when it is on; the key stays here, and the delete notes for a synced
+  key go out to the other computers once `secrets_sync` is turned back on.
+  Recorded on a third vault.
 - `secret.*`: the same for an agent secret, with
   `admin.secret_set_this_computer_only`.
 - `secret_put_v3`: `admin.secret_put` v3 creating a marked secret.

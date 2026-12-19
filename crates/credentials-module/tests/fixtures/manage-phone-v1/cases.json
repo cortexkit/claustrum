@@ -1,0 +1,3039 @@
+{
+  "manifest": [
+    {
+      "description": "Sign out of a sign-in held on this computer, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.logout",
+      "title": "Sign out from the phone"
+    },
+    {
+      "description": "Delete a sign-in or key from this vault, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.remove",
+      "title": "Remove a sign-in or key from the phone"
+    },
+    {
+      "description": "Turn a signed-out sign-in back on, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.reactivate",
+      "title": "Turn a sign-in back on from the phone"
+    },
+    {
+      "description": "Set or clear the plan label of a sign-in or key from the phone.",
+      "kind": "mutate",
+      "name": "manage.set_plan",
+      "title": "Set a plan from the phone"
+    },
+    {
+      "description": "Set how a saved key is charged from the phone.",
+      "kind": "mutate",
+      "name": "manage.set_charge_basis",
+      "title": "Set how a key is charged from the phone"
+    },
+    {
+      "description": "Clear a sign-in problem, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.clear_condition",
+      "title": "Clear a sign-in problem from the phone"
+    },
+    {
+      "description": "Remove a permission to use a sign-in or key, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.revoke_grant",
+      "title": "Remove access from the phone"
+    },
+    {
+      "description": "Keep one version of a synced key, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.sync_resolve",
+      "title": "Keep one synced key copy from the phone"
+    }
+  ],
+  "ops": {
+    "manage.clear_condition": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "A key held on this computer; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "cleared": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.logout": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of apikey:manage-fixture on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "A key held on this computer; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_revoked": 0,
+                "intent_cleared": false,
+                "state_changed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.reactivate": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn apikey:manage-fixture back on on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn apikey:manage-fixture back on on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn apikey:manage-fixture back on on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn apikey:manage-fixture back on on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "A key held on this computer; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "state_changed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.remove": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete apikey:manage-fixture from fed-computer:9a2db2e23f1504cd056606553ac049c5 only. This can't be undone."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete apikey:manage-fixture from fed-computer:9a2db2e23f1504cd056606553ac049c5 only. This can't be undone."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete apikey:manage-fixture from fed-computer:9a2db2e23f1504cd056606553ac049c5 only. This can't be undone."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete apikey:manage-fixture from fed-computer:9a2db2e23f1504cd056606553ac049c5 only. This can't be undone."
+          },
+          "given": "A key held on this computer; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_deleted": 0,
+                "removed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.synced": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete apikey:sync-listing. This removes the value from every computer and can't be undone."
+          },
+          "given": "A synced key with the reviewed set the phone read; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_deleted": 0,
+                "removed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "manage.revoke_grant": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove access permission cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e on fed-computer:9a2db2e23f1504cd056606553ac049c5."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove access permission cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e on fed-computer:9a2db2e23f1504cd056606553ac049c5."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no grant_id.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {}
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "not_found.fleet": {
+          "given": "A fleet: id is never a phone-revocable permission.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "fleet:0123456789abcdef"
+            }
+          }
+        },
+        "not_found.revoked": {
+          "given": "The same permission again, already removed.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No permission with this id reaches a row on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove access permission cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e on fed-computer:9a2db2e23f1504cd056606553ac049c5."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove access permission cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e on fed-computer:9a2db2e23f1504cd056606553ac049c5."
+          },
+          "given": "A permission the phone read from the row's permissions; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "outcome": "revoked"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0623bc62924b97a3495d9b90060b44ef1b35a316d67e9f93f7bf5b29e66beb8e"
+            }
+          }
+        }
+      }
+    },
+    "manage.set_charge_basis": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Charge apikey:manage-fixture as subscription_included on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Charge apikey:manage-fixture as subscription_included on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Charge apikey:manage-fixture as subscription_included on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "given": "At Open, a charge-basis change applies without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.confirmed": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Charge apikey:manage-fixture as subscription_included on fed-computer:9a2db2e23f1504cd056606553ac049c5 only."
+          },
+          "given": "At Careful, subscription_included asks the phone, which confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.synced": {
+          "given": "A synced key with the reviewed set the phone read.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "manage.set_plan": {
+      "refusals": {
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "00000000000000000000000000000000",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "given": "A key held on this computer; no level asks the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "plan_tier": "pro"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "success.synced": {
+          "given": "A synced key with the reviewed set the phone read.",
+          "reply": {
+            "body": {
+              "result": {
+                "plan_tier": "pro"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        }
+      }
+    },
+    "manage.sync_resolve": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep one version of apikey:sync-listing on all your computers and replace the others. Versions: fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa saved 2023-11-14 22:13 UTC (keep); fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb saved 2023-11-14 22:13 UTC;"
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep one version of apikey:sync-listing on all your computers and replace the others. Versions: fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa saved 2023-11-14 22:13 UTC (keep); fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb saved 2023-11-14 22:13 UTC;"
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no candidates.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No same-name choice is open for this name on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:manage-absent",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The candidates name a version that is no longer one of the choices.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 2
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep one version of apikey:sync-listing on all your computers and replace the others. Versions: fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa saved 2023-11-14 22:13 UTC (keep); fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb saved 2023-11-14 22:13 UTC;"
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep one version of apikey:sync-listing on all your computers and replace the others. Versions: fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa saved 2023-11-14 22:13 UTC (keep); fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb saved 2023-11-14 22:13 UTC;"
+          },
+          "given": "Keep the first version; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "status": "resolved"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        }
+      }
+    }
+  },
+  "routes": {
+    "desktop": {
+      "given": "Desktop's own route, bound as the trusted desktop app.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    },
+    "fed_app": {
+      "given": "A fed-app: approver route.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    },
+    "phone": {
+      "given": "A production phone route on a daemon with no Callosum client.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "pairing_unavailable"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    }
+  },
+  "v": "ck-manage-phone-samples/v1"
+}

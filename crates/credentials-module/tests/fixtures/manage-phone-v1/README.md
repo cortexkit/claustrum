@@ -1,0 +1,79 @@
+# Phone vault management samples (v1)
+
+These samples record every `manage.*` operation from the real phone-route
+handler. CKIOS (the phone) reads the requests, replies, refusals and the
+confirmation the phone is asked. CALLO (Connected Devices' phone-only list)
+reads the manifest entries and titles. CKDESK reads the Desktop route's answer.
+The tag for this set is `manage-phone-v1`.
+
+The vault answers each `manage.*` request with a `Response` frame. `cases.json`
+holds:
+
+- `manifest`: each operation's manifest entry (`name`, `description`, `kind`)
+  and the `title` shown when a person chooses a device's operations.
+- `routes`: the whole frame the daemon's route dispatcher sends for
+  `manage.logout` on three routes. Desktop's own route and a `fed-app:` route
+  get the uniform `not_found`. A production phone route on a daemon with no
+  Callosum client gets `pairing_unavailable`.
+- `ops`: for each of the eight operations, a `success` map and a `refusals`
+  map. Each case holds `given` (a one-line description of the setup), the
+  `request` (`method` and `params`), and the `reply` (`frame` and `body`). A
+  case where the vault asked the phone also holds `confirm`: the one
+  `operator.confirm` request the vault sent, with its `summary`, `kind`,
+  `operation` and the phone route's `route_channel` and `route_epoch`.
+
+The phone is `fed-phone:11111111111111111111111111111111`. The vault's own
+`fed-computer:` id comes from the `self` key in Callosum's pairing roster. All
+ids and values are synthetic. A fresh vault draws row incarnations at random,
+so every real incarnation is recorded as `<incarnation>`.
+`00000000000000000000000000000000` is an incarnation no row has. No secret
+value, key payload or token appears in any request, reply or summary.
+
+Refusal names are the refusal code, with a suffix where one code has several
+causes:
+
+- `not_found.caller`: a `fed-app:` approver, which is paired like a phone but
+  is not one.
+- `pairing_unavailable`: the pairing roster can't be read before the deadline.
+- `phone_not_registered`: the phone is absent from the pairing roster.
+- `phone_not_attested`: the route's build mark is not `production`.
+- `sync_not_ready`: this computer's `secrets_sync` is off.
+- `invalid_params`: a required field is missing. `invalid_params.items`: a
+  synced key without `items`, or `items` on an operation that never takes them.
+- `not_found.target`: no row, copy, permission or same-name choice with that id
+  on this computer. `manage.revoke_grant` also has `not_found.fleet` (a
+  `fleet:` id) and `not_found.revoked` (a permission already removed).
+- `manage_home_elsewhere`: the row is a sign-in copy. `error.detail` is
+  `{"home_computer":"fed-computer:<32 hex>"}`, the member id of the computer
+  holding the sign-in. It never carries `home_computer_name`: Callosum's
+  pairing roster has no computer names, so the phone names the computer from
+  its own pairings.
+- `row_changed`: the row's incarnation differs from the request's.
+- `reviewed_set.stale`: the `items` (or `candidates`) name a version that is
+  no longer current; the Desktop counterpart's code is `not_found`.
+  `reviewed_set.conflict`: two computers saved different values under the
+  name and neither is chosen yet (`sync_conflict_unresolved`).
+- `approval_declined` (the person declined, with `reason`),
+  `approval_unavailable` (the confirmation timed out, with `reason`) and
+  `store_error` (the confirmation service refused the vault's request).
+
+No safety level refuses these operations outright. The six prompting
+operations (`logout`, `remove`, `reactivate`, `clear_condition`,
+`revoke_grant`, `sync_resolve`) ask the phone at every level; their samples are
+recorded at Open. `manage.set_plan` never asks. `manage.set_charge_basis` asks
+only at Careful and Locked when the change sets `subscription_included`, adds
+or raises an allowance, or changes its unit: `success` is recorded at Open with
+no confirmation, and `success.confirmed` and the confirmation refusals at
+Careful. A `success.synced` case acts on a key that sync shares; the
+`manage.remove` one asks the phone with a summary saying the value is removed
+from every computer. The fixture key has no reported
+problem, so `manage.clear_condition` replies `"cleared": false`.
+
+The test compares the samples to fresh handler output and checks the
+`SHA256SUMS` pin. Regenerate both files from the handlers, not by hand:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
+  --features credentials-core/test-support --bin ck-claustrum \
+  manage_phone_samples_are_producer_generated_and_pinned
+```

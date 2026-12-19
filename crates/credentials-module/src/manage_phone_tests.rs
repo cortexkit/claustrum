@@ -22,6 +22,9 @@ use subc_protocol::error_codes;
 #[path = "../tests/support/sync_conflict_fixture.rs"]
 mod sync_fixture;
 
+#[path = "../tests/support/manage_phone_samples.rs"]
+mod samples;
+
 const PHONE: &str = "11111111111111111111111111111111";
 const CHANNEL: u16 = 9;
 const EPOCH: u32 = 3;

@@ -1,0 +1,457 @@
+[
+  {
+    "calls": [
+      {
+        "call": "phone-revoke",
+        "steps": [
+          {
+            "method": "secret.revoke_grant",
+            "params": {
+              "grant_id": "01HF7YAT000000000000000001"
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_revoke_grant",
+        "steps": [
+          {
+            "method": "operator.op",
+            "params": {
+              "grant_id": "01HF7YAT000000000000000002",
+              "op": "admin.secret_revoke_grant",
+              "v": 2
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "permissions.revoke",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "op": "permissions.list",
+              "v": 1
+            },
+            "reply": {
+              "grants": [
+                {
+                  "agent_id": "review-agent",
+                  "granted_at_ms": 1,
+                  "holder": {
+                    "agent_id": "review-agent",
+                    "kind": "agent",
+                    "scope_ref": "01HF7YAT000000000000000003"
+                  },
+                  "id": "01HF7YAT000000000000000003",
+                  "module": "claustrum",
+                  "scope": "api_key",
+                  "scope_label": "use review-key on x.test/repos",
+                  "subject_label": "review-key"
+                }
+              ]
+            }
+          },
+          {
+            "method": "admin.op",
+            "params": {
+              "id": "01HF7YAT000000000000000003",
+              "op": "permissions.revoke",
+              "v": 1
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "phone-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-phone"
+            },
+            "reply": {
+              "expires_at_ms": 1797639917527,
+              "request_id": "01MA5TEA0Q17AWN4TDMEYKRJ82",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3OTc2Mzk5MTc1MjcsInJlcXVlc3RfaWQiOiIwMU1BNVRFQTBRMTdBV040VERNRVlLUko4MiIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6ImQxNmMzZGQxNGUwMzY2MGRiMWJmYmQwNjVlNDgzMDkzIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVsZXRlLXBob25lIn0sInYiOiJjay1zZWNyZXQtZGVsZXRlLXN0YXRlbWVudC92MSJ9",
+              "status": "approval_required"
+            }
+          },
+          {
+            "method": "secret.delete",
+            "params": {
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA5IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc5NzYzOTkxNzUyNywiaXNzdWVkX2F0X21zIjoxNzk3NjM5MzE3NTI4LCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxTUE1VEVBMFExN0FXTjRURE1FWUtSSjgyIiwic3RhdGVtZW50X3NoYTI1NiI6IjQ0NDBjMDIxZmE2YzkxMDlhMDc5M2ZkZmI0MjBiMTIzNjg0MTg0NGZmZjdhNGE2NDczOGNjNTc2MjgxM2JlZWEifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+              "signature_b64url": "MEUCIQCMHgDTQCdoYYb2VcgrGT2qpcKeOm5pEVMlsN3xRdEJRgIgZywhfdUW0gUEcM0VRojVBeGfkgnNrDOzq8nsn6SKBuA"
+            },
+            "reply": {
+              "results": [
+                {
+                  "outcome": "granted",
+                  "request_id": "01MA5TEA0Q17AWN4TDMEYKRJ82"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "call": "desktop-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-desktop"
+            },
+            "reply": {
+              "expires_at_ms": 1797639917534,
+              "request_id": "01MA5TEA0Y2A396JHGBPK32042",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3OTc2Mzk5MTc1MzQsInJlcXVlc3RfaWQiOiIwMU1BNVRFQTBZMkEzOTZKSEdCUEszMjA0MiIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjRhZmM2NjNiZjg1N2I0MTdlOWRhY2JmYzNhMTUwMjVkIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVsZXRlLWRlc2t0b3AifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YxIn0",
+              "status": "approval_required"
+            }
+          },
+          {
+            "method": "secret.delete",
+            "params": {
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc5NzYzOTkxNzUzNCwiaXNzdWVkX2F0X21zIjoxNzk3NjM5MzE3NTM1LCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxTUE1VEVBMFkyQTM5NkpIR0JQSzMyMDQyIiwic3RhdGVtZW50X3NoYTI1NiI6ImQ2YmZhMGIzZDk3NzQ0NmE3OTllNWNlYjQ0MGQ1NGU0YjA2ZDJkNzk5ZGY5MzJlOGI2NzhiMzUxMzY4ODU3ZGIifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+            },
+            "reply": {
+              "results": [
+                {
+                  "outcome": "granted",
+                  "request_id": "01MA5TEA0Y2A396JHGBPK32042"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_delete",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "name": "delete-operator",
+              "op": "admin.secret_delete",
+              "v": 2
+            },
+            "reply": {
+              "status": "deleted"
+            }
+          }
+        ]
+      }
+    ],
+    "vault": "forwarded-single-computer"
+  },
+  {
+    "calls": [
+      {
+        "call": "phone-revoke",
+        "steps": [
+          {
+            "method": "secret.revoke_grant",
+            "params": {
+              "grant_id": "01HF7YAT000000000000000001"
+            },
+            "reply": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:22222222222222222222222222222222"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_revoke_grant",
+        "steps": [
+          {
+            "method": "operator.op",
+            "params": {
+              "grant_id": "01HF7YAT000000000000000002",
+              "op": "admin.secret_revoke_grant",
+              "v": 2
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "permissions.revoke",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "op": "permissions.list",
+              "v": 1
+            },
+            "reply": {
+              "grants": [
+                {
+                  "agent_id": "review-agent",
+                  "granted_at_ms": 1,
+                  "holder": {
+                    "agent_id": "review-agent",
+                    "kind": "agent",
+                    "scope_ref": "01HF7YAT000000000000000001"
+                  },
+                  "id": "01HF7YAT000000000000000001",
+                  "module": "claustrum",
+                  "scope": "api_key",
+                  "scope_label": "use review-key on x.test/repos",
+                  "subject_label": "review-key"
+                },
+                {
+                  "agent_id": "review-agent",
+                  "granted_at_ms": 1,
+                  "holder": {
+                    "agent_id": "review-agent",
+                    "kind": "agent",
+                    "scope_ref": "01HF7YAT000000000000000003"
+                  },
+                  "id": "01HF7YAT000000000000000003",
+                  "module": "claustrum",
+                  "scope": "api_key",
+                  "scope_label": "use review-key on x.test/repos",
+                  "subject_label": "review-key"
+                }
+              ]
+            }
+          },
+          {
+            "method": "admin.op",
+            "params": {
+              "id": "01HF7YAT000000000000000001",
+              "op": "permissions.revoke",
+              "v": 1
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "phone-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-phone"
+            },
+            "reply": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:22222222222222222222222222222222"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "call": "desktop-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-desktop"
+            },
+            "reply": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:22222222222222222222222222222222"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_delete",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "name": "delete-operator",
+              "op": "admin.secret_delete",
+              "v": 2
+            },
+            "reply": {
+              "status": "deleted"
+            }
+          }
+        ]
+      }
+    ],
+    "vault": "forwarded-not-home"
+  },
+  {
+    "calls": [
+      {
+        "call": "phone-revoke",
+        "steps": [
+          {
+            "method": "secret.revoke_grant",
+            "params": {
+              "grant_id": "6e3bfadb7e2b5b3038f81603ec30ab6a"
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_revoke_grant",
+        "steps": [
+          {
+            "method": "operator.op",
+            "params": {
+              "grant_id": "a539ba411465ccdfbd9a19311bf746f5",
+              "op": "admin.secret_revoke_grant",
+              "v": 2
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "permissions.revoke",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "op": "permissions.list",
+              "v": 1
+            },
+            "reply": {
+              "grants": []
+            }
+          },
+          {
+            "method": "admin.op",
+            "params": {
+              "id": "b1f423864d4409ae4196f58721cd3534",
+              "op": "permissions.revoke",
+              "v": 1
+            },
+            "reply": {
+              "outcome": "revoked"
+            }
+          }
+        ]
+      },
+      {
+        "call": "phone-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-phone"
+            },
+            "reply": {
+              "expires_at_ms": 1797639918744,
+              "request_id": "01MA5TEB6RD91NSKPTJV0RMZGY",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3OTc2Mzk5MTg3NDQsInJlcXVlc3RfaWQiOiIwMU1BNVRFQjZSRDkxTlNLUFRKVjBSTVpHWSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6ImZjOGI0MWQwMThjNTg4NWY1NDAxZWVmOTUyNTdjNzBlIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVsZXRlLXBob25lIn0sInYiOiJjay1zZWNyZXQtZGVsZXRlLXN0YXRlbWVudC92MSJ9",
+              "status": "approval_required"
+            }
+          },
+          {
+            "method": "secret.delete",
+            "params": {
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA5IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc5NzYzOTkxODc0NCwiaXNzdWVkX2F0X21zIjoxNzk3NjM5MzE4NzQ1LCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxTUE1VEVCNlJEOTFOU0tQVEpWMFJNWkdZIiwic3RhdGVtZW50X3NoYTI1NiI6IjgwZWZmZWNiM2FiZmQ1MGJiNGU5NDcxMDEzMWI3Y2Y5YWExZDZmZWVkNzZhNDA5ZjRhZTk0YzRiZTZjMWVlNjkifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+              "signature_b64url": "MEUCIFE3zSCI2LsR_24XXhGTm-YpqHZOG5VAr78cn203t3jSAiEAiMmbG7KpTqLrYiQ_wX8vOHd2ZcR3Dx0fJXONCTCJ0Ng"
+            },
+            "reply": {
+              "results": [
+                {
+                  "outcome": "granted",
+                  "request_id": "01MA5TEB6RD91NSKPTJV0RMZGY"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "call": "desktop-delete",
+        "steps": [
+          {
+            "method": "secret.delete",
+            "params": {
+              "name": "delete-desktop"
+            },
+            "reply": {
+              "expires_at_ms": 1797639918754,
+              "request_id": "01MA5TEB723CXTRDC2PWM9PK1Q",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3OTc2Mzk5MTg3NTQsInJlcXVlc3RfaWQiOiIwMU1BNVRFQjcyM0NYVFJEQzJQV005UEsxUSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjFlY2NmZGVjMTk3NjU2ODFjODg4Zjc4NTQwOWYyYzJmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVsZXRlLWRlc2t0b3AifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YxIn0",
+              "status": "approval_required"
+            }
+          },
+          {
+            "method": "secret.delete",
+            "params": {
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc5NzYzOTkxODc1NCwiaXNzdWVkX2F0X21zIjoxNzk3NjM5MzE4NzU0LCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxTUE1VEVCNzIzQ1hUUkRDMlBXTTlQSzFRIiwic3RhdGVtZW50X3NoYTI1NiI6IjgwZGM0ZGMzNDZhM2VjNmE2YzlkNmYyMzlhYjcyZGQwMDM0ZTBiMThjNjEwODE0M2ZmNGRlNzk0YTA4ODE3MjMifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+            },
+            "reply": {
+              "results": [
+                {
+                  "outcome": "granted",
+                  "request_id": "01MA5TEB723CXTRDC2PWM9PK1Q"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "call": "admin.secret_delete",
+        "steps": [
+          {
+            "method": "admin.op",
+            "params": {
+              "name": "delete-operator",
+              "op": "admin.secret_delete",
+              "v": 2
+            },
+            "reply": {
+              "status": "deleted"
+            }
+          }
+        ]
+      }
+    ],
+    "revoke_records": [
+      {
+        "record_b64url": "eyJjYW5jZWxzIjpbeyJncmFudF9pZCI6IjZlM2JmYWRiN2UyYjViMzAzOGY4MTYwM2VjMzBhYjZhIn1dLCJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiNjhkMGZlMTg4NTU4YTQxNjhlYzRjOGViMTllMWMxNjEiLCJpc3N1ZWRfYXRfbXMiOjE3OTc2MzkzMTg3MzgsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1yZXZva2UvdjEifQ",
+        "record_id": "68d0fe188558a4168ec4c8eb19e1c161"
+      },
+      {
+        "record_b64url": "eyJjYW5jZWxzIjpbeyJncmFudF9pZCI6ImE1MzliYTQxMTQ2NWNjZGZiZDlhMTkzMTFiZjc0NmY1In1dLCJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiYmViNDdjYzI0Yzk4YmQ5OTYwMTFkNzgyMTQ1N2M0ZTEiLCJpc3N1ZWRfYXRfbXMiOjE3OTc2MzkzMTg3NDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1yZXZva2UvdjEifQ",
+        "record_id": "beb47cc24c98bd996011d7821457c4e1"
+      },
+      {
+        "record_b64url": "eyJjYW5jZWxzIjpbeyJncmFudF9pZCI6ImIxZjQyMzg2NGQ0NDA5YWU0MTk2ZjU4NzIxY2QzNTM0In1dLCJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiZTFjN2U0NDUwYjMxMmJjZWJjZDYxZDYwM2MyNGU5MWQiLCJpc3N1ZWRfYXRfbXMiOjE3OTc2MzkzMTg3NDMsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1yZXZva2UvdjEifQ",
+        "record_id": "e1c7e4450b312bcebcd61d603c24e91d"
+      }
+    ],
+    "vault": "fleet-not-home"
+  }
+]

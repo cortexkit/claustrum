@@ -36,6 +36,9 @@ pub mod operator_admission;
 #[path = "../tests/support/operator_confirmation.rs"]
 pub mod operator_confirmation;
 mod plan_warnings;
+#[cfg(test)]
+#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+mod secret_fleet_samples;
 pub mod secret_phone;
 pub mod secret_use;
 

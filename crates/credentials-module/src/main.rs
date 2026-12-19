@@ -94,6 +94,9 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+#[cfg(test)]
+#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+mod secret_fleet_samples;
 mod secret_phone;
 #[allow(dead_code, reason = "the secrets switch command runs these checks")]
 mod secret_switch_preflight;

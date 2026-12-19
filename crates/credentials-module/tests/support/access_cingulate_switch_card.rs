@@ -293,3 +293,31 @@ async fn a_withdrawn_switch_card_is_filed_again() {
         ("filed".into(), Some("second-card".into()))
     );
 }
+
+/// The switch's re-approval cards as Approvals receives them, recorded from the real filing
+/// pass: the batch card (`grant.records`, behind `grant-card-batch/v1`) for two mapped
+/// permissions, and the ordinary single-record card when only one maps.
+#[tokio::test]
+async fn switch_card_reader_samples_from_the_filing_pass() {
+    let mut cases = Vec::new();
+    for (case, heads) in [("batch", 2), ("single-record", 1)] {
+        let f = Fixture::new().await;
+        let now = wall_now_ms();
+        let run = switch_seed(&f, heads, now);
+        commit(&f, &run, now);
+        f.answer(FILINGS, card_reply("switch-card"));
+        let mut ack = Some(0);
+        fleet_agent_card_pass(&f, &mut ack).await;
+        let filed = f.requests(FILINGS);
+        assert_eq!(filed, [stored_body(&f, &run)]);
+        let grant = &filed[0]["grant"];
+        if heads == 1 {
+            assert!(grant["record_b64url"].is_string());
+            assert!(grant.get("records").is_none());
+        } else {
+            assert_eq!(grant["records"].as_array().unwrap().len(), heads);
+        }
+        cases.push(json!({"case":case, "method":FILINGS, "params":filed[0]}));
+    }
+    crate::secret_fleet_samples::pin("switch-cards.json", &Value::Array(cases), &[b"fixture-key"]);
+}

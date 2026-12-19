@@ -5,6 +5,38 @@
         "grants": [
           {
             "agent_id": "agent_example_a",
+            "card_ref": "sudo-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000001",
+            "module": "claustrum",
+            "scope": "local_sudo",
+            "scope_label": "run sudo as root on this computer, once",
+            "subject_label": "sudo"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
+          {
+            "agent_id": "agent_example_a",
             "fleet": {
               "computers": [
                 "0000000000000000000000000000000a"
@@ -86,6 +118,22 @@
         "grants": [
           {
             "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
+          {
+            "agent_id": "agent_example_a",
             "fleet": {
               "computers": [
                 "0000000000000000000000000000000a"
@@ -143,6 +191,38 @@
     "reply": {
       "result": {
         "grants": [
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "sudo-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000001",
+            "module": "claustrum",
+            "scope": "local_sudo",
+            "scope_label": "run sudo as root on this computer, once",
+            "subject_label": "sudo"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
           {
             "agent_id": "agent_example_a",
             "fleet": {
@@ -207,6 +287,19 @@
       "method": "permissions.revoke",
       "params": {
         "id": "fleet:agent:agent_example_a|secret:search-key|*"
+      }
+    }
+  },
+  "revoke_local": {
+    "reply": {
+      "result": {
+        "outcome": "revoked"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "03QCPC7PZ80000000000000001"
       }
     }
   },

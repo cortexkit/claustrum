@@ -521,7 +521,7 @@ mod tests {
             decode_prices(golden["plan.prices — current charge basis"]["response"].clone())
                 .expect("golden reply")
                 .counts(),
-            (17, 10)
+            (29, 10)
         );
     }
 

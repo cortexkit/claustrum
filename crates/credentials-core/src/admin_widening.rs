@@ -127,6 +127,8 @@ enum Classification<'a> {
 enum Predicate<'a> {
     ClearThisComputerOnly(&'a str),
     KeepOnlyHere(&'a str),
+    ClearSecretThisComputerOnly(&'a str),
+    KeepSecretOnlyHere(&'a str),
     ChargeAllowance {
         id: &'a str,
         incarnation: Option<&'a str>,
@@ -298,6 +300,16 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
             this_computer_only: false,
             ..
         } => Conditional(Predicate::ClearThisComputerOnly(credential_id)),
+        SecretSetThisComputerOnly {
+            name,
+            this_computer_only: true,
+            ..
+        } => Conditional(Predicate::KeepSecretOnlyHere(name)),
+        SecretSetThisComputerOnly {
+            name,
+            this_computer_only: false,
+            ..
+        } => Conditional(Predicate::ClearSecretThisComputerOnly(name)),
         SetChargeBasis {
             credential_id,
             charge_basis,
@@ -566,6 +578,7 @@ impl AdminOpBody {
             | SetPlan { .. }
             | SetChargeBasis { .. }
             | SetThisComputerOnly { .. }
+            | SecretSetThisComputerOnly { .. }
             | ClearCondition { .. }
             | SyncResolve { .. }
             | SyncClearCondition { .. }

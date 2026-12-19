@@ -1602,6 +1602,10 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
             Some(rusqlite::types::Value::Null)
         );
     }
+    // A later migration adds the this-computer-only mark to every secret, unset.
+    for row in after.get_mut("agent_secrets").unwrap() {
+        assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
+    }
     assert_eq!(
         after, before,
         "migration must preserve every pre-existing byte"
@@ -3111,6 +3115,16 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("own_client_fingerprint", "TEXT", false, None, false),
         column("this_computer_only", "INTEGER", true, Some("0"), false),
     ]));
+    assert!(
+        columns_of(&store, "agent_secrets").ends_with(&[column(
+            "this_computer_only",
+            "INTEGER",
+            true,
+            Some("0"),
+            false
+        )]),
+        "agent secrets must carry the this-computer-only mark"
+    );
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK
     // that names five states and rejects a sixth is the observable.

@@ -151,6 +151,8 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
                 AdminOpBody::Store { .. } => "admin.store accepts v1 to v3; this_computer_only requires v2 or v3",
                 AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
                 AdminOpBody::SetThisComputerOnly { .. } => "SetThisComputerOnly accepts v1 and v2; items require v2",
+                AdminOpBody::SecretPut { .. } => "admin.secret_put accepts v2 and v3; this_computer_only requires v3",
+                AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only accepts v1",
                 AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
             },
@@ -1356,7 +1358,9 @@ impl AdminSurface {
         }
         let typed_not_found = matches!(
             op,
-            AdminOpBody::SetChargeBasis { .. } | AdminOpBody::SetThisComputerOnly { .. }
+            AdminOpBody::SetChargeBasis { .. }
+                | AdminOpBody::SetThisComputerOnly { .. }
+                | AdminOpBody::SecretSetThisComputerOnly { .. }
         );
         let (op, approval) = match self.prepare_admin(op, channel, epoch).await {
             Ok(value) => value,
@@ -1407,6 +1411,20 @@ impl AdminSurface {
                 // Setting an existing mark is a no-op and reviews nothing.
                 if op.keeps_only_here().is_some() && !marked {
                     store.check_credential_sync_change(credential_id, items.as_deref())?;
+                }
+            }
+            if let AdminOpBody::SecretSetThisComputerOnly {
+                name,
+                incarnation,
+                items,
+                ..
+            } = &op
+            {
+                let marked =
+                    store.check_secret_this_computer_only_target(name, incarnation.as_deref())?;
+                // As for a saved key: refuse a stale or missing set before asking.
+                if op.keeps_secret_only_here().is_some() && !marked {
+                    store.check_secret_sync_change(name, items.as_deref())?;
                 }
             }
             if let AdminOpBody::SetChargeBasis {
@@ -4462,6 +4480,7 @@ mod tests {
             "secret_multi_host_set",
             "secret_basic_auth_set",
             "secret_put",
+            "secret_set_this_computer_only",
             "secret_delete",
             "secret_revoke_grant",
             "secret_home_set",
@@ -4488,7 +4507,8 @@ mod tests {
                 body["v"] = json!(4);
             }
             // admin.store v3 is a marked replacement; v4 is the first unknown version.
-            if op == "store" {
+            // admin.secret_put v3 is a marked create.
+            if matches!(op, "store" | "secret_put") {
                 body["v"] = json!(4);
             }
             if matches!(op, "set_category" | "set_providers") {
@@ -4515,6 +4535,10 @@ mod tests {
                 "unsupported admin op schema version/variant pairing 3 (credential write accepts v1 and v2; this_computer_only requires v2)"
             } else if op == "set_this_computer_only" {
                 "unsupported admin op schema version/variant pairing 3 (SetThisComputerOnly accepts v1 and v2; items require v2)"
+            } else if op == "secret_put" {
+                "unsupported admin op schema version/variant pairing 4 (admin.secret_put accepts v2 and v3; this_computer_only requires v3)"
+            } else if op == "secret_set_this_computer_only" {
+                "unsupported admin op schema version/variant pairing 3 (admin.secret_set_this_computer_only accepts v1)"
             } else {
                 "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
             };

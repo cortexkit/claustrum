@@ -346,7 +346,7 @@ pub(super) fn live_owned_items(
     conn: &Connection,
     suppressed: &impl Fn(&str, u64) -> bool,
 ) -> rusqlite::Result<Vec<LiveOwnedItem>> {
-    let local_only = this_computer_only::ids(conn)?;
+    let local_only = this_computer_only::local_only(conn)?;
     let mut stmt = conn.prepare(
         "SELECT item_id, domain, name, version, created_at_ms, envelope, corrupt, recovery_id,
                 from_owner, from_item_id, from_version
@@ -363,7 +363,7 @@ pub(super) fn live_owned_items(
         }
         let domain = Domain::from_db(&row.get::<_, String>(1)?)?;
         let name: String = row.get(2)?;
-        if domain == Domain::Credential && local_only.contains(&name) {
+        if local_only.contains(domain, &name) {
             continue;
         }
         let from = if let Some(owner) = row.get(8)? {
@@ -396,7 +396,7 @@ pub(super) fn read_live<'a>(
     retained: &'a [Retained],
 ) -> rusqlite::Result<Live<'a>> {
     let mut live = Live::default();
-    let local_only = this_computer_only::ids(conn)?;
+    let local_only = this_computer_only::local_only(conn)?;
     let suppressed = live_suppression(conn, retained)?;
     for item in live_owned_items(conn, &suppressed)? {
         if let Some((_, value)) = item.open(key) {
@@ -415,7 +415,7 @@ pub(super) fn read_live<'a>(
     for peer in retained {
         if let Some(list) = &peer.list {
             for item in &list.items {
-                if (item.name.domain == Domain::Credential && local_only.contains(&item.name.id))
+                if local_only.contains(item.name.domain, &item.name.id)
                     || suppressed(&item.item_id, item.version)
                 {
                     continue;
@@ -609,6 +609,17 @@ impl EncryptedStore {
         })?
     }
 
+    /// [`Self::check_credential_sync_change`] for an agent secret.
+    pub fn check_secret_sync_change(
+        &self,
+        name: &str,
+        items: Option<&[SyncResolveCandidate]>,
+    ) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            self.check_person_sync_change_tx(conn, SyncName::Secret(name), items)
+        })?
+    }
+
     pub fn sync_box_configured_read_only(path: &std::path::Path) -> Result<bool, StoreOpError> {
         let map_err = |error: rusqlite::Error| StoreError::Backend(error.to_string());
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -663,7 +674,7 @@ impl EncryptedStore {
         stream_key: &str,
     ) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| {
-            let local_only = this_computer_only::ids(tx)?;
+            let local_only = this_computer_only::local_only(tx)?;
             let mut stmt = tx.prepare(
                 "SELECT item_id, domain, name, version, envelope, corrupt FROM sync_owned_items",
             )?;
@@ -674,7 +685,7 @@ impl EncryptedStore {
                     domain: Domain::from_db(&row.get::<_, String>(1)?)?,
                     id: row.get(2)?,
                 };
-                if name.domain == Domain::Credential && local_only.contains(&name.id) {
+                if local_only.contains(name.domain, &name.id) {
                     continue;
                 }
                 let version = get_sql_uint(row, 3)?;

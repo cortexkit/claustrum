@@ -1769,6 +1769,53 @@ removing the row removes the mark. `ck auth list` displays the mark and `--json`
 includes `this_computer_only: true` only on marked rows. App-facing listings do
 not carry the mark.
 
+#### `admin.secret_set_this_computer_only` and `admin.secret_put` v3: agent secrets
+
+Agent secrets (sync domain `secret`) take the same mark.
+
+```json
+{"op":"admin.secret_set_this_computer_only","v":1,"name":"ops-key","this_computer_only":true,"items":[{"item_id":"00112233445566778899aabbccddeeff","version":1}]}
+```
+
+| `op` | `v` | Params |
+|---|---|---|
+| `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only` (boolean), `incarnation?`, `items?` |
+| `admin.secret_put` | 2, 3 | as before; v3 adds `this_computer_only?` |
+
+The result is `{ "this_computer_only": true }` (or `false` when cleared). The
+setter has exactly the semantics of `admin.set_this_computer_only` v2 above.
+Setting the mark keeps the secret's row, incarnation, sealed value, grants and
+pending requests here, and does the sync bookkeeping of a synced delete for the
+name, so every other computer deletes its copy together with its grants and
+pending requests there, as it does for a synced `admin.secret_delete`. On a
+computer that holds only a received copy, the copy stays here and the owner
+deletes its original. A name with live sync items needs the reviewed `items`,
+with the same refusals: a set that no longer matches is `not_found/permanent`,
+a missing set is `statement_outdated/permanent`, and different live values are
+`sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
+items requires `operator.confirm` with the summary
+`Keep secret <name> on this computer only and delete it from your other computers`.
+A secret that never synced is only marked, with no notes and no prompt.
+Clearing the mark requires the same confirmation as clearing a key's mark and
+then publishes the secret again. `items` is accepted only when setting the mark;
+otherwise it is `invalid_params/permanent`. A missing name, or an
+`incarnation` that does not match, is `not_found/permanent`. Local-program
+secrets never sync, and corrupt secrets cannot be compared with other copies:
+both refuse `this_computer_only_not_applicable/permanent`. Setting the current
+value does nothing and writes no audit row. A change writes one audit row with op
+`set_this_computer_only` and target
+`this_computer_only:secret:<name>|<old 0/1>|<new 0/1>`.
+
+`admin.secret_put` stays create-only, so v3 only marks a create: with
+`this_computer_only: true` the secret is written and marked in the same
+transaction and is never published. A local-program secret with the mark refuses
+`this_computer_only_not_applicable/permanent`. `ck auth secret put` sends v3
+only with `--this-computer-only`; `ck auth secret this-computer-only --name
+<name> [--off]` sends the setter and reads the reviewed set itself. `ck auth
+secret list` ends a marked secret's line with `(this computer only)`. The
+trusted desktop's `operator.op` does not offer either change yet: it refuses
+`admin.secret_put` v3 with `operator_op_not_allowed/permanent`.
+
 ### `admin.operator_sign` and `ck auth sign`
 
 This operator-only signing path uses the existing admin Gate 1 (direct bind) and
@@ -3978,7 +4025,8 @@ an empty array or `null`. Show that the change reaches all the person's computer
 
 This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
 `admin.set_providers`, `admin.set_plan`, `admin.set_charge_basis` (v2 and v3),
-`admin.set_this_computer_only` v2 when setting the mark,
+`admin.set_this_computer_only` v2 and `admin.secret_set_this_computer_only` when
+setting the mark,
 replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
@@ -3988,16 +4036,18 @@ Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
 not projected into sync (such as state, identity and detected plan) is not part of this rule.
 
-Credentials marked [this computer only](#adminset_this_computer_only) are never
-seeded, published or re-published. Incoming items with a marked credential's name
+Credentials and agent secrets marked [this computer only](#adminset_this_computer_only) are never
+seeded, published or re-published. Incoming items with a marked credential's or
+secret's name
 are ignored: their values are neither applied nor retained, and they appear in
 neither `sync.items` nor a conflict listing. They cannot block a local change with
 `sync_conflict_unresolved`. The vault logs the ignored name once per process at
 INFO, without the value. The mark never travels in a sync item. The v1 mark
 operation and an `admin.store` v2 replacement that sets it neither review
-`sync.items` nor send a note about a peer's item. The v2 mark operation and an
-`admin.store` v3 marked replacement review the set and delete the name from the
-other computers, as described under the mark operation.
+`sync.items` nor send a note about a peer's item. The v2 mark operation, the
+secret mark operation and an `admin.store` v3 marked replacement review the set
+and delete the name from the other computers, as described under the mark
+operation.
 
 | Refusal | When |
 |---|---|
@@ -10532,7 +10582,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
-| `admin.secret_put` | 2 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put` |
+| `admin.secret_put` | 2 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 is refused with `operator_op_not_allowed` |
 | `admin.secret_revoke_grant` | 2 | `grant_id` |
 
 All other decoded bodies are refused before dispatch, including enrollment

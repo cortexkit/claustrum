@@ -42,6 +42,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
             "dev-desktop-approvals",
             "desktop-confirm",
             "switch",
+            "this-computer-only",
         ],
         "secret home" => &["show", "set", "unset"],
         "secret switch" => &["dry-run", "status", "start"],

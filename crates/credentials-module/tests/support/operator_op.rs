@@ -1016,6 +1016,35 @@ async fn operator_op_agent_secret_put_does_not_echo_material_in_debug_or_errors(
     );
 }
 
+#[tokio::test]
+async fn operator_op_refuses_a_marked_agent_secret_put_and_stores_nothing() {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    let audit = rig.store.read_audit(None).unwrap();
+    // admin.secret_put v3 creates a this-computer-only secret; the desktop route
+    // does not offer it yet, with or without the mark.
+    for mark in [Some(true), None] {
+        let mut body = json!({"op":"admin.secret_put","v":3,"name":"fixture","kind":"agent_api_key",
+            "host":"x.test","location":"authorization_bearer","material_b64url":"inert"});
+        if let Some(mark) = mark {
+            body["this_computer_only"] = json!(mark);
+        }
+        let reply = rig.request(OP_OPERATOR_OP, body).await;
+        assert_refusal(
+            reply,
+            "operator_op_not_allowed",
+            "permanent",
+            "This operation is not available from the desktop app.",
+        );
+    }
+    let secrets: i64 = rig
+        .db()
+        .query_row("SELECT count(*) FROM agent_secrets", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(secrets, 0);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+}
+
 async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     const CONDITION_ID: &str = "antigravity:operator-fixture";
     const CONSUMER: &str = "operator-fixture-consumer";

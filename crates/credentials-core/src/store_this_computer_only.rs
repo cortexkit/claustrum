@@ -1,7 +1,9 @@
-//! Local credential metadata; the mark is never part of a sealed sync item.
+//! The this-computer-only mark on saved keys and agent secrets. The mark is local
+//! metadata: it is never part of a sealed sync item.
 
 use super::*;
 use rusqlite::{params, Connection, Transaction};
+use sync::ConflictDomain as Domain;
 
 pub(super) fn marked(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     if read_schema_version(conn)? < THIS_COMPUTER_ONLY_SCHEMA_VERSION {
@@ -11,6 +13,20 @@ pub(super) fn marked(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
         .query_row(
             "SELECT this_computer_only FROM credentials WHERE credential_id = ?1",
             [id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+pub(super) fn secret_marked(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    if read_schema_version(conn)? < SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION {
+        return Ok(false);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT this_computer_only FROM agent_secrets WHERE name = ?1",
+            [name],
             |row| row.get::<_, bool>(0),
         )
         .optional()?
@@ -27,14 +43,60 @@ pub(super) fn ids(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     rows.collect()
 }
 
-pub fn this_computer_only_ids_read_only(
+fn secret_names(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    if read_schema_version(conn)? < SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION {
+        return Ok(BTreeSet::new());
+    }
+    let mut stmt = conn.prepare("SELECT name FROM agent_secrets WHERE this_computer_only = 1")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Every marked name in both sync domains, read once per sync pass. Sync skips these
+/// names in both directions: they are never published and incoming items are ignored.
+pub(super) struct LocalOnly {
+    credentials: BTreeSet<String>,
+    secrets: BTreeSet<String>,
+}
+
+impl LocalOnly {
+    pub(super) fn contains(&self, domain: Domain, id: &str) -> bool {
+        match domain {
+            Domain::Credential => self.credentials.contains(id),
+            Domain::Secret => self.secrets.contains(id),
+        }
+    }
+}
+
+pub(super) fn local_only(conn: &Connection) -> rusqlite::Result<LocalOnly> {
+    Ok(LocalOnly {
+        credentials: ids(conn)?,
+        secrets: secret_names(conn)?,
+    })
+}
+
+fn read_only<T>(
     path: &std::path::Path,
-) -> Result<BTreeSet<String>, StoreOpError> {
+    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T, StoreOpError> {
     let map = |error: rusqlite::Error| StoreOpError::from(StoreError::Backend(error.to_string()));
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(map)?;
     let tx = conn.unchecked_transaction().map_err(map)?;
-    ids(&tx).map_err(map)
+    read(&tx).map_err(map)
+}
+
+pub fn this_computer_only_ids_read_only(
+    path: &std::path::Path,
+) -> Result<BTreeSet<String>, StoreOpError> {
+    read_only(path, ids)
+}
+
+/// The names of the agent secrets marked this computer only, for `ck auth secret list`.
+pub fn this_computer_only_secret_names_read_only(
+    path: &std::path::Path,
+) -> Result<BTreeSet<String>, StoreOpError> {
+    read_only(path, secret_names)
 }
 
 pub(super) fn target(
@@ -66,6 +128,51 @@ pub(super) fn target(
         return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
     }
     Ok(Ok(marked(conn, id)?))
+}
+
+/// The secret counterpart of [`target`]. Local-program secrets never sync, so the mark
+/// does not apply to them; neither does it to a corrupt row, whose value cannot be
+/// compared with the copies on other computers.
+fn secret_target(
+    conn: &Connection,
+    name: &str,
+    incarnation: Option<&str>,
+) -> rusqlite::Result<Result<bool, StoreOpError>> {
+    let row = conn
+        .query_row(
+            "SELECT kind, incarnation, state FROM agent_secrets WHERE name = ?1",
+            [name],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, current, state)) = row else {
+        return Ok(Err(StoreOpError::NotFound));
+    };
+    if incarnation.is_some_and(|expected| expected != current) {
+        return Ok(Err(StoreOpError::NotFound));
+    }
+    if kind == "local_program" || state != "active" {
+        return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
+    }
+    Ok(Ok(secret_marked(conn, name)?))
+}
+
+fn name_target(
+    conn: &Connection,
+    key: &MasterKey,
+    name: SyncName<'_>,
+    incarnation: Option<&str>,
+) -> rusqlite::Result<Result<bool, StoreOpError>> {
+    match name {
+        SyncName::Credential(id) => target(conn, key, id, incarnation),
+        SyncName::Secret(name) => secret_target(conn, name, incarnation),
+    }
 }
 
 impl EncryptedStore {
@@ -150,30 +257,60 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
     ) -> rusqlite::Result<()> {
         if !marked(tx, id)? {
-            sync::discard_peer_credential_tx(tx, &self.key, id)?;
-            self.write_this_computer_only_tx(tx, id, true, ctx)?;
+            let name = SyncName::Credential(id);
+            sync::discard_peer_name_tx(tx, &self.key, name)?;
+            self.write_this_computer_only_tx(tx, name, true, ctx)?;
         }
         Ok(())
     }
 
+    /// Mark a secret this transaction has just inserted, before its sync projection
+    /// runs, so the secret is never published. Retained peer items with the same name
+    /// are dropped without notes, as when a new key is saved with the mark.
+    pub(super) fn mark_created_secret_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<()> {
+        let name = SyncName::Secret(name);
+        sync::discard_peer_name_tx(tx, &self.key, name)?;
+        self.write_this_computer_only_tx(tx, name, true, ctx)
+    }
+
+    /// Write the mark and its audit row. A credential's target is
+    /// `this_computer_only:<id>|<old>|<new>`; a secret's names its domain, as
+    /// `this_computer_only:secret:<name>|<old>|<new>`.
     fn write_this_computer_only_tx(
         &self,
         tx: &Transaction<'_>,
-        id: &str,
+        name: SyncName<'_>,
         new: bool,
         ctx: AuditCtx<'_>,
     ) -> rusqlite::Result<()> {
-        tx.execute(
-            "UPDATE credentials SET this_computer_only = ?2 WHERE credential_id = ?1",
-            params![id, new],
-        )?;
+        let subject = match name {
+            SyncName::Credential(id) => {
+                tx.execute(
+                    "UPDATE credentials SET this_computer_only = ?2 WHERE credential_id = ?1",
+                    params![id, new],
+                )?;
+                id.to_owned()
+            }
+            SyncName::Secret(secret) => {
+                tx.execute(
+                    "UPDATE agent_secrets SET this_computer_only = ?2 WHERE name = ?1",
+                    params![secret, new],
+                )?;
+                format!("secret:{secret}")
+            }
+        };
         append_audit_tx(
             tx,
             &self.audit_key,
             &AuditRecord {
                 op: AuditOp::SetThisComputerOnly,
                 credential_id: Some(format!(
-                    "this_computer_only:{id}|{}|{}",
+                    "this_computer_only:{subject}|{}|{}",
                     u8::from(!new),
                     u8::from(new)
                 )),
@@ -183,6 +320,25 @@ impl EncryptedStore {
             },
         )?;
         Ok(())
+    }
+
+    /// Clear a set mark after the confirmation clearing needs, and let the name sync
+    /// again: the finish publishes the row as a new owned item.
+    fn clear_this_computer_only_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+        actor: &str,
+        approval: admin_approval::ApprovalGuard<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        if let Err(error) = approval.check(self, tx)? {
+            return Ok(Err(error));
+        }
+        let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
+        let sync = self.sync_local_before_tx(tx, name)?;
+        self.write_this_computer_only_tx(tx, name, false, ctx)?;
+        self.sync_local_finish_tx(tx, sync)?;
+        Ok(Ok(()))
     }
 
     pub(crate) fn set_this_computer_only_approved(
@@ -201,20 +357,19 @@ impl EncryptedStore {
             if old == new {
                 return Ok(Ok(()));
             }
-            let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
-            if new {
-                if let Err(error) = self.detach_unpublished_owned_item_tx(tx, id)? {
-                    return Ok(Err(error));
-                }
-                self.mark_written_credential_tx(tx, id, ctx)?;
-            } else {
-                if let Err(error) = approval.check(self, tx)? {
-                    return Ok(Err(error));
-                }
-                let sync = self.sync_local_before_tx(tx, SyncName::Credential(id))?;
-                self.write_this_computer_only_tx(tx, id, false, ctx)?;
-                self.sync_local_finish_tx(tx, sync)?;
+            if !new {
+                return self.clear_this_computer_only_tx(
+                    tx,
+                    SyncName::Credential(id),
+                    actor,
+                    approval,
+                );
             }
+            let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
+            if let Err(error) = self.detach_unpublished_owned_item_tx(tx, id)? {
+                return Ok(Err(error));
+            }
+            self.mark_written_credential_tx(tx, id, ctx)?;
             Ok(Ok(()))
         })
     }
@@ -242,7 +397,7 @@ impl EncryptedStore {
         if marked(tx, id)? {
             return Ok(Ok(false));
         }
-        self.write_this_computer_only_tx(tx, id, true, ctx)?;
+        self.write_this_computer_only_tx(tx, SyncName::Credential(id), true, ctx)?;
         Ok(Ok(true))
     }
 
@@ -254,7 +409,7 @@ impl EncryptedStore {
         tx: &Transaction<'_>,
         id: &str,
     ) -> rusqlite::Result<()> {
-        sync::discard_peer_credential_tx(tx, &self.key, id)
+        sync::discard_peer_name_tx(tx, &self.key, SyncName::Credential(id))
     }
 
     /// Set the mark and delete the name from the person's other computers, keeping
@@ -269,13 +424,29 @@ impl EncryptedStore {
         actor: &str,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
+        self.keep_name_here_approved(
+            SyncName::Credential(id),
+            incarnation,
+            items,
+            actor,
+            approval,
+        )
+    }
+
+    fn keep_name_here_approved(
+        &self,
+        name: SyncName<'_>,
+        incarnation: Option<&str>,
+        items: Option<&[SyncResolveCandidate]>,
+        actor: &str,
+        approval: admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
-            match target(tx, &self.key, id, incarnation)? {
+            match name_target(tx, &self.key, name, incarnation)? {
                 Ok(false) => {}
                 Ok(true) => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),
             }
-            let name = SyncName::Credential(id);
             if let Err(error) = SyncChangeReview::Person(items).prepare(self, tx, name)? {
                 return Ok(Err(error));
             }
@@ -284,10 +455,49 @@ impl EncryptedStore {
             }
             let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
             let sync = self.sync_local_before_tx(tx, name)?;
-            self.write_this_computer_only_tx(tx, id, true, ctx)?;
+            self.write_this_computer_only_tx(tx, name, true, ctx)?;
+            // The finish sees the row leave sync: it retires this vault's items for
+            // the name and writes delete notes for the live peer items.
             self.sync_local_finish_tx(tx, sync)?;
-            self.discard_kept_peer_items_tx(tx, id)?;
+            sync::discard_peer_name_tx(tx, &self.key, name)?;
             Ok(Ok(()))
+        })
+    }
+
+    /// Check the secret setter's target before asking the person. Returns whether the
+    /// secret already carries the mark.
+    pub fn check_secret_this_computer_only_target(
+        &self,
+        name: &str,
+        incarnation: Option<&str>,
+    ) -> Result<bool, StoreOpError> {
+        self.store
+            .with_read(|conn| secret_target(conn, name, incarnation))?
+    }
+
+    /// `admin.secret_set_this_computer_only`: setting the mark keeps the secret here
+    /// and deletes it from the person's other computers, exactly as the v2 credential
+    /// setter does; clearing it lets the secret sync again.
+    pub(crate) fn set_secret_this_computer_only_approved(
+        &self,
+        name: &str,
+        incarnation: Option<&str>,
+        new: bool,
+        items: Option<&[SyncResolveCandidate]>,
+        actor: &str,
+        approval: admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
+        let name = SyncName::Secret(name);
+        if new {
+            return self.keep_name_here_approved(name, incarnation, items, actor, approval);
+        }
+        self.fenced_write_or_refuse(|tx| {
+            match name_target(tx, &self.key, name, incarnation)? {
+                Ok(true) => {}
+                Ok(false) => return Ok(Ok(())),
+                Err(error) => return Ok(Err(error)),
+            }
+            self.clear_this_computer_only_tx(tx, name, actor, approval)
         })
     }
 }
@@ -327,5 +537,66 @@ mod tests {
             assert!(conn.execute("UPDATE credentials SET this_computer_only = 2", []).is_err());
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn secret_this_computer_only_migration_defaults_every_v77_secret_to_false() {
+        use base64::Engine as _;
+        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+        let root = crate::test_support::TestTempDir::new("secret-this-computer-only-migration");
+        let sqlite = open_sqlite(&StorageDescriptor {
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: root.join("store.db").to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap();
+        migrate_through_for_test(&sqlite, 77).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([78; 32])).unwrap();
+        let names = ["local-one", "local-two"];
+        for name in names {
+            let material = crate::agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+                b"fixture".to_vec(),
+            ));
+            let put = crate::agent_secret::SecretPut {
+                name: name.into(),
+                kind: "agent_api_key".into(),
+                host: Some("x.test".into()),
+                path_prefix: None,
+                location: Some("authorization_bearer".into()),
+                origin: None,
+                rules: None,
+                origins: None,
+                program: None,
+                r#use: None,
+                targets: None,
+                material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(crate::agent_secret::deposit_plaintext(&material).expose()),
+            };
+            store.secret_put_audited(&put, "operator:test").unwrap();
+        }
+        // Before the migration no secret reads as marked, and the column is absent.
+        assert!(store.store.with_conn(secret_names).unwrap().is_empty());
+        EncryptedStore::migrate(&store.store).unwrap();
+        store
+            .store
+            .with_conn(|conn| {
+                assert_eq!(read_schema_version(conn)?, newest_migration_version());
+                let mut rows = conn
+                    .prepare("SELECT name, this_computer_only FROM agent_secrets ORDER BY name")?;
+                let actual = rows
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(actual, names.map(|name| (name.to_owned(), 0)));
+                assert!(conn
+                    .execute("UPDATE agent_secrets SET this_computer_only = 2", [])
+                    .is_err());
+                Ok(())
+            })
+            .unwrap();
     }
 }

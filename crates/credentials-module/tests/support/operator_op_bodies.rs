@@ -130,6 +130,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "set_this_computer_only",
             json!({"credential_id":id,"this_computer_only":true}),
         ),
+        (
+            "secret_set_this_computer_only",
+            json!({"name":"fixture","this_computer_only":true}),
+        ),
         ("invalidate", json!({"id":id})),
         ("mint_handle", json!({"id":id})),
         ("revoke_handle", json!({"handle":"inert"})),

@@ -22,7 +22,7 @@ mod rotation;
 mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
-pub(super) use apply::discard_peer_credential_tx;
+pub(super) use apply::discard_peer_name_tx;
 pub(super) use apply::Domain as ConflictDomain;
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,

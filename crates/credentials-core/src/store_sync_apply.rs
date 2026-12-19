@@ -278,16 +278,18 @@ fn seal_retained_list(
 }
 
 // Lose the local association without telling peers to retire their items.
-pub(in crate::store) fn discard_peer_credential_tx(
+pub(in crate::store) fn discard_peer_name_tx(
     tx: &Transaction<'_>,
     key: &MasterKey,
-    id: &str,
+    name: SyncName<'_>,
 ) -> rusqlite::Result<()> {
+    let (domain_text, id) = name.parts();
+    let domain = Domain::from_db(domain_text)?;
     for peer in load_retained(tx, key)? {
         let Some(mut list) = peer.list else { continue };
         let mut discarded = Vec::new();
         list.items.retain(|item| {
-            if item.name.domain == Domain::Credential && item.name.id == id {
+            if item.name.domain == domain && item.name.id == id {
                 discarded.push(item.item_id.clone());
                 false
             } else {
@@ -313,21 +315,25 @@ pub(in crate::store) fn discard_peer_credential_tx(
     }
     for table in ["sync_name_backing", "sync_live_peer_refs", "sync_held_rows"] {
         tx.execute(
-            &format!("DELETE FROM {table} WHERE domain = 'credential' AND name = ?1"),
-            [id],
+            &format!("DELETE FROM {table} WHERE domain = ?1 AND name = ?2"),
+            params![domain_text, id],
         )?;
     }
     Ok(())
 }
 
 fn ignore_local_only_items(tx: &Transaction<'_>, list: &mut List) -> rusqlite::Result<()> {
-    static LOGGED: std::sync::OnceLock<Mutex<BTreeSet<String>>> = std::sync::OnceLock::new();
-    let local_only = this_computer_only::ids(tx)?;
+    static LOGGED: std::sync::OnceLock<Mutex<BTreeSet<(Domain, String)>>> =
+        std::sync::OnceLock::new();
+    let local_only = this_computer_only::local_only(tx)?;
     list.items.retain(|item| {
-        if item.name.domain == Domain::Credential && local_only.contains(&item.name.id) {
+        if local_only.contains(item.name.domain, &item.name.id) {
             let mut logged = LOGGED.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
-            if logged.insert(item.name.id.clone()) {
-                tracing::info!(credential_id = %item.name.id, "ignored sync item for this-computer-only credential");
+            if logged.insert((item.name.domain, item.name.id.clone())) {
+                match item.name.domain {
+                    Domain::Credential => tracing::info!(credential_id = %item.name.id, "ignored sync item for this-computer-only credential"),
+                    Domain::Secret => tracing::info!(secret_name = %item.name.id, "ignored sync item for this-computer-only secret"),
+                }
             }
             false
         } else {

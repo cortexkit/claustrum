@@ -9992,6 +9992,77 @@ fn secret_put_and_delete_accept_the_name_as_a_flag() {
 }
 
 #[test]
+fn secret_this_computer_only_marks_on_put_or_later_and_list_shows_the_mark() {
+    let vault = GrantCliVault::new("secret-this-computer-only");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
+    let put = |name: &str, marked: bool| {
+        let mut args = vec![
+            "secret",
+            "put",
+            name,
+            "--kind",
+            "api-key",
+            "--host",
+            "x.test",
+            "--material-file",
+            file.to_str().unwrap(),
+        ];
+        if marked {
+            args.push("--this-computer-only");
+        }
+        let output = vault.run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    put("marked-key", true);
+    put("plain-key", false);
+    let listed = |name: &str| {
+        let list = vault.run(&["secret", "list"]);
+        assert!(list.status.success());
+        String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .to_owned()
+    };
+    assert!(listed("marked-key").ends_with("  (this computer only)"));
+    assert!(!listed("plain-key").contains("this computer only"));
+
+    // A secret that never synced is marked without a confirmation.
+    let mark = vault.run(&["secret", "this-computer-only", "--name", "plain-key"]);
+    assert!(
+        mark.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mark.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mark.stdout).trim(),
+        "secret plain-key: this_computer_only=true"
+    );
+    assert!(listed("plain-key").ends_with("  (this computer only)"));
+
+    // A local program never syncs, so the CLI refuses the flag before reading material.
+    let local = vault.run(&[
+        "secret",
+        "put",
+        "sudo-key",
+        "--kind",
+        "local-program",
+        "--program",
+        "sudo",
+        "--target",
+        "root",
+        "--this-computer-only",
+    ]);
+    assert!(!local.status.success());
+    assert!(String::from_utf8_lossy(&local.stderr).contains("does not apply to a local program"));
+}
+
+#[test]
 fn secret_put_refuses_a_material_file_that_is_not_0600_or_is_malformed_without_naming_its_content()
 {
     let vault = GrantCliVault::new("secret-put-file-rules");

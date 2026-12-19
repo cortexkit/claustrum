@@ -785,6 +785,32 @@ pub enum AdminOpBody {
         )]
         targets: Option<serde_json::Value>,
         material_b64url: String,
+        /// v3 only: create the secret marked this computer only, so it never syncs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        this_computer_only: Option<bool>,
+    },
+    /// `ck auth secret this-computer-only`: keep an agent secret on this computer only,
+    /// or let it sync again. Setting the mark deletes the secret from the person's other
+    /// computers, with the same review and refusals as `admin.set_this_computer_only`
+    /// v2 on a saved key.
+    #[serde(rename = "admin.secret_set_this_computer_only")]
+    SecretSetThisComputerOnly {
+        v: u32,
+        name: String,
+        this_computer_only: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_string"
+        )]
+        incarnation: Option<String>,
+        /// The reviewed set when setting the mark deletes the secret elsewhere.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     /// `ck auth secret delete`: remove a secret, its grants and its pending requests.
     ///
@@ -1455,6 +1481,7 @@ impl std::fmt::Debug for AdminOpBody {
                 origin,
                 rules,
                 origins,
+                this_computer_only,
                 ..
             } => f
                 .debug_struct("SecretPut")
@@ -1468,6 +1495,21 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("rules", rules)
                 .field("origins", origins)
                 .field("material_b64url", &"<redacted>")
+                .field("this_computer_only", this_computer_only)
+                .finish(),
+            AdminOpBody::SecretSetThisComputerOnly {
+                v,
+                name,
+                this_computer_only,
+                incarnation,
+                items,
+            } => f
+                .debug_struct("SecretSetThisComputerOnly")
+                .field("v", v)
+                .field("name", name)
+                .field("this_computer_only", this_computer_only)
+                .field("incarnation", incarnation)
+                .field("items", items)
                 .finish(),
             AdminOpBody::ModuleSecretList { v, module } => f
                 .debug_struct("ModuleSecretList")
@@ -1689,6 +1731,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretDevDesktopApprovalsSet { v, .. }
             | AdminOpBody::SecretDesktopConfirmSet { v, .. }
             | AdminOpBody::SecretPut { v, .. }
+            | AdminOpBody::SecretSetThisComputerOnly { v, .. }
             | AdminOpBody::SecretDelete { v, .. }
             | AdminOpBody::ModuleSecretList { v, .. }
             | AdminOpBody::ModuleSecretDelete { v, .. }
@@ -1735,6 +1778,10 @@ impl AdminOpBody {
                 ..
             } => ADMIN_OP_SCHEMA_V3,
             AdminOpBody::SetThisComputerOnly { items: Some(_), .. } => ADMIN_OP_SCHEMA_V2,
+            AdminOpBody::SecretPut {
+                this_computer_only: Some(_),
+                ..
+            } => ADMIN_OP_SCHEMA_V3,
             AdminOpBody::SshKeyAgentAllow { .. } | AdminOpBody::SshKeyAgentDeny { .. } => {
                 ADMIN_OP_SCHEMA_V2
             }
@@ -1841,6 +1888,7 @@ impl AdminOpBody {
             | AdminOpBody::StoreWithCategories { .. }
             | AdminOpBody::OperatorSign { .. }
             | AdminOpBody::SetThisComputerOnly { .. }
+            | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
             | AdminOpBody::SetIdentity { .. }
             | AdminOpBody::Invalidate { .. }
@@ -1865,7 +1913,9 @@ impl AdminOpBody {
         use AdminOpBody::*;
         let newer_write_version = match self {
             Store { .. } | StoreWithCategories { .. } => Some(ADMIN_OP_SCHEMA_V2),
-            StoreWithMediaChoice { .. } | GatewayCreate { .. } => Some(ADMIN_OP_SCHEMA_V3),
+            StoreWithMediaChoice { .. } | GatewayCreate { .. } | SecretPut { .. } => {
+                Some(ADMIN_OP_SCHEMA_V3)
+            }
             _ => None,
         };
         if newer_write_version == Some(self.schema_version()) {
@@ -2030,6 +2080,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretDevDesktopApprovalsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
             | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
@@ -2173,6 +2224,7 @@ impl AdminOpBody {
             }
             AdminOpBody::SecretDesktopConfirmSet { .. } => "admin.secret_desktop_confirm_set",
             AdminOpBody::SecretPut { .. } => "admin.secret_put",
+            AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only",
             AdminOpBody::SecretDelete { .. } => "admin.secret_delete",
             AdminOpBody::ModuleSecretList { .. } => "admin.module_secret_list",
             AdminOpBody::ModuleSecretDelete { .. } => "admin.module_secret_delete",
@@ -2277,6 +2329,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretDevDesktopApprovalsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
             | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
@@ -2528,7 +2581,13 @@ impl AdminOpBody {
                 items,
                 ..
             } => Some(("credential", id, items)),
-            SecretDelete { name, items, .. } => Some(("secret", name, items)),
+            SecretSetThisComputerOnly {
+                name,
+                this_computer_only: true,
+                items,
+                ..
+            }
+            | SecretDelete { name, items, .. } => Some(("secret", name, items)),
             _ => None,
         }
     }
@@ -2565,6 +2624,15 @@ impl AdminOpBody {
                     "invalid_params: only setting the mark with v2 reviews sync items".into(),
                 ));
             }
+            SecretSetThisComputerOnly {
+                this_computer_only: false,
+                items: Some(_),
+                ..
+            } => {
+                return Err(StoreOpError::Encode(
+                    "invalid_params: only setting the mark reviews sync items".into(),
+                ));
+            }
             Store { items, .. }
             | StoreWithMediaChoice { items, .. }
             | StoreWithIdentityPolicy { items, .. }
@@ -2574,6 +2642,7 @@ impl AdminOpBody {
             | SetPlan { items, .. }
             | SetChargeBasis { items, .. }
             | SetThisComputerOnly { items, .. }
+            | SecretSetThisComputerOnly { items, .. }
             | SecretDelete { items, .. } => items.as_deref(),
             _ => None,
         };
@@ -2604,6 +2673,19 @@ impl AdminOpBody {
                 this_computer_only: Some(true),
                 ..
             } if !matches!(mode, StoreMode::Create) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The agent secret this operation keeps on this computer while deleting it from
+    /// the person's other computers: setting the mark with the secret setter.
+    pub fn keeps_secret_only_here(&self) -> Option<&str> {
+        match self {
+            Self::SecretSetThisComputerOnly {
+                name,
+                this_computer_only: true,
+                ..
+            } => Some(name),
             _ => None,
         }
     }
@@ -3551,11 +3633,38 @@ fn apply_inner(
             )?;
             Ok(serde_json::json!({"desktop_confirm": enabled, "changed": changed}))
         }
-        put @ AdminOpBody::SecretPut { .. } => store.secret_put_approved(
-            &put.into_secret_put().expect("matched SecretPut"),
-            actor,
-            approval,
-        ),
+        put @ AdminOpBody::SecretPut { .. } => {
+            let this_computer_only = matches!(
+                put,
+                AdminOpBody::SecretPut {
+                    this_computer_only: Some(true),
+                    ..
+                }
+            );
+            store.secret_put_approved(
+                &put.into_secret_put().expect("matched SecretPut"),
+                actor,
+                approval,
+                this_computer_only,
+            )
+        }
+        AdminOpBody::SecretSetThisComputerOnly {
+            name,
+            this_computer_only,
+            incarnation,
+            items,
+            ..
+        } => {
+            store.set_secret_this_computer_only_approved(
+                &name,
+                incarnation.as_deref(),
+                this_computer_only,
+                items.as_deref(),
+                actor,
+                approval,
+            )?;
+            Ok(serde_json::json!({"this_computer_only": this_computer_only}))
+        }
         AdminOpBody::SecretDelete { name, items, .. } => store.secret_operator_delete_reviewed(
             &name,
             actor,
@@ -4407,6 +4516,7 @@ mod tests {
             r#use: None,
             targets: None,
             material_b64url: "TUFURVJJQUwtQ0FOQVJZ".into(),
+            this_computer_only: None,
         };
         let rendered = format!("{op:?}");
         assert!(
@@ -5237,6 +5347,7 @@ mod admin_schema_v2_tests {
                     r#use: None,
                     targets: None,
                     material_b64url: "".into(),
+                    this_computer_only: None,
                 },
                 v2,
                 None,
@@ -5249,6 +5360,18 @@ mod admin_schema_v2_tests {
                     name: "key".into(),
                 },
                 v2,
+                None,
+            ),
+            (
+                "SecretSetThisComputerOnly",
+                AdminOpBody::SecretSetThisComputerOnly {
+                    v: ADMIN_OP_SCHEMA_V1,
+                    name: "key".into(),
+                    this_computer_only: true,
+                    incarnation: None,
+                    items: None,
+                },
+                ADMIN_OP_SCHEMA_V1,
                 None,
             ),
             (

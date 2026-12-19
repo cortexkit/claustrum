@@ -633,6 +633,7 @@ fn secret_put_op(name: &str) -> AdminOpBody {
         r#use: None,
         targets: None,
         material_b64url: put.material_b64url,
+        this_computer_only: None,
     }
 }
 

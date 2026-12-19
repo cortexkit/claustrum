@@ -126,8 +126,9 @@ pub(super) fn effects(
     draft
 }
 
-/// Deleting a key from the other computers needs the same confirmation as removing
-/// a synced key from all of them; a key with no live sync items stays local only.
+/// Careful and Locked confirm before the vault deletes a key's copies on the
+/// person's other computers. A key with no live sync items has no copies elsewhere,
+/// so marking it stays local and needs no confirmation.
 fn keep_only_here(
     store: &EncryptedStore,
     conn: &Connection,
@@ -138,6 +139,22 @@ fn keep_only_here(
         draft
             .effects
             .insert(WideningEffect::KeepOnlyHere(id.into()));
+    }
+    Ok(())
+}
+
+/// The agent-secret counterpart of [`keep_only_here`]. The summary names the secret
+/// as `secret <name>` so it cannot be read as a saved key's id.
+fn keep_secret_only_here(
+    store: &EncryptedStore,
+    conn: &Connection,
+    draft: &mut Draft,
+    name: &str,
+) -> rusqlite::Result<()> {
+    if store.has_live_sync_items(conn, super::super::SyncName::Secret(name))? {
+        draft
+            .effects
+            .insert(WideningEffect::KeepOnlyHere(format!("secret {name}")));
     }
     Ok(())
 }
@@ -220,6 +237,14 @@ fn conditional(
             }
         }
         Predicate::KeepOnlyHere(id) => keep_only_here(store, conn, draft, id)?,
+        Predicate::ClearSecretThisComputerOnly(name) => {
+            if super::super::this_computer_only::secret_marked(conn, name)? {
+                draft
+                    .effects
+                    .insert(item("Sync to all your computers", &["secret", name], None));
+            }
+        }
+        Predicate::KeepSecretOnlyHere(name) => keep_secret_only_here(store, conn, draft, name)?,
         Predicate::ChargeAllowance {
             id,
             incarnation,

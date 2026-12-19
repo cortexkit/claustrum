@@ -254,6 +254,17 @@ pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
 }
 
 fn allowed_op(op: &AdminOpBody) -> bool {
+    // A marked secret create (`admin.secret_put` v3) is not offered on this route
+    // yet; other unsupported versions still reach the version check below.
+    if matches!(
+        op,
+        AdminOpBody::SecretPut {
+            v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V3,
+            ..
+        }
+    ) {
+        return false;
+    }
     // The admin CLI revokes exact/category grants with V2. The legacy prefix-grant
     // revoke is not an allowed desktop operation.
     matches!(

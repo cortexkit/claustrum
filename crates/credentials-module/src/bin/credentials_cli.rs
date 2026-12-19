@@ -827,7 +827,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             return (
                 cli_support::secret_cli::flag_spec(subcommand)
                     .map_or(&[][..], |(values, _)| values),
-                &[],
+                cli_support::secret_cli::bool_flags(subcommand),
             )
         }
         "ssh-key" if subcommand == "allow" => return (&["--target"], &[]),
@@ -2874,7 +2874,7 @@ fn attach_cli_sync_review(
         op,
         AdminOpBody::Remove { .. } | AdminOpBody::SecretDelete { .. }
     );
-    let keeps_only_here = op.keeps_only_here().is_some();
+    let keeps_only_here = op.keeps_only_here().is_some() || op.keeps_secret_only_here().is_some();
     if let Some((domain, id, items)) = op.sync_change_target() {
         if items.is_none() {
             *items = read(domain, id)?;

@@ -260,7 +260,14 @@ impl EncryptedStore {
         let Some((kind, incarnation)) = secret else {
             return Ok(Err(SecretError::NotFound));
         };
-        let items = self.secret_sync_items_from_snapshot(tx, name)?;
+        // A synced name whose versions disagree is refused before a statement is
+        // issued, on every carrier that asks for one. The answer to an earlier
+        // statement still checks again, since values can diverge in between.
+        let items = match self.secret_sync_items_from_snapshot(tx, name)? {
+            None => None,
+            Some(Ok(items)) => Some(items),
+            Some(Err(_)) => return Ok(Err(SecretError::SyncConflictUnresolved)),
+        };
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
         // Keep earlier statements until expiration so a signed stale request
         // still identifies the name and refuses the entire delete batch.

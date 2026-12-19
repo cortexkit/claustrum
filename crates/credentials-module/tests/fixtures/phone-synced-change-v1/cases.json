@@ -90,7 +90,7 @@
         }
       ]
     },
-    "delete_refused_stale_set": {
+    "delete_granted_identical_copies": {
       "steps": [
         {
           "reply": {
@@ -127,7 +127,97 @@
             "result": {
               "expires_at_ms": 1766000600000,
               "request_id": "01KCPWTZ000000000000000004",
-              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6MX1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwNCIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAzIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
+              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiNTdkMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJ2ZXJzaW9uIjoxfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZTVjMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDA0Iiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJ0ZWFtLWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjIifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "team-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "results": [
+                {
+                  "outcome": "granted",
+                  "request_id": "01KCPWTZ000000000000000004"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDA0Iiwic3RhdGVtZW50X3NoYTI1NiI6IjhkYzJlMWUxODI3ZjQ2Yjc1MWYzMDdiMjM1M2M0YTEwODM5YmE5ZjQyYTI3MjRiMjU2MjcyNDMyNDliYjYwNzMifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+              "signature_b64url": "MEUCIHUUE70kjjOYiVChRUcOxy3VV3IZZCQUsLA7nXGKHHusAiEAhP3vYZoL67Iq2mPUJ1BNk2dGVLXibfgiZGaj0ELmLT4"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "secrets": []
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        }
+      ]
+    },
+    "delete_refused_stale_set": {
+      "steps": [
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "00000000000000000000000000000005",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "team-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000006",
+              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6MX1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwNiIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA1Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
               "status": "approval_required"
             }
           },
@@ -152,8 +242,8 @@
           "request": {
             "method": "secret.delete",
             "params": {
-              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDA0Iiwic3RhdGVtZW50X3NoYTI1NiI6IjE5NzNiYzQzZmY1MDc1NTc5MjRlODk0NmRkMjEzMmJiZDQwOThjNjcwMWM4ODNmYzRlYWI0MTkyNzQyZmMxYmMifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
-              "signature_b64url": "MEUCIQDK_bnRsI89MZxrIUv4w1GWRnQNntAIyn0II3Tn7Oi9UQIgOEs8Jmqbo2lB8seq-PXvPuNcKn-BsAPbdVNiAqxaE3E"
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDA2Iiwic3RhdGVtZW50X3NoYTI1NiI6IjIxZWZiNzU2M2IwNWMzZGFjMmMyMmE3ZjYzZDQ3MGY5ZjIyY2ZmMjM1NTE3N2I3ODA0YWE3NTY2M2QzMzg3MTAifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+              "signature_b64url": "MEQCIEktNbH52GjBwBB8hryJrnuu7aJenJYqaG7Sioz6DYCsAiAEWh9T6A9O8IKQQOXG8rt4vRncwXn3SNuhjl2h498jkg"
             }
           },
           "route": "phone",
@@ -163,8 +253,8 @@
           "reply": {
             "result": {
               "expires_at_ms": 1766000600000,
-              "request_id": "01KCPWTZ000000000000000005",
-              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6Mn1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwNSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA2Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
+              "request_id": "01KCPWTZ000000000000000007",
+              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6Mn1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwNyIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA4Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
               "status": "approval_required"
             }
           },
@@ -194,7 +284,7 @@
                   "flow_grants": [],
                   "grants": [],
                   "host": "api.example.test",
-                  "incarnation": "00000000000000000000000000000007",
+                  "incarnation": "00000000000000000000000000000009",
                   "kind": "agent_api_key",
                   "location": "authorization_bearer",
                   "name": "team-key",
@@ -215,8 +305,8 @@
           "reply": {
             "result": {
               "expires_at_ms": 1766000600000,
-              "request_id": "01KCPWTZ000000000000000008",
-              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwOCIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA3Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YxIn0",
+              "request_id": "01KCPWTZ000000000000000010",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAxMCIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YxIn0",
               "status": "approval_required"
             }
           },
@@ -242,8 +332,8 @@
           "request": {
             "method": "secret.delete",
             "params": {
-              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDA4Iiwic3RhdGVtZW50X3NoYTI1NiI6IjYwZjdmNTI5ZjNkZGE1MGQ1NWUyZTA1ODliNjdkMGEyNTBiMWU0YWEwMGNjOGNiNTAxNmY3OWRmZWNlOWY3MTQifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
-              "signature_b64url": "MEYCIQDZuPcVinR2kp2X5wOHfbbT4BiPkfd20paAlJpv6sf8NwIhANMvma1uOK5eRbQER0IgTt084gb1p0tbdvFreihYlqzy"
+              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDEwIiwic3RhdGVtZW50X3NoYTI1NiI6ImNjYjVlOWNhMmM0MDhkNzRiYmRlOTU3MWJhODFkY2MyODY3MjM2YjMyN2I4NmQwYWZlZjBlOWEwMDFiOTViOWUifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+              "signature_b64url": "MEUCIQCoSKmzdZE_XSi-gaLaMOROC1KTZvh0R3adpy7TNjf0SAIgc3AnKnOK6LOIGWdMN61EqcFd3MvNjqXWJYo9Dqy1Oko"
             }
           },
           "route": "phone",
@@ -253,8 +343,8 @@
           "reply": {
             "result": {
               "expires_at_ms": 1766000600000,
-              "request_id": "01KCPWTZ000000000000000009",
-              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwidmVyc2lvbiI6MX1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwOSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA3Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
+              "request_id": "01KCPWTZ000000000000000011",
+              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBjIiwidmVyc2lvbiI6MX1dLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAxMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoidGVhbS1rZXkifSwidiI6ImNrLXNlY3JldC1kZWxldGUtc3RhdGVtZW50L3YyIn0",
               "status": "approval_required"
             }
           },
@@ -284,7 +374,7 @@
                   "flow_grants": [],
                   "grants": [],
                   "host": "api.example.test",
-                  "incarnation": "0000000000000000000000000000000b",
+                  "incarnation": "0000000000000000000000000000000d",
                   "kind": "agent_api_key",
                   "location": "authorization_bearer",
                   "name": "team-key",
@@ -304,24 +394,6 @@
         {
           "reply": {
             "result": {
-              "expires_at_ms": 1766000600000,
-              "request_id": "01KCPWTZ000000000000000012",
-              "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjFhOTcwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiNTdkMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJ2ZXJzaW9uIjoxfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZTVjMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDEyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJ0ZWFtLWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjIifQ",
-              "status": "approval_required"
-            }
-          },
-          "request": {
-            "method": "secret.delete",
-            "params": {
-              "name": "team-key"
-            }
-          },
-          "route": "phone",
-          "vault": "desk"
-        },
-        {
-          "reply": {
-            "result": {
               "error": {
                 "class": "permanent",
                 "code": "sync_conflict_unresolved"
@@ -331,8 +403,7 @@
           "request": {
             "method": "secret.delete",
             "params": {
-              "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6Ijk0MDdlMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTc2NjAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzY2MDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxS0NQV1RaMDAwMDAwMDAwMDAwMDAwMDEyIiwic3RhdGVtZW50X3NoYTI1NiI6IjRhN2U4MWNhNGExZTVkNTNkNjg1NGJlNTcxZmY0YTY0NmJkODcxZmJkMjQ3OGI3NWMyY2M0YjgyMDc1ZDg1MjgifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
-              "signature_b64url": "MEUCIBSfugzxSYgkMkGIx9XOeX6h0jUTQaJiUfNJCcqXQX0OAiEAomhzn8nELBcY6WZrfhd87oIorhj2D92QqHC841_GiDc"
+              "name": "team-key"
             }
           },
           "route": "phone",

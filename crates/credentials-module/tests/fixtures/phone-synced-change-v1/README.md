@@ -43,7 +43,15 @@ Each case is a list of `steps`, in the order they ran, each with its `vault`, `r
 | `delete_granted` | One synced version, from the laptop. The statement is v2 with `items` `[{laptop's item, version 1}]`; the signed answer is `granted`, and the list afterwards is empty. | `secret.list`, `secret.delete` (statement), `secret.delete` (envelope), `secret.list` |
 | `delete_refused_stale_set` | The laptop publishes version 2 between the statement and the answer, so the reviewed set is stale: the answer is refused with `not_found` and nothing is deleted. A new statement request names version 2. | `secret.list`, `secret.delete` ×3 |
 | `delete_refused_statement_outdated` | The name was stored here before the desk knew its Computer Box ID, so its statement was the set-less `ck-secret-delete-statement/v1`. Once the desk learns its box the name is synced, and the answer to the v1 statement is refused with `statement_outdated` and its fixed message. A new statement request is v2 over this vault's own item. | `secret.list`, `secret.delete` ×3 |
-| `delete_refused_two_versions` | The laptop and the studio published different versions and none has been chosen. The statement names both versions; the signed answer is refused with `sync_conflict_unresolved`. | `secret.list`, `secret.delete` ×2 |
+| `delete_refused_two_versions` | The laptop and the studio published different values and none has been chosen. The statement request itself is refused with `sync_conflict_unresolved`: no statement is issued, so there is nothing for the phone to sign. | `secret.list`, `secret.delete` (statement request) |
+| `delete_granted_identical_copies` | The laptop and the studio published the same value. The statement names both versions; the signed answer is `granted`, and the list afterwards is empty. | `secret.list`, `secret.delete` (statement), `secret.delete` (envelope), `secret.list` |
+
+No case records a conflict that appears between the statement and its answer. A computer
+cannot change a value without publishing a new version (a changed value at the same
+version is rejected), and a new version makes the reviewed set stale, so the answer is
+`not_found` as in `delete_refused_stale_set`. The answer still refuses a matching set
+with different values with `sync_conflict_unresolved`, for a statement issued by an
+earlier vault build.
 
 ## Values replaced by placeholders
 

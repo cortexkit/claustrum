@@ -540,10 +540,22 @@ const DESK_BOX: &str = "de5c00000000000000000000000000bb";
 const LAPTOP_ITEM: &str = "1a970000000000000000000000000011";
 const STUDIO_ITEM: &str = "57d10000000000000000000000000011";
 
-/// A version of [`SYNCED`] that `owner` publishes. The value is a test-only placeholder.
+/// A version of [`SYNCED`] that `owner` publishes. The value is a test-only placeholder
+/// that differs for each owner and version.
 fn synced_item(item_id: &str, owner: &str, version: u64) -> Value {
+    synced_value(
+        item_id,
+        owner,
+        version,
+        &format!("{owner}-v{version}-canary"),
+    )
+}
+
+/// A version of [`SYNCED`] that `owner` publishes with the given test-only value, so two
+/// computers can publish the same value.
+fn synced_value(item_id: &str, owner: &str, version: u64, value: &str) -> Value {
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
-    let value = format!("{owner}-v{version}-canary");
+    let value = value.to_owned();
     let frame = deposit_plaintext(&SecretMaterial::ApiKey(value.into_bytes().into()));
     json!({"item_id":item_id, "owner":owner, "created_at_ms":NOW - 60_000,
         "name":{"domain":"secret","id":SYNCED}, "version":version,
@@ -616,6 +628,18 @@ async fn delete_request(vault: &Vault) -> Value {
         "{step}"
     );
     step
+}
+
+/// How many statements the vault holds for answers still to come.
+fn pending_requests(vault: &Vault) -> i64 {
+    vault
+        .f
+        .rig
+        .db()
+        .query_row("SELECT COUNT(*) FROM secret_pending_requests", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
 }
 
 async fn delete_commit(vault: &Vault, request: &Value) -> Value {
@@ -735,12 +759,41 @@ async fn phone_synced_change_samples_are_pinned() {
         case(vec![list, request, commit, again]),
     );
 
-    // Two computers published different versions and nobody has chosen one yet.
+    // Two computers published different versions and nobody has chosen one yet. A delete
+    // waits until one is chosen, so the vault issues no statement at all.
     let desk = synced_vault().await;
     publish(&desk, LAPTOP, 1, vec![synced_item(LAPTOP_ITEM, LAPTOP, 1)]);
     publish(&desk, STUDIO, 1, vec![synced_item(STUDIO_ITEM, STUDIO, 1)]);
     let list = desk.step(LIST_OP, json!({})).await;
-    // The statement names both versions, but a delete waits until one is chosen.
+    let pending = pending_requests(&desk);
+    let request = desk.step(DELETE_OP, json!({ "name": SYNCED })).await;
+    assert_eq!(
+        request["reply"]["result"]["error"],
+        json!({"code":"sync_conflict_unresolved","class":"permanent"}),
+        "{request}"
+    );
+    assert_eq!(pending_requests(&desk), pending, "no statement is stored");
+    cases.insert(
+        "delete_refused_two_versions".into(),
+        case(vec![list, request]),
+    );
+
+    // Two computers published the same value: the statement names both versions, and the
+    // signed answer deletes the name.
+    let desk = synced_vault().await;
+    publish(
+        &desk,
+        LAPTOP,
+        1,
+        vec![synced_value(LAPTOP_ITEM, LAPTOP, 1, "shared-canary")],
+    );
+    publish(
+        &desk,
+        STUDIO,
+        1,
+        vec![synced_value(STUDIO_ITEM, STUDIO, 1, "shared-canary")],
+    );
+    let list = desk.step(LIST_OP, json!({})).await;
     let request = delete_request(&desk).await;
     assert_eq!(
         statement_of(&request)["items"],
@@ -748,12 +801,13 @@ async fn phone_synced_change_samples_are_pinned() {
     );
     let commit = delete_commit(&desk, &request).await;
     assert_eq!(
-        commit["reply"]["result"]["error"]["code"], "sync_conflict_unresolved",
+        commit["reply"]["result"]["results"][0]["outcome"], "granted",
         "{commit}"
     );
+    let after = desk.step(LIST_OP, json!({})).await;
     cases.insert(
-        "delete_refused_two_versions".into(),
-        case(vec![list, request, commit]),
+        "delete_granted_identical_copies".into(),
+        case(vec![list, request, commit, after]),
     );
 
     let cases = json!({"rig": synced_rig(), "cases": cases});
@@ -762,5 +816,51 @@ async fn phone_synced_change_samples_are_pinned() {
         "phone-synced-change-v1",
         "CK_EMIT_PHONE_SYNCED_CHANGE_VECTORS",
         &cases,
+    );
+}
+
+/// A statement issued before the computers' values diverged is still answered with
+/// `sync_conflict_unresolved`. A peer cannot change a value without a new version, and a
+/// new version makes the reviewed set stale, so the statement here is the one a build that
+/// issued statements over differing values would have stored: the laptop's statement,
+/// rewritten to name the studio's version as well.
+#[tokio::test]
+async fn phone_delete_answer_still_refuses_a_conflict_the_statement_did_not_see() {
+    BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+    let desk = synced_vault().await;
+    publish(&desk, LAPTOP, 1, vec![synced_item(LAPTOP_ITEM, LAPTOP, 1)]);
+    let mut request = delete_request(&desk).await;
+    publish(&desk, STUDIO, 1, vec![synced_item(STUDIO_ITEM, STUDIO, 1)]);
+    let mut statement = statement_of(&request);
+    statement["items"] =
+        json!([{"item_id":LAPTOP_ITEM,"version":1}, {"item_id":STUDIO_ITEM,"version":1}]);
+    let bytes = serde_json::to_vec(&statement).unwrap();
+    let rewritten = desk
+        .f
+        .rig
+        .db()
+        .execute(
+            "UPDATE secret_pending_requests SET statement_bytes=?1, statement_sha256=?2
+             WHERE request_id=?3",
+            rusqlite::params![
+                bytes,
+                sha256_hex(&bytes),
+                request["reply"]["result"]["request_id"].as_str().unwrap()
+            ],
+        )
+        .unwrap();
+    assert_eq!(rewritten, 1);
+    request["reply"]["result"]["statement_b64url"] = json!(b64(&bytes));
+    let commit = delete_commit(&desk, &request).await;
+    assert_eq!(
+        commit["reply"]["result"]["error"]["code"], "sync_conflict_unresolved",
+        "{commit}"
+    );
+    assert_eq!(
+        desk.step(LIST_OP, json!({})).await["reply"]["result"]["secrets"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "nothing is deleted"
     );
 }

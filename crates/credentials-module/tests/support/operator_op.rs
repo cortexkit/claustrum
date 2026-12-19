@@ -36,6 +36,7 @@ mod this_computer_only_admin;
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
 
+#[allow(clippy::duplicate_mod)] // The phone-change tests load this fixture too.
 #[path = "sync_conflict_fixture.rs"]
 mod sync_conflict_fixture;
 #[path = "sync_conflict_listing_samples.rs"]

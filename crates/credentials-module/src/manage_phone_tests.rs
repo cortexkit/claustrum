@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use subc_protocol::error_codes;
 
-#[allow(dead_code)] // Shared with other test targets; this one uses part of it.
+// The operator tests load the same fixture privately; this test needs it too.
+#[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../tests/support/sync_conflict_fixture.rs"]
 mod sync_fixture;
 

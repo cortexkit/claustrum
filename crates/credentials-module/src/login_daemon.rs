@@ -391,7 +391,13 @@ impl StartParams {
         let selection = if let Some(row) =
             key.filter(|_| wire.is_none() && google_id.is_none() || id.starts_with("apikey:"))
         {
+            // An `apikey:` id must also pass the naming rule that `key.create` and the
+            // CLI key prompt apply, so a desktop-supplied label cannot store an id
+            // (with whitespace, control characters or `|`) that those paths refuse.
             if !login_id_is_valid(row.default_id, &id)
+                || id
+                    .strip_prefix("apikey:")
+                    .is_some_and(|name| login_shared::api_key_id(name).is_err())
                 || device
                 || login_shared::check_account_id(row, self.account_id.as_deref()).is_err()
             {

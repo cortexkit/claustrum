@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.23.1
+
+- Handshake I/O errors, timeouts and early EOF now report `Transport` with the
+  failed handshake stage; these failures no longer tell callers to reauthenticate.
+  Invalid server proofs, daemon identity mismatches, invalid client proofs and
+  short connection keys remain `AuthRequired`.
+- Oversized or undecodable handshake messages report `InvalidResponse`, outbound
+  handshake encoding failures report `Permanent`, and random-source failures
+  report `Unavailable`: none is evidence that the caller must reauthenticate.
+- The README asks modules to read the launch nonce at startup: the daemon hands it
+  over only briefly after launch, and a missed read stays failed until restart.
+
 ## 0.23.0
 
 - `ListedCredential` and `ResolvedCredential` carry `person_id`: for a ChatGPT

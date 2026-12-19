@@ -1356,6 +1356,12 @@ mod connectors_contract {
                 // and no grant selector can reach another module's.
                 name if crate::module_secret::is_op(name) => None,
                 crate::recovery_route::DERIVED_KEY => None,
+                // A phone's changes are admitted by its pairing and production build and
+                // confirmed on the phone, never by a grant selector.
+                name if crate::manage_phone::is_op(name) => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Mutate));
+                    None
+                }
                 name => panic!("unclassified operation: {name}"),
             };
             if let Some(classification) = classification {
@@ -3028,6 +3034,63 @@ mod connectors_contract {
             serde_json::from_slice::<serde_json::Value>(&refusal.body).unwrap(),
             wrap_result(json!({"error":{"code":"phone_access_off","class":"permanent"}}))
         );
+    }
+    /// A phone's `manage.*` change names `computer`, a row's `incarnation`, a grant id
+    /// from `permissions` and a copy's `home_computer`; its own `connectors.list` reply
+    /// carries all four.
+    #[tokio::test]
+    async fn a_phone_connectors_list_carries_the_fields_its_changes_name() {
+        let (surface, admin, store, db, _root) = rig(229);
+        let _ = seed(&store, &db);
+        store
+            .create_read_grant_audited(
+                "reserved",
+                "plexus",
+                SelectorKind::Exact,
+                "apikey:openai",
+                GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+        store
+            .set_federation_member_mapping_audited(
+                true,
+                AuditCtx::admin(AuditOp::FederationGateSet),
+            )
+            .unwrap();
+        store
+            .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+            .unwrap();
+        bind(
+            &surface,
+            &admin,
+            Some(reserved("callosum")),
+            "fed-phone:11111111111111111111111111111111",
+            None,
+            BindScope::Plain,
+        )
+        .await;
+        let (ty, bytes) = routed_reply(&surface, &admin, 77, "connectors.list", json!({})).await;
+        assert_eq!(ty, FrameType::Response);
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let result = &body["result"];
+        assert_eq!(
+            result["computer"],
+            "fed-computer:11111111111111111111111111111111"
+        );
+        let rows = result["rows"].as_array().unwrap();
+        for row in rows {
+            assert_eq!(row["incarnation"].as_str().map(str::len), Some(32), "{row}");
+        }
+        let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+        let granted = row("apikey:openai")["permissions"].as_array().unwrap();
+        assert_eq!(granted.len(), 1);
+        assert!(granted[0].as_str().unwrap().starts_with("cg_"));
+        assert_eq!(
+            row("oauth:anthropic:copy")["home_computer"],
+            "fed-computer:22222222222222222222222222222222"
+        );
+        assert!(row("apikey:openai").get("home_computer").is_none());
     }
     #[tokio::test]
     async fn connectors_watch_registers_before_following_cancel_and_route_close() {

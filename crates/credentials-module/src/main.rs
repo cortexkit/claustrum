@@ -69,6 +69,7 @@ mod token_key_create;
 #[path = "login_shared.rs"]
 mod login_shared;
 mod long_lived_plan;
+mod manage_phone;
 mod manifest;
 mod manifest_active_report;
 mod manifest_identity;
@@ -2954,6 +2955,7 @@ async fn dispatch_request(
             if method.as_ref().is_some_and(|request| {
                 federation::is_federation_op(&request.method)
                     || secret_phone::is_phone_route_op(&request.method)
+                    || manage_phone::is_op(&request.method)
             }) {
                 return send_route_result(writer, header, uniform_not_found()).await;
             }
@@ -3019,6 +3021,13 @@ async fn dispatch_request(
                 )
                 .await;
             };
+            if manage_phone::is_op(&request.method) {
+                let reply = manage_phone::serve(admin, &phone, header, request, &routes.0);
+                let Some(reply) = reply.await else {
+                    return Ok(());
+                };
+                return send_route_result(writer, header, wrap_result(reply)).await;
+            }
             let answer = if request.method == secret_phone::OP_PASSKEY_SEAL_PHONE {
                 let store = surface.store();
                 let device = phone.device();
@@ -4543,7 +4552,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // out loud is that the manifest stops depending on an upstream default staying
         // what it is.
         concurrency: Concurrency::ModuleManaged,
-        operations: vec![
+        operations: manage_phone::with_operations(vec![
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
@@ -4879,7 +4888,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
-        ],
+        ]),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
@@ -4889,7 +4898,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // pass through this line.
     .consumes(Vec::new());
 
-    for &(name, title) in OPERATION_TITLES {
+    for &(name, title) in OPERATION_TITLES.iter().chain(&manage_phone::TITLES) {
         builder = builder
             .operation_title(name, title)
             .expect("operation titles are valid literals for declared operations");
@@ -5633,6 +5642,23 @@ mod tests {
             (
                 "federation.secret_revoke_flow_grants",
                 "Stop a paired computer's task",
+            ),
+            ("manage.logout", "Sign out from the phone"),
+            ("manage.remove", "Remove a sign-in or key from the phone"),
+            ("manage.reactivate", "Turn a sign-in back on from the phone"),
+            ("manage.set_plan", "Set a plan from the phone"),
+            (
+                "manage.set_charge_basis",
+                "Set how a key is charged from the phone",
+            ),
+            (
+                "manage.clear_condition",
+                "Clear a sign-in problem from the phone",
+            ),
+            ("manage.revoke_grant", "Remove access from the phone"),
+            (
+                "manage.sync_resolve",
+                "Keep one synced key copy from the phone",
             ),
         ]
         .into_iter()

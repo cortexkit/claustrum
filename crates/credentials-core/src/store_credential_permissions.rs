@@ -67,6 +67,21 @@ impl PermissionIndex {
 }
 
 impl EncryptedStore {
+    /// Whether `id` is a `cg_` permission the apps can list and revoke now. Fleet ids,
+    /// unknown ids and revoked grants are not.
+    pub fn credential_permission_visible(&self, id: &str) -> Result<bool, StoreOpError> {
+        if !id.starts_with("cg_") {
+            return Ok(false);
+        }
+        self.store
+            .with_read(|conn| {
+                Ok(visible_grants(conn)?
+                    .iter()
+                    .any(|grant| grant_id(grant) == id))
+            })
+            .map_err(StoreOpError::from)
+    }
+
     /// Newest existing diagnostic reason, without imposing a global event limit.
     pub fn connector_auth_reason(&self, id: &str) -> Result<Option<String>, StoreOpError> {
         self.store

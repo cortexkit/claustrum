@@ -347,10 +347,13 @@ impl EncryptedStore {
         setting: (Option<ChargeBasis>, Option<&ChargeAllowance>),
         ctx: AuditCtx<'_>,
         approval: admin_approval::ApprovalGuard<'_>,
-        review: SyncChangeReview<'_>,
+        (review, fence): (SyncChangeReview<'_>, IncarnationFence<'_>),
     ) -> Result<(), StoreOpError> {
         let (basis, allowance) = setting;
         self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, id)? {
+                return Ok(Err(error));
+            }
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(id))? {
                 return Ok(Err(error));
             }

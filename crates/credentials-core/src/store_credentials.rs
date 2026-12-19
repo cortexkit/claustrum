@@ -2208,11 +2208,25 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<InvalidateOutcome, StoreOpError> {
+        self.retire_and_revoke_all_fenced(credential_id, ctx, IncarnationFence::NONE)
+    }
+
+    /// [`Self::retire_and_revoke_all_audited`], refusing inside the transaction when
+    /// `fence` names an incarnation this vault no longer holds for the id.
+    pub fn retire_and_revoke_all_fenced(
+        &self,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        fence: IncarnationFence<'_>,
+    ) -> Result<InvalidateOutcome, StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let outcome = self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2422,7 +2436,12 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<usize, StoreOpError> {
-        self.remove_audited_with_review(credential_id, ctx, SyncChangeReview::Internal)
+        self.remove_audited_with_review(
+            credential_id,
+            ctx,
+            SyncChangeReview::Internal,
+            IncarnationFence::NONE,
+        )
     }
 
     pub(crate) fn remove_audited_with_review(
@@ -2430,11 +2449,15 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
         review: SyncChangeReview<'_>,
+        fence: IncarnationFence<'_>,
     ) -> Result<usize, StoreOpError> {
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let audit_key = self.audit_key.clone();
         let handles = self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2699,6 +2722,7 @@ impl EncryptedStore {
             credential_id,
             ctx,
             crate::admin_approval::ApprovalGuard::EXEMPT,
+            IncarnationFence::NONE,
         )
     }
 
@@ -2707,6 +2731,7 @@ impl EncryptedStore {
         credential_id: &str,
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        fence: IncarnationFence<'_>,
     ) -> Result<bool, StoreOpError> {
         // Reactivation is the one state op that would put the transfer key back into
         // service, so it is refused by the fence even when the key is already `Active`
@@ -2719,7 +2744,14 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_or_refuse_approved(approval, |tx| {
+        // The fence answers first: a replaced row is `row_changed`, not a stale approval.
+        self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, credential_id)? {
+                return Ok(Err(error));
+            }
+            if let Err(error) = approval.check(self, tx)? {
+                return Ok(Err(error));
+            }
             if credential_id.starts_with("tokenkey:") {
                 let row: Option<(i64, Vec<u8>)> = tx.query_row(
                     "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",

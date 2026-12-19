@@ -1,0 +1,943 @@
+//! `manage.*` on a phone route: admission order, guards, the phone's confirmation at
+//! each safety level, and summaries. The phone's answer comes from the vault's
+//! `operator.confirm` stand-in, which records every request the vault sends.
+
+use super::*;
+use crate::operator_confirmation::{confirmed, refused, StandIn};
+use credentials_core::admin_auth::AdminMacKey;
+use credentials_core::audit::{AuditCtx, AuditOp};
+use credentials_core::engine::RefreshEngine;
+use credentials_core::federation::NewRemoteRecord;
+use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
+use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
+use credentials_core::settings::{MediaKeysForNewKeys, SafetySettings, TerminalWidening};
+use credentials_core::store::{EncryptedStore, GrantOperation, SelectorKind};
+use credentials_core::test_support::TestTempDir;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use subc_protocol::error_codes;
+
+#[allow(dead_code)] // Shared with other test targets; this one uses part of it.
+#[path = "../tests/support/sync_conflict_fixture.rs"]
+mod sync_fixture;
+
+const PHONE: &str = "11111111111111111111111111111111";
+const CHANNEL: u16 = 9;
+const EPOCH: u32 = 3;
+const ID: &str = "apikey:manage-fixture";
+const KEY_CANARY: &[u8] = b"manage-fixture-key-canary";
+const COPY: &str = "oauth:anthropic:manage-copy";
+const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
+const SELF_KEY: [u8; 32] = [0xab; 32];
+const PROMPTING: [&str; 6] = [
+    LOGOUT,
+    REMOVE,
+    REACTIVATE,
+    CLEAR_CONDITION,
+    REVOKE_GRANT,
+    SYNC_RESOLVE,
+];
+
+type Hook = Box<dyn Fn() + Send + Sync>;
+
+struct Rig {
+    admin: Arc<AdminSurface>,
+    store: Arc<EncryptedStore>,
+    epochs: Arc<RouteEpochMap>,
+    stand: Option<Arc<StandIn>>,
+    _root: TestTempDir,
+}
+
+/// A vault with sync ready, the phone route live and, when `reply` is given, an
+/// `operator.confirm` stand-in that answers with it. `hook` runs while the phone's
+/// prompt is open.
+fn rig_with(
+    seed: u8,
+    reply: Option<Result<Value, &'static str>>,
+    hook: impl FnOnce(Arc<EncryptedStore>, Arc<RouteEpochMap>) -> Option<Hook>,
+) -> Rig {
+    let (_, store, db_path, root) = crate::tests::tmp_surface_with_store(seed);
+    let engine = Arc::new(RefreshEngine::new(
+        Arc::clone(&store),
+        Vec::new(),
+        Arc::new(crate::test_support::NoHttp),
+    ));
+    let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
+    let vault_id = credentials_core::vault_id_for(db_path.parent().unwrap()).unwrap();
+    let admin = Arc::new(AdminSurface::new(
+        engine,
+        AdminMacKey::derive(&key),
+        vault_id,
+        key.key_id(),
+    ));
+    store
+        .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
+        .unwrap();
+    let epochs: Arc<RouteEpochMap> = Arc::default();
+    epochs.lock().unwrap().insert(CHANNEL, EPOCH);
+    let hook = hook(Arc::clone(&store), Arc::clone(&epochs));
+    let stand = reply.map(|reply| StandIn::attach(&admin, reply, hook));
+    Rig {
+        admin,
+        store,
+        epochs,
+        stand,
+        _root: root,
+    }
+}
+
+fn rig(seed: u8) -> Rig {
+    rig_with(seed, Some(Ok(confirmed())), |_, _| None)
+}
+
+fn phone() -> PhoneCaller {
+    PhoneCaller {
+        class: ApproverClass::Phone,
+        fingerprint: PHONE.into(),
+        peer_build: Some("production".into()),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn roster() -> Value {
+    json!({
+        "devices":[{"class":"phone","fingerprint":PHONE,"pairing_id":"pairing-fixture"}],
+        "self":{"static_public_key_hex":hex(&SELF_KEY)},
+    })
+}
+
+fn this_computer() -> String {
+    federation::ingress::member_id_for_static_key(&SELF_KEY)
+}
+
+async fn call_as(
+    rig: &Rig,
+    phone: &PhoneCaller,
+    roster: RosterReply,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    let route = Route {
+        channel: CHANNEL,
+        epoch: EPOCH,
+        epochs: &rig.epochs,
+    };
+    let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
+    let roster = (std::future::ready(roster), deadline);
+    serve_with_roster(&rig.admin, phone, &route, (method, &params), roster).await
+}
+
+async fn call(rig: &Rig, method: &str, params: Value) -> Value {
+    call_as(rig, &phone(), Ok(roster()), method, params)
+        .await
+        .expect("the route stays live")
+}
+
+fn code(reply: &Value) -> &str {
+    reply["error"]["code"].as_str().unwrap_or("")
+}
+
+fn key(store: &EncryptedStore) -> String {
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", KEY_CANARY.to_vec(), None);
+    store.create(ID, &record).unwrap();
+    store.credential_incarnation(ID).unwrap()
+}
+
+fn copy(store: &EncryptedStore) -> String {
+    store
+        .remote_add_audited(&NewRemoteRecord {
+            provider_ids: Vec::new(),
+            credential_id: COPY.into(),
+            home_member: HOME.into(),
+            refresh_adapter: Some("anthropic".into()),
+            detected_plan: None,
+            identity: RecordIdentity::default(),
+            home_version: 1,
+            categories: vec![],
+        })
+        .unwrap()
+        .incarnation
+}
+
+fn audit_len(store: &EncryptedStore) -> usize {
+    store.read_audit(None).unwrap().len()
+}
+
+fn requests(rig: &Rig) -> Vec<Value> {
+    rig.stand.as_ref().map_or_else(Vec::new, |stand| {
+        stand
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::to_value(request).unwrap())
+            .collect()
+    })
+}
+
+fn set_reply(rig: &Rig, reply: Result<Value, &'static str>) {
+    rig.stand.as_ref().unwrap().set_reply(reply);
+}
+
+/// The four safety levels as this vault stores them. Open and Balanced both leave
+/// `ck auth` access changes to apply at once; Careful and Locked both ask first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Level {
+    Open,
+    Balanced,
+    Careful,
+    Locked,
+}
+
+const LEVELS: [Level; 4] = [Level::Open, Level::Balanced, Level::Careful, Level::Locked];
+
+impl Level {
+    fn apply(self, store: &EncryptedStore) {
+        let media = match self {
+            Level::Locked => MediaKeysForNewKeys::Ask,
+            _ => MediaKeysForNewKeys::Automatic,
+        };
+        if matches!(self, Level::Careful | Level::Locked) {
+            store
+                .record_safety_raises(SafetySettings {
+                    media_keys_for_new_keys: media,
+                    terminal_widening: TerminalWidening::Approve,
+                })
+                .unwrap();
+        }
+    }
+
+    fn asks(self) -> bool {
+        matches!(self, Level::Careful | Level::Locked)
+    }
+}
+
+fn grant(store: &EncryptedStore) -> String {
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "plexus",
+            SelectorKind::Exact,
+            ID,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let listed = store.secret_permissions_list(None, 1).unwrap();
+    listed["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .find(|id| id.starts_with("cg_"))
+        .unwrap()
+        .to_owned()
+}
+
+/// Seed what `method` acts on and return its body and its success reply, or `None`
+/// for a reply whose content the counterpart decides.
+fn prepare(store: &EncryptedStore, method: &str) -> (Value, Option<Value>) {
+    use sync_fixture::{apply_copy, expected_conflict, KEY_ID};
+    if method == SYNC_RESOLVE {
+        apply_copy(store, 0);
+        apply_copy(store, 1);
+        let candidates: Vec<Value> = expected_conflict(false)["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!({"item_id":c["item_id"],"version":c["version"]}))
+            .collect();
+        let keep = candidates[0]["item_id"].clone();
+        let body = json!({"id":format!("credential:{KEY_ID}"),"keep":keep,"candidates":candidates});
+        return (body, Some(json!({"status":"resolved"})));
+    }
+    let incarnation = key(store);
+    match method {
+        LOGOUT => (
+            json!({"id":ID,"incarnation":incarnation}),
+            Some(json!({"handles_revoked":0,"state_changed":true,"intent_cleared":false})),
+        ),
+        REMOVE => (
+            json!({"id":ID,"incarnation":incarnation}),
+            Some(json!({"removed":true,"handles_deleted":0})),
+        ),
+        REACTIVATE => {
+            store
+                .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+                .unwrap();
+            (
+                json!({"id":ID,"incarnation":incarnation}),
+                Some(json!({"state_changed":true})),
+            )
+        }
+        CLEAR_CONDITION => (
+            json!({"credential_id":ID,"incarnation":incarnation}),
+            Some(json!({"cleared":false})),
+        ),
+        REVOKE_GRANT => (
+            json!({"grant_id":grant(store)}),
+            Some(json!({"outcome":"revoked"})),
+        ),
+        other => panic!("{other} does not prompt"),
+    }
+}
+
+fn assert_one_phone_request(request: &Value, method: &str) {
+    assert_eq!(request["op"], "operator.confirm", "{method}");
+    assert_eq!(request["route_channel"], CHANNEL, "{method}");
+    assert_eq!(request["route_epoch"], EPOCH, "{method}");
+    assert_eq!(request["kind"], "operation", "{method}");
+    assert_eq!(request["operation"], method, "{method}");
+    assert!(
+        request["summary"].as_str().unwrap().len() <= MAX_MANAGE_SUMMARY_BYTES,
+        "{method}"
+    );
+}
+
+#[test]
+fn the_eight_operation_names_are_declared_mutations_with_titles() {
+    assert_eq!(
+        OPS,
+        [
+            "manage.logout",
+            "manage.remove",
+            "manage.reactivate",
+            "manage.set_plan",
+            "manage.set_charge_basis",
+            "manage.clear_condition",
+            "manage.revoke_grant",
+            "manage.sync_resolve",
+        ]
+    );
+    for op in OPS {
+        assert!(is_op(op));
+    }
+    for other in ["manage.secret_revoke_grant", "admin.remove", "manage."] {
+        assert!(!is_op(other), "{other}");
+    }
+    assert_eq!(TITLES.map(|(name, _)| name), OPS);
+    let declared = with_operations(Vec::new());
+    assert_eq!(declared.len(), OPS.len());
+    for (operation, name) in declared.iter().zip(OPS) {
+        assert_eq!(operation.name, name);
+        assert_eq!(operation.kind, ManagementOperationKind::Mutate);
+    }
+    let manifest = serde_json::to_string(&crate::manifest("claustrum", None)).unwrap();
+    for (name, title) in TITLES {
+        assert!(manifest.contains(&format!("\"{name}\"")), "{name}");
+        assert!(manifest.contains(title), "{name}");
+    }
+}
+
+/// Each check answers before the later ones run, and none of them prompts or writes.
+#[tokio::test]
+async fn refusals_follow_the_evaluation_order_and_change_nothing() {
+    let rig = rig(201);
+    let incarnation = key(&rig.store);
+    let good = json!({"id":ID,"incarnation":incarnation});
+    let before = audit_len(&rig.store);
+    let app = PhoneCaller {
+        class: ApproverClass::App,
+        ..phone()
+    };
+    let development = PhoneCaller {
+        peer_build: Some("development".into()),
+        ..phone()
+    };
+    let unavailable = || Err(federation::OutboundError::Unavailable("fixture".into()));
+    let unpaired = || Ok(json!({"devices":[]}));
+    for op in OPS {
+        let cases = [
+            (&app, unavailable(), json!("not an object"), "not_found"),
+            (
+                &development,
+                unavailable(),
+                json!({}),
+                "pairing_unavailable",
+            ),
+            (&development, unpaired(), json!({}), "phone_not_registered"),
+            (&development, Ok(roster()), json!({}), "phone_not_attested"),
+        ];
+        for (caller, roster, params, expected) in cases {
+            let reply = call_as(&rig, caller, roster, op, params).await.unwrap();
+            assert_eq!(code(&reply), expected, "{op}");
+        }
+    }
+    // Past the deadline the lookup is unavailable, even if it would answer later.
+    let route = Route {
+        channel: CHANNEL,
+        epoch: EPOCH,
+        epochs: &rig.epochs,
+    };
+    let late = (std::future::pending(), tokio::time::Instant::now());
+    let reply = serve_with_roster(&rig.admin, &phone(), &route, (LOGOUT, &good), late).await;
+    assert_eq!(code(&reply.unwrap()), "pairing_unavailable");
+
+    rig.store.record_secrets_sync(false).unwrap();
+    let reply = call(&rig, LOGOUT, json!("malformed")).await;
+    assert_eq!(code(&reply), "sync_not_ready");
+    assert_eq!(reply["error"]["class"], "transient");
+    let reply = call_as(&rig, &development, Ok(roster()), LOGOUT, json!({})).await;
+    assert_eq!(code(&reply.unwrap()), "phone_not_attested");
+    rig.store.record_secrets_sync(true).unwrap();
+
+    for (op, params) in [
+        (LOGOUT, json!("malformed")),
+        (LOGOUT, json!({"id":ID})),
+        (LOGOUT, json!({"id":ID,"incarnation":incarnation,"v":1})),
+        (
+            LOGOUT,
+            json!({"id":ID,"incarnation":incarnation,"handle":"h"}),
+        ),
+        (
+            LOGOUT,
+            json!({"id":ID,"incarnation":incarnation,"items":[]}),
+        ),
+        (
+            REACTIVATE,
+            json!({"id":ID,"incarnation":incarnation,"items":[]}),
+        ),
+        (
+            CLEAR_CONDITION,
+            json!({"credential_id":ID,"incarnation":incarnation,"items":[]}),
+        ),
+        (LOGOUT, json!({"id":ID,"incarnation":incarnation,"extra":1})),
+        (LOGOUT, json!({"id":"apikey:absent"})),
+        (SET_PLAN, json!({"credential_id":ID,"plan_tier":"pro"})),
+        (
+            SET_CHARGE_BASIS,
+            json!({"credential_id":ID,"charge_basis":"metered_api"}),
+        ),
+        (
+            SYNC_RESOLVE,
+            json!({"id":"credential:apikey:x","keep":"a".repeat(32)}),
+        ),
+        (REVOKE_GRANT, json!({})),
+    ] {
+        let reply = call(&rig, op, params.clone()).await;
+        assert_eq!(code(&reply), "invalid_params", "{op} {params}");
+    }
+    let stale = "0".repeat(32);
+    let reply = call(
+        &rig,
+        LOGOUT,
+        json!({"id":"apikey:absent","incarnation":stale}),
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"not_found","class":"permanent"}})
+    );
+    let reply = call(&rig, LOGOUT, json!({"id":ID,"incarnation":stale})).await;
+    assert_eq!(code(&reply), "row_changed");
+    assert_eq!(reply["error"]["class"], "permanent");
+
+    assert!(requests(&rig).is_empty());
+    assert_eq!(audit_len(&rig.store), before);
+    assert_eq!(
+        rig.store.manage_target(ID).unwrap(),
+        credentials_core::store::ManageTarget::Local { incarnation }
+    );
+}
+
+/// At every level each prompting op sends exactly one phone request, applies only on
+/// `confirmed`, and leaves everything as it was on a decline or an unavailable phone.
+#[tokio::test]
+async fn each_prompting_op_asks_the_phone_once_at_every_level() {
+    let mut seed = 0;
+    for level in LEVELS {
+        for method in PROMPTING {
+            seed += 1;
+            let rig = rig(seed);
+            level.apply(&rig.store);
+            let (body, success) = prepare(&rig.store, method);
+            let at = format!("{method} at {level:?}");
+            let before = audit_len(&rig.store);
+
+            set_reply(
+                &rig,
+                Ok(refused(
+                    error_codes::OPERATOR_DECLINED,
+                    json!({"reason":"person"}),
+                )),
+            );
+            let reply = call(&rig, method, body.clone()).await;
+            assert_eq!(
+                reply,
+                json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}),
+                "{at}"
+            );
+            set_reply(&rig, Err("timeout"));
+            let reply = call(&rig, method, body.clone()).await;
+            assert_eq!(
+                reply,
+                json!({"error":{"code":"approval_unavailable","class":"transient","reason":"timeout"}}),
+                "{at}"
+            );
+            assert_eq!(audit_len(&rig.store), before, "{at}: nothing changed");
+
+            set_reply(&rig, Ok(confirmed()));
+            let reply = call(&rig, method, body).await;
+            if let Some(success) = success {
+                assert_eq!(reply, success, "{at}");
+            }
+            if method != CLEAR_CONDITION {
+                assert!(audit_len(&rig.store) > before, "{at}: applied");
+            }
+            let sent = requests(&rig);
+            assert_eq!(sent.len(), 3, "{at}: one request per call");
+            for request in &sent {
+                assert_one_phone_request(request, method);
+            }
+        }
+    }
+}
+
+/// With no `operator.confirm` the phone can't answer, and the change fails closed.
+#[tokio::test]
+async fn a_vault_without_operator_confirm_fails_closed() {
+    let rig = rig_with(230, None, |_, _| None);
+    let (body, _) = prepare(&rig.store, LOGOUT);
+    let before = audit_len(&rig.store);
+    let reply = call(&rig, LOGOUT, body).await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"approval_unavailable","class":"transient","reason":"unsupported_platform"}})
+    );
+    assert_eq!(audit_len(&rig.store), before);
+}
+
+#[tokio::test]
+async fn set_plan_never_asks_the_phone() {
+    for (index, level) in LEVELS.into_iter().enumerate() {
+        let rig = rig(40 + index as u8);
+        level.apply(&rig.store);
+        let incarnation = key(&rig.store);
+        let reply = call(
+            &rig,
+            SET_PLAN,
+            json!({"credential_id":ID,"plan_tier":"pro","incarnation":incarnation}),
+        )
+        .await;
+        assert_eq!(reply, json!({"plan_tier":"pro"}), "{level:?}");
+        assert!(requests(&rig).is_empty(), "{level:?}");
+    }
+}
+
+/// Only Careful and Locked ask, and only when the change widens what the key may
+/// cost: `subscription_included`, an allowance added or raised, or its unit changed.
+#[tokio::test]
+async fn set_charge_basis_asks_only_for_its_widening_cases_at_careful_and_locked() {
+    let allowance = |amount: &str, unit: &str| json!({"amount":amount,"unit":unit});
+    let cases = [
+        ("metered without an allowance", "metered_api", None, false),
+        (
+            "allowance added",
+            "metered_api",
+            Some(allowance("10", "usd")),
+            true,
+        ),
+        (
+            "allowance raised",
+            "metered_api",
+            Some(allowance("20", "usd")),
+            true,
+        ),
+        (
+            "allowance lowered",
+            "metered_api",
+            Some(allowance("5", "usd")),
+            false,
+        ),
+        (
+            "unit changed",
+            "metered_api",
+            Some(allowance("5", "request")),
+            true,
+        ),
+        ("subscription included", "subscription_included", None, true),
+    ];
+    for (index, level) in LEVELS.into_iter().enumerate() {
+        let rig = rig(50 + index as u8);
+        level.apply(&rig.store);
+        let incarnation = key(&rig.store);
+        for (case, basis, allowance, widens) in cases.clone() {
+            let sent = requests(&rig).len();
+            let mut body =
+                json!({"credential_id":ID,"incarnation":incarnation,"charge_basis":basis});
+            if let Some(allowance) = allowance.clone() {
+                body["allowance"] = allowance;
+            }
+            let reply = call(&rig, SET_CHARGE_BASIS, body).await;
+            assert_eq!(reply["charge_basis"], basis, "{case} at {level:?}: {reply}");
+            let asked = requests(&rig).len() - sent;
+            assert_eq!(
+                asked,
+                usize::from(widens && level.asks()),
+                "{case} at {level:?}"
+            );
+            if asked == 1 {
+                assert_one_phone_request(requests(&rig).last().unwrap(), SET_CHARGE_BASIS);
+            }
+        }
+    }
+}
+
+/// A sign-in copy is refused with the computer that holds it, before any prompt.
+#[tokio::test]
+async fn a_copy_is_refused_with_its_home_before_any_prompt() {
+    let rig = rig(60);
+    let incarnation = copy(&rig.store);
+    let before = audit_len(&rig.store);
+    for (op, body) in [
+        (LOGOUT, json!({"id":COPY,"incarnation":incarnation})),
+        (REMOVE, json!({"id":COPY,"incarnation":incarnation})),
+        (REACTIVATE, json!({"id":COPY,"incarnation":incarnation})),
+        (
+            CLEAR_CONDITION,
+            json!({"credential_id":COPY,"incarnation":incarnation}),
+        ),
+        (
+            SET_PLAN,
+            json!({"credential_id":COPY,"plan_tier":"pro","incarnation":incarnation}),
+        ),
+        (
+            SET_CHARGE_BASIS,
+            json!({"credential_id":COPY,"charge_basis":"metered_api","incarnation":incarnation}),
+        ),
+    ] {
+        let reply = call(&rig, op, body).await;
+        assert_eq!(
+            reply,
+            json!({"error":{"code":"manage_home_elsewhere","class":"permanent","detail":{"home_computer":HOME}}}),
+            "{op}"
+        );
+    }
+    assert!(requests(&rig).is_empty());
+    assert_eq!(audit_len(&rig.store), before);
+}
+
+/// `items` is the reviewed set: required for a synced name and refused otherwise.
+#[tokio::test]
+async fn items_are_required_exactly_for_a_synced_name() {
+    use sync_fixture::{apply_copy, KEY_ID};
+    let unsynced = rig(62);
+    let rig = rig(61);
+    apply_copy(&rig.store, 0);
+    let Ok(ManageTarget::Local { incarnation }) = rig.store.manage_target(KEY_ID) else {
+        panic!("the synced key is held here");
+    };
+    let items =
+        serde_json::to_value(rig.store.sync_items_for("credential", KEY_ID).unwrap()).unwrap();
+    let reply = call(&rig, REMOVE, json!({"id":KEY_ID,"incarnation":incarnation})).await;
+    assert_eq!(code(&reply), "invalid_params");
+    let reply = call(
+        &rig,
+        SET_PLAN,
+        json!({"credential_id":KEY_ID,"plan_tier":"pro","incarnation":incarnation}),
+    )
+    .await;
+    assert_eq!(code(&reply), "invalid_params");
+    // A vault with no sync box holds no synced name, so a reviewed set is refused.
+    let local = key(&unsynced.store);
+    let reply = call(
+        &unsynced,
+        REMOVE,
+        json!({"id":ID,"incarnation":local,"items":items}),
+    )
+    .await;
+    assert_eq!(code(&reply), "invalid_params");
+    assert!(requests(&unsynced).is_empty());
+    assert!(requests(&rig).is_empty());
+
+    let reply = call(
+        &rig,
+        REMOVE,
+        json!({"id":KEY_ID,"incarnation":incarnation,"items":items}),
+    )
+    .await;
+    assert_eq!(reply, json!({"removed":true,"handles_deleted":0}));
+    let summary = requests(&rig)[0]["summary"].as_str().unwrap().to_owned();
+    assert!(summary.contains("every computer"), "{summary}");
+}
+
+/// The row named by a confirmed change is replaced, turned into a copy or removed
+/// while the phone's prompt is open: the apply refuses and changes nothing.
+#[tokio::test]
+async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
+    #[derive(Clone, Copy, Debug)]
+    enum Meanwhile {
+        Replaced,
+        Copied,
+        Removed,
+    }
+    let mut seed = 70;
+    for meanwhile in [Meanwhile::Replaced, Meanwhile::Copied, Meanwhile::Removed] {
+        for method in [
+            LOGOUT,
+            REMOVE,
+            REACTIVATE,
+            CLEAR_CONDITION,
+            SET_CHARGE_BASIS,
+        ] {
+            seed += 1;
+            let after_hook = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&after_hook);
+            let rig = rig_with(seed, Some(Ok(confirmed())), move |store, _| {
+                Some(Box::new(move || {
+                    let ctx = AuditCtx::admin(AuditOp::Remove);
+                    store.remove_audited(ID, ctx).unwrap();
+                    match meanwhile {
+                        Meanwhile::Replaced => drop(key(&store)),
+                        Meanwhile::Copied => {
+                            let record = NewRemoteRecord {
+                                provider_ids: Vec::new(),
+                                credential_id: ID.into(),
+                                home_member: HOME.into(),
+                                refresh_adapter: Some("anthropic".into()),
+                                detected_plan: None,
+                                identity: RecordIdentity::default(),
+                                home_version: 1,
+                                categories: vec![],
+                            };
+                            store.remote_add_audited(&record).unwrap();
+                        }
+                        Meanwhile::Removed => {}
+                    }
+                    seen.store(audit_len(&store), Ordering::SeqCst);
+                }) as Hook)
+            });
+            Level::Careful.apply(&rig.store);
+            let incarnation = key(&rig.store);
+            let body = match method {
+                LOGOUT | REMOVE | REACTIVATE => json!({"id":ID,"incarnation":incarnation}),
+                CLEAR_CONDITION => json!({"credential_id":ID,"incarnation":incarnation}),
+                _ => json!({
+                    "credential_id":ID,"incarnation":incarnation,
+                    "charge_basis":"subscription_included",
+                }),
+            };
+            let reply = call(&rig, method, body).await;
+            let at = format!("{method} {meanwhile:?}");
+            assert_eq!(requests(&rig).len(), 1, "{at}");
+            match meanwhile {
+                Meanwhile::Replaced => assert_eq!(code(&reply), "row_changed", "{at}"),
+                Meanwhile::Copied => assert_eq!(
+                    reply["error"],
+                    json!({"code":"manage_home_elsewhere","class":"permanent","detail":{"home_computer":HOME}}),
+                    "{at}"
+                ),
+                Meanwhile::Removed => assert_eq!(code(&reply), "not_found", "{at}"),
+            }
+            assert_eq!(
+                audit_len(&rig.store),
+                after_hook.load(Ordering::SeqCst),
+                "{at}: nothing written after the prompt"
+            );
+        }
+    }
+}
+
+/// A reviewed set that changes while the prompt is open refuses with the Desktop
+/// counterpart's reviewed-set code and keeps the row.
+#[tokio::test]
+async fn a_reviewed_set_gone_stale_during_the_prompt_changes_nothing() {
+    use sync_fixture::{apply_copy, KEY_ID};
+    let rig = rig_with(90, Some(Ok(confirmed())), |store, _| {
+        Some(Box::new(move || apply_copy(&store, 1)) as Hook)
+    });
+    apply_copy(&rig.store, 0);
+    let Ok(ManageTarget::Local { incarnation }) = rig.store.manage_target(KEY_ID) else {
+        panic!("the synced key is held here");
+    };
+    let items = rig.store.sync_items_for("credential", KEY_ID).unwrap();
+    let body = json!({"id":KEY_ID,"incarnation":incarnation,"items":items});
+    let reply = call(&rig, REMOVE, body).await;
+    assert!(
+        matches!(code(&reply), "not_found" | "sync_conflict_unresolved"),
+        "{reply}"
+    );
+    assert!(matches!(
+        rig.store.manage_target(KEY_ID).unwrap(),
+        ManageTarget::Local { .. }
+    ));
+}
+
+/// A phone route rebound while a confirmed prompt was open gets no write and no reply.
+#[tokio::test]
+async fn a_route_rebound_during_a_confirmed_prompt_changes_nothing_and_sends_nothing() {
+    for (index, method) in PROMPTING.into_iter().enumerate() {
+        let rig = rig_with(100 + index as u8, Some(Ok(confirmed())), |_, epochs| {
+            Some(Box::new(move || {
+                epochs.lock().unwrap().insert(CHANNEL, EPOCH + 1);
+            }) as Hook)
+        });
+        let (body, _) = prepare(&rig.store, method);
+        let before = audit_len(&rig.store);
+        let reply = call_as(&rig, &phone(), Ok(roster()), method, body).await;
+        assert_eq!(reply, None, "{method}");
+        assert_eq!(audit_len(&rig.store), before, "{method}");
+        assert_eq!(requests(&rig).len(), 1, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn revoke_grant_refuses_anything_but_a_visible_grant_before_any_prompt() {
+    let rig = rig(110);
+    let _ = key(&rig.store);
+    let live = grant(&rig.store);
+    for grant_id in [
+        format!("cg_{}", "0".repeat(64)),
+        "fleet:0123456789abcdef".to_owned(),
+        "sg_unknown".to_owned(),
+    ] {
+        let reply = call(&rig, REVOKE_GRANT, json!({"grant_id":grant_id})).await;
+        assert_eq!(code(&reply), "not_found", "{grant_id}");
+    }
+    assert!(requests(&rig).is_empty());
+    let reply = call(&rig, REVOKE_GRANT, json!({"grant_id":live})).await;
+    assert_eq!(reply, json!({"outcome":"revoked"}));
+    let reply = call(&rig, REVOKE_GRANT, json!({"grant_id":live})).await;
+    assert_eq!(code(&reply), "not_found", "already revoked");
+    assert_eq!(requests(&rig).len(), 1);
+}
+
+#[tokio::test]
+async fn revoke_grant_revoked_during_the_prompt_is_not_found() {
+    let grant_id = Arc::new(Mutex::new(String::new()));
+    let named = Arc::clone(&grant_id);
+    let rig = rig_with(111, Some(Ok(confirmed())), move |store, _| {
+        Some(Box::new(move || {
+            let id = named.lock().unwrap().clone();
+            store.secret_permissions_revoke(&id, "fixture", 1).unwrap();
+        }) as Hook)
+    });
+    let _ = key(&rig.store);
+    *grant_id.lock().unwrap() = grant(&rig.store);
+    let id = grant_id.lock().unwrap().clone();
+    let reply = call(&rig, REVOKE_GRANT, json!({"grant_id":id})).await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"not_found","class":"permanent"}})
+    );
+}
+
+#[tokio::test]
+async fn removing_a_this_computer_only_row_names_only_this_computer() {
+    let rig = rig(112);
+    let (body, _) = prepare(&rig.store, REMOVE);
+    call(&rig, REMOVE, body).await;
+    let summary = requests(&rig)[0]["summary"].as_str().unwrap().to_owned();
+    assert!(
+        summary.contains(&format!("from {} only", this_computer())),
+        "{summary}"
+    );
+    assert!(!summary.contains("all your computers"), "{summary}");
+    assert!(!summary.contains("every computer"), "{summary}");
+}
+
+fn versions(count: usize) -> Vec<Version> {
+    (0..count)
+        .map(|index| Version {
+            computer: format!("fed-computer:{index:032x}"),
+            saved_at_ms: 1_700_000_000_000 + index as i64,
+            kept: index == 0,
+        })
+        .collect()
+}
+
+/// At the 256-candidate maximum the summary keeps whole entries, ends with
+/// "and N more", and the listed entries plus N are every candidate.
+#[test]
+fn a_full_sync_resolve_summary_stays_within_the_bound() {
+    let summary = resolve_summary("credential:apikey:many", &versions(256));
+    assert!(
+        summary.len() <= MAX_MANAGE_SUMMARY_BYTES,
+        "{}",
+        summary.len()
+    );
+    let (listed, rest) = summary.rsplit_once(" and ").unwrap();
+    let more: usize = rest.strip_suffix(" more.").unwrap().parse().unwrap();
+    assert_eq!(listed.matches(" saved ").count() + more, 256);
+    assert!(more > 0);
+}
+
+/// A summary of exactly `MAX_MANAGE_SUMMARY_BYTES` is kept whole; one byte more drops the
+/// last entry for "and 1 more".
+#[test]
+fn manage_summary_keeps_2048_bytes_and_shortens_2049() {
+    let mut count = 1;
+    let base = loop {
+        let length = resolve_summary("k", &versions(count)).len();
+        if MAX_MANAGE_SUMMARY_BYTES - length < 150 {
+            break MAX_MANAGE_SUMMARY_BYTES - length;
+        }
+        count += 1;
+    };
+    let exact = "k".repeat(1 + base);
+    let whole = resolve_summary(&exact, &versions(count));
+    assert_eq!(whole.len(), MAX_MANAGE_SUMMARY_BYTES);
+    assert!(!whole.contains(" more."));
+    let over = resolve_summary(&format!("{exact}k"), &versions(count));
+    assert!(over.len() <= MAX_MANAGE_SUMMARY_BYTES);
+    assert!(over.ends_with(" and 1 more."), "{over}");
+}
+
+/// No value, payload or digest of a stored key reaches a reply, refusal or summary.
+#[tokio::test]
+async fn no_secret_bytes_reach_a_reply_a_refusal_or_a_summary() {
+    use sync_fixture::{apply_copy, assert_no_material, KEY_ID};
+    let rig = rig(113);
+    let (resolve, _) = prepare(&rig.store, SYNC_RESOLVE);
+    apply_copy(&rig.store, 2);
+    let mut seen = vec![call(&rig, SYNC_RESOLVE, resolve.clone()).await];
+    let resolve_after = {
+        let conflict = rig.store.sync_conflict_for("credential", KEY_ID).unwrap();
+        let candidates: Vec<Value> = conflict
+            .map(|c| c.candidates)
+            .unwrap_or_default()
+            .iter()
+            .map(|c| json!({"item_id":c.item_id,"version":c.version}))
+            .collect();
+        json!({"id":resolve["id"],"keep":candidates.first().map(|c| c["item_id"].clone()),"candidates":candidates})
+    };
+    seen.push(call(&rig, SYNC_RESOLVE, resolve_after).await);
+    let Ok(ManageTarget::Local { incarnation }) = rig.store.manage_target(KEY_ID) else {
+        panic!("the synced key is held here");
+    };
+    let items = rig.store.sync_items_for("credential", KEY_ID).unwrap();
+    for (op, body) in [
+        (
+            SET_PLAN,
+            json!({"credential_id":KEY_ID,"plan_tier":"pro","incarnation":incarnation,"items":items}),
+        ),
+        (LOGOUT, json!({"id":KEY_ID,"incarnation":"0".repeat(32)})),
+        (
+            REMOVE,
+            json!({"id":KEY_ID,"incarnation":incarnation,"items":items}),
+        ),
+    ] {
+        seen.push(call(&rig, op, body).await);
+    }
+    let local = key(&rig.store);
+    seen.push(call(&rig, REMOVE, json!({"id":ID,"incarnation":local})).await);
+    let summaries: Vec<String> = requests(&rig)
+        .iter()
+        .map(|request| request["summary"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!summaries.is_empty());
+    for text in seen
+        .iter()
+        .map(Value::to_string)
+        .chain(summaries.iter().cloned())
+    {
+        assert_no_material(&text);
+        assert!(
+            !text.contains(std::str::from_utf8(KEY_CANARY).unwrap()),
+            "{text}"
+        );
+    }
+}

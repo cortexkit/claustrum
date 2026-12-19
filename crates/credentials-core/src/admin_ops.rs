@@ -25,6 +25,7 @@ use crate::charge_basis::{ChargeAllowance, ChargeBasis};
 use crate::federation::{MemberGrantOperation, MemberGrantSelector};
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
 use crate::store::module_secrets::{validate_module_secret_name, ModuleSecretOwner};
+use crate::store::IncarnationFence;
 use crate::store::{
     mint_handle, EncryptedStore, GrantOperation, ReadGrant, RecordMeta, SelectorKind,
     SetCategoryMode, SetProvidersMode, StoreOpError,
@@ -2355,9 +2356,36 @@ pub fn apply_with_deposit_identity_and_flow_pins(
         context,
         confirmed_flow_pins,
         &mut identity,
-        None,
+        ApplyRuntime::default(),
     )?;
     Ok((result, identity))
+}
+
+/// Apply a paired-device change: the six row ops (`logout`, `remove`, `reactivate`,
+/// `set_plan`, `set_charge_basis`, `clear_condition`) refuse inside their own
+/// transaction when the row no longer has `fence`'s incarnation. Other ops ignore the
+/// fence. Desktop callers use [`apply`], which passes none.
+pub fn apply_fenced(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    fence: IncarnationFence<'_>,
+) -> Result<serde_json::Value, StoreOpError> {
+    let runtime = ApplyRuntime {
+        machine: None,
+        fence,
+    };
+    apply_inner(store, op, actor, context, None, &mut None, runtime)
+}
+
+/// Caller context that is not part of the authenticated request body.
+#[derive(Clone, Copy, Default)]
+struct ApplyRuntime<'a> {
+    /// The daemon's local fleet machine identity.
+    machine: Option<&'a str>,
+    /// The row incarnation a paired-device change was reviewed against.
+    fence: IncarnationFence<'a>,
 }
 
 /// Apply an admin operation with the daemon's local fleet machine identity.
@@ -2369,7 +2397,11 @@ pub fn apply_on_machine(
     context: ApprovalContext<'_>,
     machine: &str,
 ) -> Result<serde_json::Value, StoreOpError> {
-    apply_inner(store, op, actor, context, None, &mut None, Some(machine))
+    let runtime = ApplyRuntime {
+        machine: Some(machine),
+        fence: IncarnationFence::NONE,
+    };
+    apply_inner(store, op, actor, context, None, &mut None, runtime)
 }
 
 impl AdminOpBody {
@@ -2590,8 +2622,9 @@ fn apply_inner(
     context: ApprovalContext<'_>,
     confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
-    machine: Option<&str>,
+    runtime: ApplyRuntime<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
+    let ApplyRuntime { machine, fence } = runtime;
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
             "unsupported admin op schema version/variant pairing {}",
@@ -3072,7 +3105,7 @@ fn apply_inner(
             // intentionally not reclassified, and the current lifecycle state carries
             // the operator's retirement intent without changing that chain vocabulary.
             let ctx = AuditCtx::route_admin(AuditOp::Invalidate, actor);
-            let outcome = store.retire_and_revoke_all_audited(&id, ctx)?;
+            let outcome = store.retire_and_revoke_all_fenced(&id, ctx, fence)?;
             Ok(serde_json::json!({
                 "handles_revoked": outcome.handles_revoked,
                 "state_changed": outcome.state_changed,
@@ -3081,7 +3114,7 @@ fn apply_inner(
         }
         AdminOpBody::Reactivate { id, .. } => {
             let ctx = AuditCtx::route_admin(AuditOp::Reactivate, actor);
-            let state_changed = store.reactivate_audited_approved(&id, ctx, approval)?;
+            let state_changed = store.reactivate_audited_approved(&id, ctx, approval, fence)?;
             // `state_changed` rides the wire for the same reason it does on invalidate:
             // without it, a no-op (already active, or corrupt and refused) is
             // indistinguishable from a real repair, and an operator would read success
@@ -3094,6 +3127,7 @@ fn apply_inner(
                 &id,
                 ctx,
                 crate::store::SyncChangeReview::Person(items.as_deref()),
+                fence,
             )?;
             // The count rides the wire so the CLI can tell an operator that live
             // capability handles just stopped resolving. Handles are bearer tokens
@@ -3287,6 +3321,7 @@ fn apply_inner(
                 since_ms,
                 AuditCtx::route_admin(AuditOp::SetPlan, actor),
                 crate::store::SyncChangeReview::Person(items.as_deref()),
+                fence,
             )?;
             Ok(serde_json::json!({ "plan_tier": resulting }))
         }
@@ -3303,7 +3338,10 @@ fn apply_inner(
                 (charge_basis, allowance.as_ref()),
                 AuditCtx::route_admin(AuditOp::SetChargeBasis, actor),
                 approval,
-                crate::store::SyncChangeReview::Person(items.as_deref()),
+                (
+                    crate::store::SyncChangeReview::Person(items.as_deref()),
+                    fence,
+                ),
             )?;
             let mut reply = serde_json::json!({ "charge_basis": charge_basis });
             if let Some(allowance) = allowance {
@@ -3313,9 +3351,10 @@ fn apply_inner(
             Ok(reply)
         }
         AdminOpBody::ClearCondition { credential_id, .. } => {
-            let cleared = store.clear_condition_audited(
+            let cleared = store.clear_condition_fenced(
                 &credential_id,
                 AuditCtx::route_admin(AuditOp::ClearCondition, actor),
+                fence,
             )?;
             Ok(serde_json::json!({ "cleared": cleared }))
         }

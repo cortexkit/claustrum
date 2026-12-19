@@ -1374,6 +1374,22 @@ async fn serve_one(
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    // Decide whether this open is held or gated before recording it, as
+                    // `serve_one` does for requests: a test that waits for the open in the
+                    // ledger and then holds or gates the same target must not change how
+                    // the open it just saw is answered.
+                    let (held, gate) = {
+                        let mut state = state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let held = state.held_opens.get(&target).cloned();
+                        let gate = if held.is_none() {
+                            state.gated_opens.remove(&target)
+                        } else {
+                            None
+                        };
+                        (held, gate)
+                    };
                     push(
                         &ledger,
                         Ledger::RouteOpen {
@@ -1386,7 +1402,6 @@ async fn serve_one(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .harnesses
                         .push(harness.clone());
-                    let held = state.lock().unwrap().held_opens.get(&target).cloned();
                     if let Some(held) = held {
                         hold_reply(
                             held,
@@ -1398,7 +1413,6 @@ async fn serve_one(
                         );
                         continue;
                     }
-                    let gate = state.lock().unwrap().gated_opens.remove(&target);
                     if let Some(gate) = gate {
                         gate.note_arrival();
                         assert!(matches!(gate.released().await, Some(Reply::Ok(_))));

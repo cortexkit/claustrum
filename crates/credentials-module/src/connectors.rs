@@ -103,8 +103,7 @@ pub(crate) async fn serve(
                 let modules = if names_a_module(&reply, &holders) {
                     let deadline =
                         tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
-                    crate::manage_phone::read_module_names(admin.home().outbound(), deadline)
-                        .await
+                    crate::manage_phone::read_module_names(admin.home().outbound(), deadline).await
                 } else {
                     ModuleNames::default()
                 };

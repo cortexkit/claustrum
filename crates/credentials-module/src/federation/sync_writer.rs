@@ -2841,8 +2841,10 @@ mod round_pace_tests {
             watch::channel(Some(binding(&listed, "pair", &fleet_public(&b_pem))));
         let (_pairings, paired) = watch::channel(Some(listed));
         let (rounds, mut started) = mpsc::unbounded_channel();
+        let store = vault(&dir, "a", &signing_pem(31));
+        let released = Arc::downgrade(&store);
         let worker = Worker {
-            store: vault(&dir, "a", &signing_pem(31)),
+            store,
             hub: Arc::new(ChurningPeerKey {
                 client: stand_in.client(A),
                 stand_in: stand_in.clone(),
@@ -2886,5 +2888,16 @@ mod round_pace_tests {
         );
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        // Rounds run back to back here, so a store call can still be running on a
+        // blocking thread when the task is cancelled. Wait for it to let go of the
+        // store: on Windows an open store file keeps the test directory from being
+        // removed, and the next run of this test then finds it in place.
+        for _ in 0..1_000 {
+            if released.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the worker's store was still held ten seconds after the task was cancelled");
     }
 }

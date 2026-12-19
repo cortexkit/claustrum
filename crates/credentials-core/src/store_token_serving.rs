@@ -223,6 +223,11 @@ fn token_row_state(
 }
 
 impl EncryptedStore {
+    #[cfg(test)]
+    pub(crate) fn before_token_commit(&self, hook: impl FnOnce() + Send + 'static) {
+        self.token_runtime().before_commit = Some(Box::new(hook));
+    }
+
     fn token_runtime(&self) -> std::sync::MutexGuard<'_, TokenRuntime> {
         self.token_keys
             .lock()

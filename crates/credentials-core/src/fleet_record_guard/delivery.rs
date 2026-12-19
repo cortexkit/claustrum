@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
-use cortexkit_fleet_records::{self as records, Computers, Kind, Record, Refusal, Signer};
+use cortexkit_fleet_records::{self as records, Computers, Grant, Kind, Record, Refusal, Signer};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{answer, applied, effect, vocabulary_support, Evaluation};
+use super::{
+    answer, applied, effect, secret_delivery, secret_permission, vocabulary_support, Evaluation,
+};
 use crate::agent_policy::github_vocabulary::GithubActionSupport;
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordHeader, RecordKey,
@@ -35,10 +37,10 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
 
 pub(super) struct Delivery<'a> {
     pub header: RecordHeader,
-    raw: &'a [u8],
-    record: Record,
-    signer: Option<Signer>,
-    payload: Option<Vec<u8>>,
+    pub(super) raw: &'a [u8],
+    pub(super) record: Record,
+    pub(super) signer: Option<Signer>,
+    pub(super) payload: Option<Vec<u8>>,
 }
 
 impl<'a> Delivery<'a> {
@@ -132,34 +134,33 @@ impl<'a> Delivery<'a> {
         let Computers::Listed(computers) = computers else {
             return Err("grant_fleet_scope");
         };
-        let payload = GrantPayload::decode(
-            self.payload.as_deref().ok_or("payload_mismatch")?,
-            RecordFacts {
-                id: &grant.id,
-                computers,
-                payload_digest: &grant.payload_digest,
-                issued_at_ms: grant.issued_at_ms as i64,
-            },
-        )
-        .map_err(|_| "payload_mismatch")?;
-        if payload.issuer() != grant.issuer {
-            return Err("payload_mismatch");
-        }
-        if payload.rows().iter().any(|row| {
-            row.subject().kind != SubjectKind::Bot || app_id(&row.subject().id).is_none()
-        }) {
+        let payload = decode_grant_payload(grant, computers, self.payload.as_deref())?;
+        let is_secret = secret_delivery::is_secret(&payload);
+        if !is_secret
+            && payload.rows().iter().any(|row| {
+                row.subject().kind != SubjectKind::Bot || app_id(&row.subject().id).is_none()
+            })
+        {
             return Err("subject_invalid");
         }
-        if payload.rows().iter().any(|row| {
-            row.resource()
-                .is_none_or(|resource| resource.kind != ResourceKind::Repository)
-        }) {
+        if is_secret && !secret_permission::valid_holders(&payload, env.machine) {
+            return Err("payload_mismatch");
+        }
+        if !is_secret
+            && payload.rows().iter().any(|row| {
+                row.resource()
+                    .is_none_or(|resource| resource.kind != ResourceKind::Repository)
+            })
+        {
             return Err("resource_invalid");
         }
         if payload.decision() == Decision::KeepExisting
-            && env.migration_id != Some(grant.id.as_str())
+            && (is_secret || env.migration_id != Some(grant.id.as_str()))
         {
             return Err("keep_existing_not_covered");
+        }
+        if is_secret {
+            return Ok(Some(payload));
         }
         if payload
             .rows()
@@ -180,6 +181,27 @@ impl<'a> Delivery<'a> {
     }
 }
 
+pub(super) fn decode_grant_payload(
+    grant: &Grant,
+    computers: &[String],
+    bytes: Option<&[u8]>,
+) -> Result<GrantPayload, &'static str> {
+    let payload = GrantPayload::decode(
+        bytes.ok_or("payload_mismatch")?,
+        RecordFacts {
+            id: &grant.id,
+            computers,
+            payload_digest: &grant.payload_digest,
+            issued_at_ms: grant.issued_at_ms as i64,
+        },
+    )
+    .map_err(|_| "payload_mismatch")?;
+    if payload.issuer() != grant.issuer {
+        return Err("payload_mismatch");
+    }
+    Ok(payload)
+}
+
 pub(super) fn app_id(subject: &str) -> Option<&str> {
     let id = subject.strip_prefix("github_app:")?;
     (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|c| c.is_ascii_digit())).then_some(id)
@@ -190,11 +212,13 @@ pub(super) fn settle_held(
     key: &RecordKey,
     env: &super::Evaluation<'_>,
     delivered: Option<&str>,
+    first_late: bool,
 ) -> rusqlite::Result<Option<RecordAnswer>> {
     let mut earliest = None;
     let mut bad_delivery = false;
     let mut verified_candidate = None;
     let mut final_candidate = None;
+    let mut secret = secret_delivery::Candidates::default();
     let containers = tx.containers(key)?;
     for container in &containers {
         let record =
@@ -208,6 +232,10 @@ pub(super) fn settle_held(
             }
             Err(_) => return Err(rusqlite::Error::InvalidQuery),
         };
+        let is_secret = payload.as_ref().is_some_and(secret_delivery::is_secret);
+        if is_secret {
+            secret.deadline = record.header.deliver_until_ms;
+        }
         let waiting = if env.fleet.is_empty() {
             "no_current_fleet"
         } else if record.header.fleet_id != env.fleet {
@@ -230,6 +258,9 @@ pub(super) fn settle_held(
             );
             match result {
                 Ok(verified) => {
+                    if is_secret {
+                        secret.verified.insert(container.hash.as_str());
+                    }
                     verified_candidate.get_or_insert((
                         container.hash.as_str(),
                         record.header,
@@ -243,12 +274,24 @@ pub(super) fn settle_held(
                 Err(Refusal::SignatureInvalid) => {
                     tx.drop_invalid_signature(key, &container.hash)?;
                     bad_delivery |= delivered == Some(container.hash.as_str());
+                    if is_secret {
+                        secret.rejected.insert(container.hash.as_str());
+                    }
+                    continue;
+                }
+                Err(Refusal::SignerRemoved) if is_secret => {
+                    secret.rejected.insert(container.hash.as_str());
+                    secret.removed = true;
+                    secret.removed_delivery |= delivered == Some(container.hash.as_str());
                     continue;
                 }
                 Err(Refusal::SignerRemoved) => "signer_removed",
                 Err(Refusal::SignerUnknown) => "signer_unknown",
                 Err(error @ (Refusal::IssuedInFuture | Refusal::WindowTooLong)) => {
                     // These checks occur only after a successful signature check.
+                    if is_secret {
+                        secret.rejected.insert(container.hash.as_str());
+                    }
                     final_candidate.get_or_insert((container.hash.as_str(), answer(error.code())));
                     continue;
                 }
@@ -257,7 +300,64 @@ pub(super) fn settle_held(
         } else {
             "keybook_unavailable"
         };
+        if is_secret {
+            secret.waiting.get_or_insert(container);
+        }
         earliest.get_or_insert_with(|| answer(waiting));
+    }
+    if let Some(deadline) = secret.deadline {
+        for hash in &secret.rejected {
+            tx.invalidate_rejected_secret_answer(key, hash)?;
+        }
+        let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate
+        {
+            let (Record::Grant(grant), Some(payload), Some(payload_bytes)) =
+                (verified.record, payload, verified.payload)
+            else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            if late || first_late {
+                let reason = if first_late {
+                    "window_ended"
+                } else {
+                    "expired"
+                };
+                secret_delivery::finalize(tx, key, hash, reason)?
+            } else {
+                secret_delivery::settle_verified(
+                    tx,
+                    env,
+                    &secret,
+                    secret_delivery::VerifiedSecret {
+                        header: &header,
+                        record_bytes: raw,
+                        grant,
+                        payload,
+                        payload_bytes,
+                        hash,
+                    },
+                )?
+            }
+        } else if let Some(waiting) = secret.waiting.filter(|_| first_late || env.now > deadline) {
+            secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
+        } else if let Some((hash, refusal)) = final_candidate {
+            tx.finalize(key, hash, &refusal)?;
+            refusal
+        } else if let Some(current) =
+            earliest.or_else(|| secret.removed.then(|| answer("signer_removed")))
+        {
+            tx.update_answer(key, &current)?;
+            current
+        } else {
+            return Ok(bad_delivery.then(|| answer("signature_invalid")));
+        };
+        return Ok(Some(if bad_delivery {
+            answer("signature_invalid")
+        } else if secret.removed_delivery {
+            answer("signer_removed")
+        } else {
+            current
+        }));
     }
     let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
         if header.kind == Kind::Grant && env.migration_id == Some(key.id.as_str()) {
@@ -280,7 +380,7 @@ pub(super) fn settle_held(
                 } else if tx.fleet_is_paused(env.fleet)? {
                     Some("paused")
                 } else {
-                    let grant = accepted_grant(&header, g, payload, env)?;
+                    let grant = accepted_grant(&header, g, &payload, env)?;
                     (!accept_migration(tx, env, &grant, hash)?).then_some("inventory")
                 };
                 if let Some(reason) = refusal {
@@ -326,7 +426,7 @@ pub(super) fn settle_held(
                 true
             }
             (Record::Grant(g), Some(payload)) => {
-                let grant = accepted_grant(&header, g, payload, env)?;
+                let grant = accepted_grant(&header, g, &payload, env)?;
                 if late {
                     tx.refuse_proposal_record(key, env.now)?;
                     tx.end_grant_window(&grant, hash, &verified.signer)?
@@ -460,12 +560,13 @@ fn grants_mode_refusal(
     )
 }
 
-fn accepted_grant(
+pub(super) fn accepted_grant(
     header: &RecordHeader,
     grant: records::Grant,
-    payload: GrantPayload,
+    payload: &GrantPayload,
     env: &Evaluation<'_>,
 ) -> rusqlite::Result<AcceptedGrant> {
+    let is_secret = secret_delivery::is_secret(payload);
     let rows = payload
         .rows()
         .iter()
@@ -481,8 +582,9 @@ fn accepted_grant(
                         effect: a.effect.as_str().into(),
                         checked: false,
                     };
-                    action.checked =
-                        vocabulary_support(env.vocabulary, &action) == GithubActionSupport::Matched;
+                    action.checked = is_secret
+                        || vocabulary_support(env.vocabulary, &action)
+                            == GithubActionSupport::Matched;
                     action
                 })
                 .collect();

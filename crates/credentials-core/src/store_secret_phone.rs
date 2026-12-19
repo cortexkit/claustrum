@@ -429,19 +429,34 @@ impl EncryptedStore {
 
     /// Answer `secret.home` without making a phone pairing observation.
     pub fn secret_home_reply(&self) -> Result<Value, SecretError> {
-        home_reply(self.secret_home_role())
+        self.store
+            .with_conn(|conn| Ok(super::operator::secret_home_reply_conn(conn)))
+            .unwrap_or(Err(SecretError::StoreError))
     }
 
     /// The module admits only the trusted desktop bind. Neither operation
     /// needs a phone observation, but both must check the home in the writer.
+    /// After the switch to fleet permissions every vault serves both, whatever its home.
     pub fn secret_desktop_list(&self, clock: impl FnOnce() -> i64) -> Result<Value, SecretError> {
+        self.secret_desktop_list_with(FleetPageInputs::default(), clock)
+    }
+
+    /// [`Self::secret_desktop_list`] with what the fleet-mode page needs from the daemon:
+    /// this computer's machine id and the targets' latest grant-state reports.
+    pub fn secret_desktop_list_with(
+        &self,
+        page: FleetPageInputs<'_>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
+            if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+                if let Some(refusal) =
+                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
-            let mut reply = self.secret_list_tx(tx, clock())?;
+            let mut reply = self.secret_list_tx(tx, clock(), page)?;
             let mut inventory =
                 sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
             for row in reply["secrets"]
@@ -466,18 +481,28 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
+            if !super::removal::removal_on_any_vault(tx)? {
+                if let Some(refusal) =
+                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
             }
             self.secret_delete_request_tx(tx, name, clock())
         })
         .map_err(|_| SecretError::StoreError)?
     }
 
-    fn secret_list_tx(&self, tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<Value> {
+    fn secret_list_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        now: i64,
+        page: FleetPageInputs<'_>,
+    ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
+        if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+            return fleet_listing::fleet_list(self, tx, page, now);
+        }
         list(tx)
     }
 
@@ -558,6 +583,30 @@ impl EncryptedStore {
         before_deadline: impl FnOnce() -> bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
+        self.secret_approver_operation_with_page(
+            device,
+            pairing,
+            observed_at_ms,
+            op,
+            FleetPageInputs::default(),
+            before_deadline,
+            clock,
+        )
+    }
+
+    /// [`Self::secret_approver_operation`] with the daemon's inputs for a fleet-mode
+    /// `secret.list`; every other operation ignores `page`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn secret_approver_operation_with_page(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        op: &PhoneOperation,
+        page: FleetPageInputs<'_>,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
         let fingerprint = device.fingerprint;
         if device.class == ApproverClass::App
             && matches!(
@@ -581,6 +630,11 @@ impl EncryptedStore {
         let answer = self.fenced_write_or_rollback(|tx| {
             let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
             let admitted = before_deadline();
+            // In fleet mode a secret approval is signed with the device's Connected Devices
+            // consent key and checked against the fleet key book, so it needs no phone key
+            // registered with this vault. Deposits and signed deletes still do.
+            let fleet_approve = matches!(op, PhoneOperation::Approve { .. })
+                && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;
             // Disabled local deposits must not update even phone observations. The
             // deposit transaction repeats the gate before consulting replay tombstones.
             if matches!(op, PhoneOperation::Deposit(d) if matches!(d.scope, SecretScope::LocalProgram { .. })) && !local_programs_enabled(tx) {
@@ -591,7 +645,8 @@ impl EncryptedStore {
             let role = super::operator::secret_home_role_conn(tx);
             let discovering_remote_home = matches!(op, PhoneOperation::Home)
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
-            let role_refusal = if discovering_remote_home { None } else { role.phone_deposit_refusal() };
+            let served_on_any_vault = served_on_any_vault(tx, op)?;
+            let role_refusal = if discovering_remote_home || served_on_any_vault { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
             if check_app_proof && role_refusal.is_none() {
                 // Refuse unproven signing operations and delete statement requests
@@ -603,8 +658,10 @@ impl EncryptedStore {
                     if !pairing.proves_approval_key(approval_pub) {
                         return Ok(Err(SecretError::ApprovalKeyUnproven));
                     }
-                } else if let Err(error) = registered_approval_key(tx, device, pairing)? {
-                    return Ok(Err(error));
+                } else if !fleet_approve {
+                    if let Err(error) = registered_approval_key(tx, device, pairing)? {
+                        return Ok(Err(error));
+                    }
                 }
             }
             // Neither action nor access approval updates phone observations, even on replay.
@@ -618,10 +675,12 @@ impl EncryptedStore {
             }
             let Some(pairing) = pairing else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             if matches!(op, PhoneOperation::Home) {
-                return Ok(home_reply(role));
+                return Ok(super::operator::secret_home_reply_conn(tx));
             }
-            // A vault whose secrets live on another member's vault serves no phone op, so
-            // a stray phone profile cannot build a second Secrets page here. The refusal
+            // Before the switch to fleet permissions, a vault whose secrets live on another
+            // member's vault serves no phone op (`served_on_any_vault` names what it serves
+            // after the switch), so a stray phone profile cannot build a second Secrets page
+            // here. The refusal
             // names the home and comes before the registration check, so even a phone
             // that never registered here learns where to go. `phone_deposit_refusal`
             // holds the refusal for every phone op, not only deposits. `SecretError`
@@ -663,20 +722,24 @@ impl EncryptedStore {
                     &[pairing_id.as_bytes(),deposit_pub,approval_pub])?;
                 return Ok(Ok(json!({"status":"stored"})));
             }
+            if let (true, PhoneOperation::Approve { envelope, signature, card_ref }) = (fleet_approve, op) {
+                let authority = super::desktop::ApprovalAuthority::FleetDevice { class: device.class, signature };
+                return self.secret_approval_tx(tx, fingerprint, authority, envelope, card_ref.as_deref(), false, op_now);
+            }
             let Some((deposit_pub, approval_pub)) = keys else { return Ok(Err(SecretError::PhoneNotRegistered)); };
             let authority = |signature| super::desktop::ApprovalAuthority::Paired { class: device.class, public_key: &approval_pub, signature };
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
-                PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
+                PhoneOperation::List => self.secret_list_tx(tx, op_now, page).map(Ok),
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
-                PhoneOperation::Revoke { grant_id } => super::approval::revoke(tx, &self.audit_key, grant_id, &device.route_id(), op_now).map(Ok),
+                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None),
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }
             };
@@ -735,7 +798,8 @@ impl EncryptedStore {
             return Ok(Err(SecretError::SecretLocalProgramsDisabled));
         }
         // The caller has already refused the deposit when this vault is not where the
-        // secrets live, in this same transaction.
+        // secrets live, in this same transaction. After the switch to fleet permissions
+        // every vault takes deposits, and the secret sync copies them to the others.
         // All deposit checks use this transaction, including key and member reads. Reading
         // either through a public store method would reacquire the connection lock.
         let prepared = (|| {
@@ -892,6 +956,39 @@ fn registered_approval_key(
         Some(_) => Err(SecretError::ApprovalKeyUnproven),
         None => Err(SecretError::PhoneNotRegistered),
     })
+}
+
+/// Whether the phone serves `op` on this vault whatever `secrets.home_member` names, read in
+/// the caller's transaction. Once this vault uses fleet permissions there is no secrets home:
+/// every computer serves its own Secrets page (phone registration, the list, adding a secret
+/// or a key, and the Budgets labels from `connect.describe`) and plugin `access.approve`. A
+/// secret delete runs on every vault and the secret sync carries it to the others, and a
+/// grant removal becomes a signed revoke for the grant's computer. Secret, manifest and
+/// broker-action approvals stay with the role checks. Before the switch every op keeps them.
+fn served_on_any_vault(conn: &rusqlite::Connection, op: &PhoneOperation) -> rusqlite::Result<bool> {
+    let page_op = matches!(
+        op,
+        PhoneOperation::Register { .. }
+            | PhoneOperation::DepositKeys
+            | PhoneOperation::Deposit(_)
+            | PhoneOperation::KeyDeposit(_)
+            | PhoneOperation::ConnectedProviders(..)
+            | PhoneOperation::List
+            | PhoneOperation::AccessApprove { .. }
+    );
+    let removal = matches!(
+        op,
+        PhoneOperation::DeleteRequest { .. }
+            | PhoneOperation::DeleteCommit { .. }
+            | PhoneOperation::Revoke { .. }
+    );
+    if page_op {
+        return crate::store::fleet_records::secrets::permission_mode_is_fleet(conn);
+    }
+    if removal {
+        return super::removal::removal_on_any_vault(conn);
+    }
+    Ok(false)
 }
 
 pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
@@ -1053,9 +1150,11 @@ fn listed_agent_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(grant)
 }
 
-fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
+/// Every stored secret with the members both listing modes share (name, kind, incarnation,
+/// state and its scope fields), ordered by name.
+fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
-    let mut secrets = stmt.query_map([], |r| {
+    let secrets = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
         if let Some(raw) = r.get::<_,Option<String>>(8)? {
             let kind: String = r.get(1)?;
@@ -1073,6 +1172,11 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
         }
         Ok(value)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(secrets)
+}
+
+fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
+    let mut secrets = secret_rows(tx)?;
     let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     for secret in &mut secrets {
@@ -1137,6 +1241,14 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 #[path = "store_secret_phone_tests.rs"]
 mod tests;
+
+#[path = "store_secret_fleet_listing.rs"]
+mod fleet_listing;
+pub use fleet_listing::FleetPageInputs;
+
+#[cfg(test)]
+#[path = "store_secret_fleet_page_tests.rs"]
+mod fleet_page_tests;
 
 #[cfg(test)]
 mod sync_tests {

@@ -495,6 +495,9 @@ fn migration_30_keeps_every_secret_row_and_marks_it_local() {
         if matches!(table, "secret_grants" | "secret_pending_requests") {
             expected.push(SqlValue::Null);
         }
+        if table == "secret_grants" {
+            expected.extend([SqlValue::Null, SqlValue::Null]);
+        }
         assert_eq!(after[0], expected, "{table}");
     }
     let listing = list_agent_secrets_read_only(&store_file(&root))

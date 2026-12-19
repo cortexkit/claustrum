@@ -66,6 +66,25 @@ impl FleetRecordTransaction<'_, '_> {
         hash: &str,
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
+        if !self.insert_accepted_grant(grant, hash, answer)? {
+            return Ok(false);
+        }
+        crate::store::bot_grant_proposals::settle_proposal_record(
+            self.tx,
+            &grant.key,
+            true,
+            sql_i64(grant.accepted_at_ms)?,
+        )?;
+        self.discard_other_digests(&grant.key)?;
+        Ok(true)
+    }
+
+    pub(super) fn insert_accepted_grant(
+        &self,
+        grant: &AcceptedGrant,
+        hash: &str,
+        answer: &RecordAnswer,
+    ) -> rusqlite::Result<bool> {
         let key = &grant.key;
         if !self.can_reserve(key, Kind::Grant, &grant.fleet_id)?
             || !self.settle(key, hash, "accepted", answer)?
@@ -89,13 +108,6 @@ impl FleetRecordTransaction<'_, '_> {
                         encode(&row.resource)?, encode(&row.actions)?, encode(&row.groups)?],
             )?;
         }
-        crate::store::bot_grant_proposals::settle_proposal_record(
-            self.tx,
-            key,
-            true,
-            sql_i64(grant.accepted_at_ms)?,
-        )?;
-        self.discard_other_digests(key)?;
         Ok(true)
     }
 

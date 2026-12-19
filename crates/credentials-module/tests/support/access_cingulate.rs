@@ -21,6 +21,15 @@ use credentials_core::{
 };
 use tokio::sync::Barrier;
 
+#[path = "access_cingulate_card_answers.rs"]
+mod card_answers;
+#[path = "access_cingulate_fleet_ssh.rs"]
+mod fleet_ssh;
+#[path = "access_cingulate_secret_switch.rs"]
+mod secret_switch;
+#[path = "access_cingulate_switch_card.rs"]
+mod switch_card;
+
 const KEY: &str = "desktop-request_1";
 const FILINGS: &str = "consent.request";
 const ANSWERS: &str = "consent.answers";
@@ -43,7 +52,16 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let rig = Arc::new(Rig::new(vec![]));
+        Self::with_rig(Rig::new(vec![])).await
+    }
+
+    /// A fixture whose admin surface knows this computer's fleet machine id.
+    async fn on_machine(machine: &str) -> Self {
+        Self::with_rig(Rig::on_machine(machine)).await
+    }
+
+    async fn with_rig(rig: Rig) -> Self {
+        let rig = Arc::new(rig);
         let root = support::temp_root("access-cingulate");
         let stand = SharedCallosumStandIn::start(&root).await;
         let fixture = Self {
@@ -157,6 +175,543 @@ fn page(cursor: i64, records: Vec<Value>) -> Reply {
 
 const MIGRATION_MACHINE: &str = "0000000000000000000000000000000a";
 const MIGRATION_FLEET: &str = "0000000000000000000000000000000f";
+
+fn fleet_agent_catalog(capabilities: &[&str]) -> Vec<Value> {
+    vec![json!({"module_id":"cingulate", "capabilities":{"provides":capabilities}})]
+}
+
+const FLEET_AGENT_CARD_CAPABILITIES: &[&str] = &[
+    "grant-card-alternatives/v1",
+    "secret-use-envelope/v1",
+    "secret-use-statement-fleet/v1",
+];
+
+fn seed_review_key(f: &Fixture) {
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
+    f.rig
+        .store
+        .secret_put_audited(
+            &SecretPut {
+                name: "review-key".into(),
+                kind: "agent_api_key".into(),
+                host: Some("x.test".into()),
+                path_prefix: Some("/repos".into()),
+                location: Some("authorization_bearer".into()),
+                origin: None,
+                rules: None,
+                origins: None,
+                program: None,
+                r#use: None,
+                targets: None,
+                material_b64url: BASE64_URL_SAFE_NO_PAD.encode(
+                    deposit_plaintext(&SecretMaterial::ApiKey(
+                        credentials_core::secret::Secret::new(b"fixture-key".to_vec()),
+                    ))
+                    .expose(),
+                ),
+            },
+            "fixture",
+        )
+        .unwrap();
+}
+
+fn fleet_agent_card_seed(f: &Fixture) {
+    seed_review_key(f);
+    f.rig.db().execute_batch(&format!(
+        "UPDATE secret_permission_state SET mode='fleet';
+         INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','{MIGRATION_FLEET}',0);"
+    )).unwrap();
+    f.stand
+        .set_catalog_modules(fleet_agent_catalog(FLEET_AGENT_CARD_CAPABILITIES));
+    f.answer(ANSWERS, page(0, vec![]));
+}
+
+fn fleet_agent_card_head(scope: &str, epoch: u64) -> subc_protocol::scope::ScopeStamp {
+    use subc_protocol::{
+        scope::{ScopeAttributes, ScopeKind, ScopeStamp},
+        Principal,
+    };
+    ScopeStamp::new(
+        Principal::Reserved {
+            module_id: "prefrontal".into(),
+        },
+        scope,
+        epoch,
+        ScopeKind::Head,
+    )
+    .with_attributes(ScopeAttributes::new().with_agent_id(Some("review-agent".into())))
+}
+
+fn fleet_agent_card_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now: i64) {
+    assert!(review_key_use(f, stamp, coverage, now) == json!({"status":"approval_required"}));
+}
+
+fn review_key_params(stamp: impl serde::Serialize, coverage: &str) -> Value {
+    json!({"name":"review-key","stamp":stamp,"coverage":coverage,
+        "target":{"scheme":"https","host":"x.test","path":"/repos/a"}})
+}
+
+fn review_key_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now: i64) -> Value {
+    fleet_use_reply(f, &review_key_params(stamp, coverage), now)
+}
+
+fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
+    let answer = crate::secret_use::serve_on_machine(
+        &f.rig.store,
+        Some(MIGRATION_MACHINE),
+        Some(&subc_protocol::Principal::Reserved {
+            module_id: "aft".into(),
+        }),
+        params,
+        || now,
+    );
+    let crate::secret_use::UseAnswer::Reply(reply) = answer else {
+        panic!("expected a secret.use reply");
+    };
+    reply
+}
+
+async fn fleet_agent_card_pass(f: &Fixture, ack: &mut Option<i64>) {
+    let outbound = f.client();
+    wait_for_signal(run_pass(
+        &Cingulate::new(&outbound),
+        &f.rig.store,
+        f.rig.routes.phone_requests(),
+        ack,
+    ))
+    .await;
+}
+
+fn decoded_card_field(value: &Value) -> Value {
+    serde_json::from_slice(
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(value.as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn fleet_agent_card_choices_follow_the_contract_and_gate_on_all_capabilities() {
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    let now = wall_now_ms();
+    let mut ack = Some(0);
+    f.answer(FILINGS, card_reply("scope-card"));
+    let head = fleet_agent_card_head("H", 1);
+    fleet_agent_card_use(&f, &head, "scope", now);
+    for missing in FLEET_AGENT_CARD_CAPABILITIES {
+        let provides: Vec<_> = FLEET_AGENT_CARD_CAPABILITIES
+            .iter()
+            .copied()
+            .filter(|cap| cap != missing)
+            .collect();
+        f.stand.set_catalog_modules(fleet_agent_catalog(&provides));
+        fleet_agent_card_pass(&f, &mut ack).await;
+        assert!(f.requests(FILINGS).is_empty());
+    }
+    f.stand
+        .set_catalog_modules(fleet_agent_catalog(FLEET_AGENT_CARD_CAPABILITIES));
+    fleet_agent_card_pass(&f, &mut ack).await;
+    fleet_agent_card_use(&f, &head, "scope", now + 1);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert_eq!(f.requests(FILINGS).len(), 1);
+
+    f.answer(WITHDRAW, card_reply("scope-card"));
+    f.answer(FILINGS, card_reply("workers-card"));
+    fleet_agent_card_use(&f, &head, "agent_and_workers", now + 2);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert_eq!(
+        f.requests(WITHDRAW),
+        [json!({"elicitation_id":"scope-card"})]
+    );
+    let cards = f.requests(FILINGS);
+    assert_eq!(cards.len(), 2);
+    assert_ne!(cards[0]["dedup_key"], cards[1]["dedup_key"]);
+    for (card, count) in cards.iter().zip([2, 3]) {
+        assert_eq!(card["kind"], "grant");
+        assert!(card.get("expires_in_ms").is_none());
+        let grant = &card["grant"];
+        assert_eq!(grant["local_choices"], json!(["once", "session"]));
+        let statement = decoded_card_field(&grant["local_statement_b64url"]);
+        assert_eq!(statement["v"], "ck-secret-use-statement/v4");
+        assert_eq!(statement["mode"], "fleet");
+        assert_eq!(statement["coverage"], "scope");
+        assert_eq!(statement["durations"], json!(["once", "session"]));
+        assert_eq!(
+            statement["member_id"],
+            format!("fed-computer:{MIGRATION_MACHINE}")
+        );
+        let alternatives = grant["alternatives"].as_array().unwrap();
+        assert_eq!(alternatives.len(), count);
+        for (index, alternative) in alternatives.iter().enumerate() {
+            let record = decoded_card_field(&alternative["record_b64url"]);
+            let payload = decoded_card_field(&alternative["payload_b64url"]);
+            let issued = record["issued_at_ms"].as_i64().unwrap();
+            assert_eq!(record["computers"], json!([MIGRATION_MACHINE]));
+            assert_eq!(payload["computers"], record["computers"]);
+            assert_eq!(payload["grant_id"], record["id"]);
+            assert_eq!(
+                payload["expires_at_ms"],
+                if index == 0 {
+                    json!(issued + 3_600_000)
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(
+                record["deliver_until_ms"],
+                issued + if index == 0 { 3_600_000 } else { 86_400_000 }
+            );
+            assert_eq!(statement["request_expires_at_ms"], issued + 600_000);
+            let rows = payload["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0]["holder"],
+                json!({"kind":"agent","agent_id":statement["agent_id"],"workers":index==2})
+            );
+            assert_eq!(rows[0]["subject"]["id"], statement["secret"]["name"]);
+            assert_eq!(rows[0]["subject"]["destination"]["use"], statement["use"]);
+            assert!(rows[0].get("resource").is_none());
+        }
+    }
+}
+
+fn fleet_agent_card_claim_lost_reply(f: &Fixture, now: i64) -> (String, Value) {
+    let candidates = f.rig.store.agent_card_filing_candidates(now).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let id = candidates[0].clone();
+    let claim = f
+        .rig
+        .store
+        .claim_agent_card_filing(&id, now, false)
+        .unwrap()
+        .unwrap();
+    assert!(!claim.retry);
+    assert!(f
+        .rig
+        .store
+        .claim_agent_card_filing(&id, now, false)
+        .unwrap()
+        .is_none());
+    (id, claim.body)
+}
+
+/// A well-formed record-backed answer: alternative A, with its exact container signed by a
+/// fixture device. The vault still grants nothing until the guard accepts that container.
+fn fleet_agent_card_answer(body: &Value, id: &str) -> Value {
+    let grant = &body["grant"];
+    let chosen = decoded_card_field(&grant["alternatives"][0]["record_b64url"]);
+    let container = credentials_core::test_support::fleet_records::sign_filed_grant(
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(grant["alternatives"][0]["record_b64url"].as_str().unwrap())
+            .unwrap(),
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(grant["alternatives"][0]["payload_b64url"].as_str().unwrap())
+            .unwrap(),
+        &p256::ecdsa::SigningKey::from_bytes((&[9; 32]).into()).unwrap(),
+    );
+    json!({"kind":"grant","grant":grant,"state":"answered","elicitation_id":id,
+        "answered_choice_id":format!("grant:{}",chosen["id"].as_str().unwrap()),
+        "grant_container_b64url":BASE64_URL_SAFE_NO_PAD.encode(container)})
+}
+
+#[tokio::test]
+async fn fleet_agent_card_lost_reply_and_answer_before_delivery_do_not_refile_or_grant() {
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    let now = wall_now_ms();
+    let head = fleet_agent_card_head("H", 1);
+    fleet_agent_card_use(&f, &head, "scope", now);
+    let (_, body) = fleet_agent_card_claim_lost_reply(&f, now);
+    fleet_agent_card_use(&f, &head, "scope", now + 1);
+    f.answer(
+        ANSWERS,
+        page(1, vec![fleet_agent_card_answer(&body, "settled-card")]),
+    );
+    let mut ack = Some(0);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert!(f.requests(FILINGS).is_empty());
+    assert_eq!(ack, Some(1));
+    f.answer(ANSWERS, page(1, vec![]));
+    fleet_agent_card_use(&f, &head, "scope", now + 2);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert!(f.requests(FILINGS).is_empty());
+    let counts = f
+        .rig
+        .db()
+        .query_row(
+            "SELECT (SELECT count(*) FROM secret_agent_cards),
+                (SELECT count(*) FROM fleet_secret_grant_use),
+                (SELECT count(*) FROM secret_grants),
+                (SELECT count(*) FROM secret_pending_answers)",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .unwrap();
+    // The answer waits for the guard's acceptance of its container; it grants nothing.
+    assert_eq!(counts, (1, 0, 0, 1));
+}
+
+#[tokio::test]
+async fn fleet_agent_card_retry_reads_feed_again_and_withdraws_only_the_unsettled_card() {
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    let now = wall_now_ms();
+    let head = fleet_agent_card_head("H", 1);
+    fleet_agent_card_use(&f, &head, "scope", now);
+    let (_, old_body) = fleet_agent_card_claim_lost_reply(&f, now);
+
+    let settled = fleet_agent_card_answer(&old_body, "first-card");
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    f.answer(
+        ANSWERS,
+        Reply::Handler(Responder(Arc::new(move |_| {
+            let reply = if first.swap(false, SeqCst) {
+                page(0, vec![])
+            } else {
+                page(1, vec![settled.clone()])
+            };
+            Box::pin(async move { reply })
+        }))),
+    );
+    f.answer(FILINGS, card_reply("retry-card"));
+    f.answer(WITHDRAW, card_reply("retry-card"));
+    let mut ack = Some(0);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert_eq!(f.requests(FILINGS), [old_body]);
+    assert_eq!(ack, Some(1));
+    assert_eq!(
+        f.requests(WITHDRAW),
+        [json!({"elicitation_id":"retry-card"})]
+    );
+    let order: Vec<_> = f
+        .stand
+        .ledger()
+        .into_iter()
+        .filter_map(|event| match event {
+            Ledger::Request { method, .. }
+                if [ANSWERS, FILINGS, WITHDRAW].contains(&method.as_str()) =>
+            {
+                Some(method)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [ANSWERS, FILINGS, ANSWERS, WITHDRAW]);
+}
+
+#[tokio::test]
+async fn fleet_agent_card_lost_old_id_is_recovered_once_on_generation_change() {
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    let now = wall_now_ms();
+    fleet_agent_card_use(&f, fleet_agent_card_head("H", 1), "scope", now);
+    let (old_id, old_body) = fleet_agent_card_claim_lost_reply(&f, now);
+    fleet_agent_card_use(&f, fleet_agent_card_head("H", 2), "scope", now + 1);
+
+    let old_key = old_body["dedup_key"].clone();
+    f.answer(
+        FILINGS,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let id = if params["dedup_key"] == old_key {
+                "old-card"
+            } else {
+                "new-card"
+            };
+            Box::pin(async move { card_reply(id) })
+        }))),
+    );
+    f.answer(WITHDRAW, card_reply("old-card"));
+    let mut ack = Some(0);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    let filings = f.requests(FILINGS);
+    assert_eq!(filings.len(), 2);
+    assert_eq!(filings[0], old_body);
+    assert_ne!(filings[1]["dedup_key"], old_body["dedup_key"]);
+    assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"old-card"})]);
+    let prior = f
+        .rig
+        .db()
+        .query_row(
+            "SELECT count(*),sum(active) FROM secret_prepared_records WHERE request_id=?1",
+            [&old_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(prior, (2, 0));
+    f.answer(
+        ANSWERS,
+        page(1, vec![fleet_agent_card_answer(&old_body, "old-card")]),
+    );
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert_eq!(f.requests(FILINGS).len(), 2);
+    assert_eq!(f.requests(WITHDRAW).len(), 1);
+}
+
+fn seed_sudo(f: &Fixture) {
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
+    f.rig
+        .store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    f.rig
+        .store
+        .secret_put_audited(
+            &SecretPut {
+                name: "sudo".into(),
+                kind: "local_program".into(),
+                host: None,
+                path_prefix: None,
+                location: None,
+                origin: None,
+                rules: None,
+                origins: None,
+                program: Some("sudo".into()),
+                r#use: Some("sudo_password".into()),
+                targets: Some(json!([{"user":"root"}])),
+                material_b64url: BASE64_URL_SAFE_NO_PAD.encode(
+                    deposit_plaintext(&SecretMaterial::LocalProgram(
+                        credentials_core::secret::Secret::new("fixture-password".into()),
+                    ))
+                    .expose(),
+                ),
+            },
+            "fixture",
+        )
+        .unwrap();
+}
+
+fn sudo_params(stamp: impl serde::Serialize, command: &str) -> Value {
+    json!({"name":"sudo","stamp":stamp,"target":{
+        "program":"sudo","use":"sudo_password","target":{"user":"root"},
+        "command":command,"workdir":"/home/alice","purpose":"fixture",
+        "expects":"prompt","undoable":"no"
+    }})
+}
+
+#[tokio::test]
+async fn fleet_agent_card_local_identities_and_destination_revert_stay_independent() {
+    use subc_protocol::{
+        scope::{ParentState, ScopeAttributes, ScopeKind, ScopeParent, ScopeStamp},
+        Principal,
+    };
+    let f = Fixture::new().await;
+    fleet_agent_card_seed(&f);
+    seed_sudo(&f);
+    let now = wall_now_ms();
+    let owner = Principal::Reserved {
+        module_id: "prefrontal".into(),
+    };
+    let head = fleet_agent_card_head("H", 1);
+    let child = |scope, kind| {
+        let mut attributes = ScopeAttributes::new();
+        attributes.on_behalf_of_agent = Some("review-agent".into());
+        ScopeStamp::new(owner.clone(), scope, 1, kind)
+            .with_parent(Some(ScopeParent::new(owner.clone(), "H", 1)))
+            .with_parent_state(Some(ParentState::Linked))
+            .with_attributes(attributes)
+    };
+    let worker = child("W1", ScopeKind::Worker);
+    fleet_agent_card_use(&f, &head, "scope", now);
+    fleet_agent_card_use(&f, &worker, "scope", now);
+    fleet_agent_card_use(&f, child("W2", ScopeKind::Worker), "scope", now);
+    fleet_agent_card_use(&f, child("E", ScopeKind::Ephemeral), "scope", now);
+    for command in ["printf first", "printf second"] {
+        assert_eq!(
+            fleet_use_reply(&f, &sudo_params(&head, command), now),
+            json!({"status":"approval_required"})
+        );
+    }
+    f.answer(
+        FILINGS,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let id = params["dedup_key"].as_str().unwrap().to_owned();
+            Box::pin(async move { card_reply(&id) })
+        }))),
+    );
+    f.answer(
+        WITHDRAW,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let id = params["elicitation_id"].as_str().unwrap().to_owned();
+            Box::pin(async move { card_reply(&id) })
+        }))),
+    );
+    let mut ack = Some(0);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    let filings = f.requests(FILINGS);
+    assert_eq!(filings.len(), 6);
+    let ids: std::collections::BTreeSet<_> = filings
+        .iter()
+        .map(|card| card["dedup_key"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 6);
+    let locals: Vec<_> = filings
+        .iter()
+        .filter(|card| card["kind"] == "secret_use")
+        .collect();
+    assert_eq!(locals.len(), 5);
+    let mut worker_card = None;
+    for card in locals {
+        let statement = decoded_card_field(&card["secret_use"]["items"][0]["statement_b64url"]);
+        match statement["secret"]["name"].as_str().unwrap() {
+            "sudo" => {
+                assert_eq!(statement["v"], "ck-secret-local-use-statement/v2");
+                assert_eq!(statement["durations"], json!(["once"]));
+            }
+            "review-key" => {
+                assert_eq!(statement["v"], "ck-secret-use-statement/v4");
+                assert_eq!(statement["durations"], json!(["once", "session"]));
+                if statement["scope"]["ref"] == "W1" {
+                    worker_card = Some(card);
+                }
+            }
+            _ => panic!("unknown fixture statement"),
+        }
+    }
+    let worker_card = worker_card.unwrap();
+    f.answer(ANSWERS, page(1, vec![json!({"kind":"secret_use","secret_use":worker_card["secret_use"],
+        "elicitation_id":worker_card["dedup_key"], "state":"answered", "answered_choice_id":"allow"})]));
+    fleet_agent_card_pass(&f, &mut ack).await;
+    assert!(f.requests(WITHDRAW).is_empty());
+
+    // Both edits occur without a use in between. Comparing only the current destination
+    // when an answer arrives would see the original destination and miss the invalidation.
+    f.rig
+        .db()
+        .execute_batch(
+            "BEGIN;
+        UPDATE agent_secrets SET path_prefix='/elsewhere' WHERE name='review-key';
+        UPDATE agent_secrets SET path_prefix='/repos' WHERE name='review-key'; COMMIT;",
+        )
+        .unwrap();
+    let active = |subject| {
+        f.rig.db().query_row(
+            "SELECT count(*) FROM secret_agent_cards WHERE secret_name=?1 AND active=1",
+            [subject],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(active("review-key").unwrap(), 0);
+    assert_eq!(active("sudo").unwrap(), 2);
+    f.answer(ANSWERS, page(1, vec![]));
+    fleet_agent_card_use(&f, &worker, "scope", now + 1);
+    fleet_agent_card_pass(&f, &mut ack).await;
+    let withdrawn = f.requests(WITHDRAW);
+    assert_eq!(withdrawn.len(), 3);
+    assert!(!withdrawn
+        .iter()
+        .any(|entry| entry["elicitation_id"] == worker_card["dedup_key"]));
+    assert_eq!(f.requests(FILINGS).len(), 7);
+    assert_eq!(active("review-key").unwrap(), 1);
+}
 
 use crate::switch_samples;
 

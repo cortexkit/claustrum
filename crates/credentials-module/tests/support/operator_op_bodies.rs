@@ -97,6 +97,9 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("agent_policy_migrate_status", json!({})),
         ("agent_policy_migrate_start", json!({})),
         ("agent_policy_migrate_cancel", json!({})),
+        ("secret_switch_dry_run", json!({"confirmed_readers":[]})),
+        ("secret_switch_status", json!({})),
+        ("secret_switch_start", json!({"confirmed_readers":[]})),
         ("agent_policy_export", json!({"version":1})),
         (
             "agent_policy_derive",

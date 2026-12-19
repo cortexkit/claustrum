@@ -21,6 +21,14 @@ pub(in crate::store) enum ApprovalAuthority<'a> {
     DesktopConfirmed {
         computer: &'a str,
     },
+    /// A paired phone or Desktop answering a vault in `"fleet"` mode. The envelope names
+    /// its signing key in `device_fingerprint`; the commit looks that key up in the fleet
+    /// key book and checks `signature` only after the envelope-wide checks, so this
+    /// authority parses the envelope without verifying it.
+    FleetDevice {
+        class: crate::federation::ApproverClass,
+        signature: &'a [u8],
+    },
 }
 
 impl ApprovalAuthority<'_> {
@@ -39,6 +47,14 @@ impl ApprovalAuthority<'_> {
                 ApprovalEnvelope::parse_canonical(bytes, DEV_DESKTOP_FINGERPRINT)
             }
             Self::DesktopConfirmed { .. } => ApprovalEnvelope::parse_canonical(bytes, fingerprint),
+            Self::FleetDevice { .. } => {
+                let value: Value =
+                    serde_json::from_slice(bytes).map_err(|_| SecretError::ApprovalInvalid)?;
+                let signer = value["device_fingerprint"]
+                    .as_str()
+                    .ok_or(SecretError::ApprovalInvalid)?;
+                ApprovalEnvelope::parse_canonical(bytes, signer)
+            }
         }
     }
 
@@ -66,6 +82,8 @@ impl ApprovalAuthority<'_> {
                 }
                 Ok(envelope)
             }
+            // Only secret-use envelopes are answered with the fleet consent key.
+            Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 
@@ -96,13 +114,15 @@ impl ApprovalAuthority<'_> {
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),
-            Self::DesktopConfirmed { .. } => Err(SecretError::ApprovalInvalid),
+            Self::DesktopConfirmed { .. } | Self::FleetDevice { .. } => {
+                Err(SecretError::ApprovalInvalid)
+            }
         }
     }
 
     pub(in crate::store) fn actor(&self, fingerprint: &str, manifest: bool) -> String {
         match self {
-            Self::Paired { class, .. } => {
+            Self::Paired { class, .. } | Self::FleetDevice { class, .. } => {
                 let route = class.route_id(fingerprint);
                 if manifest {
                     format!("{route}/approver:{route}")
@@ -212,6 +232,15 @@ fn desktop_computer(
 ) -> Result<String, Result<Value, SecretError>> {
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
+    }
+    // Once this vault uses fleet permissions there is no secrets home: a secret delete runs
+    // on every vault and the secret sync carries it to the others, and every vault files and
+    // answers its own plugin access requests, so the role no longer refuses either.
+    if matches!(op, DesktopApprovalOp::Delete | DesktopApprovalOp::Access)
+        && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)
+            .map_err(|_| Err(SecretError::StoreError))?
+    {
+        return phone::self_member(conn).map_err(Err);
     }
     // Entry grants reside on this computer, even when its agent secrets live elsewhere.
     // Other envelopes are refused locally before validation; the reply names the secrets home.
@@ -422,7 +451,7 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                let reply = phone::home_reply(operator::secret_home_role_conn(&read));
+                let reply = operator::secret_home_reply_conn(&read);
                 Ok(reply.and_then(|mut reply| {
                     if reply.get("home").is_some() {
                         reply["desktop_approval"] = desktop_approval_hint(&read)?;
@@ -627,8 +656,12 @@ impl EncryptedStore {
             if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
                 return Ok(Err(SecretError::NotFound));
             }
-            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
-                return Ok(refusal);
+            // After the switch to fleet permissions every vault answers its own plugin
+            // access requests, whatever its secrets home.
+            if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
+                    return Ok(refusal);
+                }
             }
             self.access_approval_tx(
                 tx,
@@ -748,8 +781,10 @@ impl EncryptedStore {
             if !phone::setting_enabled(tx, phone::DEV_DESKTOP_APPROVALS_SETTING) {
                 return Ok(Err(SecretError::NotFound));
             }
-            if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
-                return Ok(refusal);
+            if !super::removal::removal_on_any_vault(tx)? {
+                if let Some(refusal) = operator::secret_home_role_conn(tx).phone_deposit_refusal() {
+                    return Ok(refusal);
+                }
             }
             self.secret_approval_tx(
                 tx,

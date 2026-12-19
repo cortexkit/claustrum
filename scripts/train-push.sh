@@ -404,8 +404,14 @@ head_sha="$(git rev-parse HEAD)"
 if ! git merge-base --is-ancestor "$remote_default" "$head_sha"; then
   refuse "HEAD is not a descendant of $remote/$default_branch (rebase onto $remote/$default_branch first)"
 fi
-say "from '$current_branch', this train publishes $(git rev-list --count "$remote_default..$head_sha") commits:"
-git log --oneline --no-decorate "$remote_default..$head_sha" | head -40
+publish_count="$(git rev-list --count "$remote_default..$head_sha")"
+say "from '$current_branch', this train publishes $publish_count commits:"
+# Limit inside git, not with a pipe into head: under pipefail, head closing the pipe
+# early kills git log with SIGPIPE and the script stops here before pushing.
+git log --oneline --no-decorate --max-count=40 "$remote_default..$head_sha"
+if [[ "$publish_count" -gt 40 ]]; then
+  say "... and $((publish_count - 40)) more"
+fi
 
 # ---------------------------------------------------------------------------
 # First-run self-check: prove the trigger instead of believing the YAML

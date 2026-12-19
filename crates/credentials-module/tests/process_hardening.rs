@@ -110,11 +110,33 @@ fn ck_auth_process_is_non_dumpable() {
     eprintln!("SKIPPING: process dumpability is Linux-only");
 }
 
-/// The text after a `main` signature. Source scans run on every OS: the hardening
-/// call is platform-specific, but the order of statements in `main` is not.
+/// Source scans run on every OS: the hardening calls are platform-specific,
+/// but the order of statements in the entry points is not.
 fn main_body<'a>(source: &'a str, signature: &str) -> &'a str {
     let (_, body) = source.split_once(signature).expect("main signature exists");
     body.trim_start()
+}
+
+fn claustrum_daemon_body(source: &str) -> &str {
+    let entry = main_body(source, "fn main() -> std::process::ExitCode {");
+    let (entry, _) = entry.split_once("\n}\n").expect("main ends");
+    assert_eq!(
+        entry.lines().map(str::trim).collect::<Vec<_>>(),
+        [
+            "let args: Vec<_> = std::env::args_os().skip(1).collect();",
+            "if let Some((verb, args)) = args.split_first() {",
+            "if verb == \"doctor\" {",
+            "return doctor::run(args);",
+            "}",
+            "}",
+            "std::process::Termination::report(daemon_main(args))",
+        ],
+        "doctor is the only path that bypasses daemon initialization",
+    );
+    main_body(
+        source,
+        "fn daemon_main(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {",
+    )
 }
 
 #[test]
@@ -134,10 +156,8 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
 
 #[test]
 fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
-    let main = main_body(
-        include_str!("../src/main.rs"),
-        "fn main() -> Result<(), ModuleError> {",
-    );
+    let source = include_str!("../src/main.rs").replace("\r\n", "\n");
+    let main = claustrum_daemon_body(&source);
     let main = main
         .strip_prefix("ensure_tls_provider();")
         .expect("ck-claustrum must install the TLS provider first");
@@ -163,7 +183,7 @@ fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
 #[test]
 fn ck_claustrum_protects_tokio_threads_and_exits_if_protection_fails() {
     let source = include_str!("../src/main.rs").replace("\r\n", "\n");
-    let main = main_body(&source, "fn main() -> Result<(), ModuleError> {");
+    let main = claustrum_daemon_body(&source);
     let (main, _) = main.split_once("\n}\n").expect("main ends");
     let (_, hook) = main
         .split_once(".on_thread_start(|| {")

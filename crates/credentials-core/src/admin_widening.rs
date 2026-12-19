@@ -230,6 +230,9 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | AgentPolicyMigrateStatus(_)
         | AgentPolicyMigrateStart(_)
         | AgentPolicyMigrateCancel(_)
+        | SecretSwitchDryRun(_)
+        | SecretSwitchStatus(_)
+        | SecretSwitchStart(_)
         | AgentPolicyExport { .. }
         | AgentPolicyDerive { .. }
         | GitHubBindingPreview { .. }
@@ -523,6 +526,9 @@ impl AdminOpBody {
             | AgentPolicyMigrateStatus(_)
             | AgentPolicyMigrateStart(_)
             | AgentPolicyMigrateCancel(_)
+            | SecretSwitchDryRun(_)
+            | SecretSwitchStatus(_)
+            | SecretSwitchStart(_)
             | AgentPolicyExport { .. }
             | AgentPolicyDerive { .. }
             | GitHubBindingPreview { .. }

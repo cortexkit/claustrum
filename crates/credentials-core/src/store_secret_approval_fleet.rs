@@ -1,0 +1,306 @@
+//! Envelope-wide checks for `secret.approve` on a vault in `"fleet"` mode.
+//!
+//! An envelope item names only a request id and a statement digest, so every check reads
+//! the statement this vault stored when it filed the request. The checks run in this order,
+//! and the first failure refuses every item of the envelope:
+//! - an item resolving to no request this vault filed, or whose stored statement names
+//!   another issuer in `member_id`: `wrong_computer`;
+//! - secret-use statements of both modes in one envelope: `mixed_mode`;
+//! - a secret-use statement filed in `"forwarded"` mode: `mode_changed`;
+//! - today's flow statement for an agent secret, or a credential statement for a saved key
+//!   not issued in `"fleet"`: the whole reply is today's `invalid_params`, because those items
+//!   are approved only as signed records in Automations' install card;
+//! - for a signed envelope, the fleet key book: a `device_fingerprint` it does not know is
+//!   `approval_key_unknown`; a removed or unreconciled key, or a registration generation
+//!   other than the one recorded when the request was filed (or none recorded), is
+//!   `pairing_revoked`; then a signature that does not verify is a whole-reply `approval_invalid`;
+//! - a duration or coverage that only a signed fleet record can grant: `mode_unsupported`.
+//!
+//! Delete envelopes take none of these checks; they stay on the per-vault registered key.
+
+use crate::agent_secret::{
+    use_statement_mode, verify_approval_signature, ApprovalEnvelope, SecretError, UseStatementMode,
+    LOCAL_USE_STATEMENT_FLEET,
+};
+use crate::store::{fleet_records::secrets::permission_mode_is_fleet, sha256_hex_of_bytes};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+
+pub(super) const WRONG_COMPUTER: &str = "wrong_computer";
+pub(super) const MIXED_MODE: &str = "mixed_mode";
+pub(super) const MODE_CHANGED: &str = "mode_changed";
+pub(super) const APPROVAL_KEY_UNKNOWN: &str = "approval_key_unknown";
+pub(super) const PAIRING_REVOKED: &str = "pairing_revoked";
+pub(super) const MODE_UNSUPPORTED: &str = "mode_unsupported";
+
+/// Where an item's request was filed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filed {
+    /// A fleet card's request, open or closed.
+    Card,
+    /// A connection or saved-key request from `secret.request_flow_approval`.
+    Entry,
+    /// A request on the forwarded-era pending table, consumed or not.
+    Pending,
+    /// A filed statement whose live request has been cleaned up.
+    Retained,
+}
+
+struct Resolved<'a> {
+    request_id: &'a str,
+    filed: Filed,
+    statement: Value,
+}
+
+pub(super) enum Refusal {
+    /// Every item of the envelope is refused with this code.
+    Code(&'static str),
+    /// The whole reply is this error, as for a bad signature today.
+    Error(SecretError),
+}
+
+fn resolve(conn: &Connection, request_id: &str) -> rusqlite::Result<Option<(Filed, Vec<u8>)>> {
+    for (filed, query) in [
+        (
+            Filed::Card,
+            "SELECT f.statement_bytes FROM secret_filed_requests f
+               JOIN secret_agent_cards c USING(request_id) WHERE f.request_id = ?1",
+        ),
+        (
+            Filed::Entry,
+            "SELECT statement_bytes FROM flow_entry_requests WHERE request_id = ?1",
+        ),
+        (
+            Filed::Pending,
+            "SELECT statement_bytes FROM secret_pending_requests WHERE request_id = ?1",
+        ),
+        (
+            Filed::Retained,
+            "SELECT statement_bytes FROM secret_filed_requests WHERE request_id = ?1",
+        ),
+    ] {
+        let bytes: Option<Vec<u8>> = conn
+            .query_row(query, [request_id], |r| r.get(0))
+            .optional()?;
+        if let Some(bytes) = bytes {
+            return Ok(Some((filed, bytes)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a commit outside a signed fleet record may grant this duration. Agent statements
+/// offer only `once` and `session` for the asking scope, and local programs only `once`;
+/// `hour`, `permanent` and `agent_and_workers` exist only as signed fleet records.
+fn supported(statement: &Value, duration: &str) -> bool {
+    match use_statement_mode(statement) {
+        Some(UseStatementMode::Fleet) if statement["v"] == LOCAL_USE_STATEMENT_FLEET => {
+            duration == "once"
+        }
+        Some(UseStatementMode::Fleet) => {
+            matches!(duration, "once" | "session") && statement["coverage"] != "agent_and_workers"
+        }
+        _ => true,
+    }
+}
+
+/// End a request whose answering device's pairing is no longer the one it was filed under,
+/// so no later answer settles it.
+fn end_request(conn: &Connection, resolved: &Resolved<'_>) -> rusqlite::Result<()> {
+    let query = match resolved.filed {
+        Filed::Card => {
+            "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1 AND active = 1"
+        }
+        Filed::Entry => "UPDATE flow_entry_requests SET consumed = 1 WHERE request_id = ?1",
+        Filed::Pending => "UPDATE secret_pending_requests SET consumed = 1 WHERE request_id = ?1",
+        Filed::Retained => return Ok(()),
+    };
+    conn.execute(query, [resolved.request_id])?;
+    Ok(())
+}
+
+/// Check the signing device against the fleet key book stored by the last Connected
+/// Devices read, in the commit's own transaction.
+fn device_check(
+    conn: &Connection,
+    envelope: &ApprovalEnvelope,
+    resolved: &[Resolved<'_>],
+    bytes: &[u8],
+    signature: &[u8],
+    verified: &mut bool,
+) -> rusqlite::Result<Result<(), Refusal>> {
+    let fingerprint = envelope.device_fingerprint.as_str();
+    let counting: Option<(Vec<u8>, i64)> = conn
+        .query_row(
+            "SELECT public_key, registration_generation FROM fleet_counted_device_keys
+              WHERE fingerprint = ?1 AND state = 'counting'",
+            [fingerprint],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let removed: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT public_key FROM fleet_approver_key_removals WHERE fingerprint = ?1",
+            [fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let listed: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT public_key FROM fleet_counted_device_keys WHERE fingerprint = ?1",
+            [fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let (key, ended): (Vec<u8>, Vec<&Resolved<'_>>) = match (counting, removed) {
+        (Some((key, generation)), _) => {
+            let mut stale = Vec::new();
+            for item in resolved {
+                let recorded: Option<i64> = conn
+                    .query_row(
+                        "SELECT registration_generation FROM secret_filed_request_generations
+                          WHERE request_id = ?1 AND fingerprint = ?2",
+                        params![item.request_id, fingerprint],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if recorded != Some(generation) {
+                    stale.push(item);
+                }
+            }
+            (key, stale)
+        }
+        (None, Some(key)) => (key, resolved.iter().collect()),
+        // A key that is listed but not counting, with no removal on record, is waiting for
+        // the first Connected Devices read after a restore: refused, but not terminal.
+        (None, None) if listed.is_some() => return Ok(Err(Refusal::Code(PAIRING_REVOKED))),
+        (None, None) => return Ok(Err(Refusal::Code(APPROVAL_KEY_UNKNOWN))),
+    };
+    let signed = verify_approval_signature(bytes, signature, &key).is_ok();
+    *verified = signed;
+    if !ended.is_empty() {
+        // The refusal is terminal for these requests, but only that device's own signature
+        // may end them: anyone could name its fingerprint.
+        if signed {
+            for item in ended {
+                end_request(conn, item)?;
+            }
+        }
+        return Ok(Err(Refusal::Code(PAIRING_REVOKED)));
+    }
+    if !signed {
+        return Ok(Err(Refusal::Error(SecretError::ApprovalInvalid)));
+    }
+    Ok(Ok(()))
+}
+
+/// Run the envelope-wide checks in order. `signed` carries the envelope bytes and the
+/// signature for a paired device's answer; the local trusted Desktop's unsigned commit
+/// passes `None` and skips the key book. `verified` is set when the signature verified
+/// against a key the key book holds for the named device, so the caller saves a reply only
+/// for an envelope that device really signed: a forged copy's refusal must not answer a
+/// later resend of the same bytes with a valid signature.
+pub(super) fn envelope_check(
+    conn: &Connection,
+    envelope: &ApprovalEnvelope,
+    member: Option<&str>,
+    signed: Option<(&[u8], &[u8])>,
+    verified: &mut bool,
+) -> rusqlite::Result<Result<(), Refusal>> {
+    let mut resolved = Vec::with_capacity(envelope.items.len());
+    for item in &envelope.items {
+        let Some((filed, bytes)) = resolve(conn, &item.request_id)? else {
+            return Ok(Err(Refusal::Code(WRONG_COMPUTER)));
+        };
+        let statement: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if member.is_none() || statement["member_id"].as_str() != member {
+            return Ok(Err(Refusal::Code(WRONG_COMPUTER)));
+        }
+        resolved.push(Resolved {
+            request_id: &item.request_id,
+            filed,
+            statement,
+        });
+    }
+    let modes: Vec<UseStatementMode> = resolved
+        .iter()
+        .filter_map(|item| use_statement_mode(&item.statement))
+        .collect();
+    if modes.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Ok(Err(Refusal::Code(MIXED_MODE)));
+    }
+    if modes.contains(&UseStatementMode::Forwarded) {
+        return Ok(Err(Refusal::Code(MODE_CHANGED)));
+    }
+    for item in &resolved {
+        if is_superseded_flow_statement(conn, item)? {
+            return Ok(Err(Refusal::Error(SecretError::InvalidParams)));
+        }
+    }
+    if let Some((bytes, signature)) = signed {
+        if let Err(refusal) = device_check(conn, envelope, &resolved, bytes, signature, verified)? {
+            return Ok(Err(refusal));
+        }
+    }
+    if resolved
+        .iter()
+        .any(|item| !supported(&item.statement, &envelope.duration))
+    {
+        return Ok(Err(Refusal::Code(MODE_UNSUPPORTED)));
+    }
+    Ok(Ok(()))
+}
+
+/// Whether an item answers today's flow statement for an agent secret, or today's credential
+/// statement for a saved key. In `"fleet"` those items are approved only as signed records in
+/// Automations' install card, so such an answer is refused as malformed. A credential
+/// statement issued in `"fleet"` is a connection item's (a connection that was bound after it
+/// was first requested) and keeps today's commit.
+fn is_superseded_flow_statement(conn: &Connection, item: &Resolved<'_>) -> rusqlite::Result<bool> {
+    let query = match item.filed {
+        Filed::Pending => {
+            "SELECT flow_id IS NOT NULL FROM secret_pending_requests WHERE request_id = ?1"
+        }
+        Filed::Entry => {
+            "SELECT connect_ref IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM secret_filed_requests f WHERE f.request_id = ?1 AND f.mode = 'fleet')
+               FROM flow_entry_requests WHERE request_id = ?1"
+        }
+        Filed::Card | Filed::Retained => return Ok(false),
+    };
+    Ok(conn
+        .query_row(query, [item.request_id], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Record a statement `secret.request_flow_approval` issues in `"fleet"` mode as filed, with
+/// the registration generation of every device that may answer it. Issuing the statement is
+/// its filing, so a device re-paired after this point cannot answer it.
+pub(in crate::store) fn record_entry_filing(
+    conn: &Connection,
+    request_id: &str,
+    statement: &[u8],
+    expires_at_ms: i64,
+) -> rusqlite::Result<()> {
+    if !permission_mode_is_fleet(conn)? {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO secret_filed_requests
+            (request_id, statement_bytes, statement_sha256, request_expires_at_ms, mode, filing_destination)
+         VALUES (?1, ?2, ?3, ?4, 'fleet', NULL)",
+        params![request_id, statement, sha256_hex_of_bytes(statement), expires_at_ms],
+    )?;
+    conn.execute(
+        "INSERT INTO secret_filed_request_generations (request_id, fingerprint, registration_generation)
+           SELECT ?1, fingerprint, registration_generation FROM fleet_counted_device_keys
+            WHERE state = 'counting'",
+        [request_id],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "store_secret_approval_fleet_tests.rs"]
+mod tests;

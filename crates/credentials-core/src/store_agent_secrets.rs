@@ -19,8 +19,8 @@ pub use connect_describe::CatalogConnections;
 pub(super) use phone::{local_programs_enabled, mapping_gates_from_conn};
 pub use phone::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,
-    secret_multi_host_status_read_only, secret_phone_gate_status_read_only, PhoneDeposit,
-    PhoneOperation,
+    secret_multi_host_status_read_only, secret_phone_gate_status_read_only, FleetPageInputs,
+    PhoneDeposit, PhoneOperation,
 };
 pub(super) use phone::{DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING};
 #[path = "store_secret_approval.rs"]
@@ -28,13 +28,20 @@ mod approval;
 pub(super) use approval::delete_synced_secret_rows_tx;
 #[path = "store_flow_entry_approval.rs"]
 mod entry_approval;
-pub use entry_approval::EntryApprovalSelector;
+#[path = "store_fleet_agent_cards.rs"]
+pub(super) mod fleet_agent_cards;
+#[path = "store_secret_removal.rs"]
+mod removal;
+pub use entry_approval::{
+    flow_install_grants_declared, EntryApprovalSelector, FleetFlowApproval,
+    FLOW_INSTALL_GRANTS_FEATURE, MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
+};
 #[path = "store_credential_permissions.rs"]
 mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{
-    ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
+    FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
     SECRET_RELEASE_RECEIPT_LIFETIME_MS,
 };
 #[path = "store_secret_operator.rs"]

@@ -191,6 +191,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
         (WideningClass::Never, "agent_policy_migrate_dry_run agent_policy_migrate_status agent_policy_migrate_start agent_policy_migrate_cancel"),
+        (WideningClass::Never, "secret_switch_dry_run secret_switch_status secret_switch_start"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
         (WideningClass::Never, "set_this_computer_only"),
     ];
@@ -226,7 +227,11 @@ fn every_admin_variant_matches_the_widening_table() {
                 "agent_policy_migrate_dry_run"
                 | "agent_policy_migrate_status"
                 | "agent_policy_migrate_start"
-                | "agent_policy_migrate_cancel" => fields = json!({"v": 2}),
+                | "agent_policy_migrate_cancel"
+                | "secret_switch_status" => fields = json!({"v": 2}),
+                "secret_switch_dry_run" | "secret_switch_start" => {
+                    fields = json!({"v": 2, "confirmed_readers": []});
+                }
                 "member_grant" | "member_revoke" => {
                     fields["operation"] = json!("remote_read");
                     fields["selector"] = json!({"kind": "exact", "selector": KEY});

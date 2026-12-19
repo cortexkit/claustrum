@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use claustrum_module_probe::federation::ingress::{
-    secret_call_sha256, OP_REMOTE_TOKEN, OP_SECRET_REQUEST_FLOW_APPROVAL,
+    secret_call_sha256, OP_REMOTE_TOKEN, OP_SECRET_GRANT_STATES, OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_USE, OP_TRANSFER_DELIVER, SECRET_RELEASE_INFO,
 };
 use claustrum_module_probe::federation::remote_read::{
@@ -49,6 +49,9 @@ use crate::support::{
 
 #[path = "secret_lifecycle.rs"]
 mod lifecycle;
+
+#[path = "secret_window.rs"]
+mod window;
 
 const PAIRING_B: &str = "pair-b";
 const PAIRING_C: &str = "pair-c";
@@ -1397,6 +1400,8 @@ async fn the_catalogue_kinds_hold_and_the_member_route_serves_only_the_secret_op
         Some(OpKind::Mutate)
     );
     assert_eq!(catalogue_kind("secret.home"), Some(OpKind::Query));
+    // The grant-state report writes nothing and holds no material.
+    assert_eq!(catalogue_kind(OP_SECRET_GRANT_STATES), Some(OpKind::Query));
     // Controls that the reader parsed the real list: kinds the earlier federation ops
     // were declared with, the local `secret.use` (a mutate, unlike its federation
     // form), and the catalogue's size.

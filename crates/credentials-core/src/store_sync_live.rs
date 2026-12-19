@@ -1234,6 +1234,9 @@ impl EncryptedStore {
             let blob = self
                 .seal_record(id, &record)
                 .map_err(|_| rusqlite_err("sync credential seal failed"))?;
+            if !equal_payload {
+                super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
+            }
             tx.execute(
                 "UPDATE credentials SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, envelope = ?4, updated_at_ms = ?5
                  WHERE credential_id = ?1",

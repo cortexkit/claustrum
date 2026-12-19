@@ -7,6 +7,7 @@ fn other_holder(n: u8) -> GrantInput {
     let mut input = grant_input(n);
     input.rows[0].holder = cingulate_grant::Holder::Agent {
         agent_id: AGENT_B.into(),
+        workers: None,
     };
     input.rows[0].subject.id = "github_app:20419".into();
     input

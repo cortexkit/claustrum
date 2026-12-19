@@ -1,0 +1,394 @@
+//! The secrets switch's admin ops (`admin.secret_switch_dry_run`, `_status` and `_start`)
+//! through the master-key admin route, against stand-ins for Approvals, Connected Devices
+//! and Agents and Projects.
+
+use super::*;
+use crate::secret_switch_preflight::{READERS, REQUIRED_APPROVALS_CAPABILITIES};
+use credentials_core::sync_seal::SecretsMode;
+
+const PAIRED_DEVICES: &str = "callosum.paired_devices_read";
+const FLEET_IDENTITY: &str = "agent.fleet_identity";
+const HEADS: [(&str, &str); 2] = [("agent_switch_0", "Head 0"), ("agent_switch_1", "Head 1")];
+/// A grant held by an agent Agents and Projects does not list, so it cannot map.
+const GONE_AGENT: &str = "agent_switch_gone";
+
+fn all_readers() -> Vec<&'static str> {
+    READERS.iter().map(|(id, _)| *id).collect()
+}
+
+fn grant_rows(f: &Fixture) -> i64 {
+    f.rig
+        .db()
+        .query_row("SELECT count(*) FROM secret_grants", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Nothing prepared: no switch run and no prepared record.
+fn nothing_prepared(f: &Fixture) -> bool {
+    let db = f.rig.db();
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    count("secret_switch_runs") == 0 && count("secret_prepared_records") == 0
+}
+
+/// Every row of every table, so a test can show an op changed nothing.
+fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
+    let db = f.rig.db();
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut statement = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|index| row.get::<_, rusqlite::types::Value>(index))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(|values| format!("{values:?}"))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            rows.sort();
+            (table, rows)
+        })
+        .collect()
+}
+
+/// A single forwarding vault on which every readiness check passes: bot permissions
+/// switched, secrets sync on, Approvals declaring every capability, this computer
+/// reporting fleet delivery with no other computer paired, and two live heads. It holds
+/// a permanent permission for each head and one for an agent that no longer exists.
+async fn ready() -> Fixture {
+    let f = Fixture::on_machine(MIGRATION_MACHINE).await;
+    seed_review_key(&f);
+    let db = f.rig.db();
+    db.execute(
+        "INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current',?1,0)",
+        [MIGRATION_FLEET],
+    )
+    .unwrap();
+    for agent in HEADS.iter().map(|(id, _)| *id).chain([GONE_AGENT]) {
+        db.execute(
+            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                 scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                 envelope_sha256, agent_id)
+             SELECT ?1, name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
+                    'permanent', 0, 1, 'hash', ?1 FROM agent_secrets WHERE name = 'review-key'",
+            [agent],
+        )
+        .unwrap();
+    }
+    f.rig
+        .store
+        .set_authorization_mode_for_test("grants")
+        .unwrap();
+    f.stand
+        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    f.answer(PAIRED_DEVICES, paired_devices(true));
+    f.answer(
+        FLEET_IDENTITY,
+        Reply::Ok(json!({"agents": HEADS
+            .iter()
+            .map(|(id, name)| json!({"agentId": id, "displayName": name}))
+            .collect::<Vec<_>>()})),
+    );
+    f
+}
+
+/// Connected Devices with no other computer paired, and this one's fleet delivery.
+fn paired_devices(fleet_records: bool) -> Reply {
+    Reply::Ok(json!({
+        "devices": [],
+        "self": {"static_public_key_hex": "ab".repeat(32), "fleet_records": fleet_records},
+    }))
+}
+
+async fn admin_op(f: &Fixture, op: Value) -> Result<Value, String> {
+    let params = f.rig.signed_admin_params(&op).await;
+    let response = f.rig.request("admin.op", params).await;
+    let body = serde_json::from_slice::<Value>(&response.body).unwrap();
+    if response.header.ty == subc_protocol::FrameType::Response {
+        return Ok(body["result"].clone());
+    }
+    assert_eq!(body["code"], "admin_refused", "{body}");
+    Err(body["message"].as_str().unwrap().to_owned())
+}
+
+async fn dry_run(f: &Fixture, readers: &[&str]) -> Result<Value, String> {
+    admin_op(
+        f,
+        json!({"op":"admin.secret_switch_dry_run","v":2,"confirmed_readers":readers}),
+    )
+    .await
+}
+
+async fn start(f: &Fixture, readers: &[&str]) -> Result<Value, String> {
+    admin_op(
+        f,
+        json!({"op":"admin.secret_switch_start","v":2,"confirmed_readers":readers}),
+    )
+    .await
+}
+
+async fn status(f: &Fixture) -> Value {
+    admin_op(f, json!({"op":"admin.secret_switch_status","v":2}))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn dry_run_reports_the_plan_and_each_refusal_by_code_and_writes_nothing() {
+    let f = ready().await;
+    let before = dump(&f);
+
+    let plan = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert_eq!(plan["refusal"], Value::Null);
+    assert_eq!(plan["holder"], true);
+    assert_eq!(plan["role"], "single");
+    let permissions = plan["permissions"].as_array().unwrap();
+    let mapped: Vec<_> = permissions
+        .iter()
+        .map(|row| {
+            (
+                row["grant_id"].as_str().unwrap(),
+                row["mapped"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        mapped,
+        [
+            ("agent_switch_0", true),
+            ("agent_switch_1", true),
+            (GONE_AGENT, false)
+        ]
+    );
+    assert_eq!(permissions[0]["display_name"], "Head 0");
+    assert!(permissions[2]["reason"].is_string());
+    assert_eq!(plan["card"]["kind"], "batch");
+    assert_eq!(plan["card"]["records"], 2);
+    assert_eq!(
+        plan["card"]["rows"],
+        json!(["agent_switch_0", "agent_switch_1"])
+    );
+    assert!(plan["readers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|reader| reader["confirmed"] == true));
+
+    // A readiness refusal is reported by its code, with the plan still shown.
+    let unconfirmed = dry_run(&f, &[]).await.unwrap();
+    assert_eq!(unconfirmed["ready"], false);
+    assert_eq!(unconfirmed["refusal"]["code"], "readers_unconfirmed");
+    assert_eq!(unconfirmed["refusal"]["readers"], json!(all_readers()));
+    // The deadline follows the clock; the card's kind and rows do not change.
+    for field in ["kind", "records", "rows"] {
+        assert_eq!(unconfirmed["card"][field], plan["card"][field]);
+    }
+    let first = &unconfirmed["readers"][0];
+    assert_eq!(first["id"], "cingulate-grant-0.4.0");
+    assert_eq!(
+        first["sentence"],
+        "Approvals and the apps read cingulate-grant 0.4.0 records"
+    );
+    assert_eq!(first["confirmed"], false);
+
+    f.answer(PAIRED_DEVICES, paired_devices(false));
+    let undelivered = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(undelivered["refusal"]["code"], "fleet_delivery_not_ready");
+    f.answer(PAIRED_DEVICES, paired_devices(true));
+
+    f.stand.forget_answers();
+    let headless = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(headless["refusal"]["code"], "fleet_delivery_not_ready");
+    f.answer(PAIRED_DEVICES, paired_devices(true));
+    let headless = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(headless["refusal"]["code"], "agent_heads_unavailable");
+    assert_eq!(headless["permissions"], Value::Null);
+
+    // An id the vault does not list is refused before any check runs.
+    let unknown = dry_run(&f, &["cingulate-grant-0.3.0"]).await.unwrap_err();
+    assert!(unknown.starts_with("invalid_params/permanent"), "{unknown}");
+
+    assert_eq!(dump(&f), before, "a dry run writes nothing");
+}
+
+#[tokio::test]
+async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
+    let f = ready().await;
+    let refused = |result: Result<Value, String>| result.unwrap_err();
+
+    let message = refused(start(&f, &all_readers()[1..]).await);
+    assert_eq!(
+        message,
+        "readers_unconfirmed/permanent: readers=cingulate-grant-0.4.0"
+    );
+    assert!(nothing_prepared(&f));
+
+    f.rig
+        .store
+        .set_authorization_mode_for_test("unknown")
+        .unwrap();
+    assert!(refused(start(&f, &all_readers()).await).starts_with("store_error/"));
+    f.rig
+        .store
+        .set_authorization_mode_for_test("grants")
+        .unwrap();
+
+    f.rig.store.record_secrets_sync(false).unwrap();
+    assert!(refused(start(&f, &all_readers()).await).starts_with("secrets_sync_disabled/"));
+    f.rig.store.record_secrets_sync(true).unwrap();
+
+    f.stand
+        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES[1..]));
+    assert_eq!(
+        refused(start(&f, &all_readers()).await),
+        "approvals_capability_missing/permanent: capability=flow-install-grants/v1"
+    );
+    f.stand
+        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+
+    f.answer(PAIRED_DEVICES, paired_devices(false));
+    assert!(refused(start(&f, &all_readers()).await).starts_with("fleet_delivery_not_ready/"));
+    f.answer(PAIRED_DEVICES, paired_devices(true));
+
+    f.answer(FLEET_IDENTITY, Reply::RouteRefusal("unavailable".into()));
+    assert_eq!(
+        refused(start(&f, &all_readers()).await),
+        "agent_heads_unavailable/transient"
+    );
+
+    // Preparation's own refusal: mapped permissions but no fleet to address them in.
+    f.rig
+        .db()
+        .execute("DELETE FROM settings WHERE name = 'fleet.current'", [])
+        .unwrap();
+    f.answer(
+        FLEET_IDENTITY,
+        Reply::Ok(json!({"agents": [{"agentId": HEADS[0].0, "displayName": HEADS[0].1}]})),
+    );
+    assert_eq!(
+        refused(start(&f, &all_readers()).await),
+        "no_current_fleet/permanent"
+    );
+
+    assert!(nothing_prepared(&f));
+    assert_eq!(grant_rows(&f), 3, "no grant was retired");
+    assert_eq!(f.rig.store.secrets_mode().unwrap(), SecretsMode::Forwarded);
+    assert_eq!(status(&f).await["mode"], "forwarded");
+
+    // A computer whose fleet machine id is not known yet cannot prepare anything.
+    let unidentified = Fixture::new().await;
+    unidentified
+        .rig
+        .store
+        .set_authorization_mode_for_test("grants")
+        .unwrap();
+    unidentified
+        .stand
+        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    unidentified.answer(PAIRED_DEVICES, paired_devices(true));
+    assert_eq!(
+        refused(start(&unidentified, &all_readers()).await),
+        "machine_id_unavailable/permanent"
+    );
+    assert!(nothing_prepared(&unidentified));
+}
+
+#[tokio::test]
+async fn start_commits_flips_the_mode_and_leaves_a_pending_card_and_a_second_start_refuses() {
+    let f = ready().await;
+    let reply = start(&f, &all_readers()).await.unwrap();
+    assert_eq!(reply["switched"], true, "{reply}");
+    assert_eq!(reply["card_filing"], "approvals_feed");
+    assert_eq!(reply["card"]["kind"], "batch");
+    assert_eq!(reply["card"]["records"], 2);
+    let mut retired: Vec<_> = reply["retired"]["secret_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    retired.sort_unstable();
+    assert_eq!(retired, ["agent_switch_0", "agent_switch_1", GONE_AGENT]);
+    assert_eq!(grant_rows(&f), 0);
+
+    assert_eq!(f.rig.store.secrets_mode().unwrap(), SecretsMode::Fleet);
+    let card = f.rig.store.secret_switch_card_status().unwrap().unwrap();
+    assert_eq!(card.run_id, reply["run_id"].as_str().unwrap());
+    assert_eq!(card.state, "unfiled");
+    assert!(card.batch);
+    let reported = status(&f).await;
+    assert_eq!(reported["mode"], "fleet");
+    assert_eq!(reported["catch_up"], "pending");
+    assert_eq!(reported["card"]["state"], "unfiled");
+    assert_eq!(reported["card"]["run_id"], reply["run_id"]);
+
+    let before = dump(&f);
+    assert_eq!(
+        start(&f, &all_readers()).await.unwrap_err(),
+        "already_switched/permanent"
+    );
+    let again = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(again["switched"], true);
+    assert_eq!(again["catch_up"], "pending");
+    assert_eq!(again["refusal"]["code"], "already_switched");
+    assert_eq!(dump(&f), before, "a refused second start writes nothing");
+}
+
+#[tokio::test]
+async fn status_reports_each_paired_vaults_mode_from_sync_status() {
+    let f = Fixture::new().await;
+    let fp = |n: u8| format!("{n}").repeat(32);
+    let stream = |n: u8| format!("{n}").repeat(64);
+    let bindings = json!([
+        [fp(1), stream(1), fp(1)],
+        [fp(2), stream(2), fp(2)],
+        [fp(3), stream(3), fp(3)],
+        [fp(4), stream(4), fp(4)],
+        [fp(4), stream(5), fp(4)],
+    ]);
+    let modes = json!([
+        [fp(1), stream(1), "fleet"],
+        [fp(2), stream(2), "forwarded"],
+        [fp(4), stream(4), "fleet"],
+    ]);
+    let db = f.rig.db();
+    for (name, value) in [
+        ("sync.status_bindings", bindings),
+        ("sync.status_secrets_modes", modes),
+    ] {
+        db.execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0)",
+            rusqlite::params![name, value.to_string()],
+        )
+        .unwrap();
+    }
+    let reported = status(&f).await;
+    assert_eq!(reported["mode"], "forwarded");
+    assert_eq!(reported["catch_up"], "forwarded");
+    assert_eq!(reported["card"], Value::Null);
+    let member = |n: u8| format!("fed-computer:{}", fp(n));
+    assert_eq!(
+        reported["peers"],
+        json!([
+            {"member_id": member(1), "mode": "fleet"},
+            {"member_id": member(2), "mode": "forwarded"},
+            // Bound with no stated mode, or on two streams at once: unknown.
+            {"member_id": member(3), "mode": "unknown"},
+            {"member_id": member(4), "mode": "unknown"},
+        ])
+    );
+}

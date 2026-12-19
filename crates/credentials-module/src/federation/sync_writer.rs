@@ -24,6 +24,7 @@ use super::{
     sync_handover,
     sync_reader::{fleet_stream_key, sign_key, VerifiedPeer},
     sync_restore,
+    sync_status::OutgoingObservations,
 };
 
 pub(in crate::federation) const SYNC_BUCKET: &str = "vault-synced-items";
@@ -220,9 +221,163 @@ pub(super) struct RoundPeer {
     pub(super) outgoing: Option<HubEntry>,
 }
 
+/// Why a sync round asks to run again at once. Each reason names what moved under the
+/// round, or what the round changed that the next round must act on, so the pacing log
+/// can say which check keeps failing. [`RunAgain::code`] is fixed text and never names
+/// an item, key, value or peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum RunAgain {
+    /// The binding or pairing view changed while the round ran.
+    ViewsMoved,
+    /// The restore check re-read a peer's key entry and it no longer verified to the
+    /// key the round started with.
+    RestorePeerKeyMoved,
+    /// The restore check re-read the peer's entry addressed to this vault and it
+    /// differed from the one the round read.
+    RestoreIncomingMoved,
+    /// The restore check re-read this vault's entry addressed to the peer and it
+    /// differed from the one the round read.
+    RestoreOutgoingMoved,
+    /// A view or the hub connection changed before or while the restore decision was
+    /// made.
+    RestoreViewsOrConnectionMoved,
+    /// The store declined the restore decision for a reason of its own: the recovery
+    /// check changed, a peer's feedback is older than the list already kept from it,
+    /// or a finished recovery check could not be closed.
+    RestoreStoreRetry,
+    /// A newer recovery check replaced the one this round started with.
+    RestoreSuperseded,
+    /// The restore check abandoned this vault's streams; the next round sends the
+    /// first empty lists.
+    RestoreAbandoned,
+    /// A stream to a removed peer was ended.
+    RemovalEnded,
+    /// Before sending, the peer's key entry no longer verified to the round's key.
+    PublishPeerKeyMoved,
+    /// Before sending, this vault's entry addressed to the peer differed from the one
+    /// the round read.
+    PublishOutgoingMoved,
+    /// The first empty list after an abandonment was sent.
+    EmptyAbandonSent,
+    /// Before applying, the peer's key entry no longer verified to the round's key.
+    ReceivePeerKeyMoved,
+    /// Before applying, the peer's entry addressed to this vault differed from the one
+    /// the round read.
+    ReceiveIncomingMoved,
+    /// A peer's list was applied and its stream became trusted, so the next round
+    /// publishes feedback for it.
+    StreamTrusted,
+}
+
+impl RunAgain {
+    /// A fixed code for logs.
+    fn code(self) -> &'static str {
+        match self {
+            Self::ViewsMoved => "views_moved",
+            Self::RestorePeerKeyMoved => "restore_peer_key_moved",
+            Self::RestoreIncomingMoved => "restore_incoming_moved",
+            Self::RestoreOutgoingMoved => "restore_outgoing_moved",
+            Self::RestoreViewsOrConnectionMoved => "restore_views_or_connection_moved",
+            Self::RestoreStoreRetry => "restore_store_retry",
+            Self::RestoreSuperseded => "restore_superseded",
+            Self::RestoreAbandoned => "restore_abandoned",
+            Self::RemovalEnded => "removal_ended",
+            Self::PublishPeerKeyMoved => "publish_peer_key_moved",
+            Self::PublishOutgoingMoved => "publish_outgoing_moved",
+            Self::EmptyAbandonSent => "empty_abandon_sent",
+            Self::ReceivePeerKeyMoved => "receive_peer_key_moved",
+            Self::ReceiveIncomingMoved => "receive_incoming_moved",
+            Self::StreamTrusted => "stream_trusted",
+        }
+    }
+}
+
+/// Rounds that keep asking to run again are paced. A round asks again when a view or
+/// a hub entry moved under it; a few quick repeats are normal, but a cause that never
+/// settles would otherwise re-read every peer entry as fast as the hub answers.
+#[derive(Default)]
+struct RoundPace {
+    repeats: u32,
+    next: Option<tokio::time::Instant>,
+    /// How often each reason asked to run again since the last pacing log line.
+    reasons: BTreeMap<RunAgain, u32>,
+    /// While paced, the earliest time the next reason summary may be logged.
+    summary_at: Option<tokio::time::Instant>,
+}
+
+impl RoundPace {
+    /// Repeats allowed back to back before pacing starts.
+    const FREE_REPEATS: u32 = 3;
+    const FIRST_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+    const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+    /// While paced, the reason summary is logged at most this often.
+    const SUMMARY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// When the next round may start, if it must wait.
+    fn gate(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.next.filter(|next| now < *next)
+    }
+
+    /// A round asked to run again for `reason`. Returns when the next round may start,
+    /// or `None` to start it at once.
+    fn again(
+        &mut self,
+        now: tokio::time::Instant,
+        reason: RunAgain,
+    ) -> Option<tokio::time::Instant> {
+        self.repeats = self.repeats.saturating_add(1);
+        let seen = self.reasons.entry(reason).or_default();
+        *seen = seen.saturating_add(1);
+        if self.repeats <= Self::FREE_REPEATS {
+            return None;
+        }
+        let doublings = (self.repeats - Self::FREE_REPEATS - 1).min(7);
+        let delay = Self::FIRST_DELAY
+            .saturating_mul(1 << doublings)
+            .min(Self::MAX_DELAY);
+        if self.repeats == Self::FREE_REPEATS + 1 {
+            tracing::warn!(target: "federation", reason = reason.code(), "vault sync rounds keep asking to run again; pacing them");
+            self.reasons.clear();
+            self.summary_at = Some(now + Self::SUMMARY_INTERVAL);
+        } else if self.summary_at.is_some_and(|at| now >= at) {
+            let reasons = self
+                .reasons
+                .iter()
+                .map(|(reason, count)| format!("{}={count}", reason.code()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(target: "federation", reasons = %reasons, "vault sync rounds still asking to run again");
+            self.reasons.clear();
+            self.summary_at = Some(now + Self::SUMMARY_INTERVAL);
+        }
+        let next = now + delay;
+        self.next = Some(next);
+        Some(next)
+    }
+
+    /// A round finished with nothing left to do.
+    fn settled(&mut self) {
+        if self.repeats > Self::FREE_REPEATS {
+            tracing::info!(target: "federation", "vault sync rounds settled");
+        }
+        self.repeats = 0;
+        self.next = None;
+        self.reasons.clear();
+        self.summary_at = None;
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     key_entry: Vec<u8>,
+    /// The sync key id and fleet record key `key_entry` was signed for. A new key
+    /// starts every peer over; an entry for the same keys that states something new,
+    /// such as the secrets mode after this vault's switch, is only published again.
+    key_material: Option<(String, [u8; 32])>,
+    /// Whether this connection has already written `key_entry` to the hub. Each write
+    /// makes a new revision that comes back to this vault as a watch event, so writing it
+    /// every round would start the next round at once, forever.
+    key_published: bool,
     advertised: BTreeMap<StreamId, (VerifiedPeer, bool)>,
     seen: BTreeMap<StreamId, (VerifiedPeer, u64)>,
     trusted: BTreeSet<StreamId>,
@@ -232,6 +387,7 @@ struct Progress {
 
 impl Progress {
     fn reconnected(&mut self) {
+        self.key_published = false;
         self.advertised.clear();
         self.seen.clear();
         self.trusted.clear();
@@ -289,6 +445,7 @@ struct Worker {
     views: Views,
     keys: Arc<Mutex<SigningKeyCache>>,
     progress: Progress,
+    outgoing: Arc<OutgoingObservations>,
 }
 
 pub(crate) async fn run(
@@ -296,6 +453,7 @@ pub(crate) async fn run(
     hub: Arc<dyn Hub>,
     bindings: Bindings,
     pairings: Pairings,
+    outgoing: Arc<OutgoingObservations>,
 ) {
     if !is_lower_hex_16_bytes(hub.box_id()) {
         return;
@@ -306,6 +464,7 @@ pub(crate) async fn run(
         views: Views { bindings, pairings },
         keys: Arc::default(),
         progress: Progress::default(),
+        outgoing,
     }
     .run()
     .await;
@@ -332,11 +491,16 @@ async fn connected(state: &mut Option<watch::Receiver<ConnectionState>>) -> bool
 impl Worker {
     async fn run(mut self) {
         let prefix = format!(".{}", self.hub.box_id());
+        // This vault's own key entry changes only by its own write, which needs no round.
+        let own_key = format!("{}.key", self.hub.box_id());
         let mut writes = self.store.subscribe_writes();
         let mut connections = self.hub.connection_changes();
         let mut state = self.hub.connection_state();
         let mut backoff = Backoff::default();
         let mut permission = PermissionRetry::default();
+        let mut pace = RoundPace::default();
+        // A failed round retries quietly; log the first failure and the recovery.
+        let mut round_failed = false;
         loop {
             self.progress.reconnected();
             let mut bucket = match self.hub.watch_bucket(SYNC_BUCKET).await {
@@ -358,22 +522,51 @@ impl Worker {
                 }
             };
             let mut dirty = true;
+            // Whether the pending round was asked for by something outside this vault:
+            // a peer's entry, a bucket reset, or a binding or pairing view change. Such a
+            // round runs at once even while paced, so a peer's real write is applied
+            // without waiting out the pace. Only repeats this vault drives itself are
+            // paced: a round asking again, the retry timer, and this vault's own store
+            // writes. Outside wakes stay bounded because a peer writing in a loop is
+            // paced on its own side.
+            let mut outside = false;
             let mut retry = None;
             loop {
+                if dirty && !outside {
+                    if let Some(until) = pace.gate(tokio::time::Instant::now()) {
+                        dirty = false;
+                        retry = Some((until, false));
+                    }
+                }
                 if dirty {
                     dirty = false;
+                    outside = false;
                     match self.reconcile().await {
                         Ok(again) => {
+                            if std::mem::take(&mut round_failed) {
+                                tracing::info!(target: "federation", "vault sync round recovered");
+                            }
                             backoff.reset();
                             permission.restored();
                             retry = None;
-                            dirty = again;
+                            match again {
+                                None => pace.settled(),
+                                Some(reason) => {
+                                    match pace.again(tokio::time::Instant::now(), reason) {
+                                        Some(until) => retry = Some((until, false)),
+                                        None => dirty = true,
+                                    }
+                                }
+                            }
                         }
                         Err(SyncError::Hub(HubError::PermissionDenied { subject })) => {
                             let delay = permission.refused(subject);
                             retry = Some((tokio::time::Instant::now() + delay, true));
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            if !std::mem::replace(&mut round_failed, true) {
+                                tracing::warn!(target: "federation", error = ?error, "vault sync round failed; retrying");
+                            }
                             retry = Some((
                                 tokio::time::Instant::now() + backoff.next_delay(),
                                 false,
@@ -391,13 +584,13 @@ impl Worker {
                     }
                     result = self.views.bindings.changed() => {
                         if result.is_ok() {
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         } else { Wake::Stop }
                     },
                     result = self.views.pairings.changed() => {
                         if result.is_ok() {
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         } else { Wake::Stop }
                     },
@@ -407,13 +600,13 @@ impl Worker {
                     },
                     event = bucket.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
-                            if !permission_retry && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; }
+                            if !permission_retry && entry.key != own_key && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; outside = true; }
                             Wake::Again
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == SYNC_BUCKET => {
                             self.progress.reset_pending = true;
                             self.progress.reconnected();
-                            if !permission_retry { dirty = true; }
+                            if !permission_retry { dirty = true; outside = true; }
                             Wake::Again
                         }
                         Some(Ok(_)) => Wake::Again,
@@ -441,6 +634,7 @@ impl Worker {
         let own_box = self.hub.box_id().to_owned();
         store_work(move || {
             let public = store.ensure_sync_key()?;
+            let mode = store.secrets_mode()?;
             let Some(signer) = keys
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -449,7 +643,7 @@ impl Worker {
                 return Ok(None);
             };
             Ok(Some(Identity {
-                key_entry: sign_key(&own_box, &public, pem(&signer.record)?)?,
+                key_entry: sign_key(&own_box, &public, mode, pem(&signer.record)?)?,
                 fleet_key: sync_restore::own_fleet_key(&signer)?,
                 signer,
                 hybrid_id: public.key_id(),
@@ -473,7 +667,9 @@ impl Worker {
         Ok(())
     }
 
-    async fn reconcile(&mut self) -> Result<bool, SyncError> {
+    /// Run one sync round. Returns why the next round should start at once, or `None`
+    /// when the round left nothing to do.
+    async fn reconcile(&mut self) -> Result<Option<RunAgain>, SyncError> {
         self.record_delivery().await?;
         let connections = self.hub.connection_changes();
         if self.progress.reset_pending {
@@ -503,7 +699,7 @@ impl Worker {
                     .collect()
             });
         let Some(identity) = self.own_identity().await.map_err(|_| SyncError::Other)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
@@ -519,10 +715,18 @@ impl Worker {
         .await
         .map_err(|_| SyncError::Other)?;
         if self.progress.key_entry != identity.key_entry {
+            let material = (identity.hybrid_id.clone(), identity.fleet_key);
+            if self.progress.key_material.as_ref() == Some(&material) {
+                self.progress.key_published = false;
+            } else {
+                self.progress.reconnected();
+                self.progress.key_material = Some(material);
+            }
             self.progress.key_entry.clone_from(&identity.key_entry);
-            self.progress.reconnected();
         }
-        if enabled {
+        if !enabled {
+            self.progress.key_published = false;
+        } else if !self.progress.key_published {
             put(
                 self.hub.as_ref(),
                 &format!("{}.key", self.hub.box_id()),
@@ -530,12 +734,13 @@ impl Worker {
             )
             .await
             .map_err(SyncError::from)?;
+            self.progress.key_published = true;
         }
         let mut peers = Vec::new();
         let mut recipients = Vec::new();
         for Candidate { binding, listed } in candidates {
             if !self.views.current() {
-                return Ok(true);
+                return Ok(Some(RunAgain::ViewsMoved));
             }
             // A missing key prevents a recipient from acknowledging replace notes,
             // but does not take it out of the roster.
@@ -590,7 +795,7 @@ impl Worker {
             });
         }
         if !self.views.current() {
-            return Ok(true);
+            return Ok(Some(RunAgain::ViewsMoved));
         }
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
@@ -598,7 +803,9 @@ impl Worker {
         store_work(move || {
             for peer in targets {
                 let mut hold = views.hold();
-                store.record_verified_sync_target(&peer.target(), || hold.check())?;
+                store.record_verified_sync_target(&peer.target(), peer.secrets_mode, || {
+                    hold.check()
+                })?;
                 if !hold.current() {
                     break;
                 }
@@ -620,10 +827,10 @@ impl Worker {
             )
             .await?
             {
-                sync_restore::Check::Retry => return Ok(true),
+                sync_restore::Check::Retry(reason) => return Ok(Some(reason)),
                 sync_restore::Check::Abandoned => {
                     self.progress.reconnected();
-                    return Ok(true);
+                    return Ok(Some(RunAgain::RestoreAbandoned));
                 }
                 sync_restore::Check::Current => {
                     let store = Arc::clone(&self.store);
@@ -635,16 +842,17 @@ impl Worker {
                 sync_restore::Check::Blocked => {}
             }
         }
-        if ready
-            && sync_handover::finish_removals(
+        if ready {
+            if let Some(reason) = sync_handover::finish_removals(
                 &self.store,
                 self.hub.as_ref(),
                 &self.views,
                 &identity,
             )
             .await?
-        {
-            return Ok(true);
+            {
+                return Ok(Some(reason));
+            }
         }
         self.progress.advertised.retain(|_, (saved, active)| {
             peers
@@ -701,21 +909,25 @@ impl Worker {
         }
         // Keep delivery and receipt on the same task. A reply acknowledging
         // the first empty abandon list cannot commit before its delivery does.
-        let mut again = false;
+        // Every peer is still published to and received from when an earlier one asks
+        // to run again; the round reports the first reason.
+        let mut again = None;
         for peer in &peers {
             if !self.views.current() {
-                return Ok(true);
+                return Ok(Some(RunAgain::ViewsMoved));
             }
             if !peer.active || ready {
-                again |= self.publish(&identity, peer).await?;
+                let reason = self.publish(&identity, peer).await?;
+                again = again.or(reason);
             }
         }
         for peer in peers {
             if !self.views.current() {
-                return Ok(true);
+                return Ok(Some(RunAgain::ViewsMoved));
             }
             if ready {
-                again |= self.receive(&identity, peer).await?;
+                let reason = self.receive(&identity, peer).await?;
+                again = again.or(reason);
             }
         }
         Ok(again)
@@ -745,7 +957,39 @@ impl Worker {
         .map_err(|_| SyncError::Other)
     }
 
-    async fn publish(&mut self, identity: &Identity, round: &RoundPeer) -> Result<bool, SyncError> {
+    async fn publish(
+        &mut self,
+        identity: &Identity,
+        round: &RoundPeer,
+    ) -> Result<Option<RunAgain>, SyncError> {
+        let again = self.publish_entry(identity, round).await?;
+        self.observe_outgoing(identity, round).await;
+        Ok(again)
+    }
+
+    /// After a publish attempt, record whether this stream still has anything to
+    /// publish. The switch preflight reads this; a failed read records `None`.
+    async fn observe_outgoing(&self, identity: &Identity, round: &RoundPeer) {
+        let store = Arc::clone(&self.store);
+        let own_box = self.hub.box_id().to_owned();
+        let peer = round.peer.clone();
+        let own_key_id = identity.hybrid_id.clone();
+        let active = round.active;
+        let matches = store_work(move || {
+            store.sync_outgoing_matches_delivered(&peer.target(), &own_box, &own_key_id, active)
+        })
+        .await
+        .ok()
+        .flatten();
+        self.outgoing
+            .record(&round.peer.fingerprint, &round.peer.stream_key, matches);
+    }
+
+    async fn publish_entry(
+        &mut self,
+        identity: &Identity,
+        round: &RoundPeer,
+    ) -> Result<Option<RunAgain>, SyncError> {
         let id = round.peer.stream();
         let force = !self.progress.advertised.contains_key(&id);
         let store = Arc::clone(&self.store);
@@ -789,7 +1033,7 @@ impl Worker {
         .await
         .map_err(|_| SyncError::Other)?;
         let Some((delivery, bytes)) = planned else {
-            return Ok(false);
+            return Ok(None);
         };
         // Seal only to a key that verified, and recheck the key and both local
         // views before sending: any of them can change during sealing.
@@ -803,9 +1047,11 @@ impl Worker {
             .and_then(|entry| VerifiedPeer::verify(&round.binding, entry))
             .as_ref()
             != Some(&round.peer)
-            || !self.views.current()
         {
-            return Ok(true);
+            return Ok(Some(RunAgain::PublishPeerKeyMoved));
+        }
+        if !self.views.current() {
+            return Ok(Some(RunAgain::ViewsMoved));
         }
         let name = format!("{}.{}", self.hub.box_id(), round.peer.box_id);
         let prior = self
@@ -816,7 +1062,7 @@ impl Worker {
         if round.active && prior != round.outgoing {
             // Do not overwrite outgoing restore evidence that arrived after
             // the lifecycle check sampled the entry.
-            return Ok(true);
+            return Ok(Some(RunAgain::PublishOutgoingMoved));
         }
         let store = Arc::clone(&self.store);
         let own_box = self.hub.box_id().to_owned();
@@ -841,10 +1087,10 @@ impl Worker {
         })
         .await
         .map_err(|_| SyncError::Other)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if !self.views.current() {
-            return Ok(false);
+            return Ok(None);
         }
         write_entry(self.hub.as_ref(), &name, prior.as_ref(), bytes)
             .await
@@ -855,19 +1101,23 @@ impl Worker {
             .advertised
             .insert(id, (round.peer.clone(), active));
         self.record_delivery().await?;
-        Ok(empty_abandon)
+        Ok(empty_abandon.then_some(RunAgain::EmptyAbandonSent))
     }
 
-    async fn receive(&mut self, identity: &Identity, mut round: RoundPeer) -> Result<bool, SyncError> {
+    async fn receive(
+        &mut self,
+        identity: &Identity,
+        mut round: RoundPeer,
+    ) -> Result<Option<RunAgain>, SyncError> {
         let Some(entry) = round.incoming.take() else {
-            return Ok(false);
+            return Ok(None);
         };
         if entry.operation != HubOperation::Put {
-            return Ok(false);
+            return Ok(None);
         }
         let id = round.peer.stream();
         if self.progress.seen.contains_key(&id) {
-            return Ok(false);
+            return Ok(None);
         }
         let current_key = self
             .hub
@@ -879,9 +1129,11 @@ impl Worker {
             .and_then(|e| VerifiedPeer::verify(&round.binding, e))
             .as_ref()
             != Some(&round.peer)
-            || !self.views.current()
         {
-            return Ok(true);
+            return Ok(Some(RunAgain::ReceivePeerKeyMoved));
+        }
+        if !self.views.current() {
+            return Ok(Some(RunAgain::ViewsMoved));
         }
         if self
             .hub
@@ -891,7 +1143,7 @@ impl Worker {
             .as_ref()
             != Some(&entry)
         {
-            return Ok(true);
+            return Ok(Some(RunAgain::ReceiveIncomingMoved));
         }
         let revision = entry.revision;
         let store = Arc::clone(&self.store);
@@ -927,12 +1179,12 @@ impl Worker {
         .await
         .map_err(|_| SyncError::Other)?;
         let Some(accepted) = accepted else {
-            return Ok(false);
+            return Ok(None);
         };
         self.progress
             .seen
             .insert(id.clone(), (round.peer, revision));
-        Ok(accepted && self.progress.trusted.insert(id))
+        Ok((accepted && self.progress.trusted.insert(id)).then_some(RunAgain::StreamTrusted))
     }
 }
 
@@ -970,6 +1222,7 @@ mod tests {
         hub_counters::HubGeneration,
         record::{CredentialKind, VaultRecord},
         signing::public_key_ed25519,
+        sync_seal::SecretsMode,
         test_support::TestTempDir,
         MasterKey,
     };
@@ -978,8 +1231,8 @@ mod tests {
     use super::*;
     use crate::federation::{hub::stand_in::StandIn, sharing::decode_snapshot};
 
-    const A: &str = "11111111111111111111111111111111";
-    const B: &str = "22222222222222222222222222222222";
+    pub(super) const A: &str = "11111111111111111111111111111111";
+    pub(super) const B: &str = "22222222222222222222222222222222";
     const FP: &str = "33333333333333333333333333333333";
     const OUTGOING: &str = "11111111111111111111111111111111.22222222222222222222222222222222";
 
@@ -1049,7 +1302,7 @@ mod tests {
         )
     }
 
-    fn fleet_public(pem: &str) -> [u8; 32] {
+    pub(super) fn fleet_public(pem: &str) -> [u8; 32] {
         crate::federation::ingress::decode_public_key_hex(
             &public_key_ed25519(pem).unwrap().public_key_hex,
         )
@@ -1091,7 +1344,7 @@ mod tests {
         store
     }
 
-    fn roster(listed: bool, pairing: &str) -> Arc<VaultSharingSnapshot> {
+    pub(super) fn roster(listed: bool, pairing: &str) -> Arc<VaultSharingSnapshot> {
         Arc::new(
             decode_snapshot(&json!({
                 "self":{"static_public_key_hex":"11".repeat(32)},
@@ -1102,7 +1355,7 @@ mod tests {
         )
     }
 
-    fn binding(roster: &VaultSharingSnapshot, pairing: &str, key: &[u8; 32]) -> HubBindings {
+    pub(super) fn binding(roster: &VaultSharingSnapshot, pairing: &str, key: &[u8; 32]) -> HubBindings {
         let hex = fleet_stream_key(key);
         HubBindings::join(
             A,
@@ -1146,7 +1399,7 @@ mod tests {
                     },
                     &HubEntry {
                         key: format!("{box_id}.key"),
-                        value: sign_key(box_id, &vault.ensure_sync_key().unwrap(), signer).unwrap(),
+                        value: sign_key(box_id, &vault.ensure_sync_key().unwrap(), SecretsMode::Forwarded, signer).unwrap(),
                         revision: 1,
                         operation: HubOperation::Put,
                     },
@@ -1164,7 +1417,7 @@ mod tests {
             put(
                 &remote,
                 &format!("{B}.key"),
-                &sign_key(B, &b_peer.public, &b_pem).unwrap(),
+                &sign_key(B, &b_peer.public, SecretsMode::Forwarded, &b_pem).unwrap(),
             )
             .await
             .unwrap();
@@ -1179,6 +1432,7 @@ mod tests {
                     },
                     keys: Arc::default(),
                     progress: Progress::default(),
+                    outgoing: Arc::default(),
                 },
                 stand_in,
                 remote,
@@ -1382,7 +1636,7 @@ mod tests {
         put(
             &fixture.remote,
             &format!("{B}.key"),
-            &sign_key(B, &fixture.b_peer.public, &new_signer).unwrap(),
+            &sign_key(B, &fixture.b_peer.public, SecretsMode::Forwarded, &new_signer).unwrap(),
         )
         .await
         .unwrap();
@@ -1415,7 +1669,10 @@ mod tests {
         fixture
             .send_from_b(json!([]), json!([{"item_id":old,"version":2}]))
             .await;
-        assert!(fixture.worker.reconcile().await.unwrap());
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::RestoreAbandoned)
+        );
         assert!(fixture.state::<bool>(
             "SELECT abandon_id IS NOT NULL AND recovery_id IS NULL FROM sync_state"
         ));
@@ -1428,7 +1685,10 @@ mod tests {
             fixture.state::<i64>("SELECT count(*) FROM sync_held_rows"),
             1
         );
-        assert!(fixture.worker.reconcile().await.unwrap());
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::EmptyAbandonSent)
+        );
         let empty = fixture.decode_to_b(&fixture.outgoing().await.unwrap());
         assert_eq!(empty["items"], json!([]));
         assert_eq!(empty["notes"], json!([]));
@@ -1509,6 +1769,78 @@ mod tests {
         assert_eq!(fixture.outgoing().await.unwrap().revision, ended.revision);
     }
 
+    #[tokio::test]
+    async fn sync_status_reports_the_secrets_mode_a_verified_key_entry_states() {
+        use super::super::sync_reader::sign_key_body;
+        use credentials_core::store::SyncStatus;
+
+        let dir = TestTempDir::new("hub-sync-secrets-mode");
+        let mut fixture = Lifecycle::new(&dir).await;
+        let status = || {
+            let report =
+                SyncStatus::read(&dir.join("a/store.db"), &MasterKey::from_bytes([31; 32]))
+                    .unwrap();
+            let json = serde_json::to_value(&report).unwrap();
+            let peers = json["peers"].as_array().unwrap();
+            let peer = peers.iter().find(|p| p["fingerprint"] == FP).unwrap();
+            let unverified = peer["conditions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("key_unverified"));
+            (peer["secrets_mode"].clone(), unverified)
+        };
+        let b_public = fixture.b_peer.public.clone();
+        let b_pem = fixture.b_pem.clone();
+        let publish = |mode: Option<&str>| {
+            let mut body = serde_json::to_value(credentials_core::sync_seal::KeyEntry::new(
+                B.into(),
+                B.into(),
+                &b_public,
+            ))
+            .unwrap();
+            if let Some(mode) = mode {
+                body["secrets_mode"] = mode.into();
+            }
+            sign_key_body(&body, &b_pem)
+        };
+
+        for mode in ["fleet", "forwarded"] {
+            put(&fixture.remote, &format!("{B}.key"), &publish(Some(mode)))
+                .await
+                .unwrap();
+            fixture.worker.reconcile().await.unwrap();
+            assert_eq!(status(), (json!(mode), false));
+        }
+
+        put(&fixture.remote, &format!("{B}.key"), &publish(Some("local")))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status(), (serde_json::Value::Null, true));
+
+        put(&fixture.remote, &format!("{B}.key"), &publish(Some("fleet")))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, json!("fleet"));
+        // An entry that states no mode reads as unknown.
+        put(&fixture.remote, &format!("{B}.key"), &publish(None))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, serde_json::Value::Null);
+        // The entry this build publishes states its own mode.
+        put(
+            &fixture.remote,
+            &format!("{B}.key"),
+            &sign_key(B, &b_public, SecretsMode::Forwarded, &b_pem).unwrap(),
+        )
+        .await
+        .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, json!("forwarded"));
+    }
+
     #[test]
     fn sync_hub_value_accepts_262144_bytes_and_refuses_262145() {
         assert!(fits_hub_value(262_144));
@@ -1541,7 +1873,7 @@ mod tests {
             },
             &HubEntry {
                 key: format!("{A}.key"),
-                value: sign_key(A, &a_public, &a_signer).unwrap(),
+                value: sign_key(A, &a_public, SecretsMode::Forwarded, &a_signer).unwrap(),
                 revision: 1,
                 operation: HubOperation::Put,
             },
@@ -1564,7 +1896,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        put(&remote, &b_key, &sign_key(B, &b_public, &a_signer).unwrap())
+        put(&remote, &b_key, &sign_key(B, &b_public, SecretsMode::Forwarded, &a_signer).unwrap())
             .await
             .unwrap();
         put(&remote, &incoming, &payload(HubGeneration::FIRST))
@@ -1576,6 +1908,7 @@ mod tests {
             views: Views { bindings, pairings },
             keys: Arc::default(),
             progress: Progress::default(),
+            outgoing: Arc::default(),
         };
         let floor = || {
             serde_json::to_value(
@@ -1589,7 +1922,7 @@ mod tests {
         assert!(stand_in.entry(SYNC_BUCKET, OUTGOING).unwrap().is_none());
         assert_eq!(floor(), "0");
 
-        put(&remote, &b_key, &sign_key(B, &b_public, &b_signer).unwrap())
+        put(&remote, &b_key, &sign_key(B, &b_public, SecretsMode::Forwarded, &b_signer).unwrap())
             .await
             .unwrap();
         let sql = rusqlite::Connection::open(dir.join("a.db/store.db")).unwrap();
@@ -1613,6 +1946,24 @@ mod tests {
             .unwrap();
         worker.reconcile().await.unwrap();
         assert_eq!(floor(), "1");
+        assert_eq!(
+            worker
+                .outgoing
+                .get(FP, &fleet_stream_key(&b_fleet))
+                .map(|seen| seen.matches_delivered),
+            Some(Some(true)),
+            "the round that delivered also saw nothing left to publish"
+        );
+        // B's list still reports floor 0 for A's stream, below what A has delivered.
+        let status = a.sync_status().unwrap();
+        let stream = fleet_stream_key(&b_fleet);
+        let peer = status
+            .peers
+            .iter()
+            .find(|peer| peer.fingerprint == FP && peer.stream_key == stream)
+            .unwrap();
+        assert_eq!(peer.retained_for_you_floor.as_deref(), Some("0"));
+        assert_eq!(peer.last_delivered.as_deref(), Some("1"));
         let first = stand_in
             .entry(SYNC_BUCKET, OUTGOING)
             .unwrap()
@@ -1713,6 +2064,409 @@ mod tests {
             .restore_feedback(&b)
             .unwrap()
             .is_none());
+    }
+
+    /// The running worker against a hub that, like the real one, sends every write back
+    /// on the bucket watch. Publishing this vault's own key entry makes such a write, so
+    /// the worker must publish it once per watch connection and must not treat the
+    /// echo as a reason for another round; otherwise each round starts the next.
+    mod settle {
+        use std::time::Duration;
+
+        use super::*;
+        use crate::federation::hub::{
+            stand_in::{StandIn, StandInClient},
+            HubWatch,
+        };
+
+        /// After this many rounds the counting hub stops answering reads, so a worker
+        /// that never settles parks and the test fails on its counts instead of hanging.
+        const PARK_AFTER_ROUNDS: usize = 20;
+
+        #[derive(Default)]
+        struct Counts {
+            generation_samples: usize,
+            reads: BTreeMap<String, usize>,
+            writes: BTreeMap<String, usize>,
+        }
+
+        impl Counts {
+            /// `Worker::run` samples the connection generation once when it starts, and
+            /// `Worker::reconcile` samples it once at the start of every round.
+            fn rounds(&self) -> usize {
+                self.generation_samples.saturating_sub(1)
+            }
+        }
+
+        /// Passes every call through to a stand-in hub client and counts it.
+        struct Counting {
+            inner: StandInClient,
+            counts: Arc<Mutex<Counts>>,
+        }
+
+        impl Counting {
+            fn wrote(&self, key: &str) {
+                *self
+                    .counts
+                    .lock()
+                    .unwrap()
+                    .writes
+                    .entry(key.into())
+                    .or_default() += 1;
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Hub for Counting {
+            fn box_id(&self) -> &str {
+                self.inner.box_id()
+            }
+
+            fn connection_changes(&self) -> watch::Receiver<u64> {
+                self.counts.lock().unwrap().generation_samples += 1;
+                self.inner.connection_changes()
+            }
+
+            async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
+                self.inner.watch_bucket(bucket).await
+            }
+
+            async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
+                let over_limit = {
+                    let mut counts = self.counts.lock().unwrap();
+                    *counts.reads.entry(key.into()).or_default() += 1;
+                    counts.rounds() > PARK_AFTER_ROUNDS
+                };
+                if over_limit {
+                    std::future::pending::<()>().await;
+                }
+                self.inner.entry(bucket, key).await
+            }
+
+            async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> Result<u64, HubError> {
+                let revision = self.inner.create(bucket, key, value).await?;
+                self.wrote(key);
+                Ok(revision)
+            }
+
+            async fn update(
+                &self,
+                bucket: &str,
+                key: &str,
+                value: Vec<u8>,
+                revision: u64,
+            ) -> Result<u64, HubError> {
+                let revision = self.inner.update(bucket, key, value, revision).await?;
+                self.wrote(key);
+                Ok(revision)
+            }
+        }
+
+        struct Rig {
+            stand_in: StandIn,
+            client: StandInClient,
+            counts: Arc<Mutex<Counts>>,
+            task: tokio::task::JoinHandle<()>,
+            own_key: String,
+            peer_key: String,
+            /// Vault A's store, which the running worker publishes from.
+            store: Arc<EncryptedStore>,
+            /// Vault B's store, and the signer A's key entry verifies under.
+            b: Arc<EncryptedStore>,
+            a_pem: String,
+            _views: (
+                watch::Sender<Option<HubBindings>>,
+                watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+            ),
+        }
+
+        impl Rig {
+            /// Start vault A's worker with sync enabled and vault B as a verified,
+            /// listed peer whose key entry is already on the hub. With
+            /// `hold_live_events`, writes made after the watch opens stay queued on the
+            /// hub until `release_live_events`.
+            async fn start(dir: &TestTempDir, hold_live_events: bool) -> Self {
+                let Lifecycle {
+                    mut worker,
+                    stand_in,
+                    bindings,
+                    pairings,
+                    b,
+                    a_pem,
+                    ..
+                } = Lifecycle::new(dir).await;
+                let store = Arc::clone(&worker.store);
+                let client = stand_in.client(A);
+                let counts = Arc::<Mutex<Counts>>::default();
+                worker.hub = Arc::new(Counting {
+                    inner: client.clone(),
+                    counts: Arc::clone(&counts),
+                });
+                if hold_live_events {
+                    stand_in.pause_delivery(SYNC_BUCKET);
+                }
+                let task = tokio::spawn(worker.run());
+                Self {
+                    stand_in,
+                    client,
+                    counts,
+                    task,
+                    own_key: format!("{A}.key"),
+                    peer_key: format!("{B}.key"),
+                    store,
+                    b,
+                    a_pem,
+                    _views: (bindings, pairings),
+                }
+            }
+
+            /// With the clock paused, a sleep ends only once every task is idle, store
+            /// work on blocking threads included. The worker has then run every round
+            /// that the events so far can start, and waits on its watch.
+            async fn settle(&self) {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                assert!(!self.task.is_finished(), "the sync worker stopped");
+            }
+
+            fn release_live_events(&self) {
+                self.stand_in.resume_delivery(SYNC_BUCKET);
+            }
+
+            fn rounds(&self) -> usize {
+                self.counts.lock().unwrap().rounds()
+            }
+
+            fn reads(&self, key: &str) -> usize {
+                self.counts.lock().unwrap().reads.get(key).copied().unwrap_or(0)
+            }
+
+            fn all_reads(&self) -> usize {
+                self.counts.lock().unwrap().reads.values().sum()
+            }
+
+            fn writes(&self, key: &str) -> usize {
+                self.counts.lock().unwrap().writes.get(key).copied().unwrap_or(0)
+            }
+
+            /// Every publication of the own key entry reads the hub's copy first, to
+            /// compare it before writing, and nothing else reads that entry.
+            fn key_publications(&self) -> usize {
+                self.reads(&self.own_key)
+            }
+
+            async fn stop(self) {
+                self.task.abort();
+                assert!(self.task.await.unwrap_err().is_cancelled());
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_echo_of_its_own_key_entry_starts_no_round_and_the_key_is_published_once() {
+            let dir = TestTempDir::new("hub-sync-settles");
+            let rig = Rig::start(&dir, true).await;
+
+            // The first round publishes the key entry. The watch replays the peer's
+            // key entry, and the first round's store writes wake the worker too, so
+            // later rounds run before any echo of the worker's own writes arrives.
+            rig.settle().await;
+            assert!(
+                rig.rounds() >= 2,
+                "expected the replayed peer key to start a second round, saw {}",
+                rig.rounds()
+            );
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(
+                rig.key_publications(),
+                1,
+                "the key entry was published again on the same connection"
+            );
+            let rounds = rig.rounds();
+            let reads = rig.all_reads();
+
+            // Now deliver the echoes of the first round's writes: the own key entry
+            // and the outgoing list for the peer.
+            rig.release_live_events();
+            rig.settle().await;
+            assert_eq!(
+                rig.rounds(),
+                rounds,
+                "the echo of the worker's own writes started another round"
+            );
+            assert_eq!(rig.all_reads(), reads, "the worker read the hub again");
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_reconnect_publishes_the_key_entry_exactly_once_more() {
+            let dir = TestTempDir::new("hub-sync-reconnect-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+
+            // Remove the hub's copy so that republishing it is a real write; an
+            // unchanged copy is only compared, not written again. The removal comes
+            // back on the watch as an event for the own key, which starts no round.
+            let rounds = rig.rounds();
+            rig.stand_in.purge(SYNC_BUCKET, &rig.own_key).unwrap();
+            rig.settle().await;
+            assert_eq!(rig.rounds(), rounds);
+            assert_eq!(rig.key_publications(), 1);
+
+            rig.client.replace_connection();
+            rig.settle().await;
+            assert!(rig.rounds() > rounds);
+            assert_eq!(rig.writes(&rig.own_key), 2);
+            assert_eq!(rig.key_publications(), 2);
+            assert_eq!(
+                rig.stand_in
+                    .entry(SYNC_BUCKET, &rig.own_key)
+                    .unwrap()
+                    .unwrap()
+                    .operation,
+                HubOperation::Put
+            );
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_bucket_reset_publishes_the_key_entry_exactly_once_more() {
+            let dir = TestTempDir::new("hub-sync-reset-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+
+            // The recreated bucket holds only the peer's key entry.
+            let peer_entry = rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.peer_key)
+                .unwrap()
+                .unwrap();
+            rig.stand_in.reset_bucket(
+                SYNC_BUCKET,
+                &[(rig.peer_key.as_str(), peer_entry.value.as_slice())],
+            );
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 2);
+            assert_eq!(rig.key_publications(), 2);
+            assert!(rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.own_key)
+                .unwrap()
+                .is_some());
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_key_entry_event_still_starts_a_round() {
+            let dir = TestTempDir::new("hub-sync-peer-key-event");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            let rounds = rig.rounds();
+            let peer_reads = rig.reads(&rig.peer_key);
+
+            // Rewrite the peer's key entry unchanged: only the new revision on the
+            // watch can make the worker look at it again.
+            let peer_entry = rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.peer_key)
+                .unwrap()
+                .unwrap();
+            rig.stand_in
+                .tamper(SYNC_BUCKET, &rig.peer_key, &peer_entry.value)
+                .unwrap();
+            rig.settle().await;
+            assert!(
+                rig.rounds() > rounds,
+                "a peer's key entry event started no round"
+            );
+            assert!(rig.reads(&rig.peer_key) > peer_reads);
+            assert_eq!(rig.key_publications(), 1);
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            rig.stop().await;
+        }
+
+        /// Vault B's view of vault A as its listed, verified peer, and one sync round of
+        /// B's own worker against the same hub; returns the mode B recorded for A.
+        async fn peer_recorded_mode(rig: &Rig) -> Option<SecretsMode> {
+            let listed = roster(true, "pair");
+            let a_fleet = fleet_stream_key(&fleet_public(&rig.a_pem));
+            let view = HubBindings::join(
+                B,
+                &listed,
+                &json!({"peers":[{
+                    "fingerprint":FP,"class":"computer","pairing_id":"pair","machine_id":A,
+                    "key_record":{"keys":{"fleet_record_ed25519":{"pub":a_fleet}}}
+                }]}),
+            )
+            .unwrap();
+            let (_bindings, bound) = watch::channel(Some(view));
+            let (_pairings, paired) = watch::channel(Some(listed));
+            let mut worker = Worker {
+                store: Arc::clone(&rig.b),
+                hub: Arc::new(rig.stand_in.client(B)),
+                views: Views {
+                    bindings: bound,
+                    pairings: paired,
+                },
+                keys: Arc::default(),
+                progress: Progress::default(),
+                outgoing: Arc::default(),
+            };
+            worker.reconcile().await.unwrap();
+            rig.b
+                .sync_status()
+                .unwrap()
+                .peer_secrets_modes()
+                .remove(FP)
+                .flatten()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_switch_commit_publishes_the_key_entry_once_more_and_the_peer_records_fleet() {
+            let dir = TestTempDir::new("hub-sync-secrets-mode-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+            assert_eq!(
+                peer_recorded_mode(&rig).await,
+                Some(SecretsMode::Forwarded)
+            );
+            rig.settle().await;
+            let lists = rig.writes(OUTGOING);
+            let own_writes = rig.writes(&rig.own_key);
+
+            // Commit this vault's switch: an empty inventory prepares nothing, so the
+            // commit only writes the mode.
+            let guard = credentials_core::fleet_record_guard::FleetRecordGuard::new(A.into());
+            let now = chrono::Utc::now().timestamp_millis();
+            let run = guard
+                .prepare_secret_switch(&rig.store, now, &[])
+                .unwrap()
+                .unwrap();
+            guard
+                .commit_secret_switch(&rig.store, &run.run_id, now.try_into().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(rig.store.secrets_mode().unwrap(), SecretsMode::Fleet);
+
+            // The commit's store write wakes the worker, which publishes the changed
+            // entry once on the same connection, and its echo starts nothing more.
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), own_writes + 1);
+            assert_eq!(rig.key_publications(), 2);
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), own_writes + 1);
+            assert_eq!(rig.key_publications(), 2);
+            // The same keys sign the new entry, so no peer is started over.
+            assert_eq!(rig.writes(OUTGOING), lists);
+            assert_eq!(peer_recorded_mode(&rig).await, Some(SecretsMode::Fleet));
+            rig.stop().await;
+        }
     }
 }
 
@@ -1857,6 +2611,7 @@ mod permission_retry_tests {
                     },
                     keys: Arc::default(),
                     progress: Progress::default(),
+                    outgoing: Arc::default(),
                 },
                 _bindings: bindings,
                 _pairings: pairings,
@@ -1869,13 +2624,13 @@ mod permission_retry_tests {
     }
 
     #[derive(Clone)]
-    struct Capture {
-        logs: Arc<Mutex<Vec<(String, String)>>>,
+    pub(super) struct Capture {
+        pub(super) logs: Arc<Mutex<Vec<(String, String)>>>,
         signaled: mpsc::UnboundedSender<()>,
     }
 
     impl Capture {
-        fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
+        pub(super) fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
             let (signaled, signals) = mpsc::unbounded_channel();
             (
                 Self {
@@ -1886,7 +2641,7 @@ mod permission_retry_tests {
             )
         }
 
-        fn count(&self, level: &str) -> usize {
+        pub(super) fn count(&self, level: &str) -> usize {
             self.logs
                 .lock()
                 .unwrap()
@@ -2043,5 +2798,353 @@ mod permission_retry_tests {
         assert_eq!(capture.count("ERROR"), 0);
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod round_pace_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use credentials_core::{sync_seal::SecretsMode, test_support::TestTempDir};
+    use tokio::{sync::mpsc, time::Instant};
+    use tracing::instrument::WithSubscriber;
+
+    use super::{
+        permission_retry_tests::Capture,
+        tests::{binding, fleet_public, roster, signing_pem, vault, A, B},
+        *,
+    };
+    use crate::federation::hub::{
+        stand_in::{StandIn, StandInClient},
+        HubWatch,
+    };
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// The delays after the free repeats: 250 ms doubling each time, capped at 30 s.
+    const PACED_MS: [u64; 10] = [
+        250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+    ];
+
+    fn ask_again(pace: &mut RoundPace, reason: RunAgain) -> Option<Duration> {
+        let now = Instant::now();
+        pace.again(now, reason).map(|next| next - now)
+    }
+
+    /// Capture the pacing log lines on this thread. Every test that reaches a pacing
+    /// log site holds one. Tracing caches, for all threads, whether a log site is
+    /// enabled when the site is first reached; a test that first reached it with no
+    /// subscriber could leave it cached as disabled while another test captures.
+    fn capture() -> (Capture, tracing::subscriber::DefaultGuard) {
+        let (capture, _) = Capture::new();
+        let guard = tracing::subscriber::set_default(capture.clone());
+        tracing::callsite::rebuild_interest_cache();
+        (capture, guard)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn round_pace_allows_three_free_repeats_then_doubles_to_thirty_seconds() {
+        let _logs = capture();
+        let mut pace = RoundPace::default();
+        for _ in 0..RoundPace::FREE_REPEATS {
+            assert_eq!(ask_again(&mut pace, RunAgain::ViewsMoved), None);
+            assert_eq!(pace.gate(Instant::now()), None);
+        }
+        for expected in PACED_MS {
+            assert_eq!(
+                ask_again(&mut pace, RunAgain::ViewsMoved),
+                Some(ms(expected))
+            );
+            tokio::time::advance(ms(expected)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn round_pace_gate_holds_rounds_until_the_paced_time() {
+        let _logs = capture();
+        let mut pace = RoundPace::default();
+        for _ in 0..RoundPace::FREE_REPEATS {
+            ask_again(&mut pace, RunAgain::ViewsMoved);
+        }
+        let next = pace
+            .again(Instant::now(), RunAgain::ViewsMoved)
+            .expect("the fourth repeat is paced");
+        assert_eq!(pace.gate(Instant::now()), Some(next));
+        tokio::time::advance(ms(249)).await;
+        assert_eq!(pace.gate(Instant::now()), Some(next));
+        tokio::time::advance(ms(1)).await;
+        assert_eq!(pace.gate(Instant::now()), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn round_pace_settled_resets_to_free_repeats_and_the_first_delay() {
+        let _logs = capture();
+        let mut pace = RoundPace::default();
+        for _ in 0..RoundPace::FREE_REPEATS + 3 {
+            ask_again(&mut pace, RunAgain::ViewsMoved);
+        }
+        assert!(pace.gate(Instant::now()).is_some());
+        pace.settled();
+        assert_eq!(pace.gate(Instant::now()), None);
+        for _ in 0..RoundPace::FREE_REPEATS {
+            assert_eq!(ask_again(&mut pace, RunAgain::ViewsMoved), None);
+        }
+        assert_eq!(ask_again(&mut pace, RunAgain::ViewsMoved), Some(ms(250)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn round_pace_names_the_starting_reason_and_sums_reasons_at_most_once_a_minute() {
+        let (capture, _default) = capture();
+        let lines = || capture.logs.lock().unwrap().clone();
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut pace = RoundPace::default();
+        for _ in 0..RoundPace::FREE_REPEATS {
+            pace.again(start, RunAgain::ViewsMoved);
+        }
+        assert!(lines().is_empty());
+        pace.again(start, RunAgain::RestoreStoreRetry);
+        assert_eq!(capture.count("WARN"), 1);
+        assert!(lines()[0].1.contains("reason=\"restore_store_retry\""));
+
+        // Reasons are counted from the warning on, and summed no sooner than a
+        // minute after the previous line.
+        pace.again(at(10), RunAgain::ReceiveIncomingMoved);
+        pace.again(at(30), RunAgain::RestoreStoreRetry);
+        pace.again(at(59), RunAgain::RestoreStoreRetry);
+        assert_eq!(capture.count("INFO"), 0);
+        pace.again(at(60), RunAgain::RestoreStoreRetry);
+        assert_eq!(capture.count("INFO"), 1);
+        assert!(lines()[1]
+            .1
+            .contains("reasons=restore_store_retry=3 receive_incoming_moved=1;"));
+        pace.again(at(90), RunAgain::ViewsMoved);
+        pace.again(at(119), RunAgain::ViewsMoved);
+        assert_eq!(capture.count("INFO"), 1);
+        pace.again(at(120), RunAgain::StreamTrusted);
+        assert_eq!(capture.count("INFO"), 2);
+        assert!(lines()[2]
+            .1
+            .contains("reasons=views_moved=2 stream_trusted=1;"));
+
+        pace.settled();
+        assert_eq!(capture.count("INFO"), 3);
+        assert!(lines()[3].1.contains("vault sync rounds settled"));
+        assert_eq!(capture.count("WARN"), 1);
+        for line in lines() {
+            assert!(!line.1.contains(A) && !line.1.contains(B), "{line:?}");
+        }
+    }
+
+    /// This vault's client on the StandIn hub. Reads of peer B's key entry alternate
+    /// between two sync keys that B's fleet key signed, without writing anything to the
+    /// hub, so no watch event reports a change: the churn is visible only to this
+    /// vault's own reads, and each round finds B's key moved when the restore check
+    /// reads it again. Every repeat is therefore one the rounds drive themselves. Each
+    /// round reads B's entry addressed to this vault once; that read reports the paused
+    /// clock's time.
+    struct ChurningPeerKey {
+        client: StandInClient,
+        keys: [Vec<u8>; 2],
+        reads: AtomicUsize,
+        rounds: mpsc::UnboundedSender<Instant>,
+    }
+
+    #[async_trait::async_trait]
+    impl Hub for ChurningPeerKey {
+        fn box_id(&self) -> &str {
+            self.client.box_id()
+        }
+
+        fn connection_changes(&self) -> watch::Receiver<u64> {
+            self.client.connection_changes()
+        }
+
+        async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
+            self.client.watch_bucket(bucket).await
+        }
+
+        async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
+            let mut entry = self.client.entry(bucket, key).await;
+            if key == format!("{B}.key") {
+                let reads = self.reads.fetch_add(1, Ordering::Relaxed);
+                if let Ok(Some(entry)) = &mut entry {
+                    entry.value.clone_from(&self.keys[reads % 2]);
+                }
+            } else if key == format!("{B}.{A}") {
+                let _ = self.rounds.send(Instant::now());
+            }
+            entry
+        }
+
+        async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> Result<u64, HubError> {
+            self.client.create(bucket, key, value).await
+        }
+
+        async fn update(
+            &self,
+            bucket: &str,
+            key: &str,
+            value: Vec<u8>,
+            revision: u64,
+        ) -> Result<u64, HubError> {
+            self.client.update(bucket, key, value, revision).await
+        }
+    }
+
+    /// A sync worker for vault A whose rounds never settle because B's key keeps
+    /// moving between reads (see [`ChurningPeerKey`]).
+    struct Churning {
+        _dir: TestTempDir,
+        stand_in: StandIn,
+        /// B's first signed key entry, as stored on the hub.
+        b_key: Vec<u8>,
+        bindings: watch::Sender<Option<HubBindings>>,
+        _pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+        started: mpsc::UnboundedReceiver<Instant>,
+        capture: Capture,
+        task: tokio::task::JoinHandle<()>,
+        released: std::sync::Weak<EncryptedStore>,
+    }
+
+    impl Churning {
+        async fn start(name: &str) -> Self {
+            let dir = TestTempDir::new(name);
+            let b_pem = signing_pem(32);
+            let keys = [
+                vault(&dir, "b1", &b_pem).ensure_sync_key().unwrap(),
+                vault(&dir, "b2", &b_pem).ensure_sync_key().unwrap(),
+            ]
+            .map(|public| sign_key(B, &public, SecretsMode::Forwarded, &b_pem).unwrap());
+            let stand_in = StandIn::new();
+            put(&stand_in.client(B), &format!("{B}.key"), &keys[0])
+                .await
+                .unwrap();
+            let b_key = keys[0].clone();
+            let listed = roster(true, "pair");
+            let (bindings, bound) =
+                watch::channel(Some(binding(&listed, "pair", &fleet_public(&b_pem))));
+            let (pairings, paired) = watch::channel(Some(listed));
+            let (rounds, started) = mpsc::unbounded_channel();
+            let store = vault(&dir, "a", &signing_pem(31));
+            let released = Arc::downgrade(&store);
+            let worker = Worker {
+                store,
+                hub: Arc::new(ChurningPeerKey {
+                    client: stand_in.client(A),
+                    keys,
+                    reads: AtomicUsize::new(0),
+                    rounds,
+                }),
+                views: Views {
+                    bindings: bound,
+                    pairings: paired,
+                },
+                keys: Arc::default(),
+                progress: Progress::default(),
+                outgoing: Arc::default(),
+            };
+            let (capture, _signals) = Capture::new();
+            let task = tokio::spawn(worker.run().with_subscriber(capture.clone()));
+            Self {
+                _dir: dir,
+                stand_in,
+                b_key,
+                bindings,
+                _pairings: pairings,
+                started,
+                capture,
+                task,
+                released,
+            }
+        }
+
+        /// When the next round started.
+        async fn next_round(&mut self) -> Instant {
+            self.started.recv().await.unwrap()
+        }
+
+        async fn stop(self) {
+            self.task.abort();
+            assert!(self.task.await.unwrap_err().is_cancelled());
+            // Rounds run back to back here, so a store call can still be running on a
+            // blocking thread when the task is cancelled. Wait for it to let go of the
+            // store: on Windows an open store file keeps the test directory from being
+            // removed, and the next run of this test then finds it in place.
+            for _ in 0..1_000 {
+                if self.released.strong_count() == 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the worker's store was still held ten seconds after the task was cancelled");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_key_that_keeps_moving_paces_rounds_instead_of_repeating_them() {
+        let mut rig = Churning::start("sync-round-pace").await;
+        let mut times = vec![rig.next_round().await];
+        let free = RoundPace::FREE_REPEATS as usize;
+        for _ in 0..free + PACED_MS.len() - 1 {
+            times.push(rig.next_round().await);
+        }
+        let gaps: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let mut expected = vec![Duration::ZERO; free];
+        expected.extend(PACED_MS[..PACED_MS.len() - 1].iter().map(|&millis| ms(millis)));
+        assert_eq!(gaps, expected, "rounds between starts");
+
+        let lines = rig.capture.logs.lock().unwrap().clone();
+        let warnings: Vec<_> = lines.iter().filter(|(level, _)| level == "WARN").collect();
+        assert_eq!(warnings.len(), 1, "{lines:?}");
+        assert!(
+            warnings[0].1.contains("reason=\"restore_peer_key_moved\""),
+            "{lines:?}"
+        );
+        // The first summary follows the warning by at least a minute; by then every
+        // paced round has asked again for the same reason.
+        assert!(
+            lines.iter().any(|(level, fields)| level == "INFO"
+                && fields.contains("reasons=restore_peer_key_moved=8;")),
+            "{lines:?}"
+        );
+        rig.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_write_or_view_change_starts_a_round_at_once_while_paced() {
+        let mut rig = Churning::start("sync-round-pace-outside").await;
+        let free = RoundPace::FREE_REPEATS as usize;
+        // Run until the last round asked again and was paced 16 s out.
+        let sixteen = PACED_MS.iter().position(|&millis| millis == 16_000).unwrap();
+        let mut last = rig.next_round().await;
+        for _ in 0..free + sixteen {
+            last = rig.next_round().await;
+        }
+
+        // Half way through that wait, peer B rewrites its key entry. The round that
+        // reads it starts at once instead of waiting out the pace.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        rig.stand_in
+            .tamper(SYNC_BUCKET, &format!("{B}.key"), &rig.b_key)
+            .unwrap();
+        let peer_round = rig.next_round().await;
+        assert_eq!(peer_round - last, Duration::from_secs(8), "peer write");
+
+        // That round asked again on its own; the repeat is still paced, at the next
+        // step rather than from the start.
+        let repeat = rig.next_round().await;
+        assert_eq!(repeat - peer_round, ms(PACED_MS[sixteen + 1]), "repeat");
+
+        // A binding view change during the next paced wait also starts a round at once.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        rig.bindings.send_modify(|_| {});
+        let view_round = rig.next_round().await;
+        assert_eq!(view_round - repeat, Duration::from_secs(5), "view change");
+        let repeat = rig.next_round().await;
+        assert_eq!(repeat - view_round, ms(30_000), "repeat after view change");
+        rig.stop().await;
     }
 }

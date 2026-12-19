@@ -9,7 +9,7 @@ use super::{
     hub_binding::{HubBindings, HubMember},
     hub_manifest_reporter::{pem, store_work},
     sync_reader::{outgoing_generation, seal_to},
-    sync_writer::{write_entry, Identity, SyncError, Views, SYNC_BUCKET},
+    sync_writer::{write_entry, Identity, RunAgain, SyncError, Views, SYNC_BUCKET},
 };
 
 fn absent(bindings: &HubBindings, target: &SyncRemovalTarget) -> bool {
@@ -19,14 +19,16 @@ fn absent(bindings: &HubBindings, target: &SyncRemovalTarget) -> bool {
     )
 }
 
+/// End streams to confirmed former peers. Returns why the sync round should run again,
+/// if it should.
 pub(super) async fn finish_removals(
     store: &Arc<EncryptedStore>,
     hub: &dyn Hub,
     views: &Views,
     identity: &Identity,
-) -> Result<bool, SyncError> {
+) -> Result<Option<RunAgain>, SyncError> {
     let (Some(bindings), Some(pairings)) = (views.binding_view(), views.pairing_view()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let targets = {
         let store = Arc::clone(store);
@@ -38,10 +40,10 @@ pub(super) async fn finish_removals(
     for target in &targets {
         *former_boxes.entry(target.box_id.clone()).or_default() += 1;
     }
-    let mut again = false;
+    let mut again = None;
     for target in targets {
         if !views.current() {
-            return Ok(true);
+            return Ok(Some(RunAgain::ViewsMoved));
         }
         // The paired view may learn of a re-pair before the joined binding
         // watch catches up. Absence in the older join is not confirmation.
@@ -71,7 +73,8 @@ pub(super) async fn finish_removals(
             .map_err(|_| SyncError::Other)?;
             continue;
         }
-        again |= finish_one(store, hub, views, identity, Arc::new(target)).await?;
+        let reason = finish_one(store, hub, views, identity, Arc::new(target)).await?;
+        again = again.or(reason);
     }
     Ok(again)
 }
@@ -82,7 +85,7 @@ async fn finish_one(
     views: &Views,
     identity: &Identity,
     target: Arc<SyncRemovalTarget>,
-) -> Result<bool, SyncError> {
+) -> Result<Option<RunAgain>, SyncError> {
     let own_box = hub.box_id();
     {
         let (store, target, views, own_box) = (
@@ -98,7 +101,7 @@ async fn finish_one(
         .await
         .map_err(|_| SyncError::Other)?;
         if !confirmed {
-            return Ok(false);
+            return Ok(None);
         }
     }
     let Some(public) = target.public.as_ref() else {
@@ -106,7 +109,7 @@ async fn finish_one(
         store_work(move || store.finish_sync_removal_end(&target, None))
             .await
             .map_err(|_| SyncError::Other)?;
-        return Ok(true);
+        return Ok(Some(RunAgain::RemovalEnded));
     };
     let name = format!("{own_box}.{}", target.box_id);
     let prior = hub.entry(SYNC_BUCKET, &name).await.map_err(SyncError::from)?;
@@ -133,7 +136,7 @@ async fn finish_one(
         .map_err(|_| SyncError::Other)?
     };
     let Some(generation) = generation else {
-        return Ok(false);
+        return Ok(None);
     };
     let bytes = seal_to(
         (own_box, &identity.hybrid_id),
@@ -144,7 +147,7 @@ async fn finish_one(
     )
     .map_err(|_| SyncError::Other)?;
     if !views.current() {
-        return Ok(true);
+        return Ok(Some(RunAgain::ViewsMoved));
     }
     write_entry(hub, &name, prior.as_ref(), bytes)
         .await
@@ -153,5 +156,5 @@ async fn finish_one(
     store_work(move || store.finish_sync_removal_end(&target, Some(generation)))
         .await
         .map_err(|_| SyncError::Other)?;
-    Ok(true)
+    Ok(Some(RunAgain::RemovalEnded))
 }

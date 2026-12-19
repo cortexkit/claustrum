@@ -2499,6 +2499,7 @@ pub(super) fn remove_credential_rows_tx(
     if n == 0 {
         return Ok(None);
     }
+    super::fleet_records::secrets::invalidate_credential_pin(tx, credential_id)?;
     if sync::sync_schema_present(tx)? {
         tx.execute(
             "DELETE FROM sync_credential_labels WHERE credential_id = ?1",

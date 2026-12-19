@@ -2,11 +2,20 @@
 
 use super::*;
 use crate::federation::is_lower_hex_16_bytes;
+use crate::sync_seal::SecretsMode;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::Path;
 
 const STATUS_BINDINGS: &str = "sync.status_bindings";
+/// The secrets mode each verified peer's signed key entry states, as
+/// `[fingerprint, stream_key, mode]` rows. Like the binding view this is a
+/// status observation, not authority: nothing may gate on it except the switch
+/// preflight, which must treat a missing or stale value as unknown. Rows are
+/// dropped when the peer leaves the binding view, when its key entry stops
+/// verifying, or when its stream is replaced, so the list never outgrows the
+/// bound peers.
+const STATUS_SECRETS_MODES: &str = "sync.status_secrets_modes";
 pub const SYNC_HANDOVER_UNAVAILABLE: &str = "handover_unavailable";
 
 #[derive(Debug, Serialize)]
@@ -38,8 +47,15 @@ pub struct SyncPeerStatus {
     pub duplicates: u64,
     pub first_abandon_generation: Option<String>,
     pub retained_abandon_id: Option<String>,
+    /// The feedback floor in this peer's retained list: the highest generation of this
+    /// vault's stream that the peer reports having applied. Comparing it with
+    /// `last_delivered` shows whether the peer has applied everything delivered to it.
+    pub retained_for_you_floor: Option<String>,
     pub refusal_counts: BTreeMap<String, u64>,
     pub conditions: Vec<String>,
+    /// What the peer's last verified key entry says about its secret
+    /// permissions; `None` (JSON `null`) when it said nothing or is unknown.
+    pub secrets_mode: Option<SecretsMode>,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,6 +66,22 @@ pub struct SyncHeldRow {
 }
 
 impl SyncStatus {
+    /// The mode each paired vault's last verified key entry states, by device
+    /// fingerprint, for every fingerprint the binding view lists. A fingerprint
+    /// whose bound stream is not exactly one, or whose entry stated no mode, maps
+    /// to `None`: unknown, which the secrets switch's readiness check treats as
+    /// not switched.
+    pub fn peer_secrets_modes(&self) -> BTreeMap<String, Option<SecretsMode>> {
+        let mut modes = BTreeMap::new();
+        for peer in self.peers.iter().filter(|peer| peer.bound == Some(true)) {
+            modes
+                .entry(peer.fingerprint.clone())
+                .and_modify(|mode| *mode = None)
+                .or_insert(peer.secrets_mode);
+        }
+        modes
+    }
+
     /// Open a consistent snapshot without acquiring the writer lease or seeding sync state.
     pub fn read(path: &Path, key: &MasterKey) -> Result<Self, StoreOpError> {
         let conn = crate::usable::open_store_read_only(path)
@@ -62,6 +94,15 @@ impl SyncStatus {
 }
 
 impl EncryptedStore {
+    /// The same report as [`SyncStatus::read`], from one snapshot of the open store,
+    /// for daemon checks that must not wait for the writer lease.
+    pub fn sync_status(&self) -> Result<SyncStatus, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let read = conn.unchecked_transaction()?;
+            read_status(&read, &self.key)
+        })?)
+    }
+
     pub fn sync_degraded(&self) -> Result<bool, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             conn.query_row(
@@ -92,7 +133,13 @@ impl EncryptedStore {
             if federation_store::read_setting(tx, STATUS_BINDINGS)?.as_deref() != Some(&encoded) {
                 federation_store::write_setting_tx(tx, STATUS_BINDINGS, &encoded)?;
             }
-            Ok(())
+            edit_secrets_modes_tx(tx, |modes| {
+                modes.retain(|(fingerprint, stream, _)| {
+                    bindings
+                        .iter()
+                        .any(|(fp, st, _)| fp == fingerprint && st == stream)
+                });
+            })
         })?)
     }
 
@@ -128,6 +175,66 @@ impl EncryptedStore {
 
 type Binding = (String, String, String);
 type Peers = BTreeMap<(String, String), SyncPeerStatus>;
+type SecretsModes = Vec<(String, String, SecretsMode)>;
+
+fn read_secrets_modes(conn: &Connection) -> rusqlite::Result<Option<SecretsModes>> {
+    federation_store::read_setting(conn, STATUS_SECRETS_MODES)?
+        .map(|view| {
+            serde_json::from_str(&view)
+                .map_err(|_| rusqlite_err("invalid sync status secrets modes"))
+        })
+        .transpose()
+}
+
+/// Change the recorded secrets modes inside the caller's write transaction.
+/// An unreadable stored value is replaced rather than reported: it is only a
+/// status observation and must never stop a sync write.
+pub(super) fn edit_secrets_modes_tx(
+    tx: &rusqlite::Transaction<'_>,
+    edit: impl FnOnce(&mut SecretsModes),
+) -> rusqlite::Result<()> {
+    let stored = federation_store::read_setting(tx, STATUS_SECRETS_MODES)?;
+    let mut modes: SecretsModes = stored
+        .as_deref()
+        .and_then(|view| serde_json::from_str(view).ok())
+        .unwrap_or_default();
+    edit(&mut modes);
+    modes.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let encoded = serde_json::to_string(&modes)
+        .map_err(|_| rusqlite_err("could not encode sync status secrets modes"))?;
+    // Leave the store untouched while no peer has ever stated a mode.
+    if stored.as_deref() != Some(&encoded) && (stored.is_some() || !modes.is_empty()) {
+        federation_store::write_setting_tx(tx, STATUS_SECRETS_MODES, &encoded)?;
+    }
+    Ok(())
+}
+
+/// Record what a just-verified key entry says for this stream, and forget the
+/// fingerprint's other streams, which the verified target has just replaced.
+pub(super) fn record_verified_secrets_mode_tx(
+    tx: &rusqlite::Transaction<'_>,
+    fingerprint: &str,
+    stream_key: &str,
+    mode: Option<SecretsMode>,
+) -> rusqlite::Result<()> {
+    edit_secrets_modes_tx(tx, |modes| {
+        modes.retain(|(fp, _, _)| fp != fingerprint);
+        if let Some(mode) = mode {
+            modes.push((fingerprint.into(), stream_key.into(), mode));
+        }
+    })
+}
+
+/// Forget the mode of a stream whose current key entry did not verify.
+pub(super) fn forget_secrets_mode_tx(
+    tx: &rusqlite::Transaction<'_>,
+    fingerprint: &str,
+    stream_key: &str,
+) -> rusqlite::Result<()> {
+    edit_secrets_modes_tx(tx, |modes| {
+        modes.retain(|(fp, stream, _)| fp != fingerprint || stream != stream_key);
+    })
+}
 
 fn peer<'a>(peers: &'a mut Peers, fingerprint: &str, stream: &str) -> &'a mut SyncPeerStatus {
     peers
@@ -157,6 +264,9 @@ fn read_status(conn: &Connection, key: &MasterKey) -> rusqlite::Result<SyncStatu
             peer.bound = Some(true);
             peer.box_id = Some(box_id.clone());
         }
+    }
+    for (fingerprint, stream, mode) in read_secrets_modes(conn)?.unwrap_or_default() {
+        peer(&mut peers, &fingerprint, &stream).secrets_mode = Some(mode);
     }
     let mut stmt = conn.prepare(
         "SELECT fingerprint, stream_key, box, written_generation, delivered_generation,
@@ -202,6 +312,7 @@ fn read_status(conn: &Connection, key: &MasterKey) -> rusqlite::Result<SyncStatu
             p.retained_items = Some(list.items.len());
             p.retained_notes = Some(list.notes.len());
             p.retained_abandon_id.clone_from(&list.abandon_id);
+            p.retained_for_you_floor = Some(list.for_you.floor.clone());
         } else if !p
             .conditions
             .iter()

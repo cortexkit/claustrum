@@ -13,8 +13,10 @@ pub const MAX_SECRET_JSON_INTEGER: u64 = (1 << 53) - 1;
 pub const USE_STATEMENT_V2: &str = "ck-secret-use-statement/v2";
 pub const FLOW_STATEMENT_V2: &str = "ck-secret-flow-statement/v2";
 pub const USE_STATEMENT_V3: &str = "ck-secret-use-statement/v3";
+pub const USE_STATEMENT_FLEET: &str = "ck-secret-use-statement/v4";
 pub const FLOW_STATEMENT_V3: &str = "ck-secret-flow-statement/v3";
 pub const LOCAL_USE_STATEMENT: &str = "ck-secret-local-use-statement/v1";
+pub const LOCAL_USE_STATEMENT_FLEET: &str = "ck-secret-local-use-statement/v2";
 pub const LOCAL_USE_STATEMENT_TAG: &[u8] = b"ck-secret-local-use-statement/v1";
 pub const MAX_LOCAL_COMMAND_BYTES: usize = 2048;
 pub const MAX_LOCAL_WORKDIR_BYTES: usize = 1024;
@@ -22,6 +24,30 @@ pub const MAX_LOCAL_PURPOSE_BYTES: usize = 512;
 pub const MAX_LOCAL_EXPECTS_BYTES: usize = 512;
 pub const MAX_SSH_CARD_KEY_ID_BYTES: usize = 256;
 pub const MAX_SSH_USERAUTH_BYTES: usize = 8192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseStatementMode {
+    Forwarded,
+    Fleet,
+}
+
+/// Only secret-use statements bind the vault mode. Flow, connection and delete
+/// statements have their own tags and are not classified as forwarded use.
+pub fn use_statement_mode(statement: &serde_json::Value) -> Option<UseStatementMode> {
+    match (statement["v"].as_str()?, statement.get("mode")) {
+        (
+            "ck-secret-use-statement/v1"
+            | USE_STATEMENT_V2
+            | USE_STATEMENT_V3
+            | LOCAL_USE_STATEMENT,
+            None,
+        ) => Some(UseStatementMode::Forwarded),
+        (USE_STATEMENT_FLEET | LOCAL_USE_STATEMENT_FLEET, Some(mode)) if mode == "fleet" => {
+            Some(UseStatementMode::Fleet)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LocalUseKind {
@@ -728,6 +754,75 @@ pub fn approval_statement_for_asker<'a>(
         statement["asking_member_id"] = json!(asking_member);
     }
     statement
+}
+
+/// A fleet card's local choices never extend to a head's workers.
+pub fn fleet_approval_statement(
+    id: &str,
+    member: &str,
+    incarnation: &str,
+    call: &super::SecretUse,
+    destination: &super::SecretScope,
+    expiry: i64,
+) -> Result<serde_json::Value, SecretError> {
+    use serde_json::json;
+    if let super::UseTarget::LocalProgram(local) = &call.target {
+        return fleet_local_approval_statement(id, member, incarnation, call, local, None, expiry);
+    }
+    let subject = AgentApprovalSubject {
+        coverage: "scope",
+        ..AgentApprovalSubject::from(call)
+    };
+    let mut statement =
+        approval_statement_for_asker(id, member, incarnation, subject, destination, expiry, "");
+    statement["v"] = json!(USE_STATEMENT_FLEET);
+    statement["mode"] = json!("fleet");
+    statement["durations"] = json!(["once", "session"]);
+    Ok(statement)
+}
+
+/// A fleet card's local-program statement: the v1 local statement's members under the
+/// v2 tag, with `mode: "fleet"` and no asker. An SSH statement names the vault's
+/// enrolled key by `fingerprint` and offers only `once`.
+pub fn fleet_local_approval_statement(
+    id: &str,
+    member: &str,
+    incarnation: &str,
+    call: &super::SecretUse,
+    local: &LocalUse,
+    fingerprint: Option<&str>,
+    expiry: i64,
+) -> Result<serde_json::Value, SecretError> {
+    use serde_json::json;
+    let mut statement = local_approval_statement(
+        id,
+        member,
+        incarnation,
+        call,
+        local,
+        fingerprint,
+        expiry,
+        "",
+    )?;
+    statement["v"] = json!(LOCAL_USE_STATEMENT_FLEET);
+    statement["mode"] = json!("fleet");
+    if local.is_ssh() {
+        statement["durations"] = json!(["once"]);
+    }
+    check_fleet_ssh_durations(&statement)?;
+    Ok(statement)
+}
+
+/// A fleet vault settles an SSH signing answer only as `once`, so it refuses to file a
+/// fleet SSH statement that offers any other duration, such as v1's `hour`.
+pub fn check_fleet_ssh_durations(statement: &serde_json::Value) -> Result<(), SecretError> {
+    if statement["v"] == LOCAL_USE_STATEMENT_FLEET
+        && statement["program"] == "ssh"
+        && statement["durations"] != serde_json::json!(["once"])
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -362,12 +362,14 @@ impl Carrier {
         let carrier = &surface.fleet_carrier;
         let mut retry_at = None;
         let mut recheck_failed = false;
+        let mut answers_waiting = false;
         loop {
             let now = now_ms();
             // A wake after a deadline must not make that deadline disappear
             // from the schedule before evaluation notices the elapsed time.
             let work = guard.recheck_work(surface.store(), last_rechecked);
             let needs_retry = recheck_failed
+                || answers_waiting
                 || carrier.adoption_pending()
                 || work.as_ref().map_or(true, |work| work.retry);
             let deadline = work
@@ -396,8 +398,69 @@ impl Carrier {
             };
             let _serial = carrier.serial.lock().await;
             last_rechecked = now_ms();
+            // A committed card answer changes the store, which wakes this loop.
+            answers_waiting = carrier.settle_card_answers(&surface, client.as_ref()).await;
             recheck_failed = !carrier.recheck(&surface, client.as_ref(), trigger).await;
         }
+    }
+
+    /// Give the guard the exact container of each record-backed card answer, then check
+    /// each waiting local answer against a fresh key book read. Returns whether some answer
+    /// still waits because the key book or the store could not be read. Callers hold `serial`.
+    pub(crate) async fn settle_card_answers(
+        &self,
+        surface: &Arc<ReadSurface>,
+        client: Option<&OutboundClient>,
+    ) -> bool {
+        let Some(guard) = surface.fleet_record_guard() else {
+            return false;
+        };
+        let store = surface.store();
+        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+        let (Ok(containers), Ok(waiting)) = (
+            store.fleet_card_answer_containers(now),
+            store.fleet_card_answers_unverified(now),
+        ) else {
+            tracing::warn!("fleet card answers could not be read");
+            return true;
+        };
+        if containers.is_empty() && !waiting {
+            return false;
+        }
+        let callosum = self.callosum(client);
+        let sink = Sink {
+            callosum: callosum.clone(),
+            surface,
+        };
+        let mut retry = false;
+        for container in containers {
+            let delivered = guard
+                .deliver(
+                    store,
+                    &container,
+                    now_ms,
+                    keybook::read(&callosum, guard, store),
+                    &sink,
+                )
+                .await;
+            // Only a delivery the guard finished can show that it refused the container.
+            if delivered.is_err() || store.finish_fleet_card_answer_delivery(&container).is_err() {
+                tracing::warn!("fleet card answer delivery failed");
+                retry = true;
+            }
+        }
+        if !waiting {
+            return retry;
+        }
+        // An unreadable key book is not a refusal: the answer waits until its deadline.
+        let Some(keys) = keybook::read(&callosum, guard, store).await else {
+            return true;
+        };
+        if store.settle_fleet_card_answers(&keys, now).is_err() {
+            tracing::warn!("fleet card answers could not be verified");
+            return true;
+        }
+        retry
     }
 }
 

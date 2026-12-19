@@ -163,10 +163,12 @@ impl EncryptedStore {
                 rows: vec![RowInput {
                     holder: Holder::Agent {
                         agent_id: input.agent_id.clone(),
+                        workers: None,
                     },
                     subject: Subject {
                         kind: SubjectKind::Bot,
                         id: format!("github_app:{app_id}"),
+                        destination: None,
                     },
                     resource: Some(Resource {
                         kind: ResourceKind::Repository,
@@ -174,6 +176,7 @@ impl EncryptedStore {
                         label: repo.clone(),
                     }),
                     actions: Vec::new(),
+                    methods: None,
                     groups: groups
                         .into_iter()
                         .map(|group| group.grant_group())

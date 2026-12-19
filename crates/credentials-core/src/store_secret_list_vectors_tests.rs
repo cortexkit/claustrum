@@ -121,8 +121,34 @@ fn fix_grant_ids(store: &EncryptedStore) {
         .unwrap();
 }
 
-fn case(label: &str, login: bool, used: bool, agent: bool) -> Value {
-    let (_root, store, sender) = setup("secret-list-flow-vector");
+/// `secret.list` on the phone route with the daemon's fleet-page inputs.
+fn list_with(store: &EncryptedStore, page: FleetPageInputs<'_>) -> Value {
+    let now = USED_AT + 1_000;
+    store
+        .secret_approver_operation_with_page(
+            ApproverDevice {
+                class: ApproverClass::Phone,
+                fingerprint: FP,
+            },
+            Some(&ApproverPairing {
+                id: "pair-A".into(),
+                approval_key_fingerprint: None,
+            }),
+            now,
+            &PhoneOperation::List,
+            page,
+            || true,
+            || now,
+        )
+        .unwrap()
+}
+
+fn case(label: &str, login: bool, used: bool, agent: bool, page: FleetPageInputs<'_>) -> Value {
+    // Two tests record these cases at once, and each rig's folder name must be unique in
+    // this process, so number every call.
+    static CASE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = CASE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (_root, store, sender) = setup(&format!("secret-list-flow-vector-{seq}"));
     let (name, scope, material) = if login {
         (
             "login",
@@ -203,7 +229,7 @@ fn case(label: &str, login: bool, used: bool, agent: bool) -> Value {
             "first release commits synchronously"
         );
     }
-    let reply = phone(&store, &PhoneOperation::List);
+    let reply = list_with(&store, page);
     let secrets = reply["secrets"].as_array().unwrap();
     assert_eq!(secrets.len(), 1);
     let secret = &secrets[0];
@@ -240,20 +266,27 @@ fn case(label: &str, login: bool, used: bool, agent: bool) -> Value {
     })
 }
 
-#[test]
-fn secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned() {
-    let emitted = serde_json::to_vec_pretty(&json!({
+fn emit(page: FleetPageInputs<'_>) -> Vec<u8> {
+    serde_json::to_vec_pretty(&json!({
         "v": "ck-secret-list-flow-vectors/v1",
         "cases": [
-            case("api_key_flow_grant", false, false, false),
-            case("api_key_flow_grant_used", false, true, false),
-            case("api_key_agent_and_flow", false, false, true),
-            case("site_login_flow_grant", true, false, false),
+            case("api_key_flow_grant", false, false, false, page),
+            case("api_key_flow_grant_used", false, true, false, page),
+            case("api_key_agent_and_flow", false, false, true, page),
+            case("site_login_flow_grant", true, false, false, page),
         ],
     }))
-    .unwrap();
-    let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/secret-list-flow-v1.json");
+    .unwrap()
+}
+
+fn pinned_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/secret-list-flow-v1.json")
+}
+
+#[test]
+fn secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned() {
+    let emitted = emit(FleetPageInputs::default());
+    let pinned = pinned_path();
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         std::fs::write(&pinned, &emitted).unwrap();
         println!("emitted four CKIOS secret.list flow vectors");
@@ -264,4 +297,38 @@ fn secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned() {
             "vault-emitted CKIOS secret.list flow vector bytes changed",
         );
     }
+}
+
+/// A vault that still forwards answers `secret.list` exactly as before, byte for byte,
+/// even when the daemon hands it a machine id and grant-state reports for the fleet page.
+#[test]
+fn forwarded_secret_list_ignores_the_fleet_page_inputs_byte_for_byte() {
+    use crate::store::fleet_records::{
+        CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState,
+    };
+    let reports: GrantStateReports = [(
+        CopyKey {
+            computer: "deadbeef200000000000000000000000".into(),
+            key: crate::store::fleet_records::RecordKey {
+                id: "ab".repeat(16),
+                digest: "cd".repeat(32),
+            },
+        },
+        GrantStateReport {
+            state: ReportedGrantState::Live,
+            sync: Some(json!({"items": []})),
+            local: false,
+            received_at_ms: USED_AT,
+        },
+    )]
+    .into();
+    let emitted = emit(FleetPageInputs {
+        machine: Some("deadbeef100000000000000000000000"),
+        reports: Some(&reports),
+    });
+    assert_eq!(
+        emitted,
+        std::fs::read(pinned_path()).expect("pinned CKIOS secret.list flow vectors"),
+        "the forwarded secret.list reply changed when given fleet page inputs",
+    );
 }

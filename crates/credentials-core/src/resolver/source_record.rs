@@ -65,6 +65,11 @@ pub fn read_key_source(data_dir: &Path) -> Result<Option<KeySource>, MasterKeyEr
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(MasterKeyError::Io(e)),
     };
+    parse_key_source_record(&raw).map(Some)
+}
+
+/// Parse a key-source record without resolving or reading the key it names.
+pub fn parse_key_source_record(raw: &str) -> Result<KeySource, MasterKeyError> {
     let mut lines = raw.lines();
     let version = lines.next().unwrap_or("<missing>");
     if version != VERSION {
@@ -97,7 +102,7 @@ pub fn read_key_source(data_dir: &Path) -> Result<Option<KeySource>, MasterKeyEr
             "unexpected extra lines".into(),
         ));
     }
-    Ok(Some(source))
+    Ok(source)
 }
 
 fn agree(recorded: &KeySource, requested: &KeySource) -> Result<(), MasterKeyError> {

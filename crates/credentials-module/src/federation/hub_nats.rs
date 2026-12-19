@@ -1,6 +1,7 @@
 //! Production JetStream transport for the vault's shared hub buckets.
 
 use std::{
+    collections::HashMap,
     future::Future,
     sync::{Arc, Mutex},
     time::Duration,
@@ -171,6 +172,7 @@ pub(crate) async fn connect() -> Result<NatsHub, Error> {
         client: Arc::new(client),
         box_id,
         identity: Mutex::new(identity),
+        watch_failures: Mutex::default(),
     })
 }
 
@@ -197,6 +199,8 @@ pub(crate) struct NatsHub {
     client: Arc<HubClient>,
     box_id: String,
     identity: Mutex<InstalledHubIdentity>,
+    /// The last failure text per bucket watch, so a retried failure logs once.
+    watch_failures: Mutex<HashMap<String, String>>,
 }
 
 impl NatsHub {
@@ -254,12 +258,29 @@ impl Hub for NatsHub {
     }
 
     async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
-        let watch = self
-            .client
-            .watch_bucket(bucket)
-            .await
-            .map_err(map_client_error)?;
-        Ok(Box::new(NatsWatch(Some(watch))))
+        let result = self.client.watch_bucket(bucket).await;
+        // Callers retry a failed watch quietly, so this is the one place its cause
+        // is visible. Log each new cause once, and say when the watch opens again.
+        let mut failures = self
+            .watch_failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match result {
+            Ok(watch) => {
+                if failures.remove(bucket).is_some() {
+                    tracing::info!(target: "federation", bucket, "hub bucket watch opened");
+                }
+                Ok(Box::new(NatsWatch(Some(watch))))
+            }
+            Err(error) => {
+                let text = error.to_string();
+                if failures.get(bucket) != Some(&text) {
+                    tracing::warn!(target: "federation", bucket, error = %text, "hub bucket watch failed; retrying");
+                    failures.insert(bucket.to_owned(), text);
+                }
+                Err(map_client_error(error))
+            }
+        }
     }
 
     async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {

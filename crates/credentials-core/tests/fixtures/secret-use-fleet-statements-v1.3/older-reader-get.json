@@ -1,0 +1,15 @@
+{
+  "method": "consent.get",
+  "params": {
+    "clientFeatures": [
+      "secret-use-approval"
+    ],
+    "elicitationId": "el_1"
+  },
+  "reply": {
+    "error": {
+      "code": "elicitation_not_found",
+      "message": "elicitation not found"
+    }
+  }
+}

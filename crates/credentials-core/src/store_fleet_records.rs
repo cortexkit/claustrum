@@ -12,12 +12,26 @@ use super::{
     get_sql_optional_uint, get_sql_uint, sha256_hex_of_bytes, sql_i64, EncryptedStore, StoreOpError,
 };
 
+#[path = "store_fleet_flow_bindings.rs"]
+pub(crate) mod flow_bindings;
 #[path = "store_fleet_record_grants.rs"]
 mod grants;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
+#[path = "store_fleet_off_target.rs"]
+mod off_target;
+#[path = "store_secret_catch_up.rs"]
+mod secret_catch_up;
+#[path = "store_secret_grant_states.rs"]
+mod secret_grant_states;
+#[path = "store_secret_head_stamps.rs"]
+mod secret_head_stamps;
+#[path = "store_secret_switch.rs"]
+pub(crate) mod secret_switch;
+#[path = "store_fleet_record_secrets.rs"]
+pub(crate) mod secrets;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
@@ -25,6 +39,18 @@ pub use keys::{
     RemovedKey,
 };
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
+pub use off_target::InertSecretListing;
+pub use secret_catch_up::SecretCatchUpStatus;
+pub use secret_grant_states::{
+    CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState, GRANT_STATE_FRESH_MS,
+    MAX_GRANT_STATE_RECORDS,
+};
+pub use secret_switch::{
+    card::{SecretSwitchCardAttempt, SecretSwitchCardStatus},
+    commit::SecretSwitchDataStep,
+    LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,
+    SwitchRole, VerifiedHead,
+};
 
 #[cfg(test)]
 #[path = "store_fleet_record_tests.rs"]
@@ -88,6 +114,7 @@ pub enum HoldOutcome {
 
 pub struct FleetRecordTransaction<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
+    store: &'tx EncryptedStore,
     audit_key: &'tx [u8; 32],
     rolled_back_changes: Cell<u64>,
 }
@@ -150,26 +177,18 @@ impl EncryptedStore {
         .map_err(StoreOpError::from)
     }
 
-    /// Record `through` and clear the pause only when `fleet_id` matches the current fleet.
-    pub fn fleet_records_caught_up(
+    /// Run `f` in a transaction that is never committed: whatever it reads is one
+    /// snapshot, and nothing it could write is kept.
+    pub(crate) fn with_fleet_record_read<T>(
         &self,
-        fleet_id: &str,
-        through: u64,
-    ) -> Result<(), StoreOpError> {
-        self.with_fleet_record_transaction(|tx| {
-            let current = tx.current_fleet()?;
-            if current.is_empty() || current != fleet_id {
-                return Ok(());
-            }
-            // SQLite INTEGER is signed; decimal text preserves the full unsigned `through` value.
-            tx.tx.execute(
-                "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) \
-                 VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE \
-                 SET paused = 0, last_through = excluded.last_through",
-                params![current, through.to_string()],
-            )?;
-            Ok(())
-        })
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                f(&FleetRecordTransaction::for_read(&read, self))
+            })
+            .map_err(Into::into)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -309,6 +328,7 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> FleetRecordTransaction<'tx, 'conn> {
         FleetRecordTransaction {
             tx,
+            store,
             audit_key: &store.audit_key,
             rolled_back_changes: Cell::new(0),
         }
@@ -389,13 +409,44 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_execute(
         &self,
         sql: &str,
         params: impl rusqlite::Params,
     ) -> rusqlite::Result<usize> {
         self.tx.execute(sql, params)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_query<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.tx.query_row(sql, params, read)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_query_rows<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<Vec<T>> {
+        let mut stmt = self.tx.prepare(sql)?;
+        let rows = stmt.query_map(params, read)?;
+        rows.collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_preparation_active(&self, id: &str) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT active FROM secret_prepared_records WHERE record_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
     }
 
     pub(crate) fn current_fleet(&self) -> rusqlite::Result<String> {

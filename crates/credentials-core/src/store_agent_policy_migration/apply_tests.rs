@@ -192,6 +192,7 @@ fn unrelated(batch: &Batch, id: &str) -> (RecordKey, Vec<u8>) {
     let mut input = fixtures::grant_input(id.into(), MACHINE);
     input.rows[0].holder = Holder::Agent {
         agent_id: "agent_0000000000000000".into(),
+        workers: None,
     };
     input.rows[0].subject.id = "github_app:100".into();
     input.rows[0].resource = Some(Resource {
@@ -258,6 +259,7 @@ async fn bot_grants_generation_is_current_after_each_writer_commit() {
     let mut input = fixtures::grant_input(id.clone(), MACHINE);
     input.rows[0].holder = Holder::Agent {
         agent_id: bot.agent.clone(),
+        workers: None,
     };
     input.rows[0].subject.id = "github_app:100".into();
     input.rows[0].resource.as_mut().unwrap().key = "github:example-org/new-repo".into();

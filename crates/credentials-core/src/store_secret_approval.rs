@@ -11,6 +11,41 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_providers::catalog::PROVIDER_CATALOG;
 use serde_json::{json, Value};
 
+#[path = "store_secret_approval_fleet.rs"]
+mod fleet;
+pub(super) use fleet::record_entry_filing;
+
+/// The reply that refuses every item of an envelope with one code.
+fn refused_all(envelope: &ApprovalEnvelope, code: &str) -> Value {
+    let results: Vec<Value> = envelope
+        .items
+        .iter()
+        .map(|item| json!({"request_id":item.request_id,"outcome":"refused","code":code}))
+        .collect();
+    json!({ "results": results })
+}
+
+fn is_fleet_card(conn: &rusqlite::Connection, request_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE request_id=?1)",
+        [request_id],
+        |r| r.get(0),
+    )
+}
+
+/// The first refusal code in a reply's per-item results, if any item was refused.
+fn first_refusal(results: &[Value]) -> Option<String> {
+    results
+        .iter()
+        .find(|result| result["outcome"] != "granted")
+        .map(|result| {
+            result["code"]
+                .as_str()
+                .unwrap_or("approval_invalid")
+                .to_owned()
+        })
+}
+
 struct Pending {
     kind: String,
     name: String,
@@ -150,11 +185,17 @@ impl EncryptedStore {
                 grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
             }
             grants.extend(local_permission_rows(conn, agent_id, now)?);
-            grants.extend(crate::fleet_record_guard::fleet_permission_rows(
-                &super::super::fleet_records::FleetRecordTransaction::for_read(&read, self),
-                agent_id,
-                u64::try_from(now).unwrap_or_default(),
+            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
+            let now_ms = u64::try_from(now).unwrap_or_default();
+            // Bot and secret fleet rows share the `fleet:` id space and list together,
+            // sorted by id. Bot rows alone come out in the order they always had.
+            let mut fleet_rows =
+                crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
+            fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
+                &records, agent_id, now_ms,
             )?);
+            fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            grants.extend(fleet_rows);
             Ok(json!({"grants":grants}))
         }).map_err(|_|SecretError::StoreError)
     }
@@ -178,6 +219,14 @@ impl EncryptedStore {
         machine: Option<&str>,
     ) -> Result<Value, SecretError> {
         if crate::fleet_record_guard::is_fleet_permission_id(id) {
+            // A secret row takes the signed secret removal; any other `fleet:` id is a bot
+            // row, revoked exactly as before.
+            if let Some(reply) = self
+                .fenced_write(|tx| self.revoke_fleet_secret_row_tx(tx, id, actor, now, machine))
+                .map_err(|_| SecretError::StoreError)?
+            {
+                return reply;
+            }
             let removed = self
                 .with_fleet_record_transaction_at(
                     || u64::try_from(now).unwrap_or_default(),
@@ -186,8 +235,8 @@ impl EncryptedStore {
                 .map_err(|_| SecretError::StoreError)?;
             return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
         }
-        self.fenced_write(|tx| revoke(tx, &self.audit_key, id, actor, now))
-            .map_err(|_| SecretError::StoreError)
+        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine))
+            .map_err(|_| SecretError::StoreError)?
     }
 
     pub(super) fn secret_delete_request_tx(
@@ -287,13 +336,22 @@ impl EncryptedStore {
         };
         let hash = phone::hex(&payload_hash(bytes));
         let single_entry = !delete && has_single_entry_request(tx, &envelope)?;
+        let fleet_signature = match authority {
+            super::desktop::ApprovalAuthority::FleetDevice { signature, .. } => Some(signature),
+            _ => None,
+        };
         let paired_batch = !delete
             && envelope.items.len() > 1
-            && matches!(authority, super::desktop::ApprovalAuthority::Paired { .. });
+            && (fleet_signature.is_some()
+                || matches!(authority, super::desktop::ApprovalAuthority::Paired { .. }));
         // An exact resend answers with the first reply: its requests are consumed,
         // so re-running the items would hide grants that already exist. The phone
         // signature, or the separately gated development admission, was checked
-        // before consulting replies. Replies retain the envelope's fingerprint.
+        // before consulting replies. A fleet device's envelope is only parsed so far;
+        // its resend still reads back only a reply committed for the same envelope bytes
+        // and the same authenticated route, before any mode check, so an outcome
+        // committed before the switch stays readable. Replies retain the route's
+        // fingerprint.
         if !single_entry {
             tx.execute(
                 "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
@@ -307,90 +365,157 @@ impl EncryptedStore {
                 return Ok(Ok(reply));
             }
         }
+        // Delete envelopes stay on the per-vault registered key and take no fleet checks. Only
+        // a fleet vault's own commit chooses the fleet authority, in this transaction.
+        let fleet = !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;
+        if fleet_signature.is_some() && !fleet {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        }
         let actor = authority.actor(fingerprint, false);
-        if delete {
-            // Validate every reviewed set before applying any item in the batch.
-            for item in &envelope.items {
-                let mut sync_refusal = None;
-                self.secret_approval_item_tx(
+        // Only replies to envelopes whose signature verified, or that carry no signature
+        // by design, answer a later exact resend.
+        let mut verified = fleet_signature.is_none();
+        let reply = 'reply: {
+            if fleet {
+                let signed = fleet_signature.map(|signature| (bytes, signature));
+                match fleet::envelope_check(
                     tx,
-                    ItemMode::Preview(&mut None),
+                    &envelope,
+                    member.as_deref(),
+                    signed,
+                    &mut verified,
+                )? {
+                    Ok(()) => {}
+                    Err(fleet::Refusal::Error(error)) => return Ok(Err(error)),
+                    Err(fleet::Refusal::Code(code)) => break 'reply refused_all(&envelope, code),
+                }
+                // An envelope commits all its items or none.
+                tx.execute_batch("SAVEPOINT secret_fleet_envelope")?;
+            }
+            if delete {
+                // Validate every reviewed set before applying any item in the batch.
+                for item in &envelope.items {
+                    let mut sync_refusal = None;
+                    self.secret_approval_item_tx(
+                        tx,
+                        ItemMode::Preview(&mut None),
+                        item,
+                        &envelope,
+                        member.as_deref(),
+                        &hash,
+                        &actor,
+                        None,
+                        true,
+                        now,
+                        &mut sync_refusal,
+                    )?;
+                    if let Some(refusal) = sync_refusal {
+                        return Ok(Err(refusal));
+                    }
+                }
+            }
+            let mut results = Vec::with_capacity(envelope.items.len());
+            for item in &envelope.items {
+                if fleet && is_fleet_card(tx, &item.request_id)? {
+                    let checked =
+                        super::fleet_agent_cards::CardItem::check(tx, item, &envelope, now)?;
+                    let code = match checked {
+                        Some(card)
+                            if card.local_program() && !phone::local_programs_enabled(tx) =>
+                        {
+                            "secret_local_programs_disabled"
+                        }
+                        Some(card)
+                            if self.claim_fleet_card(
+                                tx, &card, card_ref, &actor, &envelope, bytes, now,
+                            )? =>
+                        {
+                            results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
+                            continue;
+                        }
+                        _ => "approval_invalid",
+                    };
+                    results.push(
+                        json!({"request_id":item.request_id,"outcome":"refused","code":code}),
+                    );
+                    continue;
+                }
+                if single_entry || (paired_batch && has_entry_request(tx, item)?) {
+                    let checked = match self.check_entry_approval(
+                        tx,
+                        &envelope,
+                        item,
+                        member.as_deref(),
+                        PROVIDER_CATALOG,
+                        now,
+                    )? {
+                        Ok(checked) => checked.check_fleet_fence(self, tx, now)?,
+                        Err(error) => Err(error),
+                    };
+                    match checked {
+                        Ok(checked) => {
+                            checked.apply(tx, &self.audit_key, &hash, &actor, card_ref, now)?;
+                            results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
+                        }
+                        Err(error) => {
+                            // Keep the existing whole-reply domain errors for a single entry.
+                            if single_entry
+                                && error != EntryFlowError::Secret(SecretError::ApprovalInvalid)
+                            {
+                                if fleet {
+                                    tx.execute_batch("RELEASE secret_fleet_envelope")?;
+                                }
+                                return Ok(Ok(error.body()));
+                            }
+                            let body = error.body();
+                            let code = body["error"]["code"]
+                                .as_str()
+                                .ok_or_else(|| rusqlite_err("missing flow entry refusal code"))?;
+                            results.push(
+                            json!({"request_id":item.request_id,"outcome":"refused","code":code}),
+                        );
+                        }
+                    }
+                    continue;
+                }
+                let local_item: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get(0))?;
+                if local_item && !phone::local_programs_enabled(tx) {
+                    results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"secret_local_programs_disabled"}));
+                    continue;
+                }
+                let accepted = self.secret_approval_item_tx(
+                    tx,
+                    ItemMode::Write(tx),
                     item,
                     &envelope,
                     member.as_deref(),
                     &hash,
                     &actor,
-                    None,
-                    true,
+                    card_ref,
+                    delete,
                     now,
-                    &mut sync_refusal,
+                    &mut None,
                 )?;
-                if let Some(refusal) = sync_refusal {
-                    return Ok(Err(refusal));
+                if accepted {
+                    results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
+                } else {
+                    results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}));
                 }
             }
-        }
-        let mut results = Vec::with_capacity(envelope.items.len());
-        for item in &envelope.items {
-            if single_entry || (paired_batch && has_entry_request(tx, item)?) {
-                match self.check_entry_approval(
-                    tx,
-                    &envelope,
-                    item,
-                    member.as_deref(),
-                    PROVIDER_CATALOG,
-                    now,
-                )? {
-                    Ok(checked) => {
-                        checked.apply(tx, &self.audit_key, &hash, &actor, card_ref, now)?;
-                        results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
-                    }
-                    Err(error) => {
-                        // Keep the existing whole-reply domain errors for a single entry.
-                        if single_entry
-                            && error != EntryFlowError::Secret(SecretError::ApprovalInvalid)
-                        {
-                            return Ok(Ok(error.body()));
-                        }
-                        let body = error.body();
-                        let code = body["error"]["code"]
-                            .as_str()
-                            .ok_or_else(|| rusqlite_err("missing flow entry refusal code"))?;
-                        results.push(
-                            json!({"request_id":item.request_id,"outcome":"refused","code":code}),
-                        );
-                    }
+            if fleet {
+                if let Some(code) = first_refusal(&results) {
+                    tx.execute_batch(
+                        "ROLLBACK TO secret_fleet_envelope; RELEASE secret_fleet_envelope",
+                    )?;
+                    break 'reply refused_all(&envelope, &code);
                 }
-                continue;
+                tx.execute_batch("RELEASE secret_fleet_envelope")?;
             }
-            let local_item: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get(0))?;
-            if local_item && !phone::local_programs_enabled(tx) {
-                results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"secret_local_programs_disabled"}));
-                continue;
-            }
-            let accepted = self.secret_approval_item_tx(
-                tx,
-                ItemMode::Write(tx),
-                item,
-                &envelope,
-                member.as_deref(),
-                &hash,
-                &actor,
-                card_ref,
-                delete,
-                now,
-                &mut None,
-            )?;
-            if accepted {
-                results.push(json!({"request_id":item.request_id,"outcome":"granted"}));
-            } else {
-                results.push(json!({"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}));
-            }
-        }
-        let reply = json!({"results":results});
+            json!({"results":results})
+        };
         // Stored for as long as the envelope's issue time stays inside the skew window,
         // which is the longest a resend of these bytes could still be applied.
-        if in_window {
+        if in_window && verified {
             if single_entry {
                 tx.execute(
                     "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
@@ -429,6 +554,18 @@ impl EncryptedStore {
                 return Ok(Ok(DesktopPreview::Replay(reply)));
             }
         }
+        let fleet =
+            !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)?;
+        if fleet {
+            // The local trusted Desktop signs nothing, so its commit skips only the key book.
+            match fleet::envelope_check(conn, &envelope, Some(&member), None, &mut false)? {
+                Ok(()) => {}
+                Err(fleet::Refusal::Error(error)) => return Ok(Err(error)),
+                Err(fleet::Refusal::Code(code)) => {
+                    return Ok(Ok(DesktopPreview::Reply(refused_all(&envelope, code))));
+                }
+            }
+        }
         match envelope.items.as_slice() {
             [item] if !delete && has_entry_request(conn, item)? => {
                 return Ok(Ok(
@@ -454,7 +591,25 @@ impl EncryptedStore {
         }
         let mut items = Vec::with_capacity(envelope.items.len());
         let mut refusals = Vec::with_capacity(envelope.items.len());
+        let mut first_failure = None;
         for item in &envelope.items {
+            if fleet && is_fleet_card(conn, &item.request_id)? {
+                let checked =
+                    super::fleet_agent_cards::CardItem::check(conn, item, &envelope, now)?;
+                match checked {
+                    Some(card) if card.local_program() && !phone::local_programs_enabled(conn) => {
+                        first_failure.get_or_insert("secret_local_programs_disabled");
+                    }
+                    Some(card) => items.push(DesktopSecretItem::Use {
+                        name: card.name().to_owned(),
+                        who: card.who(),
+                    }),
+                    None => {
+                        first_failure.get_or_insert("approval_invalid");
+                    }
+                }
+                continue;
+            }
             let local_disabled = !phone::local_programs_enabled(conn)
                 && conn.query_row("SELECT EXISTS(SELECT 1 FROM secret_pending_requests WHERE request_id=?1 AND local_use IS NOT NULL)", [&item.request_id], |r| r.get::<_, bool>(0))?;
             let mut display = None;
@@ -477,16 +632,24 @@ impl EncryptedStore {
             if let Some(refusal) = sync_refusal {
                 return Ok(Err(refusal));
             }
-            items.extend(display);
             let code = if local_disabled {
                 "secret_local_programs_disabled"
             } else {
                 "approval_invalid"
             };
+            if display.is_none() {
+                first_failure.get_or_insert(code);
+            }
+            items.extend(display);
             refusals.push(json!({"request_id":item.request_id,"outcome":"refused","code":code}));
         }
         if items.len() != envelope.items.len() {
-            return Ok(Ok(DesktopPreview::Reply(json!({"results":refusals}))));
+            // A fleet envelope commits all its items or none, so its refusal names every item.
+            let reply = match first_failure.filter(|_| fleet) {
+                Some(code) => refused_all(&envelope, code),
+                None => json!({ "results": refusals }),
+            };
+            return Ok(Ok(DesktopPreview::Reply(reply)));
         }
         Ok(Ok(DesktopPreview::Summary(desktop::secret_summary(
             &items,
@@ -523,6 +686,15 @@ impl EncryptedStore {
             Ok(v) => v,
             Err(_) => return Ok(false),
         };
+        // The legacy commit path cannot create agent or local-program grants after the switch.
+        // Connection, flow and delete statements do not bind the secret-use mode.
+        if let Some(statement_mode) = agent_secret::use_statement_mode(&statement) {
+            if statement_mode != agent_secret::UseStatementMode::Forwarded
+                || crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)?
+            {
+                return Ok(false);
+            }
+        }
         if p.consumed
             || now >= p.expiry
             || p.digest != item.statement_sha256
@@ -1040,6 +1212,7 @@ fn delete_secret_rows(
     incarnation: &str,
     retain_delete_requests: bool,
 ) -> rusqlite::Result<()> {
+    crate::store::fleet_records::secrets::invalidate_secret_incarnation(tx, name, incarnation)?;
     for table in ["secret_grants", "secret_flow_grants"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE incarnation=?1"),
@@ -1064,7 +1237,7 @@ fn delete_secret_rows(
     Ok(())
 }
 
-fn envelope_audit(
+pub(super) fn envelope_audit(
     tx: &rusqlite::Transaction<'_>,
     key: &[u8; 32],
     op: AuditOp,
@@ -1428,6 +1601,56 @@ mod v2_approval_tests {
         fn request(store: &EncryptedStore, call: &SecretSshSign) -> Value {
             store.secret_ssh_sign(call, || V2_NOW).unwrap().reply
         }
+
+        #[test]
+        fn local_ssh_forwarded_statement_stays_v1_and_fleet_uses_no_legacy_grant_or_card() {
+            let (_root, store) = setup("ssh-fleet-mode");
+            let call = ssh(&store, "ssh deploy@ssh.test", "deploy", "ssh.test", 22);
+            let legacy = request(&store, &call);
+            let bytes = URL_SAFE_NO_PAD
+                .decode(legacy["statement_b64url"].as_str().unwrap())
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                agent_secret::use_statement_mode(&value),
+                Some(agent_secret::UseStatementMode::Forwarded)
+            );
+            assert_eq!(value["v"], "ck-secret-local-use-statement/v1");
+            assert_eq!(value["durations"], json!(["once", "hour", "session"]));
+            assert!(value.get("mode").is_none());
+            assert_eq!(
+                v2_approve(&store, &legacy, "once")["results"][0]["outcome"],
+                "granted"
+            );
+
+            // A request already on the forwarded path can cross the switch before it gets
+            // the writer fence. Even a leftover valid legacy grant cannot sign in fleet mode.
+            store
+                .fenced_write(|tx| {
+                    tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+                })
+                .unwrap();
+            for command in ["ssh deploy@ssh.test", "ssh another-command"] {
+                let call = ssh(&store, command, "deploy", "ssh.test", 22);
+                assert_eq!(
+                    request(&store, &call),
+                    json!({"status":"approval_required"})
+                );
+            }
+            assert_eq!(count(&store, "SELECT count(*) FROM secret_grants"), 1);
+            assert_eq!(
+                count(
+                    &store,
+                    "SELECT count(*) FROM secret_pending_requests WHERE consumed=0"
+                ),
+                0
+            );
+            assert_eq!(
+                count(&store, "SELECT count(*) FROM secret_filed_requests"),
+                0
+            );
+        }
+
         fn signed_envelope(requests: &[Value], duration: &str) -> (Vec<u8>, Vec<u8>) {
             let envelope = v2_envelope(requests.iter().map(v2_item).collect(), duration, V2_NOW);
             let bytes = serde_json::to_vec(&envelope).unwrap();

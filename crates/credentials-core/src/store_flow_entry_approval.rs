@@ -19,6 +19,13 @@ use serde_json::{json, Value};
 #[path = "store_flow_entry_approval_tests.rs"]
 mod tests;
 
+#[path = "store_flow_install_grants.rs"]
+mod install_grants;
+pub use install_grants::{
+    flow_install_grants_declared, FleetFlowApproval, FLOW_INSTALL_GRANTS_FEATURE,
+    MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
+};
+
 // THRESHOLD: maximum number of distinct methods in one entry flow request.
 const MAX_ENTRY_FLOW_METHODS: usize = 5;
 
@@ -115,8 +122,21 @@ impl EntryRequest {
 
 type EntryResult<T> = rusqlite::Result<Result<T, EntryFlowError>>;
 
+/// What a provider or saved-key request resolved to.
+enum EntryAsk {
+    /// Today's statement reply: a connection item, or any item while the vault forwards.
+    Filed(Value),
+    /// A saved key on a `"fleet"` vault. Nothing was filed; the caller prepares a signed row.
+    SavedKey {
+        credential_id: String,
+        provider: &'static str,
+    },
+}
+
 impl EncryptedStore {
     /// Request a local Sign-ins & keys grant. Admission is the Basal route's responsibility.
+    /// A caller of this entry point declares no reader features, so on a `"fleet"` vault a
+    /// saved-key item is refused `client_feature_required` and files nothing.
     pub fn request_entry_flow_approval(
         &self,
         call: &SecretFlowApproval,
@@ -124,6 +144,25 @@ impl EncryptedStore {
         catalog: ProviderCatalog<'_>,
         clock: impl Fn() -> i64,
     ) -> Result<Value, EntryFlowError> {
+        match self.entry_flow_ask(None, call, selector, catalog, clock)? {
+            EntryAsk::Filed(reply) => Ok(reply),
+            EntryAsk::SavedKey { .. } => Err(EntryFlowError::ClientFeatureRequired(
+                install_grants::FLOW_INSTALL_GRANTS_FEATURE,
+            )),
+        }
+    }
+
+    /// `machine` is this vault's Connected Devices box id when the caller knows it; without it
+    /// every accepted fleet grant counts as this computer's (each lists only the computer that
+    /// accepted it).
+    fn entry_flow_ask(
+        &self,
+        machine: Option<&str>,
+        call: &SecretFlowApproval,
+        selector: &EntryApprovalSelector,
+        catalog: ProviderCatalog<'_>,
+        clock: impl Fn() -> i64,
+    ) -> Result<EntryAsk, EntryFlowError> {
         agent_secret::validate_name(&call.name)?;
         call.flow.validate()?;
         agent_secret::validate_credential_flow_id(&call.flow.flow_id, true)?;
@@ -210,8 +249,12 @@ impl EncryptedStore {
             } else {
                 None
             };
-            let source = if let Some(pin) = named.or(bound) {
-                RequestSource::Credential(pin)
+            // A connection bound since its first request stays a connection item; only a key
+            // named by the caller or the provider's single saved key is a saved-key item.
+            let (source, saved_key) = if let Some(pin) = named {
+                (RequestSource::Credential(pin), true)
+            } else if let Some(pin) = bound {
+                (RequestSource::Credential(pin), false)
             } else {
                 let mut entries = self.provider_flow_entries(tx, catalog, provider)?;
                 match entries.len() {
@@ -221,9 +264,9 @@ impl EncryptedStore {
                                 provider.key.to_owned(),
                             ))));
                         };
-                        RequestSource::Connect(reference.to_owned())
+                        (RequestSource::Connect(reference.to_owned()), false)
                     }
-                    1 => RequestSource::Credential(entries.remove(0)),
+                    1 => (RequestSource::Credential(entries.remove(0)), true),
                     _ => {
                         return Ok(Err(EntryFlowError::EntryChoiceRequired(
                             entries
@@ -241,6 +284,15 @@ impl EncryptedStore {
                     }
                 }
             };
+            if saved_key && super::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+                let RequestSource::Credential(pin) = source else {
+                    return Err(rusqlite_err("saved-key item without a key"));
+                };
+                return Ok(Ok(EntryAsk::SavedKey {
+                    credential_id: pin.id,
+                    provider: provider.key,
+                }));
+            }
             let request = EntryRequest {
                 source,
                 provider: provider.key.to_owned(),
@@ -261,7 +313,22 @@ impl EncryptedStore {
             )? {
                 return Ok(Err(EntryFlowError::GrantConflict));
             }
-            entry_pending(self, tx, &request, binding.as_ref(), clock())
+            // A connection item may not take a binding or provider selector that a fleet grant
+            // or preparation already holds; changing source needs a revoke first.
+            if !saved_key
+                && crate::fleet_record_guard::fleet_holds_connection_fence(
+                    &super::fleet_records::FleetRecordTransaction::for_read(tx, self),
+                    machine,
+                    &request.flow,
+                    &request.name,
+                    &request.provider,
+                    u64::try_from(clock()).map_err(|_| rusqlite_err("negative clock"))?,
+                    true,
+                )?
+            {
+                return Ok(Err(EntryFlowError::GrantConflict));
+            }
+            Ok(entry_pending(self, tx, &request, binding.as_ref(), clock())?.map(EntryAsk::Filed))
         })
         .map_err(|_| SecretError::StoreError)?
     }
@@ -373,6 +440,7 @@ fn entry_pending(
             request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
             pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, member, bytes, expiry],
     )?;
+    super::approval::record_entry_filing(tx, &id, &bytes, expiry)?;
     Ok(Ok(approval_required(&id, &bytes, expiry)))
 }
 
@@ -440,6 +508,34 @@ pub(super) struct CheckedEntryApproval<'a> {
 }
 
 impl CheckedEntryApproval<'_> {
+    /// The commit-time half of the connection fence. Only one source becomes live for a
+    /// binding, so a connection row is refused `GrantConflict` while an applied fleet grant
+    /// holds either fence key. Preparations do not block it: committing the row retires them.
+    pub(super) fn check_fleet_fence(
+        self,
+        store: &EncryptedStore,
+        tx: &Transaction<'_>,
+        now: i64,
+    ) -> EntryResult<Self> {
+        if self.request.source.connect_ref().is_none() {
+            return Ok(Ok(self));
+        }
+        let held = crate::fleet_record_guard::fleet_holds_connection_fence(
+            &super::fleet_records::FleetRecordTransaction::for_read(tx, store),
+            None,
+            &self.request.flow,
+            &self.request.name,
+            &self.request.provider,
+            u64::try_from(now).map_err(|_| rusqlite_err("negative clock"))?,
+            false,
+        )?;
+        Ok(if held {
+            Err(EntryFlowError::GrantConflict)
+        } else {
+            Ok(self)
+        })
+    }
+
     pub(super) fn summary(&self) -> String {
         let flow = &self.request.flow.flow_id;
         match &self.request.source {
@@ -490,6 +586,14 @@ impl CheckedEntryApproval<'_> {
                 request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
                 pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, now, envelope_hash, card_ref],
         )?;
+        if request.source.connect_ref().is_some() {
+            super::fleet_records::secrets::invalidate_connection_fence(
+                tx,
+                &request.flow,
+                &request.name,
+                &request.provider,
+            )?;
+        }
         let subject = pin
             .map(|pin| pin.id.clone())
             .unwrap_or_else(|| format!("secret-flow|{}", request.flow.install_id));

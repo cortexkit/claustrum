@@ -95,7 +95,9 @@ async-trait = { workspace = true }
 # The daemon's own log lines. The CLI does not initialise a logger: its output is
 # the operator's terminal, not a fleet segment.
 cortexkit-log = { workspace = true }
+cortexkit-doctor = "=0.4.2"
 tracing = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] }
 # The CLI's `login` command stamps the minted token's expiry from wall-clock time.
 chrono = { workspace = true }
 # Interactive login UX: the provider picker (arrow keys + fuzzy filter) and the
@@ -104,7 +106,7 @@ dialoguer = { version = "0.12", features = ["fuzzy-select"] }
 
 [target.'cfg(unix)'.dependencies]
 # Effective uid/gid for ancestor checks and echo control for pasted callbacks.
-rustix = { version = "1.1.4", features = ["process", "termios"] }
+rustix = { version = "1.1.4", features = ["fs", "process", "termios"] }
 
 [target.'cfg(not(unix))'.dependencies]
 console = "0.16.4"
@@ -115,16 +117,13 @@ console = "0.16.4"
 credentials-module = { path = ".", features = ["test-support"] }
 subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
+cortexkit-doctor-conformance = "=0.4.2"
 credentials-core = { path = "../credentials-core", features = ["test-support"] }
 # `test-util` gives the federation tests a paused clock, so a deadline is checked in
 # virtual time rather than against the build machine's load.
 tokio = { workspace = true, features = ["test-util"] }
 # Unix PTY smoke coverage drives dialoguer's real terminal adapter under the gate.
 libc = "0.2"
-# Read the audit_log directly (after stopping the daemon to release the lease) so
-# the on-the-wire malicious-client conformance test can assert the durable alarm
-# rows its adversarial traffic raised actually landed.
-rusqlite = { workspace = true }
 # Checks the SHA-256 pins on vendored fixtures from other repositories.
 sha2 = { workspace = true }
 # Signs approval envelopes as a phone would, so the wire-contract tests drive real

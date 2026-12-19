@@ -929,6 +929,43 @@ with the uniform `not_found` until the grant is made again. Revoking the grant, 
 re-pairing, makes a retry with the same nonce fail with `not_found`. The grant needs the running daemon (it asks callosum for
 the pairing); revocation needs no lookup.
 
+### Switching secret permissions
+
+The secrets switch moves a vault's secret permissions from the vault holding
+the secrets, which other computers forward to, to device-signed records every
+computer applies (`fleet`). It is one-way. Switch each computer with one
+command, in one sitting, at the Mac:
+
+1. **Bot permissions first.** Finish
+   [Move existing bot permissions to fleet grants](#move-existing-bot-permissions-to-fleet-grants)
+   on this vault; the switch refuses `bot_switch_not_run` until then.
+2. **The vault holding the secrets first** (role `single` or `home` in
+   `ck auth secret home show`). Each other computer refuses `home_not_switched`
+   until the holder reports `fleet`: check with
+   `ck auth secret switch status`, which lists each paired vault's mode from
+   its verified sync key entry.
+3. **Dry run.** `ck auth secret switch dry-run` runs the readiness checks and
+   lists each permission the switch re-approves or retires, and the one card it
+   leaves. It writes nothing.
+4. **Confirm the readers.** The vault cannot see these installed readers, so
+   you confirm each one after checking it is in place, by passing
+   `--confirm-reader <id>` once per id; `ck auth help secret switch dry-run`
+   lists them. A missing one refuses `readers_unconfirmed` and names it with
+   what to check.
+5. **Start.** `ck auth secret switch start --confirm-reader <id>...` shows the
+   dry-run plan and asks before anything changes. Without a terminal it
+   refuses unless `--yes` is given, after you have read the dry run.
+
+Between the switch and your answer to its card, every permission the plan lists
+fails (when this was written, the five permissions on the vault holding the
+secrets). The switch retires them at
+once; each next use asks anew, and each comes back when you approve the
+re-approval card Approvals files for it (one card for up to 32). A permission
+the dry run shows as unmappable is retired without a card; approve it again
+when it is next asked for. If the card is declined or expires, those
+permissions stay retired until asked for again. Run
+`ck auth secret switch status` to see the card's state and catch-up.
+
 ### Operator-terminal signing keys
 
 For machine account authentication from the operator's own terminal, generate a
@@ -1739,6 +1776,24 @@ so a report latches them immediately.
 ---
 
 ## 9. Audit and diagnostics
+
+### `ck doctor`
+
+`ck doctor` checks the default vault directory without opening the master key or talking
+to the daemon. The vault reports on-disk findings; use `ck health claustrum` for live state.
+`ck doctor --full` adds a SQLite quick check when neither of the store's sidecar files exists.
+These findings do not apply changes automatically.
+
+| Finding | What it means and what to do |
+|---|---|
+| `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
+| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `store.in_use` | `store.db-wal` or `store.db-shm` exists. Doctor does not open the store; use `ck health claustrum` for live state. |
+| `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
+| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
+| `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
+| `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
+| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. |
 
 ### Verify the audit chain
 

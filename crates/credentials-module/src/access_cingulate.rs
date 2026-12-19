@@ -21,6 +21,9 @@ use crate::{
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::broker_action_clock,
 };
+
+#[path = "access_cingulate_agent_cards.rs"]
+mod agent_cards;
 // The module tests below drive the store directly with the wall clock.
 #[cfg(test)]
 use crate::secret_phone::wall_now_ms;
@@ -313,7 +316,7 @@ struct Ack {
 
 #[derive(Deserialize)]
 struct AnswersPage {
-    records: Vec<AnswerRecord>,
+    records: Vec<Value>,
     cursor: i64,
     continuation: Option<i64>,
 }
@@ -337,7 +340,7 @@ struct Statement {
 
 #[derive(Deserialize)]
 struct GrantStatement {
-    record_b64url: String,
+    record_b64url: Option<String>,
 }
 
 enum DecodedStatement {
@@ -363,7 +366,8 @@ impl AnswerRecord {
             (Some("grant"), _, _) => Ok(DecodedStatement::Grant(
                 self.grant
                     .as_ref()
-                    .and_then(|grant| BASE64_URL_SAFE_NO_PAD.decode(&grant.record_b64url).ok())
+                    .and_then(|grant| grant.record_b64url.as_ref())
+                    .and_then(|record| BASE64_URL_SAFE_NO_PAD.decode(record).ok())
                     .and_then(|record| grant_card_record_id(&record)),
             )),
             _ => Ok(DecodedStatement::None),
@@ -603,8 +607,14 @@ async fn read_feed(
         let clock = broker_action_clock();
         let phone = Arc::clone(phone);
         store_call(store, move |store| {
-            let statements = page
+            let answers: Vec<AnswerRecord> = page
                 .records
+                .iter()
+                .cloned()
+                .map(serde_json::from_value)
+                .collect::<Result<_, _>>()
+                .map_err(|_| SecretError::StoreError)?;
+            let statements = answers
                 .iter()
                 .map(AnswerRecord::decode_statement)
                 .collect::<Result<Vec<_>, _>>()
@@ -612,24 +622,29 @@ async fn read_feed(
             // Apply phone settlements before the store advances the durable cursor.
             // Re-reading the page is safe: settlements affect only pending entries.
             phone.apply_settlements(
-                page.records
+                answers
                     .iter()
                     .zip(&statements)
                     .filter_map(|(record, statement)| record.as_phone_settlement(statement)),
             );
-            let records: Vec<_> = page
-                .records
+            let records: Vec<_> = answers
                 .iter()
                 .zip(&statements)
                 .filter_map(|(record, statement)| record.as_access_answer(statement))
                 .collect();
-            let grants: Vec<_> = page
-                .records
+            let grants: Vec<_> = answers
                 .iter()
                 .zip(&statements)
                 .filter_map(|(record, statement)| record.as_grant_answer(statement))
                 .collect();
-            store.apply_consent_answers_page(since, cursor, is_final, &records, &grants, clock)
+            store.apply_consent_answers_page_with_agent_cards(
+                since,
+                cursor,
+                is_final,
+                (&records, &grants),
+                &page.records,
+                clock,
+            )
         })
         .await
         .ok()?;
@@ -644,6 +659,103 @@ async fn read_feed(
     }
 }
 
+/// Whether this computer's Approvals reads the switch's re-approval card: grant rows with
+/// secret subjects (declared with the alternatives form, as for agent cards), and for two or
+/// more records the batch form.
+fn switch_card_advertised(catalog: &Value, batch: bool) -> bool {
+    let required: &[&str] = if batch {
+        &["grant-card-alternatives/v1", "grant-card-batch/v1"]
+    } else {
+        &["grant-card-alternatives/v1"]
+    };
+    catalog["modules"].as_array().is_some_and(|modules| {
+        modules.iter().any(|entry| {
+            entry["module_id"] == "cingulate"
+                && entry["capabilities"]["provides"]
+                    .as_array()
+                    .is_some_and(|provides| {
+                        required
+                            .iter()
+                            .all(|cap| provides.iter().any(|got| got == *cap))
+                    })
+        })
+    })
+}
+
+/// A transient refusal or a lost reply may still have filed the card, so it is recorded as
+/// unknown, never as a definitive failure.
+fn card_filing_reply(result: Result<Value, OutboundError>) -> GrantFilingReply {
+    match result {
+        Ok(body) if body.pointer("/error/class").and_then(Value::as_str) == Some("transient") => {
+            GrantFilingReply::Unknown
+        }
+        Err(OutboundError::ModuleRefused { refusal, .. })
+            if refusal
+                .as_ref()
+                .is_some_and(|body| body["class"] == "transient") =>
+        {
+            GrantFilingReply::Unknown
+        }
+        Err(OutboundError::Refused { .. }) => GrantFilingReply::Unknown,
+        result => GrantFilingReply::from_result(result),
+    }
+}
+
+/// File the re-approval card of a committed secrets switch, from the body fixed when the
+/// run was prepared. A filing whose reply was lost is retried only after the feed has been
+/// read (`feed_read`), and the feed is read again after the retry's reply, so a card that
+/// settled meanwhile is recorded and never filed again.
+async fn file_switch_card(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    acknowledged: &mut Option<i64>,
+    feed_read: bool,
+) {
+    let clock = broker_action_clock();
+    if store_call(store, move |store| store.sweep_secret_switch_cards(clock()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let clock = broker_action_clock();
+    let Ok(Some(batch)) = store_call(store, move |store| {
+        store.secret_switch_card_pending(clock())
+    })
+    .await
+    else {
+        return;
+    };
+    let catalog = cingulate
+        .0
+        .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+        .await;
+    if !catalog
+        .as_ref()
+        .is_ok_and(|catalog| switch_card_advertised(catalog, batch))
+    {
+        return;
+    }
+    let clock = broker_action_clock();
+    let Ok(Some(attempt)) = store_call(store, move |store| {
+        store.claim_secret_switch_card_filing(clock(), feed_read)
+    })
+    .await
+    else {
+        return;
+    };
+    let reply = card_filing_reply(cingulate.call_raw("consent.request", attempt.body).await);
+    let run_id = attempt.run_id;
+    let recorded = store_call(store, move |store| {
+        store.record_secret_switch_card_filing(&run_id, reply.outcome())
+    })
+    .await;
+    if recorded.is_ok() && attempt.retry {
+        read_feed(cingulate, store, phone, acknowledged).await;
+    }
+}
+
 pub(crate) async fn run_pass(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
@@ -652,6 +764,8 @@ pub(crate) async fn run_pass(
 ) -> bool {
     phone.advance();
     let caught_up = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
+    agent_cards::run_pass(cingulate, store, phone, acknowledged, caught_up).await;
+    file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each
     // is captured on this thread, before the store call moves to the blocking pool.
     let clock = broker_action_clock();

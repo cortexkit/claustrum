@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.2
+
+- `ScopedInventoryRow` and `ServedCredential` carry optional `personId`: for a
+  ChatGPT sign-in, the person behind the seat. `accountId` stays the workspace,
+  so two seats in one ChatGPT Business workspace share `accountId` and differ in
+  `personId`. An absent `personId` means the vault has not established the
+  person yet, never "same person". It is validated like `orgId`.
+- No other type changed since 0.27.1, and the new member is optional.
+
 ## 0.27.1
 
 - Accept `@cortexkit/subc-client` 0.29 (`>=0.26.11 <0.30.0`). This client only

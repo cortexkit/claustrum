@@ -11,7 +11,7 @@ use crate::federation::{
     hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
     hub_member_watcher, hub_recovery_key,
     manifest_watch_ingress::ManifestWatchHub,
-    sharing, sync_writer, OutboundClient,
+    sharing, sync_status, sync_writer, OutboundClient,
 };
 
 /// Owns a task for the lifetime of the daemon's registration loop.
@@ -76,6 +76,7 @@ pub(crate) fn start(
     hub: impl Future<Output = Option<Arc<dyn Hub>>> + Send + 'static,
     manifest_watches: Option<Arc<ManifestWatchHub>>,
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
+    sync_outgoing: Arc<sync_status::OutgoingObservations>,
 ) -> [AbortOnDrop; 2] {
     // Callosum pairing reconciliation and local manifest watches also serve paths
     // that don't use the hub. Start them even while the hub connection is pending.
@@ -108,7 +109,8 @@ pub(crate) fn start(
                 Arc::clone(&store),
                 Arc::clone(&hub),
                 joined_rx.clone(),
-                pairings_rx.clone()
+                pairings_rx.clone(),
+                sync_outgoing,
             ),
             hub_member_watcher::run(
                 Arc::clone(&store),

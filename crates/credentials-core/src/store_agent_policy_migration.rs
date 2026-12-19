@@ -115,10 +115,12 @@ impl PreviewRow {
         Some(RowInput {
             holder: Holder::Agent {
                 agent_id: self.agent.clone(),
+                workers: None,
             },
             subject: Subject {
                 kind: SubjectKind::Bot,
                 id: self.subject.clone()?,
+                destination: None,
             },
             resource: Some(Resource {
                 kind: ResourceKind::Repository,
@@ -126,6 +128,7 @@ impl PreviewRow {
                 label: self.resource.strip_prefix("github:")?.into(),
             }),
             actions: Vec::new(),
+            methods: None,
             groups: self.groups.clone(),
         })
     }

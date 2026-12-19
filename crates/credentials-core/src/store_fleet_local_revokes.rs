@@ -24,6 +24,10 @@ impl EncryptedStore {
         self.with_fleet_record_transaction(|tx| tx.prepare_local_revokes(machine))
     }
 
+    /// The next revoke to hand to Connected Devices for signing, after `after` in record id
+    /// order. Besides this computer's own queue, this includes every removal this vault
+    /// started for another computer's secret grant. Such a removal has no queue state: it is
+    /// handed over again on each pass until its signed revoke comes back and completes it.
     pub fn next_local_fleet_revoke(
         &self,
         machine: &str,
@@ -31,11 +35,23 @@ impl EncryptedStore {
     ) -> Result<Option<PendingLocalRevoke>, StoreOpError> {
         self.store
             .with_conn(|conn| {
+                let off_target = if crate::store::read_schema_version(conn)?
+                    >= crate::store::SECRET_PERMISSION_SCHEMA_VERSION
+                {
+                    "UNION ALL SELECT record_id, record FROM fleet_secret_off_target_removal_intents
+                     WHERE fleet_id = (SELECT value FROM settings WHERE name = ?1)
+                     AND completed_at_ms IS NULL"
+                } else {
+                    ""
+                };
                 conn.query_row(
-                    "SELECT record_id, record FROM fleet_local_revoke_intents
-                 WHERE fleet_id = (SELECT value FROM settings WHERE name = ?1)
-                 AND machine_id = ?2 AND state = 'unsent' AND record_id > ?3
-                 ORDER BY record_id LIMIT 1",
+                    &format!(
+                        "SELECT record_id, record FROM (
+                         SELECT record_id, record FROM fleet_local_revoke_intents
+                         WHERE fleet_id = (SELECT value FROM settings WHERE name = ?1)
+                         AND machine_id = ?2 AND state = 'unsent' {off_target})
+                     WHERE record_id > ?3 ORDER BY record_id LIMIT 1"
+                    ),
                     params![
                         super::super::fleet_store::CURRENT_FLEET_SETTING,
                         machine,
@@ -78,7 +94,8 @@ impl EncryptedStore {
 struct Intent {
     record_id: String,
     grant_id: String,
-    row_key: String,
+    /// `None` cancels the whole grant, every row and every digest variant of its id.
+    row_key: Option<String>,
     issued_at_ms: u64,
 }
 
@@ -92,7 +109,7 @@ impl Intent {
             issued_at_ms: self.issued_at_ms,
             cancels: vec![Cancel::Grant {
                 grant_id: self.grant_id.clone(),
-                row_key: Some(self.row_key.clone()),
+                row_key: self.row_key.clone(),
                 action_id: None,
             }],
         });
@@ -103,11 +120,14 @@ impl Intent {
         Ok((bytes, digest))
     }
 
+    /// Queue the intent and narrow `rows` of its grant here at once, in the caller's
+    /// transaction.
     fn insert(
         &self,
         tx: &Transaction<'_>,
         fleet: &str,
         machine: Option<&str>,
+        rows: &[String],
     ) -> rusqlite::Result<()> {
         let (state, record, digest) = match machine {
             Some(machine) => {
@@ -123,10 +143,12 @@ impl Intent {
             params![self.record_id, self.grant_id, self.row_key, fleet, machine,
                 sql_i64(self.issued_at_ms)?, state, record, digest],
         )?;
-        tx.execute(
-            "INSERT INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)",
-            params![self.grant_id, self.row_key],
-        )?;
+        for row_key in rows {
+            tx.execute(
+                "INSERT OR IGNORE INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)",
+                params![self.grant_id, row_key],
+            )?;
+        }
         Ok(())
     }
 }
@@ -157,16 +179,64 @@ impl FleetRecordTransaction<'_, '_> {
              WHERE record_id = ?1 AND record = ?2 AND state IN ('unsent', 'accepted')
              RETURNING grant_id, row_key",
                 params![record_id, canonical],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        if let Some((grant_id, row_key)) = pair {
-            self.tx.execute(
-                "DELETE FROM fleet_local_removals WHERE grant_id = ?1 AND row_key = ?2",
-                params![grant_id, row_key],
-            )?;
+        match pair {
+            Some((grant_id, Some(row_key))) => {
+                self.tx.execute(
+                    "DELETE FROM fleet_local_removals WHERE grant_id = ?1 AND row_key = ?2",
+                    params![grant_id, row_key],
+                )?;
+            }
+            // The signed whole-grant revoke now cancels every row, so the local narrowing
+            // of each row is no longer needed.
+            Some((grant_id, None)) => {
+                self.tx.execute(
+                    "DELETE FROM fleet_local_removals WHERE grant_id = ?1",
+                    [grant_id],
+                )?;
+            }
+            None => {}
         }
         Ok(())
+    }
+
+    /// Cancel this computer's accepted grant `grant_id` as a whole: narrow `rows` here at
+    /// once and queue one whole-grant revoke for Connected Devices to sign, in the caller's
+    /// transaction. An open whole-grant intent for the grant is reused, so a repeated
+    /// removal queues nothing new.
+    pub(crate) fn queue_local_grant_revoke(
+        &self,
+        fleet: &str,
+        grant_id: &str,
+        rows: &[String],
+        record_id: String,
+        machine: Option<&str>,
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let open: bool = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleet_local_revoke_intents
+             WHERE fleet_id = ?1 AND grant_id = ?2 AND row_key IS NULL AND state != 'refused')",
+            params![fleet, grant_id],
+            |row| row.get(0),
+        )?;
+        let intent = Intent {
+            record_id,
+            grant_id: grant_id.into(),
+            row_key: None,
+            issued_at_ms: now,
+        };
+        if open {
+            for row_key in rows {
+                self.tx.execute(
+                    "INSERT OR IGNORE INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)",
+                    params![grant_id, row_key],
+                )?;
+            }
+            return Ok(());
+        }
+        intent.insert(self.tx, fleet, machine, rows)
     }
 
     pub(crate) fn revoke_local_fleet_row(
@@ -186,10 +256,10 @@ impl FleetRecordTransaction<'_, '_> {
             let intent = Intent {
                 record_id: format!("{:032x}", u128::from_be_bytes(random)),
                 grant_id: pair.key.id,
-                row_key: pair.row.row_key,
+                row_key: Some(pair.row.row_key.clone()),
                 issued_at_ms: now,
             };
-            intent.insert(self.tx, &fleet, machine)?;
+            intent.insert(self.tx, &fleet, machine, &[pair.row.row_key])?;
             removed = true;
         }
         Ok(removed)

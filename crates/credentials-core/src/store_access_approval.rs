@@ -63,6 +63,7 @@ impl ApprovalAuthority<'_> {
                 };
                 parse_desktop_access_envelope(bytes, expected)
             }
+            Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 }

@@ -14,20 +14,27 @@ fn after_opening_brace<'a>(source: &'a str, signature: &str) -> &'a str {
 
 #[test]
 fn https_entry_points_install_aws_lc_before_other_work() {
-    for (name, source) in [
-        ("ck-claustrum", DAEMON),
-        ("ck-auth", CLI),
-        ("apns_hand_send", APNS),
-        ("vault_read_probe", VAULT_PROBE),
-        ("negotiated_protocol", PROTOCOL_PROBE),
+    // The daemon's `main` first dispatches `doctor`, which makes no network call, so the
+    // provider must lead `daemon_main`, the path that serves and refreshes.
+    for (name, source, entry) in [
+        ("ck-claustrum", DAEMON, "fn daemon_main("),
+        ("ck-auth", CLI, "fn main("),
+        ("apns_hand_send", APNS, "fn main("),
+        ("vault_read_probe", VAULT_PROBE, "fn main("),
+        ("negotiated_protocol", PROTOCOL_PROBE, "fn main("),
     ] {
         assert!(
-            after_opening_brace(source, "fn main(")
+            after_opening_brace(source, entry)
                 .trim_start()
                 .starts_with(INSTALL),
-            "{name} must install the AWS-LC provider as the first statement of main",
+            "{name} must install the AWS-LC provider as the first statement of {entry}",
         );
     }
+    let doctor = include_str!("../src/doctor.rs");
+    assert!(
+        !doctor.contains("reqwest") && !doctor.contains("ensure_tls_provider"),
+        "the doctor path must stay offline"
+    );
 }
 
 fn client_constructors(source: &str) -> usize {

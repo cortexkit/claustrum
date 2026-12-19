@@ -199,7 +199,9 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
 fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(CliError::PolicyMigrationNotReady) => ExitCode::FAILURE,
+        Err(CliError::PolicyMigrationNotReady | CliError::SecretSwitchNotReady) => {
+            ExitCode::FAILURE
+        }
         Err(CliError::WithHint { error, hint }) => {
             let status = finish_with(Err(*error), print);
             print(&hint);
@@ -265,6 +267,8 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 #[derive(Debug)]
 enum CliError {
     PolicyMigrationNotReady,
+    /// A secrets switch dry run found the vault not ready; its report is already printed.
+    SecretSwitchNotReady,
     Usage(String),
     OwnClient(credentials_core::own_client::Error),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
@@ -478,6 +482,9 @@ impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
+            CliError::SecretSwitchNotReady => {
+                f.write_str("this vault is not ready to switch secret permissions")
+            }
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
             CliError::OwnClient(error) => write!(f, "{error}"),
@@ -959,6 +966,7 @@ fn is_repeatable_value_flag(command: &str, subcommand: &str, flag: &str) -> bool
             | ("login", _, "--provider-id" | "--scope")
             | ("ssh-key", "allow", "--target")
             | ("secret", "put", "--rule" | "--origin" | "--target")
+            | ("secret", "switch", "--confirm-reader")
     )
 }
 
@@ -1130,7 +1138,8 @@ fn scan_verb_args(
     let mut positional = false;
     while let Some(arg) = input.next() {
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
-        let (value_flags, bool_flags) = verb_flags(&command, subcommand);
+        let (value_flags, bool_flags) = cli_support::secret_switch_cli::flag_spec(&path)
+            .unwrap_or_else(|| verb_flags(&command, subcommand));
         let bool_flags = if matches!(
             path.as_str(),
             "policy migrate dry-run" | "policy migrate status"
@@ -3260,44 +3269,7 @@ fn default_data_home() -> PathBuf {
     )
 }
 
-/// The resolution rule itself, with the environment passed in.
-///
-/// Split out so the golden fixture can drive it directly. Driving it through real
-/// environment variables would mutate process-global state, which races every other
-/// test in the binary -- and a test that must run alone is one that quietly stops
-/// running.
-///
-/// Takes RAW values rather than pre-filtered ones so that empty-means-unset is under
-/// test: the fixture pins `XDG_DATA_HOME=""` falling through to `HOME`, and a caller
-/// that filtered first would assert nothing about it.
-fn resolve_data_home_from(
-    xdg: Option<std::ffi::OsString>,
-    local_appdata: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> PathBuf {
-    let present = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
-    if let Some(v) = present(xdg) {
-        return PathBuf::from(v);
-    }
-    #[cfg(windows)]
-    {
-        if let Some(v) = present(local_appdata) {
-            return PathBuf::from(v);
-        }
-        if let Some(v) = present(userprofile) {
-            return PathBuf::from(v).join("AppData").join("Local");
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (&local_appdata, &userprofile);
-    }
-    if let Some(v) = present(home) {
-        return PathBuf::from(v).join(".local").join("share");
-    }
-    PathBuf::from(".local").join("share")
-}
+use data_home::resolve_data_home_from;
 
 /// Discover the subc connection file the way the `ck` dispatcher does:
 /// `$XDG_RUNTIME_DIR/subc-connection.json`, else the production location
@@ -4354,6 +4326,102 @@ mod deposit_cli_tests {
         assert!(help.lines().all(|line| line.chars().count() <= 80));
         assert_eq!(
             finish_with(Err(CliError::PolicyMigrationNotReady), &mut |_| panic!(
+                "report is already printed"
+            )),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn secret_switch_verbs_parse_only_their_documented_flags() {
+        let parse =
+            |args: &[&str]| parse_invocation(args.iter().map(|arg| (*arg).into()).collect());
+        let reader = "secret-vocabulary-v1";
+        for args in [
+            &["secret", "switch", "dry-run"][..],
+            &["secret", "switch", "dry-run", "--json"],
+            &["secret", "switch", "status"],
+            &["secret", "switch", "status", "--json"],
+            &["secret", "switch", "start"],
+            &[
+                "secret",
+                "switch",
+                "start",
+                "--confirm-reader",
+                reader,
+                "--yes",
+                "--json",
+            ],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}");
+        }
+        let invocation = parse(&[
+            "secret",
+            "switch",
+            "dry-run",
+            "--confirm-reader",
+            reader,
+            "--confirm-reader",
+            "cingulate-grant-0.4.0",
+        ])
+        .unwrap();
+        assert_eq!(
+            invocation.args,
+            [
+                "switch",
+                "dry-run",
+                "--confirm-reader",
+                reader,
+                "--confirm-reader",
+                "cingulate-grant-0.4.0"
+            ]
+        );
+        for args in [
+            &["secret", "switch"][..],
+            &["secret", "switch", "unknown"],
+            &["secret", "switch", "--json", "dry-run"],
+            &["secret", "switch", "dry-run", "extra"],
+            &["secret", "switch", "dry-run", "--yes"],
+            &["secret", "switch", "dry-run", "--json", "--json"],
+            &["secret", "switch", "dry-run", "--confirm-reader"],
+            &[
+                "secret",
+                "switch",
+                "dry-run",
+                "--confirm-reader",
+                "unknown-reader",
+            ],
+            &[
+                "secret",
+                "switch",
+                "dry-run",
+                "--confirm-reader",
+                "cingulate-grant-0.3.0",
+            ],
+            &["secret", "switch", "status", "--confirm-reader", reader],
+            &["secret", "switch", "status", "--yes"],
+            &["secret", "switch", "start", "--yes", "--yes"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        for path in [
+            "secret switch",
+            "secret switch dry-run",
+            "secret switch status",
+            "secret switch start",
+        ] {
+            let help = help_verb(path);
+            assert!(help.starts_with(&format!("ck auth {path}")), "{help}");
+            assert!(
+                help.lines().all(|line| line.chars().count() <= 80),
+                "{help}"
+            );
+        }
+        assert!(help_verb("secret switch start").contains("--yes"));
+        assert!(help_verb("secret switch start").contains("cannot be undone"));
+        assert!(help_verb("secret switch dry-run").contains("cingulate-grant-0.4.0"));
+        assert_eq!(
+            finish_with(Err(CliError::SecretSwitchNotReady), &mut |_| panic!(
                 "report is already printed"
             )),
             ExitCode::FAILURE

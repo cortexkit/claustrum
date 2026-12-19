@@ -1,0 +1,19 @@
+{
+  "method": "consent.request",
+  "params": {
+    "kind": "secret_use",
+    "secret_use": {
+      "items": [
+        {
+          "request_id": "01HF7YAT000000000000000102",
+          "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY29tbWFuZCI6InNzaCBhbGljZUAxMjcuMC4wLjEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwia2V5Ijp7ImNyZWRlbnRpYWxfaWQiOiJzaWduaW5nOmxvY2FsLXVzZS12ZWN0b3IiLCJmaW5nZXJwcmludCI6IlNIQTI1NjpBQ3A3aGV0KzVhdDBQdU1JeU5oaHFlOE9YQUo5b2VoT1JTSEV5endRWWNnIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBjZCJ9LCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJtb2RlIjoiZmxlZXQiLCJwcm9ncmFtIjoic3NoIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAxMDIiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwidGFyZ2V0Ijp7Imhvc3QiOiIxMjcuMC4wLjEiLCJwb3J0IjoyMiwidXNlciI6ImFsaWNlIn0sInVzZSI6InNzaF9zaWduIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+        }
+      ]
+    }
+  },
+  "reply": {
+    "result": {
+      "elicitation_id": "el_1"
+    }
+  }
+}

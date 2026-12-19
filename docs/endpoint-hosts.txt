@@ -1294,6 +1294,12 @@ crates/credentials-core/src/store_condition_tests.rs INLINE_008 accounts.google.
 crates/credentials-core/src/store_condition_tests.rs INLINE_009 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs INLINE_010 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs LINK accounts.google.com
+crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_001 login.example.test
+crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_002 login.example.test
+crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_001 login.test
+crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_002 login.test
+crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_003 login.test
+crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_004 other.test
 crates/credentials-core/src/store_installation_token.rs CORTEXKIT_GITHUB_RELAY_ORIGIN hooks.cortexkit.io
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_001 a.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_002 b.test\
@@ -1375,6 +1381,8 @@ crates/credentials-module/src/config_gate_tests.rs INLINE_001 json-schema.org
 crates/credentials-module/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/credentials-module/src/connectors_tests.rs INLINE_002 gateway.example.com
 crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_001 api.openai.com
+crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_001 login.example.test
+crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_002 login.example.test
 crates/credentials-module/src/github_app_admin.rs GITHUB_APPS_BASE github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_HOOK_URL api.github.com
 crates/credentials-module/src/github_app_admin.rs GITHUB_MANIFEST_BASE api.github.com

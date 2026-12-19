@@ -43,6 +43,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "delete" => delete(global, rest),
         "revoke" => revoke(global, rest),
         "home" => home(global, rest),
+        "switch" => super::secret_switch_cli::cmd_switch(global, rest),
         other => Err(CliError::Usage(format!(
             "unknown secret verb '{other}'\n\n{}",
             help_text()
@@ -101,6 +102,9 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
     let Some((verb, rest)) = args.split_first() else {
         return Ok(());
     };
+    if verb == "switch" {
+        return super::secret_switch_cli::guard_args(rest);
+    }
     let Some((value_flags, positional)) = flag_spec(verb) else {
         // `home` and unknown verbs are checked at dispatch.
         return Ok(());
@@ -183,6 +187,8 @@ pub fn help_text() -> &'static str {
        Only for Alfonso desktop builds the daemon trusts. Default: off.\n\
       desktop-confirm on|off|status admits trusted desktop answers on this vault\n\
       after the daemon confirms with the person. Default: off.\n\
+      switch dry-run|status|start moves this vault's secret permissions to\n\
+      device-signed fleet records; see ck auth help secret switch.\n\
       \n\
       NOTES\n\
       The material is never read from a flag. Without --material-file, a site login\n\

@@ -36,6 +36,9 @@ pub mod operator_admission;
 #[path = "../tests/support/operator_confirmation.rs"]
 pub mod operator_confirmation;
 mod plan_warnings;
+#[cfg(test)]
+#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+mod secret_fleet_samples;
 pub mod secret_phone;
 pub mod secret_use;
 
@@ -44,6 +47,10 @@ pub mod secret_use;
 #[cfg(not(test))]
 #[path = "admin_surface.rs"]
 pub mod admin_surface;
+// The secrets switch's readiness checks, for the admin surface above and for the CLI's
+// list of installed readers. Its unit tests run in the daemon binary's test build.
+#[cfg(not(test))]
+pub mod secret_switch_preflight;
 
 /// Expose only mapped member IDs to the external Callosum test harness.
 #[cfg(feature = "test-support")]
@@ -138,7 +145,14 @@ pub mod hub_test_support {
         ) -> RunningVault {
             let client = self.0.client(box_id);
             let hub: Arc<dyn Hub> = Arc::new(client.clone());
-            let guards = hub_tasks::start(store, outbound, ready(Some(hub)), None, Arc::default());
+            let guards = hub_tasks::start(
+                store,
+                outbound,
+                ready(Some(hub)),
+                None,
+                Arc::default(),
+                Arc::default(),
+            );
             RunningVault {
                 client,
                 _guards: guards,
@@ -157,7 +171,14 @@ pub mod hub_test_support {
             let hub: Arc<dyn Hub> = Arc::new(client.clone());
             let (release, released) = tokio::sync::oneshot::channel();
             let connected = async move { released.await.ok().map(|()| hub) };
-            let guards = hub_tasks::start(store, outbound, connected, None, Arc::default());
+            let guards = hub_tasks::start(
+                store,
+                outbound,
+                connected,
+                None,
+                Arc::default(),
+                Arc::default(),
+            );
             (
                 RunningVault {
                     client,

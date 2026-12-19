@@ -162,6 +162,21 @@ pub(in crate::store) fn secret_home_role_conn(conn: &rusqlite::Connection) -> Se
     }
 }
 
+/// The `secret.home` reply as `conn` sees it. A vault that has switched to fleet
+/// permissions serves its own secrets whatever `secrets.home_member` names, so it answers
+/// the fleet form, which names no other computer. Before its own switch a vault answers
+/// exactly as before: readers that predate the fleet form would count a `home: true`
+/// from every computer as several homes, so no vault gives it early.
+pub(in crate::store) fn secret_home_reply_conn(
+    conn: &rusqlite::Connection,
+) -> Result<serde_json::Value, SecretError> {
+    match crate::store::fleet_records::secrets::permission_mode_is_fleet(conn) {
+        Ok(true) => Ok(serde_json::json!({"home":true,"home_member_id":null,"mode":"fleet"})),
+        Ok(false) => super::phone::home_reply(secret_home_role_conn(conn)),
+        Err(_) => Err(SecretError::StoreError),
+    }
+}
+
 /// What `ck auth secret home show` prints: the stored setting and the role it resolves to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretHomeStatus {
@@ -182,6 +197,19 @@ pub fn secret_home_read_only(path: &std::path::Path) -> Result<SecretHomeStatus,
     Ok(SecretHomeStatus { setting, role })
 }
 
+/// What the secrets switch reads from this vault before anything else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretSwitchLocalState {
+    /// `Forwarded` until this vault's switch commits, then the catch-up state.
+    pub catch_up: crate::store::fleet_records::SecretCatchUpStatus,
+    pub role: SecretHomeRole,
+    /// Whether the bot permission switch has moved this vault to grants mode; `None`
+    /// when the stored bot permission mode is not one this build knows.
+    pub bot_switch_run: Option<bool>,
+    /// The applied `secrets_sync` setting.
+    pub secrets_sync: bool,
+}
+
 /// The result of `home set`: what is stored now, and whether the call changed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretHomeChange {
@@ -195,6 +223,28 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| Ok(secret_home_role_conn(conn)))
             .unwrap_or(SecretHomeRole::StoreError)
+    }
+
+    /// What the secrets switch's preflight reads from this vault, all from one snapshot.
+    /// Writes nothing. A failed read is an error; an unusable home setting is the role's
+    /// own `StoreError`, and an unknown bot permission mode is `bot_switch_run: None`, so
+    /// a switched vault can still report its mode and catch-up state.
+    pub fn secret_switch_local_state(&self) -> Result<SecretSwitchLocalState, StoreOpError> {
+        use crate::store::policy_token::{authorization_mode, AuthorizationMode};
+        Ok(self.store.with_conn(|conn| {
+            let read = conn.unchecked_transaction()?;
+            let catch_up =
+                crate::store::fleet_records::FleetRecordTransaction::for_read(&read, self)
+                    .secret_catch_up_status()?;
+            let bot_switch_run =
+                authorization_mode(&read)?.map(|mode| mode == AuthorizationMode::Grants);
+            Ok(SecretSwitchLocalState {
+                catch_up,
+                role: secret_home_role_conn(&read),
+                bot_switch_run,
+                secrets_sync: Self::secrets_sync_read_only(&read)?,
+            })
+        })?)
     }
 
     /// Set `secrets.home_member` to `self` or a member id, or clear it with `None`.
@@ -490,10 +540,11 @@ impl EncryptedStore {
         grant_id: &str,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.fenced_write(|tx| {
-            super::approval::revoke(tx, &self.audit_key, grant_id, actor, now_ms())
-        })
-        .map_err(StoreOpError::from)
+        match self.fenced_write(|tx| self.revoke_grant_tx(tx, grant_id, actor, now_ms(), None))? {
+            Ok(reply) => Ok(reply),
+            Err(SecretError::InvalidParams) => Err(StoreOpError::GrantIdAmbiguous),
+            Err(_) => Err(StoreOpError::Store("secret grant revoke refused".into())),
+        }
     }
 }
 

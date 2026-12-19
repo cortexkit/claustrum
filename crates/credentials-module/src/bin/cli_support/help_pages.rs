@@ -147,6 +147,9 @@ fn secret_help(path: &str) -> Option<String> {
             "Choose the paired vault that holds Fonso secrets, or use self for this vault.\nThe daemon must be running to check another member's id.",
         ),
         "secret home unset" => ("", "Clear the configured home for Fonso secrets."),
+        path if path == "secret switch" || path.starts_with("secret switch ") => {
+            return Some(super::cli_support::secret_switch_cli::help_text(path));
+        }
         _ => return secret_switch_help(path),
     };
     Some(format!("ck auth {path}{usage}\n\n{details}"))

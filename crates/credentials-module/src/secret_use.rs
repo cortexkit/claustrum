@@ -2,8 +2,9 @@
 use base64::Engine as _;
 use credentials_core::{
     agent_secret::*,
+    fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
-    store::{EncryptedStore, ForwardedUse, ReleaseRequest, SealedRelease},
+    store::{EncryptedStore, FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,10 +16,12 @@ use subc_protocol::{
 
 #[path = "secret_flow.rs"]
 mod flow;
+#[allow(unused_imports)] // Used by tests and the library's integration tests, not the binary.
+pub use flow::serve_approval as serve_flow_approval;
 pub(crate) use flow::{is_local_entry_call, revoke_only_local_entries, strip_forwarded_name_query};
 pub use flow::{
-    serve_approval as serve_flow_approval,
     serve_approval_forwarded as serve_flow_approval_forwarded,
+    serve_approval_on_machine as serve_flow_approval_on_machine,
     serve_revoke as serve_revoke_flow_grants,
     serve_revoke_forwarded as serve_revoke_flow_grants_forwarded,
 };
@@ -302,8 +305,22 @@ pub(crate) fn parse_ssh_sign(
     })
 }
 
+#[cfg(test)]
 pub fn serve_ssh_sign(
     store: &Arc<EncryptedStore>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
+    serve_ssh_sign_on_machine(store, None, principal, params, clock)
+}
+
+/// `secret.ssh_sign` on a vault that knows its computer id `machine`. A fleet vault then
+/// files a local-only card for a signature it holds no grant for, naming the caller's own
+/// scope as `serve_on_machine` does for sudo.
+pub fn serve_ssh_sign_on_machine(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64,
@@ -315,13 +332,34 @@ pub fn serve_ssh_sign(
         Ok(call) => call,
         Err(answer) => return answer,
     };
-    match store.secret_ssh_sign(&call, clock) {
+    let asking = machine.and_then(|_| card_asking(params, &call.scope));
+    let signed = match machine.zip(asking.as_ref()) {
+        Some((machine, asking)) => store.secret_ssh_sign_on_machine(&call, machine, asking, clock),
+        None => store.secret_ssh_sign(&call, clock),
+    };
+    match signed {
         Ok(outcome) => UseAnswer::Reply(outcome.reply),
         Err(error) => match error {
             SecretError::InvalidParams => UseAnswer::InvalidParams,
             _ => UseAnswer::Reply(local_body(error)),
         },
     }
+}
+
+/// The scope a local fleet card names: the caller's own stamp, even when an ephemeral
+/// scope maps to its parent head (`mapped`) for approvals.
+fn card_asking(params: &Value, mapped: &AskingScope) -> Option<AskingScope> {
+    let stamp = decode_stamp(params.get("stamp")?.clone()).ok()?;
+    Some(AskingScope {
+        owner: owner(&stamp.owner),
+        kind: if stamp.kind == ScopeKind::Ephemeral {
+            "ephemeral".into()
+        } else {
+            mapped.kind.clone()
+        },
+        scope_ref: stamp.scope_ref,
+        epoch: stamp.scope_epoch,
+    })
 }
 
 pub fn serve_ssh_sign_forwarded<E>(
@@ -463,9 +501,61 @@ fn asking(stamp: &ScopeStamp) -> Option<(AskingScope, Option<AskingScope>)> {
 /// and ends at the next daemon restart.
 const PREFRONTAL_OWNER: &str = "reserved:prefrontal";
 
-/// Caller admission precedes all parsing and all diagnostics, including malformed params.
+fn observe_head_stamp(
+    store: &EncryptedStore,
+    params: &Value,
+) -> Result<Option<ScopeStamp>, SecretError> {
+    let Some(stamp) = params
+        .get("stamp")
+        .and_then(|v| decode_stamp(v.clone()).ok())
+    else {
+        return Ok(None);
+    };
+    let Some((scope, parent)) = asking(&stamp) else {
+        return Ok(None);
+    };
+    let Some(identity) = fleet_stamp(&stamp, &scope, parent.as_ref()) else {
+        return Ok(None);
+    };
+    store.record_secret_head_stamp(identity)?;
+    Ok(Some(stamp))
+}
+
+fn fleet_stamp<'a>(
+    stamp: &'a ScopeStamp,
+    scope: &'a AskingScope,
+    linked_parent: Option<&'a AskingScope>,
+) -> Option<VerifiedAgentStamp<'a>> {
+    // A linked ephemeral can map to a head scope for local approvals. Only
+    // the original stamp can attest to the caller's kind.
+    match stamp.kind {
+        ScopeKind::Head => Some(VerifiedAgentStamp::Head {
+            scope,
+            agent_id: stamp.attributes.agent_id.as_deref(),
+        }),
+        ScopeKind::Worker => Some(VerifiedAgentStamp::Worker {
+            scope,
+            linked_parent,
+            on_behalf_of_agent: stamp.attributes.on_behalf_of_agent.as_deref(),
+        }),
+        ScopeKind::Ephemeral => Some(VerifiedAgentStamp::Ephemeral),
+        _ => None,
+    }
+}
+
 pub fn serve(
     store: &Arc<EncryptedStore>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
+    serve_on_machine(store, None, principal, params, clock)
+}
+
+/// Caller admission precedes all parsing and all diagnostics, including malformed params.
+pub fn serve_on_machine(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64,
@@ -477,7 +567,7 @@ pub fn serve(
     }
     let sender = match principal {
         Some(Principal::Reserved { module_id }) if module_id == "basal" => {
-            return flow::serve_use(store, params, clock);
+            return flow::serve_use(store, machine, params, clock);
         }
         Some(Principal::Reserved { module_id }) if module_id == "aft" => SecretSender::Aft,
         Some(Principal::Reserved { module_id }) if module_id == "cerebellum" => {
@@ -485,13 +575,56 @@ pub fn serve(
         }
         _ => return UseAnswer::Reply(SecretError::NotFound.body()),
     };
+    // Record local observations before the target, grant or approval can refuse use.
+    let stamp = match observe_head_stamp(store, params) {
+        Ok(stamp) => stamp,
+        Err(error) => return UseAnswer::Reply(error.body()),
+    };
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
         Err(answer) => return answer,
     };
-    let result = match call {
-        ParsedUse::Named(call) => store.secret_use(&call, clock),
-        ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
+    let (scope, parent) = match &call {
+        ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
+        ParsedUse::ByTarget(call) => (&call.scope, call.worker_parent.as_ref()),
+    };
+    let original_asking = stamp.as_ref().map(|stamp| AskingScope {
+        owner: owner(&stamp.owner),
+        kind: if stamp.kind == ScopeKind::Ephemeral {
+            "ephemeral".into()
+        } else {
+            scope.kind.clone()
+        },
+        scope_ref: stamp.scope_ref.clone(),
+        epoch: stamp.scope_epoch,
+    });
+    let stamp = stamp
+        .as_ref()
+        .and_then(|stamp| fleet_stamp(stamp, scope, parent))
+        .unwrap_or(VerifiedAgentStamp::Ephemeral);
+    let fleet = match (&call, machine.zip(original_asking.as_ref())) {
+        (ParsedUse::Named(call), Some((machine, asking))) => {
+            store.fleet_agent_use_for_card(machine, stamp, asking, call, &clock)
+        }
+        (ParsedUse::ByTarget(call), Some((machine, asking))) => {
+            store.fleet_agent_use_by_target_for_card(machine, stamp, asking, call, &clock)
+        }
+        (ParsedUse::Named(call), None) => store.fleet_agent_use(machine, stamp, call, &clock),
+        (ParsedUse::ByTarget(call), None) => {
+            store.fleet_agent_use_by_target(machine, stamp, call, &clock)
+        }
+    };
+    let result = match fleet {
+        Ok(FleetAgentUse::ForwardedMode) => match call {
+            ParsedUse::Named(call) => store.secret_use(&call, clock),
+            ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
+        },
+        Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
+        Ok(FleetAgentUse::ApprovalRequired { .. }) => {
+            // The vault files fleet cards separately; callers still receive today's status.
+            return UseAnswer::Reply(serde_json::json!({"status": "approval_required"}));
+        }
+        Err(error) => Err(error),
     };
     match result {
         Ok(outcome) => {
@@ -723,3 +856,84 @@ fn local_forwarded_answer<E>(
 #[cfg(test)]
 #[path = "secret_use_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fleet_head_stamp_tests {
+    use super::*;
+    use credentials_core::{key::MasterKey, test_support::TestTempDir};
+    use serde_json::json;
+    use subc_protocol::scope::{ScopeAttributes, ScopeParent};
+
+    #[test]
+    fn fleet_use_records_verified_local_heads_even_when_answered_with_a_refusal() {
+        let root = TestTempDir::new("fleet-use-head-stamps");
+        let descriptor = cortexkit_store::StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: cortexkit_store::Isolation::Module,
+            backend: cortexkit_store::StorageBackend::Sqlite {
+                path: root.join("store.db").to_string_lossy().into_owned(),
+            },
+        };
+        let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        let store =
+            Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([91; 32])).unwrap());
+        let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+        let aft = Principal::Reserved {
+            module_id: "aft".into(),
+        };
+        let owner = Principal::Reserved {
+            module_id: "prefrontal".into(),
+        };
+        let head = |epoch, id: &str| {
+            ScopeStamp::new(owner.clone(), "H", epoch, ScopeKind::Head)
+                .with_attributes(ScopeAttributes::new().with_agent_id(Some(id.into())))
+        };
+        let mut call = json!({
+            "name": "absent",
+            "stamp": head(1, "agent-first"),
+            "target": {"scheme": "https", "host": "x.test", "path": "/"}
+        });
+        let refused = |call: &Value| {
+            let UseAnswer::Reply(reply) = serve(&store, Some(&aft), call, || 1000) else {
+                panic!("expected a refusal reply");
+            };
+            assert_eq!(reply, SecretError::NotFound.body());
+        };
+        refused(&call);
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM secret_head_stamps", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "forwarded mode does not record heads");
+        db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
+            .unwrap();
+        let recorded = || {
+            db.query_row(
+                "SELECT highest_epoch, agent_id FROM secret_head_stamps
+                 WHERE owner = 'reserved:prefrontal' AND scope_ref = 'H'",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+
+        refused(&call);
+        assert_eq!(recorded(), (1, "agent-first".into()));
+        call.as_object_mut().unwrap().remove("name");
+        call["stamp"] = json!(head(2, "agent-second"));
+        refused(&call);
+        assert_eq!(recorded(), (2, "agent-second".into()));
+
+        let ephemeral = ScopeStamp::new(owner.clone(), "E", 2, ScopeKind::Ephemeral)
+            .with_parent(Some(ScopeParent::new(owner, "H", 2)))
+            .with_parent_state(Some(ParentState::Linked))
+            .with_attributes(ScopeAttributes::new().with_agent_id(Some("agent-ephemeral".into())));
+        assert_eq!(asking(&ephemeral).unwrap().0.scope_ref, "H");
+        call["stamp"] = json!(ephemeral);
+        refused(&call);
+        assert_eq!(recorded(), (2, "agent-second".into()));
+    }
+}

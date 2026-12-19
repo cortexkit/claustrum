@@ -1,0 +1,344 @@
+[
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "binding": {
+            "destination": {
+              "kind": "agent_api_key",
+              "use": {
+                "host": "api.example.test",
+                "location": "header:X-Api-Key",
+                "path_prefix": "/v1"
+              }
+            },
+            "holder": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "kind": "flow",
+              "machine_id": "deadbeef100000000000000000000000",
+              "version": 7
+            },
+            "methods": [
+              "GET"
+            ],
+            "name": "release-key"
+          },
+          "deliver_until_ms": 1800086400000,
+          "grant": {
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiZGVhZGJlZWYxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjhmNjU2ODU5NzhiY2YxNWJiOWZmMTgzYjZlOWZlNzI4IiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiJkZWFkYmVlZjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCJdLCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwidXNlIjp7Imhvc3QiOiJhcGkuZXhhbXBsZS50ZXN0IiwibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwicGF0aF9wcmVmaXgiOiIvdjEifX0sImlkIjoicmVsZWFzZS1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiZGVhZGJlZWYxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDA4NjQwMDAwMCwiZmxlZXRfaWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImlkIjoiOGY2NTY4NTk3OGJjZjE1YmI5ZmYxODNiNmU5ZmU3MjgiLCJpc3N1ZWRfYXRfbXMiOjE4MDAwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZGJhZWViMDUzYmMxMzk3MDk2MDg3NmY0NTJhM2FhMzBmZTBhYjI5MWUxZmVkMzhmMjJhODcwODExZTMwNDBjZSJ9"
+          },
+          "request_id": "01MCC5RM00HTRBZ5BET3Z8EXW1"
+        },
+        "request": {
+          "client_features": [
+            "flow-install-grants"
+          ],
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "release-key",
+          "target": {
+            "host": "api.example.test",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "declared",
+    "mode": "fleet"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "error": {
+            "class": "permanent",
+            "code": "client_feature_required",
+            "detail": {
+              "feature": "flow-install-grants"
+            }
+          }
+        },
+        "request": {
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "release-key",
+          "target": {
+            "host": "api.example.test",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "undeclared-refused",
+    "mode": "fleet"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "expires_at_ms": 1800086400000,
+          "request_id": "01MCC5RM00B6BXXK7R3SB85GJ4",
+          "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZWFkYmVlZjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDBCNkJYWEs3UjNTQjg1R0o0IiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
+          "status": "approval_required"
+        },
+        "request": {
+          "connect_ref": "new-key",
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "anthropic",
+          "provider": "anthropic",
+          "target": {
+            "host": "api.anthropic.com",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "connection-item",
+    "mode": "fleet"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "expires_at_ms": 1800086400000,
+          "request_id": "01MCC5RM00T2T1SM630ED1QSHK",
+          "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZWFkYmVlZjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDBUMlQxU002MzBFRDFRU0hLIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
+          "status": "approval_required"
+        },
+        "request": {
+          "connect_ref": "new-key",
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "anthropic",
+          "provider": "anthropic",
+          "target": {
+            "host": "api.anthropic.com",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "connection-item",
+    "mode": "forwarded"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "expires_at_ms": 1800086400000,
+          "request_id": "01MCC5RM00B6BXXK7R3SB85GJ4",
+          "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZWFkYmVlZjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDBCNkJYWEs3UjNTQjg1R0o0IiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
+          "status": "approval_required"
+        },
+        "request": {
+          "client_features": [
+            "flow-install-grants"
+          ],
+          "connect_ref": "new-key",
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "anthropic",
+          "provider": "anthropic",
+          "target": {
+            "host": "api.anthropic.com",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "declared-connection-only",
+    "mode": "fleet"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "expires_at_ms": 1800086400000,
+          "request_id": "01MCC5RM00QV3HRPWXS9CY055H",
+          "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjpkZWFkYmVlZjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDBRVjNIUlBXWFM5Q1kwNTVIIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiNmNlNzc5N2Y0MDYzZGQ2YzgyNmEwYzQ5YzU2MTlmNzUiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJyZWxlYXNlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLnRlc3QiLCJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJtZXRob2RzIjpbIkdFVCJdLCJwYXRoX3ByZWZpeCI6Ii92MSJ9LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YxIn0",
+          "status": "approval_required"
+        },
+        "request": {
+          "client_features": [
+            "flow-install-grants"
+          ],
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "release-key",
+          "target": {
+            "host": "api.example.test",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      }
+    ],
+    "case": "member-present",
+    "mode": "forwarded"
+  },
+  {
+    "calls": [
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "binding": {
+            "credential": "apikey:openai",
+            "destination": {
+              "kind": "agent_api_key",
+              "use": {
+                "host": "api.openai.com",
+                "location": "authorization_bearer",
+                "path_prefix": "/v1"
+              }
+            },
+            "holder": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "weekly-report",
+              "install_id": "install-B",
+              "kind": "flow",
+              "machine_id": "deadbeef100000000000000000000000",
+              "version": 7
+            },
+            "methods": [
+              "GET"
+            ],
+            "name": "fetch-key",
+            "provider": "openai"
+          },
+          "deliver_until_ms": 1800086400000,
+          "grant": {
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiZGVhZGJlZWYxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6ImZhYWU3NTkyYmY5M2M4MmRlMDFiMzUyNjMyZDk2Y2RlIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJ3ZWVrbHktcmVwb3J0IiwiaW5zdGFsbF9pZCI6Imluc3RhbGwtQiIsImtpbmQiOiJmbG93IiwibWFjaGluZV9pZCI6ImRlYWRiZWVmMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwidmVyc2lvbiI6N30sIm1ldGhvZHMiOlsiR0VUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5vcGVuYWkuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3YxIn19LCJpZCI6ImNyZWRlbnRpYWw6YXBpa2V5Om9wZW5haSIsImtpbmQiOiJjcmVkZW50aWFsIn19XX0",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiZGVhZGJlZWYxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDA4NjQwMDAwMCwiZmxlZXRfaWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImlkIjoiZmFhZTc1OTJiZjkzYzgyZGUwMWIzNTI2MzJkOTZjZGUiLCJpc3N1ZWRfYXRfbXMiOjE4MDAwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiOTdlZDg0MzZiYjMwNzUwNDk4MjdkZTcyZWFkNDFmYzAwOTU1NTI0ODY4YTdhOWFjMjRkMTVjYWQxNTY0MTIwYyJ9"
+          },
+          "request_id": "01MCC5RM00HVZBR01R3EQA7ME0"
+        },
+        "request": {
+          "client_features": [
+            "flow-install-grants"
+          ],
+          "credential": "apikey:openai",
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "weekly-report",
+            "install_id": "install-B",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "fetch-key",
+          "target": {
+            "host": "api.openai.com",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      },
+      {
+        "method": "secret.request_flow_approval",
+        "reply": {
+          "expires_at_ms": 1800086400000,
+          "request_id": "01MCC5RM00T6MP9WJGV15GBGTA",
+          "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoid2Vla2x5LXJlcG9ydCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUIiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOmRlYWRiZWVmMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxODAwMDg2NDAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFNQ0M1Uk0wMFQ2TVA5V0pHVjE1R0JHVEEiLCJ1c2UiOnsiaG9zdCI6ImFwaS5hbnRocm9waWMuY29tIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIvdjEifSwidiI6ImNrLXNlY3JldC1mbG93LWNvbm5lY3Qtc3RhdGVtZW50L3YxIn0",
+          "status": "approval_required"
+        },
+        "request": {
+          "client_features": [
+            "flow-install-grants"
+          ],
+          "connect_ref": "new-key",
+          "flow": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "weekly-report",
+            "install_id": "install-B",
+            "version": 7
+          },
+          "methods": [
+            "GET"
+          ],
+          "name": "anthropic",
+          "provider": "anthropic",
+          "target": {
+            "host": "api.anthropic.com",
+            "path": "/v1",
+            "scheme": "https"
+          }
+        }
+      },
+      {
+        "method": "secret.approve",
+        "reply": {
+          "results": [
+            {
+              "outcome": "granted",
+              "request_id": "01MCC5RM00T6MP9WJGV15GBGTA"
+            }
+          ]
+        },
+        "request": {
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiZDEyZmIyYTY5NTNmNzFjYTFkYjJiYjM4NTM3MDllMWFmYTE4MzViODNjMGRkMTEzYjY0ZWVhZGVkZGViNDkxMyIsImR1cmF0aW9uIjoidmVyc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6MTgwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMU1DQzVSTTAwVDZNUDlXSkdWMTVHQkdUQSIsInN0YXRlbWVudF9zaGEyNTYiOiJjNTQwYTAxNTNiNWJjMGEyOTI4NGFhMTg0M2E4ODY1NmI2N2JhZmRjMGRjNzU0ZDVhZjhmNmE4YmY0NjgxOTY1In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEYCIQCewxZfe-u1JRlrpVbRStlLSpgxmAwgeZHGKDyqk9Q6swIhAJRq1pqjdpfDHemmMnFXMhGbrF7dVMmicHArIiyg83NO"
+        }
+      }
+    ],
+    "case": "mixed-flow-and-connection-batch",
+    "mode": "fleet"
+  }
+]

@@ -26,6 +26,10 @@ const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const AGENT: &str = "agent_example_a";
 
 fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+    rig_at_schema(None)
+}
+
+fn rig_at_schema(version: Option<u32>) -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = format!(
         "apply-core-{}-{}",
@@ -49,7 +53,10 @@ fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     };
     let sqlite = open_sqlite(&storage).unwrap();
     let master = MasterKey::from_bytes([61; 32]);
-    EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+    match version {
+        Some(version) => crate::store::migrate_through_for_test(&sqlite, version).unwrap(),
+        None => EncryptedStore::migrate_with_key(&sqlite, &master).unwrap(),
+    }
     let store = EncryptedStore::open(sqlite, master).unwrap();
     (dir, storage, store)
 }
@@ -172,6 +179,8 @@ mod holder_tests;
 mod inventory_tests;
 #[path = "record_sign_tests.rs"]
 mod record_sign_tests;
+#[path = "secret_delivery_tests.rs"]
+mod secret_delivery_tests;
 #[path = "vectors.rs"]
 mod vectors;
 
@@ -732,6 +741,11 @@ fn result_mapping_matches_pinned_validator() {
             Some("guard_unavailable"),
         ),
         (
+            Some("answer_pending"),
+            State::Waiting,
+            Some("guard_unavailable"),
+        ),
+        (
             Some("signer_unknown"),
             State::Waiting,
             Some("signer_unknown"),
@@ -767,6 +781,7 @@ fn result_mapping_matches_pinned_validator() {
             Some("display_mismatch"),
         ),
         (Some("window_ended"), State::Refused, Some("window_ended")),
+        (Some("not_prepared"), State::Refused, Some("not_prepared")),
         (Some("cancelled"), State::Removed, None),
         (Some("expired"), State::Expired, None),
         (Some("replaced"), State::Superseded, None),

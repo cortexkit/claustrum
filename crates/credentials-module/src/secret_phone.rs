@@ -7,8 +7,8 @@ use credentials_core::{
     federation::{ApproverClass, ApproverDevice, ApproverPairing},
     recovery::passkey_phone::SealParams,
     store::{
-        flow_entries::valid_connect_ref, EncryptedStore, KeyDeposit, KeyDepositEnvelope,
-        PhoneDeposit, PhoneOperation,
+        fleet_records::GrantStateReports, flow_entries::valid_connect_ref, EncryptedStore,
+        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
     },
     MAX_PROVIDER_ID_LEN,
 };
@@ -108,6 +108,28 @@ pub(crate) fn broker_action_clock() -> impl Fn() -> i64 {
         wall_now_ms()
     }
 }
+
+/// What a fleet-mode `secret.list` needs from the daemon besides the store: this
+/// computer's machine id and the other computers' latest grant-state reports.
+#[derive(Default)]
+pub struct SecretPage {
+    pub machine: Option<String>,
+    pub reports: GrantStateReports,
+}
+
+impl SecretPage {
+    fn inputs(&self) -> FleetPageInputs<'_> {
+        FleetPageInputs {
+            machine: self.machine.as_deref(),
+            reports: Some(&self.reports),
+        }
+    }
+}
+
+/// Builds the [`SecretPage`] for one `secret.list`, refreshing stale reports first. It runs
+/// only for that op, after the caller is admitted.
+pub type SecretPageSource<'a> =
+    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = SecretPage> + Send + 'a>> + Send + 'a>;
 
 pub enum PhoneAnswer {
     Reply(Value),
@@ -219,7 +241,19 @@ pub(crate) async fn serve_approver(
     method: &str,
     params: &Value,
 ) -> PhoneAnswer {
-    serve_with_passkey(store, client, caller, method, params, None).await
+    serve_approver_with_page(store, client, caller, method, params, None).await
+}
+
+/// [`serve_approver`] with the daemon's source for a fleet-mode `secret.list` page.
+pub(crate) async fn serve_approver_with_page(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    serve_with_passkey_and_page(store, client, caller, method, params, None, page).await
 }
 
 type PasskeySealClock = Box<dyn FnOnce() -> i64 + Send>;
@@ -235,6 +269,10 @@ pub(crate) type PasskeySealContinuation<'a> = Box<
         + 'a,
 >;
 
+#[allow(
+    dead_code,
+    reason = "the daemon's passkey route calls it; the probe library does not"
+)]
 pub(crate) async fn serve_with_passkey(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
@@ -242,6 +280,18 @@ pub(crate) async fn serve_with_passkey(
     method: &str,
     params: &Value,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
+) -> PhoneAnswer {
+    serve_with_passkey_and_page(store, client, caller, method, params, passkey_seal, None).await
+}
+
+async fn serve_with_passkey_and_page(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
+    page: Option<SecretPageSource<'_>>,
 ) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
     let device = caller.device();
@@ -258,16 +308,31 @@ pub(crate) async fn serve_with_passkey(
             federation::ingress::lookup_approver_pairing(&reply, device)
         },
         passkey_seal,
+        page,
     )
     .await
 }
 
 /// The trusted desktop bind replaces pairing and phone registration for these
 /// operations. A delete statement alone cannot remove anything.
+#[allow(
+    dead_code,
+    reason = "the daemon serves the trusted desktop through its admin surface"
+)]
 pub async fn serve_trusted_desktop(
     store: Arc<EncryptedStore>,
     method: &str,
     params: &Value,
+) -> PhoneAnswer {
+    serve_trusted_desktop_with_page(store, method, params, None).await
+}
+
+/// [`serve_trusted_desktop`] with the daemon's source for a fleet-mode `secret.list` page.
+pub async fn serve_trusted_desktop_with_page(
+    store: Arc<EncryptedStore>,
+    method: &str,
+    params: &Value,
+    page: Option<SecretPageSource<'_>>,
 ) -> PhoneAnswer {
     let op = match parse(method, params, false) {
         Ok(op) => op,
@@ -291,11 +356,15 @@ pub async fn serve_trusted_desktop(
         .await
         .unwrap_or_else(|_| answer(Err(SecretError::StoreError)));
     }
+    let page = match (page, &op) {
+        (Some(source), PhoneOperation::List) => source().await,
+        _ => SecretPage::default(),
+    };
     let clock = broker_action_clock();
     answer(
         tokio::task::spawn_blocking(move || match op {
             PhoneOperation::Home => store.secret_desktop_home_reply(),
-            PhoneOperation::List => store.secret_desktop_list(clock),
+            PhoneOperation::List => store.secret_desktop_list_with(page.inputs(), clock),
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)
             }
@@ -373,6 +442,32 @@ pub(crate) async fn serve_with_lookup(
     deadline: tokio::time::Instant,
     lookup: impl std::future::Future<Output = Option<Value>>,
 ) -> PhoneAnswer {
+    serve_with_lookup_and_page(
+        store,
+        fingerprint,
+        peer_build,
+        method,
+        params,
+        deadline,
+        lookup,
+        None,
+    )
+    .await
+}
+
+/// [`serve_with_lookup`] with a source for a fleet-mode `secret.list` page.
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn serve_with_lookup_and_page(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    lookup: impl std::future::Future<Output = Option<Value>>,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
     let device = ApproverDevice {
         class: ApproverClass::Phone,
         fingerprint,
@@ -393,6 +488,7 @@ pub(crate) async fn serve_with_lookup(
         Some(Box::new(|_, _, _| {
             Box::pin(async { answer(Err(SecretError::NotFound)) })
         })),
+        page,
     )
     .await
 }
@@ -407,6 +503,7 @@ async fn serve_with_pairing(
     deadline: tokio::time::Instant,
     pairing: impl std::future::Future<Output = Lookup<ApproverPairing>>,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
+    page: Option<SecretPageSource<'_>>,
 ) -> PhoneAnswer {
     if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
         return answer(Err(SecretError::NotFound));
@@ -492,13 +589,24 @@ async fn serve_with_pairing(
             .await;
         }
     };
+    // A paired caller's fleet-mode `secret.list` first refreshes the other computers'
+    // grant-state reports, which waits at most two seconds. That wait is not taken from
+    // the op's own admission budget: the budget is moved back by the time it took.
+    let (page, deadline) = match (page, &op) {
+        (Some(source), PhoneOperation::List) if pairing.is_some() => {
+            let started = tokio::time::Instant::now();
+            let page = source().await;
+            (page, deadline + started.elapsed())
+        }
+        _ => (SecretPage::default(), deadline),
+    };
     let now = clock();
     let fingerprint = device.fingerprint.to_owned();
     let class = device.class;
     // Do not timeout the blocking job: it checks admission after acquiring SQLite's
     // write transaction, and an admitted transaction must finish even after the budget.
     let Ok((op, result)) = tokio::task::spawn_blocking(move || {
-        let result = store.secret_approver_operation(
+        let result = store.secret_approver_operation_with_page(
             ApproverDevice {
                 class,
                 fingerprint: &fingerprint,
@@ -506,6 +614,7 @@ async fn serve_with_pairing(
             pairing.as_ref(),
             now,
             &op,
+            page.inputs(),
             || before_deadline(tokio::time::Instant::now(), deadline),
             clock,
         );
@@ -955,15 +1064,23 @@ pub(crate) fn parse(
         }
         "secret.revoke_grant" => {
             keys(params, &["grant_id"], &[])?;
-            if !valid_ulid(text(params, "grant_id")?) {
+            let grant_id = text(params, "grant_id")?;
+            // A local grant id is a ULID; a fleet grant id is the record id, 32 lowercase
+            // hex digits. The vault answers not_found for a fleet id until it
+            // uses fleet permissions.
+            if !valid_ulid(grant_id) && !is_fleet_record_id(grant_id) {
                 return Err(SecretError::InvalidParams);
             }
             Ok(PhoneOperation::Revoke {
-                grant_id: text(params, "grant_id")?.to_owned(),
+                grant_id: grant_id.to_owned(),
             })
         }
         _ => Err(SecretError::InvalidParams),
     }
+}
+
+fn is_fleet_record_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]

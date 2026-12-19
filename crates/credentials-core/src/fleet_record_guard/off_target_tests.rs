@@ -1,0 +1,571 @@
+use super::*;
+
+const THIRD: &str = "deadbeef300000000000000000000000";
+
+fn remote_input(n: u8, target: &str) -> GrantInput {
+    let mut input = secret_input(n);
+    input.computers = vec![target.into()];
+    input
+}
+
+fn remote_revoke(n: u8, fleet: &str, computers: &[&str], cancels: Vec<Cancel>) -> Record {
+    Record::Revoke(Revoke {
+        id: id(n),
+        fleet_id: fleet.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Listed(computers.iter().copied().map(str::to_owned).collect()),
+        issued_at_ms: 2,
+        cancels,
+    })
+}
+
+fn listed(store: &EncryptedStore) -> Vec<InertSecretCopy> {
+    store.fleet_secret_inert_listing().unwrap().copies
+}
+
+fn pending(store: &EncryptedStore, fleet: &str) -> std::collections::BTreeSet<String> {
+    store
+        .with_fleet_record_transaction(|tx| {
+            Ok(tx
+                .off_target_containers(fleet)?
+                .into_iter()
+                .map(|container| container.hash)
+                .collect())
+        })
+        .unwrap()
+}
+
+async fn off_target(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    bytes: &[u8],
+    now: u64,
+    book: &Book<'_>,
+) {
+    let reports = Reports::default();
+    assert_eq!(
+        deliver(guard, store, bytes, now, book, &reports).await,
+        answer("wrong_computer")
+    );
+    assert!(reports.sent().is_empty());
+}
+
+#[tokio::test]
+async fn late_off_target_copies_bypass_local_replay_and_list_both_digests_in_either_order() {
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let (bot_key, bot) = fixtures::device_grant(grant_input(8), FLEET, 1, UNTIL, &signer);
+    let (first_key, first) =
+        fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    let mut credential = credential_input(8);
+    credential.computers = vec![OTHER.into()];
+    if let Holder::Flow { machine_id, .. } = &mut credential.rows[0].holder {
+        *machine_id = OTHER.into();
+    }
+    let (second_key, second) = fixtures::device_grant(credential, FLEET, 1, UNTIL, &signer);
+    let mut expected = vec![first_key, second_key];
+    expected.sort();
+
+    for copies in [[&first, &second], [&second, &first]] {
+        let (_dir, _, store) = secret_rig();
+        app(&store, "demo", "20418", Some(AGENT));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        assert_eq!(
+            deliver(&guard, &store, &bot, 2, &book, &reports).await,
+            applied()
+        );
+        let before = store.secret_permissions_list(None, 2).unwrap();
+
+        for bytes in copies.into_iter().chain([copies[0]]) {
+            off_target(&guard, &store, bytes, UNTIL + 1, &book).await;
+        }
+        assert!(pending(&store, FLEET).is_empty());
+        let listed = listed(&store);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|copy| copy.key.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(listed.iter().all(|copy| copy.fleet_id == FLEET
+            && copy.target_computer_id == OTHER
+            && !copy.removed));
+        assert_eq!(
+            store
+                .secret_permissions_list(None, (UNTIL + 1) as i64)
+                .unwrap(),
+            before
+        );
+        store
+            .with_fleet_record_transaction(|tx| {
+                assert_eq!(
+                    tx.accepted_grants(FLEET)?
+                        .into_iter()
+                        .map(|grant| grant.key)
+                        .collect::<Vec<_>>(),
+                    vec![bot_key.clone()]
+                );
+                assert_eq!(
+                    tx.reserved_digest(&bot_key.id)?.as_deref(),
+                    Some(bot_key.digest.as_str())
+                );
+                assert!(tx.removals(FLEET)?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            guard
+                .deliver(&store, &bot, || UNTIL + 1, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            applied()
+        );
+    }
+}
+
+#[tokio::test]
+async fn multi_target_secret_and_fleet_scoped_grants_are_never_staged() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let mut multi = remote_input(8, OTHER);
+    multi.computers.push(THIRD.into());
+    let (mut record, payload) = grant(multi, 1, UNTIL);
+    let reports = Reports::default();
+    for (scope, code) in [
+        (
+            Computers::Listed(vec![OTHER.into(), THIRD.into()]),
+            "wrong_computer",
+        ),
+        (Computers::Fleet, "grant_fleet_scope"),
+    ] {
+        let Record::Grant(ref mut grant) = record else {
+            unreachable!()
+        };
+        grant.computers = scope;
+        let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+        assert_eq!(
+            guard
+                .deliver(&store, &bytes, || 2, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            answer(code)
+        );
+        assert!(store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .is_none());
+        assert_no_effect(&store, &record);
+    }
+    assert!(reports.sent().is_empty());
+    assert!(pending(&store, FLEET).is_empty());
+    assert!(listed(&store).is_empty());
+}
+
+#[tokio::test]
+async fn unknown_removed_and_bad_signatures_settle_each_off_target_container_on_its_own() {
+    let (_dir, descriptor, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let calls = Cell::new(0);
+    let unknown = Book {
+        keys: vec![],
+        calls: &calls,
+    };
+    let (record, payload) = grant(remote_input(8, OTHER), 2, UNTIL);
+    let (valid, removed, forgery_key) = (key(52), key(53), key(54));
+    let good = signed(&record, Some(&payload), &device(&valid), &valid);
+    let bad = signed(&record, Some(&payload), &device(&forgery_key), &removed);
+    let obsolete = signed(&record, Some(&payload), &device(&removed), &removed);
+
+    for bytes in [&good, &bad, &obsolete, &good] {
+        off_target(&guard, &store, bytes, 2, &unknown).await;
+    }
+    let hash = crate::store::sha256_hex_of_bytes;
+    assert_eq!(
+        pending(&store, FLEET),
+        [hash(&good), hash(&bad), hash(&obsolete)].into()
+    );
+    assert!(guard.recheck_work(&store, 2).unwrap().retry);
+    assert_eq!(
+        guard.recheck_work(&store, 2).unwrap().next_deadline_ms,
+        None
+    );
+    assert!(listed(&store).is_empty());
+
+    let store = restart(store, &descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    recheck(
+        &guard,
+        &store,
+        UNTIL + 1,
+        vec![public(&removed, Some(3)), public(&forgery_key, None)],
+    )
+    .await;
+    assert_eq!(pending(&store, FLEET), [hash(&good)].into());
+    assert!(listed(&store).is_empty());
+    recheck(&guard, &store, UNTIL + 2, vec![public(&valid, None)]).await;
+    assert!(pending(&store, FLEET).is_empty());
+    assert!(!guard.recheck_work(&store, UNTIL + 2).unwrap().retry);
+    assert_eq!(listed(&store)[0].key, record_key(&record));
+    assert_no_effect(&store, &record);
+    assert!(store
+        .fleet_held_record(&record_key(&record))
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn off_target_holds_wait_for_their_fleet_and_forwarded_copies_are_hidden() {
+    let (_dir, descriptor, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let signer = key(52);
+    let (a_key, a) = fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    let (b_key, b) = fixtures::device_grant(remote_input(8, OTHER), FLEET_B, 1, UNTIL, &signer);
+    let b_revoke = remote_revoke(9, FLEET_B, &[OTHER], vec![cancel(8)]);
+    let b_revoke = signed(&b_revoke, None, &device(&signer), &signer);
+    let reports = Reports::default();
+    assert_eq!(
+        guard
+            .deliver(&store, &a, || 2, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        answer("wrong_computer")
+    );
+    fleet(&store, FLEET);
+    for bytes in [&b, &b_revoke] {
+        assert_eq!(
+            guard
+                .deliver(&store, bytes, || 2, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            answer("wrong_computer")
+        );
+    }
+    assert!(reports.sent().is_empty());
+    assert_eq!(pending(&store, FLEET).len(), 1);
+    assert_eq!(pending(&store, FLEET_B).len(), 2);
+
+    let store = restart(store, &descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    recheck(&guard, &store, UNTIL + 1, vec![public(&signer, None)]).await;
+    assert!(listed(&store).is_empty());
+    assert!(pending(&store, FLEET).is_empty());
+    assert_eq!(pending(&store, FLEET_B).len(), 2);
+    assert!(!guard.recheck_work(&store, UNTIL + 1).unwrap().retry);
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(tx.inert_copies(FLEET)?[0].key, a_key);
+            Ok(())
+        })
+        .unwrap();
+
+    fleet(&store, FLEET_B);
+    recheck(&guard, &store, UNTIL + 2, vec![public(&signer, None)]).await;
+    assert!(pending(&store, FLEET_B).is_empty());
+    assert!(listed(&store).is_empty());
+    commit_switch(&store, UNTIL + 3);
+    assert!(listed(&store).is_empty());
+    assert!(store.record_fleet_caught_up(Some(FLEET_B), 1).unwrap());
+    let copies = listed(&store);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].key, b_key);
+    assert!(copies[0].removed);
+    fleet(&store, FLEET);
+    let copies = listed(&store);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].key, a_key);
+    assert!(!copies[0].removed);
+}
+
+#[tokio::test]
+async fn forwarded_copy_and_revoke_delivered_once_in_either_order_list_removed_after_catch_up() {
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let (key, grant) = fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    let revoke = remote_revoke(9, FLEET, &[OTHER], vec![cancel(8)]);
+    let revoke_bytes = signed(&revoke, None, &device(&signer), &signer);
+
+    for (first, second) in [(&grant, &revoke_bytes), (&revoke_bytes, &grant)] {
+        let (_dir, descriptor, store) = rig();
+        fleet(&store, FLEET);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        off_target(&guard, &store, first, 3, &book).await;
+        assert!(listed(&store).is_empty());
+        let store = restart(store, &descriptor);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        off_target(&guard, &store, second, 4, &book).await;
+        assert!(listed(&store).is_empty());
+
+        let store = restart(store, &descriptor);
+        commit_switch(&store, 5);
+        let listing = store.fleet_secret_inert_listing().unwrap();
+        assert_eq!(listing.catch_up, SecretCatchUpStatus::Pending);
+        assert!(listing.copies.is_empty());
+
+        assert!(store.record_fleet_caught_up(Some(FLEET), 1).unwrap());
+        let listing = store.fleet_secret_inert_listing().unwrap();
+        assert_eq!(listing.catch_up, SecretCatchUpStatus::Complete);
+        assert_eq!(listing.copies.len(), 1);
+        assert_eq!(listing.copies[0].key, key);
+        assert_eq!(listing.copies[0].target_computer_id, OTHER);
+        assert!(listing.copies[0].removed);
+        assert_no_effect(&store, &revoke);
+        assert!(store.fleet_held_record(&key).unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn revoke_held_during_keybook_outage_survives_restart_and_matches_future_copies_only() {
+    let (_dir, descriptor, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    app(&store, "demo", "20418", Some(AGENT));
+    let (bot_key, bot) = fixtures::device_grant(grant_input(8), FLEET, 1, UNTIL, &signer);
+    let reports = Reports::default();
+    assert_eq!(
+        deliver(&guard, &store, &bot, 2, &book, &reports).await,
+        applied()
+    );
+
+    let revoke = remote_revoke(9, FLEET, &[OTHER], vec![cancel(8)]);
+    let bytes = signed(&revoke, None, &device(&signer), &signer);
+    assert_eq!(
+        guard
+            .deliver(
+                &store,
+                &bytes,
+                || 3,
+                ready(None::<Book<'_>>),
+                &Reports::default()
+            )
+            .await
+            .unwrap(),
+        answer("wrong_computer")
+    );
+    assert_eq!(pending(&store, FLEET).len(), 1);
+    assert!(guard.recheck_work(&store, UNTIL + 1).unwrap().retry);
+
+    let store = restart(store, &descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let much_later = UNTIL + 2 * 86_400_000;
+    recheck(&guard, &store, much_later, vec![public(&signer, None)]).await;
+    assert!(pending(&store, FLEET).is_empty());
+    assert!(store
+        .fleet_held_record(&record_key(&revoke))
+        .unwrap()
+        .is_none());
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(
+                tx.off_target_revokes(FLEET)?,
+                vec![revoke.canonical_bytes().unwrap()]
+            );
+            assert!(tx.reserved_digest(&id(9))?.is_none());
+            Ok(())
+        })
+        .unwrap();
+
+    let store = restart(store, &descriptor);
+    for (target, name) in [
+        (OTHER, "sample"),
+        (OTHER, "other-sample"),
+        (THIRD, "sample"),
+    ] {
+        let mut input = remote_input(8, target);
+        input.rows[0].subject.id = name.into();
+        let (key, bytes) = fixtures::device_grant(input, FLEET, 1, UNTIL, &signer);
+        off_target(&guard, &store, &bytes, much_later, &book).await;
+        let copy = listed(&store)
+            .into_iter()
+            .find(|copy| copy.key == key)
+            .unwrap();
+        assert_eq!(copy.removed, target == OTHER);
+    }
+    assert_eq!(listed(&store).len(), 3);
+    assert_eq!(
+        store.fleet_held_record(&bot_key).unwrap().unwrap().answer,
+        applied()
+    );
+}
+
+#[tokio::test]
+async fn copy_revocation_checks_computers_grant_id_row_and_action() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let mut input = remote_input(8, OTHER);
+    let mut second_row = input.rows[0].clone();
+    second_row.subject.id = "another-secret".into();
+    input.rows.push(second_row);
+    let (_, bytes) = fixtures::device_grant(input, FLEET, 1, UNTIL, &signer);
+    off_target(&guard, &store, &bytes, 3, &book).await;
+    let copy = listed(&store).remove(0);
+    let row_key = &copy.rows[0].row_key;
+    let other_row_key = &copy.rows[1].row_key;
+    let row_cancel = |grant_id, row_key: Option<&str>, action: Option<&str>| Cancel::Grant {
+        grant_id: id(grant_id),
+        row_key: row_key.map(str::to_owned),
+        action_id: action.map(str::to_owned),
+    };
+    for (n, targets, cancel) in [
+        (9, vec![OTHER, THIRD], cancel(8)),
+        (10, vec![OTHER], row_cancel(11, Some(row_key), Some("use"))),
+        (
+            11,
+            vec![OTHER],
+            row_cancel(8, Some(&"0".repeat(64)), Some("use")),
+        ),
+        (
+            12,
+            vec![OTHER],
+            row_cancel(8, Some(row_key), Some("github.actions.job_log")),
+        ),
+    ] {
+        let revoke = remote_revoke(n, FLEET, &targets, vec![cancel]);
+        let bytes = signed(&revoke, None, &device(&signer), &signer);
+        off_target(&guard, &store, &bytes, 3, &book).await;
+        store
+            .with_fleet_record_transaction(|tx| {
+                assert!(tx
+                    .off_target_revokes(FLEET)?
+                    .contains(&revoke.canonical_bytes().unwrap()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(listed(&store).as_slice(), std::slice::from_ref(&copy));
+    }
+    let revoke = remote_revoke(
+        13,
+        FLEET,
+        &[OTHER],
+        vec![row_cancel(8, Some(row_key), Some("use"))],
+    );
+    let bytes = signed(&revoke, None, &device(&signer), &signer);
+    off_target(&guard, &store, &bytes, 3, &book).await;
+    let after = listed(&store);
+    assert_eq!(after.len(), 1);
+    assert!(!after[0].removed);
+    assert_eq!(
+        after[0]
+            .rows
+            .iter()
+            .map(|row| (row.row_key.as_str(), row.removed))
+            .collect::<Vec<_>>(),
+        vec![(row_key.as_str(), true), (other_row_key.as_str(), false)]
+    );
+}
+
+#[tokio::test]
+async fn off_target_staging_failure_propagates_as_store_error() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let (_, bytes) = fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    store.with_fleet_record_transaction(|tx| tx.test_execute(
+        "CREATE TRIGGER reject_off_target_staging BEFORE INSERT ON fleet_secret_off_target_containers
+         BEGIN SELECT RAISE(ABORT, 'off-target staging failed'); END", [],
+    )).unwrap();
+    let reports = Reports::default();
+    assert!(
+        matches!(guard.deliver(&store, &bytes, || 2, ready(None::<Book<'_>>), &reports).await,
+        Err(StoreOpError::Store(message)) if message.contains("off-target staging failed"))
+    );
+    assert!(reports.sent().is_empty());
+    assert!(pending(&store, FLEET).is_empty());
+    assert!(listed(&store).is_empty());
+}
+
+#[tokio::test]
+async fn verified_exact_off_target_revoke_keeps_removal_and_completes_intent_atomically() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let (_, bytes) = fixtures::device_grant(remote_input(8, OTHER), FLEET, 1, UNTIL, &signer);
+    off_target(&guard, &store, &bytes, 3, &book).await;
+
+    let exact = remote_revoke(9, FLEET, &[OTHER], vec![cancel(8)]);
+    let key = record_key(&exact);
+    let raw = exact.canonical_bytes().unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO fleet_secret_off_target_removal_intents
+            (fleet_id, target_computer_id, record_id, record_digest, record, grant_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6), (?7, ?2, ?3, ?4, ?5, ?6)",
+                params![FLEET, OTHER, key.id, key.digest, raw, id(8), FLEET_B],
+            )
+        })
+        .unwrap();
+    let completed = |fleet| {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+        "SELECT completed_at_ms FROM fleet_secret_off_target_removal_intents WHERE fleet_id = ?1",
+        [fleet], |row| row.get::<_, Option<i64>>(0),
+    )
+            })
+            .unwrap()
+    };
+    let other = remote_revoke(9, FLEET, &[OTHER], vec![cancel(10)]);
+    let other = signed(&other, None, &device(&signer), &signer);
+    off_target(&guard, &store, &other, 3, &book).await;
+    assert_eq!(completed(FLEET), None);
+
+    let bytes = signed(&exact, None, &device(&signer), &signer);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+        "CREATE TRIGGER reject_completion BEFORE UPDATE ON fleet_secret_off_target_removal_intents
+         BEGIN SELECT RAISE(ABORT, 'intent completion failed'); END", [],
+    )
+        })
+        .unwrap();
+    let reports = Reports::default();
+    assert!(guard
+        .deliver(&store, &bytes, || 4, ready(Some(book)), &reports)
+        .await
+        .is_err());
+    // This vault's own removal intent already narrows the copy; the failed delivery kept
+    // no revoke beyond the unrelated one and completed nothing.
+    assert!(listed(&store)[0].removed);
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.off_target_revokes(FLEET))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(completed(FLEET), None);
+
+    store
+        .with_fleet_record_transaction(|tx| tx.test_execute("DROP TRIGGER reject_completion", []))
+        .unwrap();
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    off_target(&guard, &store, &bytes, 5, &book).await;
+    assert_eq!(completed(FLEET), Some(5));
+    assert_eq!(completed(FLEET_B), None);
+    assert!(listed(&store)[0].removed);
+}

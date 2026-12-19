@@ -2096,6 +2096,42 @@ mod tests {
     }
 
     #[test]
+    fn sync_secret_scope_revert_does_not_restore_fleet_local_grants() {
+        let (_root, store) = rig("sync-fleet-local-grants", 65);
+        let sync = |version, prefix| {
+            receive(
+                &store,
+                A,
+                version,
+                &list(version, &[secret(A, version, prefix, b"same")], &[]),
+            )
+        };
+        assert_eq!(sync(1, "/scope"), SyncApplyOutcome::Applied);
+        store.fenced_write(|tx| tx.execute_batch(
+            "UPDATE secret_permission_state SET mode='fleet';
+             INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
+                 coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,session_epoch,settlement_destination)
+             SELECT 'session',name,incarnation,'owner','head','ref','scope','session',900,1,'env',1,'destination'
+               FROM agent_secrets WHERE name='demo'
+             UNION ALL
+             SELECT 'once',name,incarnation,'owner','head','ref','scope','once',900,1,'env',NULL,'destination'
+               FROM agent_secrets WHERE name='demo';",
+        )).unwrap();
+        assert_eq!(count(&store, "secret_grants"), 2);
+        assert_eq!(sync(2, "/other"), SyncApplyOutcome::Applied);
+        assert_eq!(count(&store, "secret_grants"), 0);
+        assert_eq!(sync(3, "/scope"), SyncApplyOutcome::Applied);
+        assert_eq!(
+            text(
+                &store,
+                "SELECT path_prefix FROM agent_secrets WHERE name='demo'"
+            ),
+            "/scope"
+        );
+        assert_eq!(count(&store, "secret_grants"), 0);
+    }
+
+    #[test]
     fn credential_replaces_in_place_but_kind_change_and_removal_clear_handles() {
         let (_root, store) = rig("sync-credential-row-effects", 66);
         let mut first = credential(X, A, ID, 1, b"first");

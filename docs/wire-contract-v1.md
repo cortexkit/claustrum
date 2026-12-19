@@ -2946,6 +2946,7 @@ answer uniform `not_found`. Only a federation member channel can invoke these op
 | `federation.secret_use` | Query | Forward a member vault's sender `secret.use` to the secret home; the release is Auth-sealed, so callosum must not persist query replies. |
 | `federation.secret_request_flow_approval` | Mutate | Record a member vault's flow consent request for a secret this vault holds. |
 | `federation.secret_revoke_flow_grants` | Mutate | Revoke a member vault's flow grants for one flow install. |
+| `federation.secret_grant_states` | Query | Report whether this computer serves the grants a member vault keeps copies of; writes nothing and holds no material. |
 
 The manifest read and watch in §17 also use these channels. Other unlisted methods
 on member channels answer `not_found`, except for the retired `federation.remote_watch`
@@ -3306,6 +3307,48 @@ carry the same bytes as `request_flow_approval.request.api_key` and
 (`federation_flow_goldens_are_the_unchanged_secret_shapes`) checks the equalities and that
 the approval result's statement decodes to the §15 `statement.flow.v2` golden.
 
+### Grant states: `federation.secret_grant_states`
+
+A vault that uses fleet permissions keeps inert copies of the secret grants that serve on
+other computers, for its Secrets page. It asks each copy's computer whether that
+computer serves the exact record.
+
+Request `{records: [{grant_id, record_digest}]}`: 1 to 256 entries
+(`MAX_GRANT_STATE_RECORDS`), each a 32-lowercase-hex record id and a 64-lowercase-hex
+record digest, no pair repeated and no other member. Anything else answers
+`invalid_params`. Reply `{states: [{grant_id, record_digest, state, sync?, local?}]}`, one
+entry per requested record in request order. `state` is `live` when the answering vault
+has an accepted grant with exactly that id and digest that lists only its own computer
+and serves, `held` when it holds such a grant without serving it (the secret changed
+incarnation or destination, or a removal started there), and `absent` otherwise. A
+`live` or `held` entry also carries the answering vault's `sync` member for the grant's
+secret name (the `secret.list` shape) when the name is synced there, or `local: true`
+when it is that vault's own unsynced secret. Nothing is written.
+
+Admission takes no member grant. Any `fed-computer:` member on a current pairing may ask;
+anyone else, and a member that isn't paired now, gets the uniform `not_found` before the
+params are read. Every paired vault in the fleet already receives these records and can
+read the sync items on the hub, and the answer covers only records in the answering
+vault's current fleet that list exactly its own computer, so it discloses nothing the
+asker's copies don't already hold. A vault without this op (an older build) answers
+`not_found`, and the asker lists its copies `unconfirmed`.
+
+```json
+{"records":[{"grant_id":"01010101010101010101010101010101","record_digest":"0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90"},{"grant_id":"63636363636363636363636363636363","record_digest":"abababababababababababababababababababababababababababababababab"}]}
+```
+
+```json
+{"states":[{"grant_id":"01010101010101010101010101010101","record_digest":"0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90","state":"live","local":true},{"grant_id":"63636363636363636363636363636363","record_digest":"abababababababababababababababababababababababababababababababab","state":"absent"}]}
+```
+
+The asking vault calls this op only while it lists the Secrets page (`secret.list`) in
+fleet mode. It asks each paired computer it holds copies for whose last report is older
+than five minutes, in parallel, and waits at most 2 seconds in total
+(`GRANT_STATE_WAIT_LIMIT_MS`). A later answer is kept for the next listing. Reports live
+in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
+after a restart copies list `unconfirmed` until a refresh answers. On the phone route
+this wait is not taken from the phone op's own admission budget.
+
 ### Transfers: delivery, body v1 and sender action
 
 Request: `{"method":"federation.transfer_deliver","params":{"enc":"<standard base64>","ciphertext":"<standard base64>","aad":"<exact JSON string>"}}`.
@@ -3476,7 +3519,7 @@ and unknown fields. In this section `?` denotes a field omitted when absent,
 not a JSON `null`.
 
 A key entry's body is
-`{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64}`. The public
+`{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64, secrets_mode?}`. The public
 halves are the raw FIPS 203 ML-KEM-768 encapsulation key (1,184 bytes) and the raw
 X25519 public key (32 bytes). Here the **body's** `key_id` identifies the hybrid
 key. It is the first 16 bytes of
@@ -3488,6 +3531,18 @@ the recomputed hybrid id, and verify under the current binding's
 not publish lists to or read lists from a peer whose sync key has not verified
 (`key_unverified`). It verifies again when the entry or binding changes and
 seals anew on a verified recipient key change.
+
+`secrets_mode` is optional and states how the writer decides its secret
+permissions: the string `"forwarded"` or `"fleet"`. Every vault now emits its
+own stored mode, as the last member: `"forwarded"` until its secrets switch
+commits and `"fleet"` after, so its entry changes once, at the commit, and the
+sync writer publishes it again then. Absent means unknown. Any other value,
+including `null`, is a malformed member, so the entry does not verify and the
+peer is `key_unverified`. Like every body member it is inside the signed
+bytes. The reader keeps the verified value to report it as the peer's
+`secrets_mode` in `ck auth sync status --json` (`"forwarded"`, `"fleet"` or
+`null`). It grants nothing; only the secrets switch's readiness check reads it,
+to wait for the vault holding the secrets to report `"fleet"`.
 
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
@@ -4207,6 +4262,54 @@ pins the provider rows for both an applied grant and its replacement.
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 See also the [group rendering samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
 
+##### Secret subjects
+
+After a vault switches to fleet permissions, `permissions.list` also lists this
+computer's accepted fleet secret grants as `fleet:` rows. A grant is listed while
+it still allows use here: it is not replaced or expired, and no verified
+cancellation or local removal has taken it out. Inert copies this vault keeps of
+grants for other computers are never listed. Before the switch, and on a store
+without the secret permission tables, no secret `fleet:` row is listed, and
+`permissions.list` and `permissions.revoke` reply exactly as before. Local `once`
+and `session` grants, which the vault settles itself, keep their secret-grant row
+shape, including the `local_sudo` and `local_ssh_sign` scopes. A fleet secret
+grant is never a local-program grant: preparation refuses a local-program scope
+and delivery refuses a record that signs one.
+
+There is one row per `row_key`. When several live grants carry the same row key,
+the latest accepted grant is primary, and the greatest `grant_id` breaks ties.
+Every field is decoded from the primary's stored record, never from the row key:
+
+| Field | Value |
+|---|---|
+| `module` | `claustrum` |
+| `id` | `fleet:` followed by the `row_key`. A head-only grant and a with-workers grant for the same secret have different row keys, so they are two rows with two ids |
+| `holder`, `agent_id` | An agent-held row has `{kind: "agent", agent_id, workers}`. `workers` is always present: `false` covers only that head, `true` also covers its workers. The top-level `agent_id` is that head, so `permissions.list {agent_id}` returns both coverages. A flow row has today's flow holder `{kind: "flow", flow_id, flow_version, flow_install_id}` and no `agent_id`. Like other flow rows, it is absent from every `permissions.list {agent_id}` reply |
+| `subject_label` | The secret's name, or for an automation's saved key the key id |
+| `scope` | `api_key` or `site_login`, as on today's secret rows |
+| `scope_label` | Today's secret-row label for the signed destination: `use <name> on <host><path>` (rules joined with `, `) or `fill <name> on <origin>` (origins joined with `, `). A saved key reads `use <key id> on <host><path>` |
+| `methods` | Present on a flow's API-key row that signs a method list |
+| `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
+| `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary, as on bot rows |
+
+```json
+{"id":"fleet:agent+workers:agent_example_a|secret:search-key|*","holder":{"kind":"agent","agent_id":"agent_example_a","workers":true},"agent_id":"agent_example_a","module":"claustrum","subject_label":"search-key","scope":"api_key","scope_label":"use search-key on api.search.test/v1","granted_at_ms":1700000001000,"fleet":{"grant_id":"00000000000000000000000000000020","record_digest":"c56f48ae128b7b4d0a2bc3fc54b3794bb91b96b6540346d097e2dd1f09303bd2","row_key":"agent+workers:agent_example_a|secret:search-key|*","computers":["0000000000000000000000000000000a"]}}
+```
+
+Bot rows and secret rows share the `fleet:` id space and are listed together,
+sorted by id. `permissions.revoke {id: "fleet:<row_key>"}` on a secret row takes
+the vault's signed secret removal, the same path as removing the grant by its id.
+In one transaction, every live secret grant of this computer that carries that
+row key stops serving here, and one whole-grant revoke for each is queued for
+Connected Devices to sign. A fleet secret grant always has exactly one row, so
+this removes exactly the listed coverage; a sibling row, such as the
+with-workers row of the same secret, stays in effect. The reply uses today's
+outcomes: `revoked`, then `not_found` while the row is absent. A row id that only
+an inert copy carries returns `not_found`. Any other `fleet:` id is revoked as a
+bot row, unchanged.
+
+Producer samples: [`crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/`](../crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/), regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned`.
+
 #### Revoking a fleet row on this computer
 
 After `operator.confirm`, Cingulate's `this_computer` path sends the provider
@@ -4272,12 +4375,37 @@ Each secret call resolves the vault's role from the setting and the live federat
 |---|---|---|---|---|
 | unset | single | served locally, exactly as today | `not_found` | `{"home":true,"home_member_id":null}` |
 | `self` | home | served locally | served (see §14); needs the self id | `{"home":true,"home_member_id":<self id or null>}` |
-| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
+| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode some of them are served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
 | a member id with self id absent or equal to it, or store unreadable | — | `remote_setup_incomplete` (permanent; `remedy_member` names this vault only when its self id is known) or `store_error` (transient) | same | same refusal |
 
 Unset keeps every existing behaviour and golden vector byte for byte. On a remote-role vault
 nothing local is created: `ck auth secret delete`, `revoke-grant`, `list` and `grants` stay
 allowed, so leftover state can be inspected and cleaned up.
+
+**Fleet mode.** A vault that has switched to fleet permissions has no secrets home, so
+`secret.home` answers `{"home":true,"home_member_id":null,"mode":"fleet"}` on every
+computer. Whatever `secrets.home_member` names, such a vault serves these operations
+itself. It skips the role check for them, so `secret_home_elsewhere`,
+`remote_setup_incomplete` and an unreadable setting refuse none of them:
+
+- the phone Secrets page: `secret.phone_keys_register`, `secret.deposit_keys`,
+  `secret.deposit`, `key.deposit`, `secret.list`, and `connect.describe` (the Budgets
+  labels). A secret or key added on any computer is stored there, and the secret sync
+  copies it to the others;
+- the trusted desktop's `secret.list`;
+- plugin access: `access.approve` on paired approver routes, on the confirmed desktop
+  (single envelopes and batch `access` items) and on the development route, and the
+  access request cards behind it (`operator.request` files them, keeps them open and
+  resends them on this vault);
+- deletes and grant removals: the `secret.delete` statement and commit (phone and
+  desktop) and `secret.revoke_grant`.
+
+On a remote-role vault the other operations still refuse with the role refusal in fleet
+mode: `secret.approve` (phone, confirmed desktop and development route),
+`manifest.approve`, `policy.approve_action` (as `approval_invalid`),
+`recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
+the same transaction as its work. A vault still in forwarded mode answers exactly as the
+table above says.
 
 `secret.home` is a phone-callable query with the same caller admission as `secret.list`:
 it needs a current pairing from callosum but no registered phone keys, because the phone
@@ -4322,7 +4450,8 @@ read from one snapshot:
 
 The all-zero fingerprint is reserved for development and cannot identify a confirmed
 desktop. The reported mode describes the queried vault even when `home` is `false`;
-an approval sent there on an enabled path still gets `secret_home_elsewhere`.
+an approval sent there on an enabled path still gets `secret_home_elsewhere`, unless
+the vault is in fleet mode and the approval is one that fleet mode serves (see above).
 The phone reply does not include `desktop_approval`.
 
 A role that cannot decide answers the same refusal every other phone op gets on that vault,
@@ -4330,8 +4459,9 @@ so the phone never mistakes a broken setup for an answer: `remote_setup_incomple
 `remedy_member` naming this vault when its self id is known, otherwise without one, and
 `store_error` when the setting is unreadable.
 
-On a remote-role vault the seven phone operations refuse with the home named, before any
-registration check or state write, so a stray phone profile cannot split the Secrets page:
+In forwarded mode, on a remote-role vault the seven phone operations refuse with the home
+named, before any registration check or state write, so a stray phone profile cannot split
+the Secrets page:
 
 <!-- golden:home.refused.elsewhere -->
 ```json
@@ -4864,6 +4994,61 @@ emits these samples from real deposits, signed approvals and listing; regenerate
 with `CK_EMIT_SECRET_VECTORS=1` and the
 `secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned` test.
 
+##### `secret.list` after the switch to fleet permissions
+
+Once this vault uses fleet permissions (`secret.home` reports `mode: "fleet"`), the
+reply keeps every member above and adds `mode: "fleet"` and `catch_up: {complete}`.
+Before the switch the reply is byte for byte the one above, with none of these members.
+Readers fail closed on a `mode` other than absent and `"fleet"`.
+
+```text
+{mode: "fleet", catch_up: {complete},
+ secrets: [{...the members above, grants: [], flow_grants: [], fleet_grants: [<grant>]}],
+ ssh_keys?: [{credential_id, incarnation, fingerprint, grants: [], fleet_grants: [<grant>]}],
+ other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, sync?, local?,
+   fleet_grants: [<grant>]}]}]}
+```
+
+`grants` and `flow_grants` are always empty: the switch retires the rows they listed.
+`fleet_grants` lists the grants that serve on this computer: its accepted fleet grants
+for the secret, and its local `once` and `session` grants (which serve only on the
+computer that settled them). `ssh_keys` lists keys with local SSH signing grants and is
+omitted when there are none. `other_computers` lists the copies this vault keeps of grants
+that serve on other computers, by computer and then secret name, including names this
+computer has no secret for; it is omitted when there are none. Until `catch_up.complete`
+is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
+
+`<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
+local_use?, last_use_ms?, state}`. `grant_id` is the record id (32 lowercase hex) of a
+record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
+workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
+is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
+`session`, `hour`, `permanent` or `version` (a flow). `expires_at_ms` is present when
+the grant has an end time. `record_digest`, present on record-backed grants only, is the
+SHA-256 of the signed record, which holds no secret value. `methods` is an API key's
+flow-grant methods, `local_use` a local-program grant's `{program, use, target}`, and
+`last_use_ms` appears on this computer's own grants after their first served call.
+
+On this computer's own grants `state` is `live` (it serves), `held` (accepted but
+waiting: the secret changed incarnation or destination) or `removed` (removal started
+here and the signed revoke hasn't come back). On another computer's grant it is `live` or
+`held` only when that computer said so in a
+[`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
+within the last five minutes for that exact record id and digest, `removed` when this
+vault has a verified revoke for the copy or started its removal (at once, before
+`secret.revoke_grant` returns), and `unconfirmed` otherwise. A copy is never `live` on an
+old or missing report. An `other_computers[].secrets[]` entry carries that computer's
+last fresh report about the name: its `sync` member when the name is synced there, or
+`local: true` when it is that computer's own unsynced secret. Without a fresh report it
+carries neither, and readers must not take it for the same secret as a local one of that
+name. Two copies with one record id and different digests are two entries.
+`other_computers` is sorted by `computer`, then `name`, then `grant_id`, then
+`record_digest`; each `fleet_grants` is sorted by `grant_id`, then `record_digest`.
+
+`crates/credentials-module/tests/fixtures/secrets-page-fleet-v1/` pins recorded phone
+and trusted Desktop samples of this reply, a `secret.revoke_grant` that removes another
+computer's grant, and a `federation.secret_grant_states` request and reply.
+
 #### `secret.delete`
 
 Two steps, told apart by their key sets. Step 1 is `{name}`; it answers
@@ -5143,6 +5328,14 @@ the identity object above, `target` is an API key `{scheme, host, port?, path}` 
 API-shaped target and forbidden with a login target. There is no `coverage`, no `stamp` and
 no Fonso name.
 
+An optional `client_features` lists what the caller can read: at most 16 distinct strings
+of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
+`flow-install-grants` says the caller can put signed grant rows on its install card.
+A vault that accepts the member advertises `flow-install-grants/v1` in its manifest; an
+older vault refuses any unknown member as `invalid_params`, so send `client_features`
+only to a vault that advertises it. A vault still in forwarded mode checks the list and
+otherwise ignores it.
+
 <!-- golden:request_flow_approval.request.api_key -->
 ```json
 {"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a/issues/1"},"methods":["GET"]}
@@ -5226,6 +5419,12 @@ A paired phone or desktop can include both statement types and ordinary flow sec
 statements in one signed `secret.approve` envelope. A refusal in a multi-item
 envelope uses the entry's error code in the item's result and does not stop
 approval of other valid items.
+
+These two statements carry no `mode` member, even from a vault that has switched to
+fleet permissions, so a device cannot tell from them which key signs them. A device that
+picks its signing key from the statement (`mode: "fleet"` for its consent key, no mode
+for its forwarded approval key) must not sign them. A future fleet form will be a new
+statement version that carries `mode`, shipped with samples to every reader first.
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
@@ -8510,6 +8709,98 @@ the batch.
 See the [tagged bot-grants switch producer set](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
 for dry-run reports, migration status, filing, and signed delivery results.
 
+#### Secrets switch admin operations
+
+`ck auth secret switch dry-run`, `status` and `start` correspond to
+`admin.secret_switch_dry_run`, `admin.secret_switch_status` and
+`admin.secret_switch_start`. They move this vault's secret permissions from
+forwarding (`forwarded`) to device-signed fleet records (`fleet`). These are
+not consumer route methods. All require master-key admission (Gate 2); none
+widens access, so none asks for a separate approval.
+
+| Operation (`v: 2`) | Parameters besides `v` | Result |
+|---|---|---|
+| `admin.secret_switch_dry_run` | `confirmed_readers` (array of reader ids, required, may be empty) | Dry-run report; no writes |
+| `admin.secret_switch_status` | None | `{mode, catch_up, card, peers}` |
+| `admin.secret_switch_start` | `confirmed_readers` | `{switched, run_id, role, permissions, card, retired, consumed_requests, card_filing}` |
+
+The bodies are closed: an unknown member, a missing `confirmed_readers` or a
+non-array value fails to decode. A reader id the vault does not list refuses
+`invalid_params/permanent` before any check runs. The listed readers, which the
+vault cannot observe and the operator confirms, are `cingulate-grant-0.4.0`,
+`secret-vocabulary-v1`, `automations-flow-install-grants`,
+`phone-consent-key-signing`, `desktop-consent-key-signing`,
+`phone-secret-home-mode` and `desktop-secret-home-mode`.
+
+`dry_run` and `start` need the running vault: offline they refuse
+`federation_requires_daemon`. Both first run the readiness checks, in this
+order; the first one that fails names the refusal:
+
+| Code | Detail in the dry run | Condition |
+|---|---|---|
+| `store_error` | | This vault's state, secret-home role or bot permission mode cannot be read |
+| `remote_setup_incomplete` | | The secret-home setting names another vault but this vault's self id is unset |
+| `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
+| `bot_switch_not_run` | | The bot permission switch has not run on this vault |
+| `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
+| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1` or `secret-use-statement-fleet/v1` (the first missing one is named) |
+| `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read, or does not report `fleet_records: true` for this computer or a paired one |
+| `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
+| `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
+
+Then both read the live agent heads from Agents and Projects
+(`agent.fleet_identity`) and inventory this vault's legacy grants with the
+same mapping. Their own refusals:
+
+| Code | Class | Condition |
+|---|---|---|
+| `already_switched` | permanent | The mode is already `fleet` |
+| `machine_id_unavailable` | permanent | This computer has no fleet machine id |
+| `agent_heads_unavailable` | transient | Agents and Projects cannot list the live heads |
+| `batch_too_large` | permanent | More than 32 permissions map (`mappable=<n>`) |
+| `no_current_fleet` | permanent | Permissions map but there is no current fleet |
+| `inventory_changed` | permanent | Between preparation and commit a grant, role, fleet or prepared record changed (`grant_ids=<ids>` or `role_changed`) |
+
+The dry run never refuses a check: it returns `ready`, `switched`,
+`catch_up` (`null` unless switched), `holder` (true on the vault holding
+the secrets, `null` when the checks did not pass), `refusal` (`null` or
+`{code, ...detail}`, the first refusal a start would answer with),
+`peers` (`[{member_id, mode}]` with `mode` `fleet`, `forwarded` or
+`unknown`), `readers` (`[{id, sentence, confirmed}]`), `role` (`single`,
+`home` or `remote`), `permissions` and `card`. `permissions` lists each
+qualifying grant as `{table, grant_id, holder, subject, destination, methods,
+mapped}` plus `display_name` when mapped or `reason` when not; `card` is
+`{kind, records, deadline_ms, rows}` with `kind` `none`, `single` or `batch`
+and `rows` the mapped grant ids. Both are `null` when the inventory could not
+be read. It reads the inventory in a transaction it never commits, so it
+prepares, records and discards nothing.
+
+`start` answers a refusal with the route's `admin_refused` Error and a
+`<code>/<class>` message. The readiness refusals are `permanent`, with
+`remedy_member=<id>` for `home_not_switched`, `fleet_delivery_not_ready` and
+`sync_not_live` when a computer is named, `capability=<id>` for
+`approvals_capability_missing` and `readers=<id>,...` for
+`readers_unconfirmed`. A refused start leaves no switch run open and nothing
+prepared. On success one transaction has written mode `fleet`, retired every
+legacy grant row except connection items (`retired` lists the ids per table)
+and consumed every request filed while forwarding (`consumed_requests`). The
+re-approval card is filed afterwards by the Approvals pass
+(`card_filing: "approvals_feed"`), which `start` wakes but does not wait for.
+A second `start` refuses `already_switched`.
+
+`status` reads only the store and also runs offline under the lease. `mode` is
+`forwarded` or `fleet`; `catch_up` is `forwarded`, `pending` or `complete`;
+`card` is `null` or `{run_id, state, card_id, deadline_ms, batch}` for the
+latest committed run's card, with `state` one of `unfiled`, `attempted`,
+`filed`, `answered`, `declined`, `expired` or `failed`; `peers` lists every
+vault the sync binding view lists, with the mode its last verified key entry
+states, or `unknown`.
+
+Each vault states its mode in its own signed sync key entry, as
+`secrets_mode: "forwarded"` before its switch commits and `"fleet"` after. The
+sync writer publishes the changed entry once, on the same connection, when the
+switch commits.
+
 In policy mode, only the operator's `ck auth github bindings` ceremony can remove or move a
 repository or change a Fonso's App identity. It uses the same master-key admin
 challenge and MAC, or the same offline lease, as manifest and policy signing:
@@ -9931,7 +10222,7 @@ as `failed`.
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
 | `approval_key_unproven` | `permanent` | An app's stored approval key lacks matching Callosum proof. |
-| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. |
+| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. In fleet mode only the operations that stay with the old home refuse this way (see "Secret home", fleet mode). |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
 | `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
@@ -10485,9 +10776,10 @@ The management manifest declares `operator.request` and `access.approve` as
 `Mutate`, and `operator.request_status`, `enrollment.list` (§ 16a) and
 `login.providers` (§ 16a) as `Query`.
 
-Only the secrets home approves. A vault **approves** when its secret-home role is
-`Single` or `Home`. On any other role every check that names the role answers with
-the role refusal, unchanged, on every route:
+Before a vault's switch to fleet permissions, only the secrets home approves. A vault
+**approves** when its secret-home role is `Single` or `Home`, or when it is in fleet mode,
+whatever its role. Otherwise every check that names the role answers with the role refusal,
+unchanged, on every route:
 
 | Role | Reply under `result` |
 |---|---|
@@ -10750,7 +11042,7 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `pairing_unavailable` | `transient` | Paired approver route, the pairing lookup failed. |
 | `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
 | `approval_key_unproven` | `permanent` | App route, Callosum proof is missing or does not match the stored key. |
-| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. |
+| `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. Never in fleet mode, where every vault approves. |
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
@@ -11473,7 +11765,8 @@ and fields as the phone, except omit `signature_b64url`: params are exactly
 `{envelope_b64url}`, with an
 optional `card_ref` only on `secret.approve`. A desktop on a vault whose Fonso
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
-any prompt. `device_fingerprint` is the 32 hex characters in the vault's own
+any prompt. In fleet mode that vault serves `access.approve` and the `secret.delete`
+commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 

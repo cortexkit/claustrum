@@ -1,0 +1,757 @@
+//! The fleet-mode Secrets page (`secret.list` once the vault uses fleet permissions) and
+//! this computer's answer to `federation.secret_grant_states`: which grants are listed,
+//! where, in which state and order, and what never appears in the reply.
+
+use super::secret_preparation_tests::signed_preparation;
+use super::secret_removal_tests::{apply_flow, signer_book, versioned};
+use super::*;
+use crate::agent_secret::AskingScope;
+use crate::store::fleet_records::{
+    CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState, GRANT_STATE_FRESH_MS,
+};
+use crate::store::FleetPageInputs;
+
+const THIRD: &str = "deadbeef300000000000000000000000";
+/// The page's clock: late enough that a report can be exactly as old as the freshness
+/// window without going below zero, and before the hour-long grant below ends.
+const PAGE_NOW: i64 = 1_000_000;
+const ONCE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+const SESSION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
+const SSH_ONCE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA3";
+/// The secret material sealed for `sample` in these tests. It must never be listed.
+const MATERIAL: &[u8] = b"listing-canary-material";
+
+fn page(store: &EncryptedStore, reports: &GrantStateReports) -> Value {
+    store
+        .secret_desktop_list_with(
+            FleetPageInputs {
+                machine: Some(MACHINE),
+                reports: Some(reports),
+            },
+            || PAGE_NOW,
+        )
+        .unwrap()
+}
+
+fn secret_entry<'a>(page: &'a Value, name: &str) -> &'a Value {
+    page["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|secret| secret["name"] == name)
+        .unwrap_or_else(|| panic!("no secret {name} in {page}"))
+}
+
+fn grant_ids(grants: &Value) -> Vec<String> {
+    grants
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| grant["grant_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Seal real material for `sample`, so the page has a secret value it could leak.
+fn seal_sample(store: &EncryptedStore) {
+    seed_secret(store);
+    let scope = crate::agent_secret::SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/repos/a".into()),
+        location: "header:X-Api-Key".into(),
+    };
+    let envelope = crate::agent_secret::seal(
+        &MasterKey::from_bytes([61; 32]),
+        SECRET_INC,
+        "sample",
+        &scope,
+        &crate::agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+            MATERIAL.to_vec(),
+        )),
+    )
+    .unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE agent_secrets SET envelope = ?1 WHERE name = 'sample'",
+                [envelope],
+            )
+        })
+        .unwrap();
+}
+
+/// Accept an agent grant for `sample` the way a signed card answer does.
+async fn agent_grant(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    agent: &str,
+    duration: AgentPermissionDuration,
+    request: &str,
+) -> RecordKey {
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: request.into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(agent),
+    };
+    let built = guard
+        .prepare_local_fleet_permission(
+            store,
+            2,
+            SecretPreparation::Agent {
+                name: "sample",
+                stamp,
+                duration,
+                request_id: request,
+                generation: 1,
+            },
+        )
+        .unwrap();
+    let signer = key(52);
+    let (key, bytes) = signed_preparation(&built, &signer);
+    pending_answer(store, request, &bytes);
+    assert_eq!(
+        deliver(
+            guard,
+            store,
+            &bytes,
+            3,
+            &signer_book(&signer),
+            &Reports::default()
+        )
+        .await,
+        applied()
+    );
+    key
+}
+
+/// Insert a local `once` or `session` grant as a settled fleet card leaves it.
+fn local_grant(
+    store: &EncryptedStore,
+    id: &str,
+    name: &str,
+    incarnation: &str,
+    duration: &str,
+    local_use: Option<&str>,
+    last_use: Option<i64>,
+) {
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                 scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                 envelope_sha256, agent_id, local_use, last_use_ms, session_epoch)
+                 VALUES (?1, ?2, ?3, 'reserved:prefrontal', 'head', 'scope', 'scope', ?4,
+                 90000000000, 1, 'digest', ?5, ?6, ?7, 1)",
+                params![id, name, incarnation, duration, AGENT, local_use, last_use],
+            )
+        })
+        .unwrap();
+}
+
+fn copy_input(n: u8, target: &str, name: &str) -> GrantInput {
+    let mut input = secret_input(n);
+    input.computers = vec![target.into()];
+    input.rows[0].subject.id = name.into();
+    input
+}
+
+/// Keep a verified copy of a grant for another computer, issued at `issued`.
+async fn keep_copy(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    input: GrantInput,
+    issued: u64,
+) -> RecordKey {
+    let signer = key(52);
+    let (key, bytes) = fixtures::device_grant(input, FLEET, issued, UNTIL, &signer);
+    assert_eq!(
+        deliver(
+            guard,
+            store,
+            &bytes,
+            2,
+            &signer_book(&signer),
+            &Reports::default()
+        )
+        .await,
+        answer("wrong_computer")
+    );
+    key
+}
+
+fn report(state: ReportedGrantState, received_at_ms: i64) -> GrantStateReport {
+    GrantStateReport {
+        state,
+        sync: None,
+        local: false,
+        received_at_ms,
+    }
+}
+
+fn reports(entries: &[(&str, &RecordKey, GrantStateReport)]) -> GrantStateReports {
+    entries
+        .iter()
+        .map(|(computer, key, report)| {
+            (
+                CopyKey {
+                    computer: (*computer).into(),
+                    key: (*key).clone(),
+                },
+                report.clone(),
+            )
+        })
+        .collect()
+}
+
+fn member(machine: &str) -> String {
+    format!("fed-computer:{machine}")
+}
+
+#[tokio::test]
+async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_holders() {
+    let (_dir, _, store) = secret_rig();
+    seal_sample(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let head = agent_grant(
+        &guard,
+        &store,
+        AGENT,
+        AgentPermissionDuration::Permanent { workers: false },
+        "head",
+    )
+    .await;
+    let workers = agent_grant(
+        &guard,
+        &store,
+        "agent_example_b",
+        AgentPermissionDuration::Permanent { workers: true },
+        "workers",
+    )
+    .await;
+    let hour = agent_grant(
+        &guard,
+        &store,
+        "agent_example_c",
+        AgentPermissionDuration::Hour,
+        "hour",
+    )
+    .await;
+    let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
+    // An API key's local grant records no local use; an SSH key's records the request
+    // members and the key, as the vault's own approvals store them.
+    local_grant(&store, ONCE, "sample", SECRET_INC, "once", None, None);
+    local_grant(
+        &store,
+        SESSION,
+        "sample",
+        SECRET_INC,
+        "session",
+        None,
+        Some(7),
+    );
+    let ssh_request = json!({"program": "ssh", "use": "ssh_sign",
+        "target": {"user": "alice", "host": "127.0.0.1", "port": 22},
+        "command": "ssh alice@127.0.0.1", "workdir": "/home/alice"});
+    let ssh_fingerprint = crate::test_support::secret_page::ssh_fingerprint(
+        &crate::test_support::secret_page::ed25519_pem([11; 32]),
+    );
+    let ssh_use = crate::test_support::secret_page::stored_local_use(
+        "signing:deploy",
+        crate::test_support::secret_page::LocalUseRequest::Ssh {
+            request: &ssh_request,
+            fingerprint: &ssh_fingerprint,
+        },
+    );
+    local_grant(
+        &store,
+        SSH_ONCE,
+        "signing:deploy",
+        "ssh-inc",
+        "once",
+        Some(&ssh_use),
+        None,
+    );
+
+    let listed = page(&store, &GrantStateReports::new());
+    assert_eq!(listed["mode"], "fleet");
+    assert_eq!(listed["catch_up"], json!({"complete": true}));
+    let sample = secret_entry(&listed, "sample");
+    // Fleet mode keeps the forwarded-mode `grants` and `flow_grants` arrays present and
+    // empty; the grants that serve here are listed in `fleet_grants`.
+    assert_eq!(sample["grants"], json!([]));
+    assert_eq!(sample["flow_grants"], json!([]));
+    let grants = &sample["fleet_grants"];
+    let mut expected_order = vec![
+        head.id.clone(),
+        workers.id.clone(),
+        hour.id.clone(),
+        flow.id.clone(),
+        ONCE.to_owned(),
+        SESSION.to_owned(),
+    ];
+    expected_order.sort();
+    assert_eq!(grant_ids(grants), expected_order);
+    let by_id = |id: &str| {
+        grants
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|grant| grant["grant_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        by_id(&head.id),
+        json!({"grant_id": head.id, "record_digest": head.digest, "state": "live",
+               "holder": {"kind": "agent", "agent_id": AGENT, "workers": false},
+               "duration": "permanent"})
+    );
+    assert_eq!(
+        by_id(&workers.id)["holder"],
+        json!({"kind": "agent", "agent_id": "agent_example_b", "workers": true})
+    );
+    let hour_grant = by_id(&hour.id);
+    assert_eq!(hour_grant["duration"], "hour");
+    assert_eq!(hour_grant["expires_at_ms"], json!(2 + 3_600_000));
+    assert_eq!(
+        by_id(&flow.id),
+        json!({"grant_id": flow.id, "record_digest": flow.digest, "state": "live",
+               "holder": {"kind": "flow", "flow_id": "release-flow", "version": 1,
+                          "install_id": "install-one"},
+               "duration": "version", "methods": ["GET"]})
+    );
+    assert_eq!(
+        by_id(ONCE),
+        json!({"grant_id": ONCE, "state": "live", "duration": "once",
+               "expires_at_ms": 90000000000_i64,
+               "holder": {"kind": "agent", "agent_id": AGENT, "workers": false}})
+    );
+    let session = by_id(SESSION);
+    assert_eq!(
+        (&session["duration"], &session["last_use_ms"]),
+        (&json!("session"), &json!(7))
+    );
+    assert!(session.get("record_digest").is_none());
+    // The listing shows only the reviewed program, use and target: never the command,
+    // working directory or key the grant stores.
+    assert_eq!(
+        listed["ssh_keys"],
+        json!([{"credential_id": "signing:deploy", "incarnation": "ssh-inc",
+                "fingerprint": ssh_fingerprint, "grants": [],
+                "fleet_grants": [{"grant_id": SSH_ONCE, "state": "live", "duration": "once",
+                    "expires_at_ms": 90000000000_i64,
+                    "holder": {"kind": "agent", "agent_id": AGENT, "workers": false},
+                    "local_use": {"program": "ssh", "use": "ssh_sign",
+                        "target": {"user": "alice", "host": "127.0.0.1", "port": 22}}}]}])
+    );
+    assert!(listed.get("other_computers").is_none());
+
+    // Without its machine id the daemon cannot place a record-backed grant on this
+    // computer, so only the local grants remain.
+    let unplaced = store
+        .secret_desktop_list_with(FleetPageInputs::default(), || PAGE_NOW)
+        .unwrap();
+    assert_eq!(
+        grant_ids(&secret_entry(&unplaced, "sample")["fleet_grants"]),
+        [ONCE, SESSION]
+    );
+}
+
+#[tokio::test]
+async fn own_grant_state_follows_drift_last_use_and_a_removal_started_here() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
+    let state = |store: &EncryptedStore| {
+        page(store, &GrantStateReports::new())["secrets"][0]["fleet_grants"][0].clone()
+    };
+    assert_eq!(state(&store)["state"], "live");
+    assert!(state(&store).get("last_use_ms").is_none());
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_secret_grant_use SET first_released = 1, last_use_ms = 9 WHERE grant_id = ?1",
+                [&flow.id],
+            )
+        })
+        .unwrap();
+    assert_eq!(state(&store)["last_use_ms"], 9);
+
+    // The secret's destination moved away from the signed one: accepted, but it waits.
+    let drift = |location: &str| {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "UPDATE agent_secrets SET location = ?1 WHERE name = 'sample'",
+                    [location],
+                )
+            })
+            .unwrap()
+    };
+    drift("header:X-Other");
+    assert_eq!(state(&store)["state"], "held");
+    drift("header:X-Api-Key");
+    assert_eq!(state(&store)["state"], "live");
+
+    // A removal started here shows at once, before any signed revoke exists.
+    assert_eq!(
+        store
+            .secret_permissions_revoke(&flow.id, "operator", 5)
+            .unwrap(),
+        json!({"outcome": "revoked"})
+    );
+    assert_eq!(state(&store)["state"], "removed");
+    assert_eq!(state(&store)["grant_id"], flow.id.as_str());
+}
+
+#[tokio::test]
+async fn nothing_is_listed_as_a_fleet_grant_or_copy_until_the_catch_up_completes() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    commit_switch(&store, 1);
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    local_grant(&store, SESSION, "sample", SECRET_INC, "session", None, None);
+    let fresh = reports(&[(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))]);
+
+    let pending = page(&store, &fresh);
+    assert_eq!(pending["mode"], "fleet");
+    assert_eq!(pending["catch_up"], json!({"complete": false}));
+    assert_eq!(secret_entry(&pending, "sample")["fleet_grants"], json!([]));
+    assert!(pending.get("other_computers").is_none());
+    assert!(pending.get("ssh_keys").is_none());
+
+    assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+    let complete = page(&store, &fresh);
+    assert_eq!(complete["catch_up"], json!({"complete": true}));
+    assert_eq!(
+        grant_ids(&secret_entry(&complete, "sample")["fleet_grants"]),
+        [SESSION]
+    );
+    assert_eq!(
+        complete["other_computers"],
+        json!([{"computer": member(OTHER), "secrets": [{"name": "sample", "fleet_grants": [{
+            "grant_id": copy.id, "record_digest": copy.digest, "state": "live",
+            "holder": {"kind": "agent", "agent_id": AGENT, "workers": false},
+            "duration": "permanent"}]}]}])
+    );
+}
+
+#[tokio::test]
+async fn a_copy_is_live_or_held_only_on_a_fresh_report_for_its_exact_record() {
+    let (_dir, _, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    let other_digest = RecordKey {
+        id: copy.id.clone(),
+        digest: "ee".repeat(32),
+    };
+    let listed = |reports: &GrantStateReports| {
+        let page = page(&store, reports);
+        let entry = page["other_computers"][0]["secrets"][0].clone();
+        (entry["fleet_grants"][0]["state"].clone(), entry)
+    };
+    let synced = json!({"items": [{"item_id": "item-1", "version": 2}]});
+    let cases = [
+        (vec![], "unconfirmed"),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))],
+            "live",
+        ),
+        (
+            vec![(
+                OTHER,
+                &copy,
+                report(ReportedGrantState::Live, PAGE_NOW - GRANT_STATE_FRESH_MS),
+            )],
+            "live",
+        ),
+        (
+            vec![(
+                OTHER,
+                &copy,
+                report(
+                    ReportedGrantState::Live,
+                    PAGE_NOW - GRANT_STATE_FRESH_MS - 1,
+                ),
+            )],
+            "unconfirmed",
+        ),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW + 1))],
+            "unconfirmed",
+        ),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Held, PAGE_NOW))],
+            "held",
+        ),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Absent, PAGE_NOW))],
+            "unconfirmed",
+        ),
+        // A report about another digest of the same id, or from another computer, says
+        // nothing about this copy.
+        (
+            vec![(
+                OTHER,
+                &other_digest,
+                report(ReportedGrantState::Live, PAGE_NOW),
+            )],
+            "unconfirmed",
+        ),
+        (
+            vec![(THIRD, &copy, report(ReportedGrantState::Live, PAGE_NOW))],
+            "unconfirmed",
+        ),
+    ];
+    for (entries, expected) in cases {
+        let (state, entry) = listed(&reports(&entries));
+        assert_eq!(state, expected, "{entries:?}");
+        assert!(entry.get("sync").is_none() && entry.get("local").is_none());
+    }
+
+    // `sync` and `local` come only from a fresh report, as the target sent them.
+    let mut synced_report = report(ReportedGrantState::Live, PAGE_NOW);
+    synced_report.sync = Some(synced.clone());
+    let (_, entry) = listed(&reports(&[(OTHER, &copy, synced_report.clone())]));
+    assert_eq!(entry["sync"], synced);
+    assert!(entry.get("local").is_none());
+    synced_report.received_at_ms = PAGE_NOW - GRANT_STATE_FRESH_MS - 1;
+    let (_, entry) = listed(&reports(&[(OTHER, &copy, synced_report)]));
+    assert!(entry.get("sync").is_none());
+    let mut local_report = report(ReportedGrantState::Held, PAGE_NOW);
+    local_report.local = true;
+    let (_, entry) = listed(&reports(&[(OTHER, &copy, local_report.clone())]));
+    assert_eq!(entry["local"], true);
+    local_report.received_at_ms = PAGE_NOW - GRANT_STATE_FRESH_MS - 1;
+    let (_, entry) = listed(&reports(&[(OTHER, &copy, local_report)]));
+    assert!(entry.get("local").is_none());
+}
+
+#[tokio::test]
+async fn removing_a_copy_lists_it_removed_at_once_whatever_its_target_reported() {
+    let (_dir, _, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    let live = reports(&[(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))]);
+    let state = |store: &EncryptedStore| {
+        page(store, &live)["other_computers"][0]["secrets"][0]["fleet_grants"][0]["state"].clone()
+    };
+    assert_eq!(state(&store), "live");
+    // The signed revoke is only queued here; it hasn't reached the target or come back.
+    assert_eq!(
+        store
+            .secret_permissions_revoke(&copy.id, "operator", 3)
+            .unwrap(),
+        json!({"outcome": "revoked"})
+    );
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_some());
+    assert_eq!(state(&store), "removed");
+}
+
+#[tokio::test]
+async fn copies_list_one_entry_per_digest_sorted_by_computer_name_id_and_digest() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    // Two digests of one grant id: the same grant issued at two different times.
+    let first = keep_copy(&guard, &store, copy_input(9, OTHER, "sample"), 1).await;
+    let second = keep_copy(&guard, &store, copy_input(9, OTHER, "sample"), 2).await;
+    assert_eq!(first.id, second.id);
+    assert_ne!(first.digest, second.digest);
+    let lower = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    // A name this computer has no secret for still lists under its target.
+    let absent_here = keep_copy(&guard, &store, copy_input(10, OTHER, "elsewhere"), 1).await;
+    let third = keep_copy(&guard, &store, copy_input(11, THIRD, "sample"), 1).await;
+
+    let listed = page(&store, &GrantStateReports::new());
+    let computers = listed["other_computers"].as_array().unwrap();
+    assert_eq!(
+        computers
+            .iter()
+            .map(|computer| computer["computer"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [member(OTHER), member(THIRD)]
+    );
+    let names: Vec<_> = computers[0]["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["elsewhere", "sample"]);
+    assert!(listed["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|secret| secret["name"] != "elsewhere"));
+    assert_eq!(
+        grant_ids(&computers[0]["secrets"][0]["fleet_grants"]),
+        std::slice::from_ref(&absent_here.id)
+    );
+    let sample = computers[0]["secrets"][1]["fleet_grants"]
+        .as_array()
+        .unwrap();
+    let mut digests = [first.digest.clone(), second.digest.clone()];
+    digests.sort();
+    assert_eq!(
+        sample
+            .iter()
+            .map(|grant| (
+                grant["grant_id"].as_str().unwrap(),
+                grant["record_digest"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (lower.id.as_str(), lower.digest.as_str()),
+            (first.id.as_str(), digests[0].as_str()),
+            (first.id.as_str(), digests[1].as_str()),
+        ]
+    );
+    assert_eq!(
+        grant_ids(&computers[1]["secrets"][0]["fleet_grants"]),
+        [third.id]
+    );
+}
+
+#[tokio::test]
+async fn the_page_carries_no_secret_value_payload_or_payload_digest() {
+    let (_dir, _, store) = secret_rig();
+    seal_sample(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let signer = key(52);
+    let built = guard
+        .prepare_secret_permission(
+            &store,
+            2,
+            SecretPreparation::FlowSecret(&versioned("sample", 1)),
+        )
+        .unwrap();
+    let (_, bytes) = signed_preparation(&built, &signer);
+    assert_eq!(
+        deliver(
+            &guard,
+            &store,
+            &bytes,
+            3,
+            &signer_book(&signer),
+            &Reports::default()
+        )
+        .await,
+        applied()
+    );
+    let input = copy_input(8, OTHER, "sample");
+    let (_, copy_payload) = grant(input.clone(), 1, UNTIL);
+    let copy_payload_digest = cingulate_grant::GrantPayload::encode(input.clone(), 1)
+        .unwrap()
+        .payload_digest();
+    let copy = keep_copy(&guard, &store, input, 1).await;
+    local_grant(&store, SESSION, "sample", SECRET_INC, "session", None, None);
+    let mut synced = report(ReportedGrantState::Live, PAGE_NOW);
+    synced.sync = Some(json!({"items": []}));
+
+    let text = page(&store, &reports(&[(OTHER, &copy, synced)])).to_string();
+    assert!(text.contains(&built.record_digest) && text.contains(&copy.digest));
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let forbidden = [
+        String::from_utf8(MATERIAL.to_vec()).unwrap(),
+        hex(MATERIAL),
+        crate::gh_manifest::sha256_hex(MATERIAL),
+        built.payload_digest.clone(),
+        copy_payload_digest,
+        URL_SAFE_NO_PAD.encode(&built.payload_bytes),
+        URL_SAFE_NO_PAD.encode(&copy_payload),
+        hex(&built.payload_bytes),
+        hex(&copy_payload),
+    ];
+    for needle in &forbidden {
+        assert!(
+            !text.contains(needle.as_str()),
+            "the page leaks {needle}: {text}"
+        );
+    }
+    for member in [
+        "\"payload",
+        "\"material",
+        "\"value\"",
+        "\"envelope",
+        "\"secret\"",
+    ] {
+        assert!(!text.contains(member), "the page names {member}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn grant_states_answer_only_for_this_computers_exact_records_in_request_order() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
+    let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    let wrong_digest = RecordKey {
+        id: flow.id.clone(),
+        digest: "ee".repeat(32),
+    };
+    let unknown = RecordKey {
+        id: "ab".repeat(16),
+        digest: "cd".repeat(32),
+    };
+    let ask = |records: &[RecordKey]| {
+        store
+            .fleet_secret_grant_states(MACHINE, records, PAGE_NOW)
+            .unwrap()
+    };
+    let absent = |key: &RecordKey| json!({"grant_id": key.id, "record_digest": key.digest, "state": "absent"});
+    // `sample` exists here and is not synced, so a known grant reports `local: true`.
+    assert_eq!(
+        ask(&[
+            unknown.clone(),
+            flow.clone(),
+            wrong_digest.clone(),
+            copy.clone()
+        ]),
+        [
+            absent(&unknown),
+            json!({"grant_id": flow.id, "record_digest": flow.digest, "state": "live",
+                   "local": true}),
+            absent(&wrong_digest),
+            // A copy kept for another computer is never this computer's own grant.
+            absent(&copy),
+        ]
+    );
+    // Asked as another computer, this vault's own grant isn't that computer's.
+    assert_eq!(
+        store
+            .fleet_secret_grant_states(OTHER, std::slice::from_ref(&flow), PAGE_NOW)
+            .unwrap(),
+        [absent(&flow)]
+    );
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE agent_secrets SET location = 'header:X-Other' WHERE name = 'sample'",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(ask(std::slice::from_ref(&flow))[0]["state"], "held");
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute("DELETE FROM agent_secrets WHERE name = 'sample'", [])
+        })
+        .unwrap();
+    // Without the secret here the grant waits and the name is neither synced nor local.
+    assert_eq!(
+        ask(std::slice::from_ref(&flow)),
+        [json!({"grant_id": flow.id, "record_digest": flow.digest, "state": "held"})]
+    );
+}

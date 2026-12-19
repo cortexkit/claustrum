@@ -1935,12 +1935,28 @@ impl RemoteReader {
         if crate::secret_use::is_local_entry_call(&call) {
             return SecretRoute::Local;
         }
+        // After this vault's switch to fleet permissions every computer serves its own
+        // secrets: agent uses and SSH signing release under this vault's own grants, and
+        // each computer removes its own installs' grants by signed removal. So nothing is
+        // forwarded, whatever the secrets home. A vault that serves its own secrets anyway
+        // needs no mode read.
+        let role = self.store.secret_home_role();
+        if !matches!(role, SecretHomeRole::Single | SecretHomeRole::Home { .. }) {
+            match self.store.secret_permissions_fleet() {
+                Ok(true) => return SecretRoute::Local,
+                Ok(false) => {}
+                Err(_) => {
+                    return SecretRoute::Answer(SecretForwardAnswer::Reply(
+                        SecretError::StoreError.body(),
+                    ))
+                }
+            }
+        }
         let refused = |refusal: RemoteRefusal| {
             SecretRoute::Answer(SecretForwardAnswer::Reply(
                 json!({ "error": refusal.body() }),
             ))
         };
-        let role = self.store.secret_home_role();
         let local_revoked = match (&role, &call) {
             (
                 SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. },

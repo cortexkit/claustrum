@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 const LOCKFILE: &str = include_str!("../../../Cargo.lock");
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const FIXTURES: [&str; 2] = ["fleet-records-v1", "grant-payload-v1"];
+const FIXTURES: [&str; 2] = ["fleet-records-v1", "grant-secrets-v1.3"];
 
 fn fixture_dir(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

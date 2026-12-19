@@ -56,6 +56,7 @@ macro_rules! sync_worker_modules {
 mod federation;
 mod fleet_ops;
 mod github_installations;
+mod health_check;
 mod health_summary;
 #[path = "federation/hub_nats.rs"]
 mod hub_nats;
@@ -96,8 +97,15 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+#[cfg(test)]
+#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+mod secret_fleet_samples;
 mod secret_phone;
+mod secret_switch_preflight;
 mod secret_use;
+#[cfg(test)]
+#[path = "../tests/fixtures/secrets_page_fleet_producer.rs"]
+mod secrets_page_fleet_samples;
 #[cfg(test)]
 #[path = "../tests/fixtures/bot-grants-switch-v1/check.rs"]
 mod switch_samples;
@@ -148,6 +156,9 @@ use tokio::{
 };
 
 use engram_catalog::ENGRAM_CATALOG_JSON;
+#[cfg(test)]
+use health_check::health_report;
+use health_check::health_report_with_usage;
 use limiter::{Caps, FetchLimiter};
 mod usage_forwarder;
 use read_surface::{
@@ -396,6 +407,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     (
         "federation.secret_revoke_flow_grants",
         "Stop a paired computer's task",
+    ),
+    (
+        "federation.secret_grant_states",
+        "Report permission states to a computer",
     ),
 ];
 
@@ -1168,6 +1183,7 @@ where
         },
         Some(Arc::clone(&admin.home().manifest_watches)),
         admin.fleet_recovery(),
+        admin.sync_outgoing(),
     );
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
@@ -2356,171 +2372,6 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
     render(0, 0, HEALTH_LOGIN_TEMPLATE, 0, true)
 }
 
-/// Map the wire-agnostic core [`VaultHealth`] onto the subc health-report wire
-/// shape. Readers take the next step from `summary`; `detail` is operator text
-/// with no next-step command.
-fn health_report(
-    health: &credentials_core::health::VaultHealth,
-    hub: Option<&str>,
-) -> ModuleControlResponse {
-    use credentials_core::health::VaultHealthStatus;
-    let status = match health.status {
-        VaultHealthStatus::Ok if hub.is_none() => HealthStatus::Ok,
-        VaultHealthStatus::Ok => HealthStatus::Degraded,
-        VaultHealthStatus::Degraded => HealthStatus::Degraded,
-        VaultHealthStatus::Failing => HealthStatus::Failing,
-    };
-    let overdue = (health.status == VaultHealthStatus::Degraded && health.overdue_intents > 0)
-        .then(|| {
-            format!(
-                "{} overdue refresh intent(s) [{}]",
-                health.overdue_intents,
-                health.overdue_intent_ids.join(", ")
-            )
-        });
-    let mut summary = None;
-    let mut detail = if health.refresher_stalled {
-        Some(
-            "health refresher stalled: the background snapshot task stopped updating \
-             (wedged or panicked); serving a possibly-stale snapshot, restart the daemon"
-                .to_string(),
-        )
-    } else if health.fenced_out {
-        Some(
-            "fenced out by a newer writer: this daemon lost the single-writer lease \
-             (find the other writer)"
-                .to_string(),
-        )
-    } else if !health.store_readable {
-        Some("store unreadable: cannot serve any credential (check disk / lease)".to_string())
-    } else if health.needs_reauth > 0 || health.corrupt > 0 || health.token_ends_soon > 0 {
-        let advice = needs_action_summary(health);
-        if advice.is_empty() {
-            // An ending-soon id can be too long for even the shortest advice.
-            Some(format!(
-                "{} Claude login token(s) ending soon",
-                health.token_ends_soon
-            ))
-        } else {
-            summary = Some(advice);
-            None
-        }
-    } else {
-        None
-    };
-    for suffix in [overdue.as_deref(), hub].into_iter().flatten() {
-        match &mut detail {
-            Some(detail) => {
-                detail.push_str("; ");
-                detail.push_str(suffix);
-            }
-            None => detail = Some(suffix.to_string()),
-        }
-    }
-    // The counts are OMITTED when the store could not be read, rather than reported as
-    // zero.
-    //
-    // Zero is what an empty vault reports, so a consumer plotting `active` cannot tell
-    // "no credentials" from "could not count credentials" and draws a clean line either
-    // way. The provenance is available -- `storeReadable` is false in the same object,
-    // and `detail` names the reason -- but that requires the consumer to correlate two
-    // fields, and nothing makes it. Omission does: a field that is absent cannot be
-    // plotted as a value, so the bad reading becomes impossible instead of merely
-    // avoidable.
-    //
-    // The flags stay present in both cases, because they are measurements about the
-    // daemon rather than about the store, and they remain true when the store is
-    // unreadable.
-    let mut metrics = json!({
-        "storeReadable": health.store_readable,
-        "fencedOut": health.fenced_out,
-        "refresherStalled": health.refresher_stalled,
-    });
-    if health.store_readable {
-        let counted = json!({
-            "credentialsTotal": health.credentials_total,
-            "active": health.active,
-            "needsReauth": health.needs_reauth,
-            "retired": health.retired,
-            "corrupt": health.corrupt,
-            "needsReauthIds": health.needs_reauth_ids,
-            "tokenEndsSoon": health.token_ends_soon,
-            "tokenEndsSoonIds": health.token_ends_soon_ids,
-            "retiredIds": health.retired_ids,
-            "corruptIds": health.corrupt_ids,
-            "openIntents": health.open_intents,
-        });
-        if let (Some(target), Some(source)) = (metrics.as_object_mut(), counted.as_object()) {
-            for (k, v) in source {
-                target.insert(k.clone(), v.clone());
-            }
-        }
-        // The witness needs the sequence and the row MAC as one atomic observation.
-        // Omitting either half would let a sequence-only comparison miss a truncated
-        // tail that was replaced by fresh legitimate appends at the same sequence.
-        if let (Some(seq), Some(entry_mac)) = (&health.audit_seq, &health.audit_tip_mac) {
-            if let Some(target) = metrics.as_object_mut() {
-                target.insert("auditSeq".to_string(), json!(seq));
-                target.insert("auditTipMac".to_string(), json!(entry_mac));
-            }
-        }
-    }
-    ModuleControlResponse::HealthCheck {
-        status,
-        detail,
-        metrics: Some(metrics),
-        summary,
-    }
-}
-
-fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
-    use hub_nats::HubHealthStatus;
-
-    let (health, hub) = surface.health_snapshot_with_hub();
-    let hub_detail = match hub {
-        Some(HubHealthStatus::Unreachable(Some(reason))) => {
-            Some(format!("bus_unreachable (hub: {})", reason.as_str()))
-        }
-        Some(HubHealthStatus::Unreachable(None)) => Some("bus_unreachable (hub)".to_string()),
-        Some(HubHealthStatus::NotSetUp | HubHealthStatus::Moving) | None => None,
-    };
-    let mut report = health_report(&health, hub_detail.as_deref());
-    if let ModuleControlResponse::HealthCheck {
-        detail,
-        metrics: Some(metrics),
-        ..
-    } = &mut report
-    {
-        for suffix in surface.recovery_health_details() {
-            match detail {
-                Some(detail) => {
-                    detail.push_str("; ");
-                    detail.push_str(suffix);
-                }
-                None => *detail = Some(suffix.to_string()),
-            }
-        }
-        let metrics = metrics.as_object_mut().expect("health metrics object");
-        metrics.extend(
-            surface
-                .usage
-                .metrics()
-                .as_object()
-                .expect("usage metrics object")
-                .clone(),
-        );
-        let hub_metric = match hub {
-            Some(HubHealthStatus::NotSetUp) => Some("not_set_up"),
-            Some(HubHealthStatus::Moving) => Some("moving"),
-            _ => None,
-        };
-        if let Some(hub_metric) = hub_metric {
-            metrics.insert("hub".to_string(), json!(hub_metric));
-        }
-    }
-    report
-}
-
 /// A read-surface request body: `{ "method": "...", "params": { ... } }`.
 #[derive(Deserialize)]
 struct ReadRequest {
@@ -2904,12 +2755,9 @@ async fn dispatch_request(
                             | connect_describe::OP
                     )
             }) {
-                let answer = secret_phone::serve_trusted_desktop(
-                    Arc::clone(surface.store()),
-                    &request.method,
-                    &request.params,
-                )
-                .await;
+                let answer = admin
+                    .serve_trusted_desktop_secrets(&request.method, &request.params)
+                    .await;
                 return send_phone_answer(writer, header, answer).await;
             }
             if let Some(request) = method.filter(|_| trusted_desktop_secrets) {
@@ -3488,6 +3336,12 @@ async fn serve_read_request(
             match serve_secret_call(surface, admin, principal.as_ref(), method, &request.params)
                 .await?
             {
+                secret_use::UseAnswer::Reply(reply)
+                    if method == "secret.use" && reply["status"] == "approval_required" =>
+                {
+                    routes.access_card_wake().notify_one();
+                    wrap_result(reply)
+                }
                 secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
                 secret_use::UseAnswer::InvalidParams => {
                     let detail = if method == "secret.ssh_sign" {
@@ -4356,6 +4210,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            // Accepts `client_features` on `secret.request_flow_approval`.
+            "flow-install-grants/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
         ],
@@ -4378,6 +4234,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_SECRET_SSH_SIGN,
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
+                federation::ingress::OP_SECRET_GRANT_STATES,
                 federation::ingress::OP_MANIFEST_LATEST,
                 federation::ingress::OP_MANIFEST_WATCH,
             ],
@@ -4888,6 +4745,13 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
+            // A query that writes nothing: it reports which of this computer's permissions
+            // serve, for records a paired computer already holds copies of.
+            ManagementOperation {
+                name: federation::ingress::OP_SECRET_GRANT_STATES.to_string(),
+                description: Some("Tell a paired computer which of its copied permissions serve on this computer.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
         ]),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
@@ -5250,6 +5114,7 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "flow-install-grants/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
             ]
@@ -5643,6 +5508,10 @@ mod tests {
                 "federation.secret_revoke_flow_grants",
                 "Stop a paired computer's task",
             ),
+            (
+                "federation.secret_grant_states",
+                "Report permission states to a computer",
+            ),
             ("manage.logout", "Sign out from the phone"),
             ("manage.remove", "Remove a sign-in or key from the phone"),
             ("manage.reactivate", "Turn a sign-in back on from the phone"),
@@ -5785,6 +5654,10 @@ mod tests {
             (
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
                 ManagementOperationKind::Mutate,
+            ),
+            (
+                "federation.secret_grant_states",
+                ManagementOperationKind::Query,
             ),
             ("federation.manifest_latest", ManagementOperationKind::Query),
             ("federation.manifest_watch", ManagementOperationKind::Query),
@@ -24258,6 +24131,15 @@ mod tests {
     ///   error!    hub login writer for a recipient stopped and restarted: fixed text
     ///             and member id only
     ///   info!     login-sharing config apply recovered: path and fixed text only
+    ///   warn/info! hub bucket watch failed or opened again: bucket name and the bus
+    ///             client's error text, once per new cause; never credentials or values
+    ///   warn/info! synced-items bucket permission refused or restored: the fixed
+    ///             refused subject and retry seconds only
+    ///   warn/info! vault sync round failed or recovered: the error kind only
+    ///             (`Hub(..)` or `Other`), never item names, values or peer ids
+    ///   warn/info! vault sync rounds paced, still asking again, or settled: fixed
+    ///             text and fixed reason codes (`RunAgain::code`) with their counts
+    ///             only; never item names, keys, values or peer ids
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24339,6 +24221,10 @@ mod tests {
             )),
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
+                "/src/federation/sync_writer.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
                 "/src/federation/hub_manifest_reporter.rs"
             )),
             include_str!(concat!(
@@ -24382,7 +24268,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 49, 0),
+            (3, 4, 1, 58, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

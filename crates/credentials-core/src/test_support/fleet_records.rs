@@ -50,10 +50,12 @@ pub fn grant_input(grant_id: String, machine: &str) -> GrantInput {
         rows: vec![RowInput {
             holder: Holder::Agent {
                 agent_id: "agent_example_a".into(),
+                workers: None,
             },
             subject: Subject {
                 kind: SubjectKind::Bot,
                 id: "github_app:20418".into(),
+                destination: None,
             },
             resource: Some(Resource {
                 kind: ResourceKind::Repository,
@@ -61,6 +63,7 @@ pub fn grant_input(grant_id: String, machine: &str) -> GrantInput {
                 label: "example-org/demo".into(),
             }),
             actions: vec![action("github.actions.job_log", "v1")],
+            methods: None,
             groups: Vec::new(),
         }],
         computers: vec![machine.into()],

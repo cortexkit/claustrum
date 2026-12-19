@@ -1,0 +1,319 @@
+{
+  "list": {
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "sudo-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000001",
+            "module": "claustrum",
+            "scope": "local_sudo",
+            "scope_label": "run sudo as root on this computer, once",
+            "subject_label": "sudo"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000020",
+              "record_digest": "c56f48ae128b7b4d0a2bc3fc54b3794bb91b96b6540346d097e2dd1f09303bd2",
+              "row_key": "agent+workers:agent_example_a|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "workers": true
+            },
+            "id": "fleet:agent+workers:agent_example_a|secret:search-key|*",
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000010",
+              "record_digest": "a93d52f90ed6a3001b6d0c28797ec458ff3a721738d20291af50fd269b41ea4d",
+              "row_key": "agent:agent_example_a|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "workers": false
+            },
+            "id": "fleet:agent:agent_example_a|secret:search-key|*",
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          },
+          {
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000030",
+              "record_digest": "8a83fa8c119379e031e41b6c87d9a0f4f9e03df4bb04870e3c74834069deea89",
+              "row_key": "flow:0000000000000000000000000000000a:flow_web_index:flowinst_9c41d2:3:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "flow_id": "flow_web_index",
+              "flow_install_id": "flowinst_9c41d2",
+              "flow_version": 3,
+              "kind": "flow"
+            },
+            "id": "fleet:flow:0000000000000000000000000000000a:flow_web_index:flowinst_9c41d2:3:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|secret:search-key|*",
+            "methods": [
+              "GET"
+            ],
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  },
+  "list_after_revoke": {
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000020",
+              "record_digest": "c56f48ae128b7b4d0a2bc3fc54b3794bb91b96b6540346d097e2dd1f09303bd2",
+              "row_key": "agent+workers:agent_example_a|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "workers": true
+            },
+            "id": "fleet:agent+workers:agent_example_a|secret:search-key|*",
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          },
+          {
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000030",
+              "record_digest": "8a83fa8c119379e031e41b6c87d9a0f4f9e03df4bb04870e3c74834069deea89",
+              "row_key": "flow:0000000000000000000000000000000a:flow_web_index:flowinst_9c41d2:3:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "flow_id": "flow_web_index",
+              "flow_install_id": "flowinst_9c41d2",
+              "flow_version": 3,
+              "kind": "flow"
+            },
+            "id": "fleet:flow:0000000000000000000000000000000a:flow_web_index:flowinst_9c41d2:3:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc|secret:search-key|*",
+            "methods": [
+              "GET"
+            ],
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  },
+  "list_agent": {
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "sudo-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000001",
+            "module": "claustrum",
+            "scope": "local_sudo",
+            "scope_label": "run sudo as root on this computer, once",
+            "subject_label": "sudo"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "card_ref": "ssh-card",
+            "expires_at_ms": 4102445400000,
+            "granted_at_ms": 4102444801000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "scope_ref": "head-scope"
+            },
+            "id": "03QCPC7PZ80000000000000002",
+            "module": "claustrum",
+            "scope": "local_ssh_sign",
+            "scope_label": "sign SSH logins to alice@127.0.0.1, port 22, with key SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg, once",
+            "subject_label": "signing:local-use-vector"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000020",
+              "record_digest": "c56f48ae128b7b4d0a2bc3fc54b3794bb91b96b6540346d097e2dd1f09303bd2",
+              "row_key": "agent+workers:agent_example_a|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "workers": true
+            },
+            "id": "fleet:agent+workers:agent_example_a|secret:search-key|*",
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          },
+          {
+            "agent_id": "agent_example_a",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000010",
+              "record_digest": "a93d52f90ed6a3001b6d0c28797ec458ff3a721738d20291af50fd269b41ea4d",
+              "row_key": "agent:agent_example_a|secret:search-key|*"
+            },
+            "granted_at_ms": 1700000001000,
+            "holder": {
+              "agent_id": "agent_example_a",
+              "kind": "agent",
+              "workers": false
+            },
+            "id": "fleet:agent:agent_example_a|secret:search-key|*",
+            "module": "claustrum",
+            "scope": "api_key",
+            "scope_label": "use search-key on api.search.test/v1",
+            "subject_label": "search-key"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {
+        "agent_id": "agent_example_a"
+      }
+    }
+  },
+  "revoke": {
+    "reply": {
+      "result": {
+        "outcome": "revoked"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "fleet:agent:agent_example_a|secret:search-key|*"
+      }
+    }
+  },
+  "revoke_local": {
+    "reply": {
+      "result": {
+        "outcome": "revoked"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "03QCPC7PZ80000000000000001"
+      }
+    }
+  },
+  "revoke_repeated": {
+    "reply": {
+      "result": {
+        "outcome": "not_found"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "fleet:agent:agent_example_a|secret:search-key|*"
+      }
+    }
+  }
+}

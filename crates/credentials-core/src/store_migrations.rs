@@ -1393,6 +1393,12 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE credentials ADD COLUMN this_computer_only INTEGER NOT NULL \
           DEFAULT 0 CHECK (this_computer_only IN (0,1));",
     },
+    // Take the usual pre-migration store snapshot before deploying this schema.
+    // Existing permissions stay in place until the operator commits the permission-mode change.
+    Migration {
+        version: super::SECRET_PERMISSION_SCHEMA_VERSION,
+        statements: include_str!("secret_permissions.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

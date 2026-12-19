@@ -21,6 +21,30 @@ fn parse(method: &str, params: &Value) -> Result<PhoneOperation, SecretError> {
     super::parse(method, params, false)
 }
 
+#[test]
+fn revoke_grant_accepts_a_local_ulid_or_a_fleet_record_id_and_nothing_else() {
+    let revoked = |id: &str| match parse("secret.revoke_grant", &json!({"grant_id": id})) {
+        Ok(PhoneOperation::Revoke { grant_id }) => Ok(grant_id),
+        Ok(_) => panic!("secret.revoke_grant parsed as another operation"),
+        Err(error) => Err(error),
+    };
+    for id in [
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "0123456789abcdef0123456789abcdef",
+    ] {
+        assert_eq!(revoked(id), Ok(id.to_owned()));
+    }
+    for id in [
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdeg0123456789abcdef",
+        "",
+    ] {
+        assert_eq!(revoked(id), Err(SecretError::InvalidParams), "{id:?}");
+    }
+}
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {
@@ -1076,4 +1100,86 @@ async fn basic_auth_phone_location_grammar_preserves_transport_refusals() {
         }
         assert!(!polled.load(Ordering::SeqCst));
     }
+}
+
+/// The phone app's Secrets page on a computer that was not the secrets home: an unregistered
+/// phone registers, lists and adds a secret through the real phone parser and dispatch once
+/// the vault has switched to fleet permissions, and is refused `secret_home_elsewhere` before.
+#[tokio::test]
+async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_after_the_switch() {
+    use credentials_core::agent_secret::{self, SecretMaterial};
+    let member = "fed-computer:22222222222222222222222222222222";
+    let home = "fed-computer:44444444444444444444444444444444";
+    let (root, store) = rig("fleet-page");
+    store.ensure_secret_deposit_key().unwrap();
+    store
+        .set_federation_self_member_audited(member, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    let conn = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    conn.execute(
+        "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+        [home],
+    )
+    .unwrap();
+    let sender = credentials_core::kem::generate_key().unwrap();
+    let (deposit_pub, _) = credentials_core::kem::public_half(&sender).unwrap();
+    let signer = SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+    let register = json!({
+        "deposit_pub":manifest_hex(&deposit_pub),
+        "approval_pub":manifest_hex(signer.verifying_key().to_encoded_point(false).as_bytes()),
+    });
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let deposit_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let aad = agent_secret::deposit_aad(deposit_id, member, "token", &scope).unwrap();
+    let material = SecretMaterial::ApiKey(credentials_core::secret::Secret::new(
+        b"secret-canary".to_vec(),
+    ));
+    let (enc, ciphertext) = credentials_core::kem::seal_auth(
+        &sender,
+        &store.secret_deposit_public_key().unwrap().public_key,
+        agent_secret::deposit_plaintext(&material).expose(),
+        agent_secret::DEPOSIT_INFO,
+        &aad,
+    )
+    .unwrap();
+    let deposit = json!({
+        "deposit_id":deposit_id, "member_id":member, "name":"token", "kind":"agent_api_key",
+        "host":"x.test", "location":"authorization_bearer",
+        "enc_b64url":URL_SAFE_NO_PAD.encode(enc), "ciphertext_b64url":URL_SAFE_NO_PAD.encode(ciphertext),
+    });
+    let elsewhere =
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}});
+    for (method, params) in [
+        ("secret.phone_keys_register", &register),
+        ("secret.list", &json!({})),
+        ("secret.deposit", &deposit),
+    ] {
+        assert_eq!(
+            manifest_phone(&store, method, params).await,
+            elsewhere,
+            "{method}"
+        );
+    }
+
+    conn.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+        .unwrap();
+    assert_eq!(
+        manifest_phone(&store, "secret.phone_keys_register", &register).await,
+        json!({"status":"stored"})
+    );
+    // The fleet-mode page: no secrets yet, and catch-up is not complete.
+    assert_eq!(
+        manifest_phone(&store, "secret.list", &json!({})).await,
+        json!({"mode":"fleet","catch_up":{"complete":false},"secrets":[]})
+    );
+    assert_eq!(
+        manifest_phone(&store, "secret.deposit", &deposit).await["status"],
+        "stored"
+    );
+    let listed = manifest_phone(&store, "secret.list", &json!({})).await;
+    assert_eq!(listed["secrets"][0]["name"], "token", "{listed}");
 }

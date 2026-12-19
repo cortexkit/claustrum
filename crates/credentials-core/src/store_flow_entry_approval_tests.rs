@@ -8,6 +8,9 @@ use crate::store::{
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
+#[path = "store_flow_install_grant_tests.rs"]
+mod install_grant_tests;
+
 const NOW: i64 = 1_700_000_000_000;
 const FP: &str = "00000000000000000000000000000011";
 const MEMBER: &str = "fed-computer:00000000000000000000000000000011";
@@ -1968,4 +1971,185 @@ fn flow_entry_approval_remote_role_keeps_only_single_local_entry_on_the_desktop(
         matches!(check(&store, &wrong_computer), DesktopApprovalCheck::Reply(reply) if reply == redirect)
     );
     approve(&store, &local);
+}
+
+/// A binary must keep approving, serving and removing on a store one migration
+/// behind the secret permission tables. On a current store each step below also
+/// reads or updates those tables. On the older store it must skip them instead:
+/// no preparation or fleet secret grant can exist there, and the vault is in
+/// forwarded mode.
+#[tokio::test]
+async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions() {
+    let behind = crate::store::SECRET_PERMISSION_SCHEMA_VERSION - 1;
+    let (_root, sqlite) =
+        crate::store::taxonomy_tests::sqlite("flow-entry-behind-secret-permissions", 173);
+    crate::store::migrate_through_for_test(&sqlite, behind).unwrap();
+    let store = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([173; 32])).unwrap();
+    store
+        .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let key = "openai";
+    let id = row(key).default_id;
+    let approval = call(key, "/apps");
+
+    // Approving a connection entry deactivates preparations fenced by that connection.
+    approve(
+        &store,
+        &request(&store, &approval, &provider(key, Some("card"))),
+    );
+    connect_api_key(&store, id, "card");
+    // Serving the entry reads the permission mode, which reads as forwarded here.
+    assert_eq!(
+        store
+            .use_flow_entry(
+                &release_call(&approval, key, "/apps"),
+                PROVIDER_CATALOG,
+                || NOW
+            )
+            .await,
+        Ok(json!({
+            "status":"released", "kind":"agent_api_key", "key_b64url":"Zml4dHVyZQ",
+            "location":"authorization_bearer"
+        }))
+    );
+    // A flow secret release reads the same mode before it looks for a local grant.
+    put_agent_secret(&store, &approval);
+    let flow_use = crate::agent_secret::SecretFlowUse {
+        name: approval.name.clone(),
+        flow: approval.flow.clone(),
+        target: approval.target.clone(),
+        method: Some("GET".into()),
+    };
+    assert_eq!(
+        store.secret_flow_use(&flow_use, || NOW).err(),
+        Some(SecretError::NotFound)
+    );
+    // A forwarded vault records no head stamps, so this succeeds without writing.
+    let head = crate::agent_secret::AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "H".into(),
+        epoch: 4,
+    };
+    store
+        .record_secret_head_stamp(crate::fleet_record_guard::VerifiedAgentStamp::Head {
+            scope: &head,
+            agent_id: None,
+        })
+        .unwrap();
+    // Revoking the flow cancels its preparations, deleting the secret deactivates
+    // preparations for its incarnation, and removing the credential deactivates
+    // preparations pinned to it.
+    assert_eq!(
+        store
+            .revoke_flow_grants(&approval.flow.install_id, None)
+            .unwrap(),
+        1
+    );
+    store
+        .secret_operator_delete_audited(&approval.name, "operator")
+        .unwrap();
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    assert_eq!(
+        store
+            .store
+            .with_conn(crate::store::read_schema_version)
+            .unwrap(),
+        behind
+    );
+}
+
+#[test]
+fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    let (_root, store) = setup("fleet-connection-consent");
+    let consent = SigningKey::from_slice(&[0x5a; 32]).unwrap();
+    let public = consent
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let fingerprint = cortexkit_fleet_records::fingerprint(&public);
+    store
+        .fenced_write(|tx| {
+            tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
+            tx.execute(
+                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state) \
+                 VALUES (?1,?2,100,0,'counting')",
+                params![fingerprint, public],
+            )
+        })
+        .unwrap();
+    // No phone key is registered with this vault; the consent key from the key book signs.
+    let submit = |reply: &Value| {
+        let mut batch = envelope(vec![entry_item(reply)]);
+        batch.device_fingerprint = fingerprint.clone();
+        let bytes = batch.canonical_bytes().unwrap();
+        let signature: Signature = consent.sign(&bytes);
+        store
+            .secret_phone_operation(
+                FP,
+                Some("pair-A"),
+                NOW,
+                &PhoneOperation::Approve {
+                    envelope: bytes,
+                    signature: signature.to_der().as_bytes().to_vec(),
+                    card_ref: None,
+                },
+                || true,
+                || NOW,
+            )
+            .unwrap()
+    };
+    let connect = request(
+        &store,
+        &call("anthropic", "/v1"),
+        &provider("anthropic", Some("new-key")),
+    );
+    // A connection statement carries no `mode` member in fleet mode and takes no mode comparison.
+    let statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(connect["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(statement.get("mode").is_none());
+    assert_eq!(
+        submit(&connect),
+        json!({"results":[{"request_id":connect["request_id"],"outcome":"granted"}]})
+    );
+
+    // Issuing the statement is its filing: a device re-paired afterwards cannot answer it.
+    let second = request(
+        &store,
+        &call("openai", "/apps"),
+        &provider("openai", Some("other-key")),
+    );
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE fleet_counted_device_keys SET fleet_since_ms=200",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        submit(&second),
+        json!({"results":[{"request_id":second["request_id"],"outcome":"refused","code":"pairing_revoked"}]})
+    );
+    assert_eq!(
+        store
+            .store
+            .with_conn(|conn| conn
+                .query_row("SELECT COUNT(*) FROM flow_entry_grants", [], |r| r
+                    .get::<_, i64>(0)))
+            .unwrap(),
+        1
+    );
 }

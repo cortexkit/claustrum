@@ -1,0 +1,168 @@
+//! What this computer's accepted fleet secret grants look like on the Secrets page and in a
+//! `federation.secret_grant_states` answer: each surviving row with its typed holder, its
+//! signed end time and whether it serves here. Nothing here changes record state.
+
+use cingulate_grant::Holder;
+use serde_json::{json, Value};
+
+use super::{
+    effect,
+    secret_delivery::PUBLISHED_ACTION,
+    secret_permission::secret_destination,
+    secret_preparation::{is_checked_use, serves_on},
+};
+use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
+
+/// The serving state of one of this computer's own accepted grant rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OwnGrantState {
+    /// The row serves a matching call here.
+    Live,
+    /// The row is accepted but waits: its secret changed incarnation, or the secret's
+    /// destination no longer matches the one the grant signs.
+    Held,
+    /// A removal started on this computer and its signed revoke has not come back yet.
+    Removed,
+}
+
+impl OwnGrantState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Held => "held",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+/// One accepted secret grant row that targets this computer and has not ended.
+pub(crate) struct OwnSecretGrant {
+    /// The secret name the grant was reviewed for.
+    pub name: String,
+    pub key: RecordKey,
+    /// The validated holder as `cingulate-grant` serialized it.
+    pub holder: Value,
+    pub expires_at_ms: Option<u64>,
+    pub methods: Option<Vec<String>>,
+    pub last_use_ms: Option<i64>,
+    pub state: OwnGrantState,
+}
+
+/// This computer's accepted secret grant rows: not replaced, not expired, not cancelled by
+/// a signed revoke, and listing exactly `machine`. A row narrowed by a removal started here
+/// is still listed, as removed, until its signed revoke returns. Saved-key (credential)
+/// rows belong to another page and are left out. Empty outside fleet permission mode.
+pub(crate) fn own_secret_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    machine: &str,
+    now: u64,
+) -> rusqlite::Result<Vec<OwnSecretGrant>> {
+    if !tx.permission_mode_is_fleet()? {
+        return Ok(Vec::new());
+    }
+    let fleet = tx.current_fleet()?;
+    if fleet.is_empty() {
+        return Ok(Vec::new());
+    }
+    let grants = tx.accepted_grants(&fleet)?;
+    let replacements = effect::replacements(&grants);
+    // `surviving` still holds rows a local removal narrowed; `serving` does not.
+    let surviving = effect::surviving_actions(tx, &fleet, &grants, now)?;
+    let mut serving = effect::surviving_actions(tx, &fleet, &grants, now)?;
+    effect::subtract_local_removals(tx, &fleet, &mut serving)?;
+    let mut listed = Vec::new();
+    for grant in &grants {
+        if !serves_on(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
+            continue;
+        }
+        for row in &grant.rows {
+            let in_set = |set| {
+                effect::includes_action(set, &grant.key.id, &row.row_key, &PUBLISHED_ACTION.id)
+            };
+            if row.subject["kind"] != "secret" || !is_checked_use(row) || !in_set(&surviving) {
+                continue;
+            }
+            let Some(usage) = tx.listed_secret_use(&grant.key.id, &row.row_key)? else {
+                continue;
+            };
+            let SecretPin::Secret(incarnation) = &usage.pin else {
+                continue;
+            };
+            if row.subject["id"] != usage.binding_name.as_str() {
+                continue;
+            }
+            let state = if !in_set(&serving) {
+                OwnGrantState::Removed
+            } else if usage.destination_changed
+                || !matches_current_secret(tx, &usage.binding_name, incarnation, &usage)?
+            {
+                OwnGrantState::Held
+            } else {
+                OwnGrantState::Live
+            };
+            listed.push(OwnSecretGrant {
+                name: usage.binding_name,
+                key: grant.key.clone(),
+                holder: row.holder.clone(),
+                expires_at_ms: grant.expires_at_ms,
+                methods: usage.methods,
+                last_use_ms: usage.last_use_ms,
+                state,
+            });
+        }
+    }
+    Ok(listed)
+}
+
+/// Whether the secret still has the incarnation the grant pins and the destination it signs.
+fn matches_current_secret(
+    tx: &FleetRecordTransaction<'_, '_>,
+    name: &str,
+    incarnation: &str,
+    usage: &crate::store::fleet_records::secrets::ListedSecretUse,
+) -> rusqlite::Result<bool> {
+    let Some((current, scope)) = tx.current_secret_scope(name)? else {
+        return Ok(false);
+    };
+    Ok(current == incarnation
+        && secret_destination(&scope).is_ok_and(|derived| {
+            derived.kind == usage.destination.kind
+                && derived.r#use == usage.destination.r#use
+                && derived.machine_id == usage.destination.machine_id
+        }))
+}
+
+/// The Secrets page holder: `{kind: "agent", agent_id, workers}` or
+/// `{kind: "flow", flow_id, version, install_id}`. The flow's computer and code hash are
+/// left out. `None` for a holder a secret grant cannot have.
+pub(crate) fn listed_holder(holder: &Value) -> Option<Value> {
+    match holder["kind"].as_str()? {
+        "agent" => Some(json!({
+            "kind": "agent",
+            "agent_id": holder["agent_id"].as_str()?,
+            "workers": holder["workers"].as_bool()?,
+        })),
+        "flow" => Some(json!({
+            "kind": "flow",
+            "flow_id": holder["flow_id"].as_str()?,
+            "version": holder["version"].as_u64()?,
+            "install_id": holder["install_id"].as_str()?,
+        })),
+        _ => None,
+    }
+}
+
+/// [`listed_holder`] for a holder decoded from a signed payload.
+pub(crate) fn listed_payload_holder(holder: &Holder) -> Option<Value> {
+    listed_holder(&serde_json::to_value(holder).ok()?)
+}
+
+/// A record-backed grant's duration: a flow grant lasts for its version, an agent grant
+/// with an end time for an hour, and one without for good.
+pub(crate) fn record_duration(holder: &Value, expires_at_ms: Option<u64>) -> &'static str {
+    match (holder["kind"].as_str(), expires_at_ms) {
+        (Some("flow"), _) => "version",
+        (_, Some(_)) => "hour",
+        (_, None) => "permanent",
+    }
+}

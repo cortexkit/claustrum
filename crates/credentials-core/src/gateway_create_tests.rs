@@ -694,7 +694,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 76);
+    assert_eq!(newest_migration_version(), 77);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -706,6 +706,17 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             .expect("new sync table");
         added.remove(index);
         assert!(rows(&store, table).is_empty());
+    }
+    for (table, _) in super::secret_permission_schema_tests::TABLES {
+        let index = added
+            .iter()
+            .position(|name| name == table)
+            .expect("new secret permission table");
+        added.remove(index);
+        assert_eq!(
+            rows(&store, table),
+            super::secret_permission_schema_tests::initial_rows(table)
+        );
     }
     assert_eq!(
         added,

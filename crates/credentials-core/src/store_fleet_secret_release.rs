@@ -1,0 +1,432 @@
+//! Local secret use against the guard's Applied records, under the vault writer fence.
+
+use super::super::fleet_agent_cards::{ssh_destination, ssh_local_use, CardSubject};
+use super::*;
+use crate::fleet_record_guard::{
+    fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse, VerifiedAgentStamp,
+};
+use crate::store::fleet_records::{secrets::permission_mode_is_fleet, FleetRecordTransaction};
+use agent_secret::{FlowIdentity, SecretFlowUse, SecretUseByTarget, UseTarget};
+use rusqlite::Transaction;
+
+pub enum FleetAgentUse {
+    ForwardedMode,
+    Released(SecretUseOutcome),
+    /// Validated local subject for the fleet card producer. No legacy request was filed.
+    ApprovalRequired {
+        name: String,
+        incarnation: String,
+    },
+}
+
+impl EncryptedStore {
+    pub fn fleet_agent_use(
+        &self,
+        machine: Option<&str>,
+        stamp: VerifiedAgentStamp<'_>,
+        call: &SecretUse,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_inner(
+            machine,
+            stamp,
+            None,
+            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            clock,
+        )
+    }
+
+    pub fn fleet_agent_use_for_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUse,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_inner(
+            Some(machine),
+            stamp,
+            Some(asking_scope),
+            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            clock,
+        )
+    }
+
+    pub fn fleet_agent_use_by_target(
+        &self,
+        machine: Option<&str>,
+        stamp: VerifiedAgentStamp<'_>,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_by_target_inner(machine, stamp, None, call, clock)
+    }
+
+    pub fn fleet_agent_use_by_target_for_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_by_target_inner(Some(machine), stamp, Some(asking_scope), call, clock)
+    }
+
+    fn fleet_agent_use_by_target_inner(
+        &self,
+        machine: Option<&str>,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: Option<&AskingScope>,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        let mut unknown = false;
+        let result = self.fleet_agent_use_inner(
+            machine,
+            stamp,
+            asking_scope,
+            |store, tx| {
+                let selected = store.select_basic_auth(tx, call)?;
+                unknown = matches!(selected, Err(SecretError::NotFound));
+                Ok(selected.map(|call| ResolvedAgentUse::ByTarget(Box::new(call))))
+            },
+            clock,
+        );
+        if unknown {
+            self.record_secret_use_refusal(call.sender, None, "unknown_name");
+        }
+        result
+    }
+
+    fn fleet_agent_use_inner<'a>(
+        &self,
+        machine: Option<&str>,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: Option<&AskingScope>,
+        resolve: impl FnOnce(
+            &Self,
+            &Transaction<'_>,
+        ) -> rusqlite::Result<Result<ResolvedAgentUse<'a>, SecretError>>,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        if !self.secret_release_mode_is_fleet()? {
+            return Ok(FleetAgentUse::ForwardedMode);
+        }
+        let mut refused = None;
+        let answer = self
+            .fenced_write(|raw| {
+                let records = FleetRecordTransaction::for_read(raw, self);
+                let resolved = match resolve(self, raw)? {
+                    Ok(call) => call,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let call = resolved.call();
+                let now = clock();
+                if let UseTarget::LocalProgram(local) = &call.target {
+                    if let Err(error) = Self::validate_local_use_enabled(
+                        call,
+                        phone::local_programs_enabled(raw),
+                        now,
+                    ) {
+                        return Ok(Err(error));
+                    }
+                    if local.is_ssh() {
+                        return Ok(Err(SecretError::InvalidParams));
+                    }
+                }
+                if call.sender == SecretSender::Basal {
+                    refused = Some((
+                        resolved,
+                        Refusal {
+                            detail: "flow_identity",
+                            addressed: false,
+                        },
+                    ));
+                    return Ok(Err(SecretError::NotFound));
+                }
+                let record = match self.check_secret_use(raw, call)? {
+                    Ok(record) => record,
+                    Err(refusal) => {
+                        refused = Some((resolved, refusal));
+                        return Ok(Err(SecretError::NotFound));
+                    }
+                };
+                if let Some(machine) = machine {
+                    let guard = FleetRecordGuard::new(machine.into());
+                    let candidates =
+                        guard.fleet_secret_use_candidates(&records, use_time(now)?, |_, row| {
+                            row.subject["kind"] == "secret"
+                                && row.subject["id"] == call.name
+                                && row.holder["kind"] == "agent"
+                        })?;
+                    let mut selected = None;
+                    for state in candidates {
+                        if !stamp.matches(&records, &state.row)?
+                            || !state.matches_secret(&call.name, &record.incarnation, &call.target)
+                        {
+                            continue;
+                        }
+                        if !state.matches_scope(&record.scope) {
+                            state.hold(&records)?;
+                        } else if selected.is_none() {
+                            selected = Some(state);
+                        }
+                    }
+                    if let Some(state) = selected {
+                        let reply = release(&record, now)
+                            .map_err(|_| rusqlite_err("secret release failed"))?;
+                        self.commit_fleet_secret_release(
+                            raw,
+                            &state,
+                            &record,
+                            &call.name,
+                            ReleaseBy::Agent(call.sender),
+                            now,
+                        )?;
+                        return Ok(Ok(FleetAgentUse::Released(SecretUseOutcome {
+                            reply,
+                            last_use: None,
+                        })));
+                    }
+                    if let Some(asking_scope) = asking_scope {
+                        if let Some(outcome) =
+                            self.release_fleet_local_grant(raw, call, asking_scope, &record, now)?
+                        {
+                            return Ok(Ok(FleetAgentUse::Released(outcome)));
+                        }
+                        if let Err(error) = super::super::fleet_agent_cards::prepare(
+                            raw,
+                            &records,
+                            &guard,
+                            Some(stamp),
+                            asking_scope,
+                            call,
+                            CardSubject::Secret(&record),
+                            now,
+                        )? {
+                            return Ok(Err(error));
+                        }
+                    }
+                }
+                Ok(Ok(FleetAgentUse::ApprovalRequired {
+                    name: call.name.clone(),
+                    incarnation: record.incarnation,
+                }))
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        if let Some((resolved, refusal)) = refused {
+            let call = resolved.call();
+            return Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal));
+        }
+        answer
+    }
+
+    /// In a fleet vault, the local `once` grant a settled SSH card left for this exact
+    /// request, key and asking scope. Without one, file a local-only card through the
+    /// fleet card producer and return no grant. Outside fleet mode this returns no grant
+    /// and files nothing, so the forwarded path answers as before.
+    pub(super) fn fleet_ssh_grant(
+        &self,
+        tx: &Transaction<'_>,
+        call: &SecretUse,
+        (machine, asking): (&str, &AskingScope),
+        key: &SshRecord,
+        now: i64,
+    ) -> rusqlite::Result<Result<Option<Grant>, SecretError>> {
+        let UseTarget::LocalProgram(local) = &call.target else {
+            return Ok(Err(SecretError::InvalidParams));
+        };
+        if !permission_mode_is_fleet(tx)? {
+            return Ok(Ok(None));
+        }
+        let grant = tx
+            .query_row(
+                "SELECT grant_id, duration, first_released FROM secret_grants
+                  WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
+                    AND asking_member_id = '' AND coverage = 'scope' AND duration = 'once'
+                    AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
+                    AND settlement_destination = ?7 AND local_use = ?8
+                  ORDER BY granted_at_ms, grant_id LIMIT 1",
+                rusqlite::params![
+                    call.name,
+                    key.incarnation,
+                    now,
+                    asking.owner,
+                    asking.kind,
+                    asking.scope_ref,
+                    ssh_destination(&call.name, &key.incarnation, &key.fingerprint),
+                    ssh_local_use(local, &call.name, &key.fingerprint)
+                ],
+                |r| {
+                    Ok(Grant {
+                        id: r.get(0)?,
+                        duration: r.get(1)?,
+                        first: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        if grant.is_some() {
+            return Ok(Ok(grant));
+        }
+        let records = FleetRecordTransaction::for_read(tx, self);
+        let guard = FleetRecordGuard::new(machine.into());
+        let filed = super::super::fleet_agent_cards::prepare(
+            tx,
+            &records,
+            &guard,
+            None,
+            asking,
+            call,
+            CardSubject::SshKey {
+                incarnation: &key.incarnation,
+                fingerprint: &key.fingerprint,
+            },
+            now,
+        )?;
+        Ok(filed.map(|()| None))
+    }
+
+    pub(super) fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(permission_mode_is_fleet)
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    pub(super) fn release_fleet_flow_secret(
+        &self,
+        machine: Option<&str>,
+        call: &SecretFlowUse,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        let answer = self
+            .fenced_write(|raw| {
+                let records = FleetRecordTransaction::for_read(raw, self);
+                let record = match self.check_secret_target(
+                    raw,
+                    &call.name,
+                    SecretSender::Basal,
+                    &call.target,
+                )? {
+                    Ok(record) => record,
+                    Err(refusal) => return Ok(Err(refusal)),
+                };
+                let no_grant = |detail| {
+                    Ok(Err(Refusal {
+                        detail,
+                        addressed: true,
+                    }))
+                };
+                let Some(machine) = machine else {
+                    return no_grant("flow_no_grant");
+                };
+                let now = clock();
+                let guard = FleetRecordGuard::new(machine.into());
+                let candidates =
+                    guard.fleet_secret_use_candidates(&records, use_time(now)?, |_, row| {
+                        row.subject["kind"] == "secret"
+                            && row.subject["id"] == call.name
+                            && fleet_flow_holder_matches(row, &call.flow, machine)
+                    })?;
+                let mut selected = None;
+                let mut detail = "flow_no_grant";
+                for state in candidates {
+                    if !state.matches_secret(&call.name, &record.incarnation, &call.target) {
+                        continue;
+                    }
+                    let matched = match (&call.method, &state.methods) {
+                        (Some(method), Some(methods)) => methods.contains(method),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !matched {
+                        detail = "flow_method";
+                        continue;
+                    }
+                    if !state.matches_scope(&record.scope) {
+                        state.hold(&records)?;
+                    } else if selected.is_none() {
+                        selected = Some(state);
+                    }
+                }
+                let Some(state) = selected else {
+                    return no_grant(detail);
+                };
+                let reply =
+                    release(&record, now).map_err(|_| rusqlite_err("secret release failed"))?;
+                self.commit_fleet_secret_release(
+                    raw,
+                    &state,
+                    &record,
+                    &call.name,
+                    ReleaseBy::Flow(&call.flow),
+                    now,
+                )?;
+                Ok(Ok(SecretUseOutcome {
+                    reply,
+                    last_use: None,
+                }))
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        answer.map_err(|refusal| {
+            self.refuse_secret_target(&call.name, SecretSender::Basal, &call.target, refusal)
+        })
+    }
+
+    fn commit_fleet_secret_release(
+        &self,
+        raw: &Transaction<'_>,
+        state: &FleetSecretUse,
+        record: &Record,
+        name: &str,
+        caller: ReleaseBy<'_>,
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        if !state.first_released {
+            let mut fields = vec![state.key.id.as_bytes(), record.incarnation.as_bytes()];
+            let version;
+            let sender = match caller {
+                ReleaseBy::Agent(sender) => sender,
+                ReleaseBy::Flow(flow) => {
+                    version = flow.version.to_string();
+                    fields.extend([flow.flow_id.as_bytes(), version.as_bytes()]);
+                    SecretSender::Basal
+                }
+            };
+            phone::audit(
+                raw,
+                &self.audit_key,
+                AuditOp::SecretFirstRelease,
+                Some(format!("secret|{name}")),
+                sender.actor(),
+                &fields,
+            )?;
+        }
+        state.mark_released(&FleetRecordTransaction::for_read(raw, self), now)
+    }
+}
+
+enum ReleaseBy<'a> {
+    Agent(SecretSender),
+    Flow(&'a FlowIdentity),
+}
+
+enum ResolvedAgentUse<'a> {
+    Named(&'a SecretUse),
+    ByTarget(Box<SecretUse>),
+}
+
+impl ResolvedAgentUse<'_> {
+    fn call(&self) -> &SecretUse {
+        match self {
+            Self::Named(call) => call,
+            Self::ByTarget(call) => call,
+        }
+    }
+}
+
+fn use_time(now: i64) -> rusqlite::Result<u64> {
+    u64::try_from(now).map_err(|_| rusqlite_err("invalid release time"))
+}

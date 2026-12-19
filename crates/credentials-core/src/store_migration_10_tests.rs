@@ -1173,6 +1173,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
+    remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
@@ -1373,6 +1374,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
+        remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
@@ -1563,6 +1565,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
@@ -1630,6 +1633,18 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 }
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn remove_secret_permission_additions(tables: &mut TableRows) {
+    use super::secret_permission_schema_tests::{initial_rows, TABLES};
+
+    for (table, _) in TABLES {
+        assert_eq!(tables.remove(table), Some(initial_rows(table)), "{table}");
+    }
+    for row in tables.get_mut("secret_grants").unwrap() {
+        assert_eq!(row.pop(), Some(rusqlite::types::Value::Null));
+        assert_eq!(row.pop(), Some(rusqlite::types::Value::Null));
+    }
+}
 
 fn remove_sync_additions(tables: &mut TableRows) {
     for &(table, _) in sync::tests::SYNC_TABLES {
@@ -2770,6 +2785,8 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("last_use_ms", "INTEGER", false, None, false),
                 column("asking_member_id", "TEXT", true, Some("''"), false),
                 column("local_use", "TEXT", false, None, false),
+                column("session_epoch", "INTEGER", false, None, false),
+                column("settlement_destination", "TEXT", false, None, false),
             ],
         ),
         (

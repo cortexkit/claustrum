@@ -389,10 +389,12 @@ async fn grants_proposal_checks_merged_coverage_and_conflicts_while_paused() {
         grant.rows[0] = RowInput {
             holder: Holder::Agent {
                 agent_id: request.agent_id.clone(),
+                workers: None,
             },
             subject: Subject {
                 kind: SubjectKind::Bot,
                 id: "github_app:100".into(),
+                destination: None,
             },
             resource: Some(Resource {
                 kind: ResourceKind::Repository,
@@ -400,6 +402,7 @@ async fn grants_proposal_checks_merged_coverage_and_conflicts_while_paused() {
                 label: REPO.to_ascii_lowercase(),
             }),
             actions: vec![],
+            methods: None,
             groups: subset.to_vec(),
         };
         let (_, signed) = fixtures::device_grant(grant, FLEET, NOW, NOW + 100, &signing_key());

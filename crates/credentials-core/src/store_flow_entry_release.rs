@@ -4,8 +4,10 @@ use super::store_agent_secrets::phone;
 use super::*;
 use crate::agent_secret::{FlowIdentity, SecretError, SecretSender};
 use crate::catalog::ProviderCatalog;
+use crate::fleet_record_guard::{fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse};
 use crate::secret::SecretString;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
 use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 
@@ -34,6 +36,16 @@ struct Grant {
     location: String,
     pin: Option<EntryPin>,
     first: bool,
+    source: GrantSource,
+}
+
+enum GrantSource {
+    Local,
+    Fleet {
+        machine: String,
+        key: RecordKey,
+        row_key: String,
+    },
 }
 
 fn not_found() -> EntryFlowError {
@@ -48,7 +60,11 @@ fn methods(raw: &str) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(raw).map_err(|_| rusqlite_err("invalid entry grant method list"))
 }
 
-fn entry_grant(conn: &Connection, call: &EntryFlowUse) -> rusqlite::Result<Option<Grant>> {
+fn entry_grant(
+    conn: &Connection,
+    call: &EntryFlowUse,
+    connection_only: bool,
+) -> rusqlite::Result<Option<Grant>> {
     let (column, value) = match &call.selector {
         EntryFlowUseSelector::Provider(key) => ("provider", key),
         EntryFlowUseSelector::Credential(id) => ("credential_id", id),
@@ -56,8 +72,8 @@ fn entry_grant(conn: &Connection, call: &EntryFlowUse) -> rusqlite::Result<Optio
     conn.query_row(
         &format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider \
          FROM flow_entry_grants WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
-         AND flow_code_hash=?4 AND {column}=?5"),
-        params![call.flow.install_id, sql_i64(call.flow.version)?, call.flow.flow_id, call.flow.code_hash, value],
+         AND flow_code_hash=?4 AND {column}=?5 AND (?6=0 OR connect_ref IS NOT NULL)"),
+        params![call.flow.install_id, sql_i64(call.flow.version)?, call.flow.flow_id, call.flow.code_hash, value, connection_only],
         |r| Ok(Grant {
             id: r.get(0)?,
             provider: r.get(10)?,
@@ -67,11 +83,81 @@ fn entry_grant(conn: &Connection, call: &EntryFlowUse) -> rusqlite::Result<Optio
             location: r.get(4)?,
             pin: EntryPin::read_optional(r, 5)?,
             first: r.get(9)?,
+            source: GrantSource::Local,
         }),
     ).optional()
 }
 
+fn fleet_entry_grants(
+    records: &FleetRecordTransaction<'_, '_>,
+    call: &EntryFlowUse,
+    machine: &str,
+    now: i64,
+) -> rusqlite::Result<Vec<Grant>> {
+    FleetRecordGuard::new(machine.into())
+        .fleet_secret_use_candidates(records, sql_u64_time(now)?, |_, row| {
+            row.subject["kind"] == "credential"
+                && fleet_flow_holder_matches(row, &call.flow, machine)
+        })?
+        .into_iter()
+        .filter_map(|state| {
+            let matched = match &call.selector {
+                EntryFlowUseSelector::Provider(key) => {
+                    state.resolved_provider.as_ref() == Some(key)
+                }
+                EntryFlowUseSelector::Credential(id) => {
+                    signed_credential_id(&state) == Some(id.as_str())
+                }
+            };
+            matched.then(|| Grant::from_fleet(state, machine))
+        })
+        .collect()
+}
+
+fn sql_u64_time(now: i64) -> rusqlite::Result<u64> {
+    u64::try_from(now).map_err(|_| rusqlite_err("invalid release time"))
+}
+
+fn signed_credential_id(state: &FleetSecretUse) -> Option<&str> {
+    state.row.subject["id"]
+        .as_str()?
+        .strip_prefix("credential:")
+}
+
 impl Grant {
+    fn from_fleet(state: FleetSecretUse, machine: &str) -> rusqlite::Result<Self> {
+        let target = &state.destination.r#use;
+        let field = |name| {
+            target[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(rusqlite::Error::InvalidQuery)
+        };
+        let SecretPin::Credential(pin) = &state.pin else {
+            return Err(rusqlite::Error::InvalidQuery);
+        };
+        if signed_credential_id(&state) != Some(pin.id.as_str()) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(Self {
+            id: state.key.id.clone(),
+            provider: state
+                .resolved_provider
+                .ok_or(rusqlite::Error::InvalidQuery)?,
+            host: field("host")?,
+            prefix: field("path_prefix")?,
+            methods: state.methods.ok_or(rusqlite::Error::InvalidQuery)?,
+            location: field("location")?,
+            pin: Some(pin.clone()),
+            first: state.first_released,
+            source: GrantSource::Fleet {
+                machine: machine.into(),
+                key: state.key,
+                row_key: state.row.row_key,
+            },
+        })
+    }
+
     fn matches(&self, call: &EntryFlowUse) -> bool {
         call.scheme == "https"
             && call.port == 443
@@ -90,20 +176,21 @@ pub(super) struct EntryRelease<'a> {
     pub pin: EntryPin,
     grant: String,
     flow: &'a FlowIdentity,
+    source: GrantSource,
 }
 
 impl EntryRelease<'_> {
     fn commit(
         &self,
         tx: &Transaction<'_>,
-        key: &[u8; 32],
+        store: &EncryptedStore,
         first: bool,
         now: i64,
     ) -> rusqlite::Result<()> {
         if !first {
             phone::audit(
                 tx,
-                key,
+                &store.audit_key,
                 AuditOp::SecretFirstRelease,
                 Some(self.pin.id.clone()),
                 SecretSender::Basal.actor(),
@@ -115,10 +202,16 @@ impl EntryRelease<'_> {
                 ],
             )?;
         }
-        tx.execute(
-            "UPDATE flow_entry_grants SET first_released=1,last_use_ms=?2 WHERE grant_id=?1",
-            params![self.grant, now],
-        )?;
+        match &self.source {
+            GrantSource::Local => {
+                tx.execute(
+                    "UPDATE flow_entry_grants SET first_released=1,last_use_ms=?2 WHERE grant_id=?1",
+                    params![self.grant, now],
+                )?;
+            }
+            GrantSource::Fleet { key, row_key, .. } => FleetRecordTransaction::for_read(tx, store)
+                .mark_secret_use(&key.id, row_key, now)?,
+        }
         Ok(())
     }
 
@@ -128,6 +221,29 @@ impl EntryRelease<'_> {
         store: &EncryptedStore,
         now: i64,
     ) -> rusqlite::Result<Result<(), EntryFlowError>> {
+        if let GrantSource::Fleet {
+            machine,
+            key,
+            row_key,
+        } = &self.source
+        {
+            let records = FleetRecordTransaction::for_read(tx, store);
+            let current = FleetRecordGuard::new(machine.clone())
+                .fleet_secret_use_candidates(&records, sql_u64_time(now)?, |grant, row| {
+                    grant.key == *key && row.row_key == *row_key
+                })?
+                .pop();
+            let Some(state) = current else {
+                return Ok(Err(EntryFlowError::CredentialReplaced));
+            };
+            if !matches!(state.pin, SecretPin::Credential(ref pin) if pin == &self.pin)
+                || store.flow_pin_is_replaced(tx, &self.pin)?
+            {
+                return Ok(Err(EntryFlowError::CredentialReplaced));
+            }
+            self.commit(tx, store, state.first_released, now)?;
+            return Ok(Ok(()));
+        }
         let grant = tx.query_row(
             "SELECT credential_id,incarnation,fingerprint,replaced,first_released FROM flow_entry_grants WHERE grant_id=?1",
             [&self.grant],
@@ -139,7 +255,7 @@ impl EntryRelease<'_> {
         if pin.as_ref() != Some(&self.pin) || store.flow_pin_is_replaced(tx, &self.pin)? {
             return Ok(Err(EntryFlowError::CredentialReplaced));
         }
-        self.commit(tx, &store.audit_key, first, now)?;
+        self.commit(tx, store, first, now)?;
         Ok(Ok(()))
     }
 }
@@ -163,9 +279,20 @@ impl EncryptedStore {
         catalog: ProviderCatalog<'_>,
         clock: impl Fn() -> i64,
     ) -> Result<Value, EntryFlowError> {
+        self.use_flow_entry_on_machine(call, catalog, None, clock)
+            .await
+    }
+
+    pub async fn use_flow_entry_on_machine(
+        &self,
+        call: &EntryFlowUse,
+        catalog: ProviderCatalog<'_>,
+        machine: Option<&str>,
+        clock: impl Fn() -> i64,
+    ) -> Result<Value, EntryFlowError> {
         let mut subject = None;
         let result = self
-            .use_flow_entry_inner(call, catalog, &clock, &mut subject)
+            .use_flow_entry_inner(call, catalog, machine, &clock, &mut subject)
             .await;
         if let Err(error) = &result {
             self.record_use_refusal_for_subject(
@@ -181,6 +308,7 @@ impl EncryptedStore {
         &self,
         call: &EntryFlowUse,
         catalog: ProviderCatalog<'_>,
+        machine: Option<&str>,
         clock: &impl Fn() -> i64,
         subject: &mut Option<String>,
     ) -> Result<Value, EntryFlowError> {
@@ -189,15 +317,27 @@ impl EncryptedStore {
         }
         let prepared = self
             .fenced_write(|tx| {
-                let Some(grant) = entry_grant(tx, call)? else {
+                let records = FleetRecordTransaction::for_read(tx, self);
+                let fleet = records.permission_mode_is_fleet()?;
+                let local = entry_grant(tx, call, fleet)?;
+                let mut candidates = if let (true, Some(machine)) = (fleet, machine) {
+                    fleet_entry_grants(&records, call, machine, clock())?
+                } else {
+                    Vec::new()
+                };
+                if candidates.len() + usize::from(local.is_some()) > 1 {
+                    return Ok(Err(not_found()));
+                }
+                let Some(grant) = local.or_else(|| candidates.pop()) else {
                     return Ok(Err(not_found()));
                 };
+                let from_fleet = matches!(grant.source, GrantSource::Fleet { .. });
                 *subject = grant.pin.as_ref().map(|pin| pin.id.clone());
                 if !grant.matches(call) {
                     return Ok(Err(not_found()));
                 }
                 let provider = FlowProvider::by_key(catalog, &grant.provider).filter(|provider| {
-                    provider.allows_signed_use(&grant.host, &grant.location)
+                    (from_fleet || provider.allows_signed_use(&grant.host, &grant.location))
                         && grant.pin.as_ref().is_none_or(|pin| {
                             FlowProvider::for_entry(catalog, &pin.id, provider.kind)
                                 .is_some_and(|row| row.key == provider.key)
@@ -220,10 +360,22 @@ impl EncryptedStore {
                 if state != RecordState::Active.as_str() {
                     return Ok(Err(EntryFlowError::CredentialUnavailable));
                 }
+                if let GrantSource::Fleet { key, row_key, .. } = &grant.source {
+                    if provider.kind == CredentialKind::TokenKey && !token_scope_fits(call) {
+                        return Ok(Err(EntryFlowError::ScopeInvalid));
+                    }
+                    // Catalog drift only holds a row if this call is within its signed target
+                    // and the provider, association, and current credential are otherwise valid.
+                    if !provider.allows_signed_use(&grant.host, &grant.location) {
+                        records.hold_changed_secret_use(&key.id, row_key)?;
+                        return Ok(Err(EntryFlowError::ProviderNotFlowUsable));
+                    }
+                }
                 let release = EntryRelease {
                     pin,
                     grant: grant.id,
                     flow: &call.flow,
+                    source: grant.source,
                 };
                 if provider.kind == CredentialKind::TokenKey {
                     return Ok(Ok(Prepared::Token {
@@ -231,7 +383,7 @@ impl EncryptedStore {
                         location: grant.location,
                     }));
                 }
-                release.commit(tx, &self.audit_key, grant.first, clock())?;
+                release.commit(tx, self, grant.first, clock())?;
                 Ok(Ok(Prepared::Static(released(
                     record.payload.expose(),
                     &grant.location,
@@ -242,11 +394,7 @@ impl EncryptedStore {
             Prepared::Static(reply) => return Ok(reply),
             Prepared::Token { release, location } => (release, location),
         };
-        let query_len = call
-            .query
-            .as_ref()
-            .map_or(0, |query| 1 + query.expose().len());
-        if call.method.len() + 1 + call.path.len() + query_len > TOKEN_SCOPE_MAX_ENTRY_BYTES {
+        if !token_scope_fits(call) {
             return Err(EntryFlowError::ScopeInvalid);
         }
         let mut scope = Zeroizing::new(vec![format!("{} {}", call.method, call.path)]);
@@ -259,6 +407,14 @@ impl EncryptedStore {
             .await?;
         Ok(released(&token.token, &location))
     }
+}
+
+fn token_scope_fits(call: &EntryFlowUse) -> bool {
+    let query_len = call
+        .query
+        .as_ref()
+        .map_or(0, |query| 1 + query.expose().len());
+    call.method.len() + 1 + call.path.len() + query_len <= TOKEN_SCOPE_MAX_ENTRY_BYTES
 }
 
 pub(super) fn entry_permission_rows(conn: &Connection) -> rusqlite::Result<Vec<Value>> {

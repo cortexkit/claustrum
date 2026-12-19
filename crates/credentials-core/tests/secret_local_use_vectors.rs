@@ -779,6 +779,45 @@ fn secret_local_use_vectors_are_producer_generated_and_pinned() {
 }
 
 #[test]
+fn forwarded_ssh_sign_with_a_fleet_computer_keeps_the_pinned_reply_and_files_no_card() {
+    let rig = Rig::new();
+    // The vault has joined a fleet but still answers SSH signing in forwarded mode.
+    rig.sql
+        .execute(
+            "INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','0000000000000000000000000000000f',0)",
+            [],
+        )
+        .unwrap();
+    let call = ssh_call(false, userauth("alice"), KEY);
+    let mut reply = rig
+        .store
+        .secret_ssh_sign_on_machine(&call, &HOME["fed-computer:".len()..], &call.scope, || NOW)
+        .unwrap()
+        .reply;
+    let vectors: Value = serde_json::from_slice(&std::fs::read(pinned_path()).unwrap()).unwrap();
+    let pinned = &vectors["cases"][2];
+    assert_eq!(pinned["case"], "ssh_sign-local");
+    let pinned = &pinned["approval_required"]["json"];
+    // The request id is the reply's only random member; give it the pinned sample's.
+    let mut statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(reply["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    statement["request_id"] = pinned["request_id"].clone();
+    reply["request_id"] = pinned["request_id"].clone();
+    reply["statement_b64url"] =
+        json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&statement).unwrap()));
+    assert_eq!(&reply, pinned);
+    let cards: i64 = rig
+        .sql
+        .query_row("SELECT COUNT(*) FROM secret_agent_cards", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cards, 0, "a forwarded-mode vault files no fleet card");
+}
+
+#[test]
 fn secret_local_use_userauth_sample_verifies_with_openssl() {
     let vectors: Value = serde_json::from_slice(&std::fs::read(pinned_path()).unwrap()).unwrap();
     let data = URL_SAFE_NO_PAD

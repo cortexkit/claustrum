@@ -100,7 +100,16 @@ impl EncryptedStore {
         call: &SecretFlowUse,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
-        self.secret_flow_use_from(call, LOCAL_ASKING_MEMBER, clock)
+        self.secret_flow_use_on_machine(call, None, clock)
+    }
+
+    pub fn secret_flow_use_on_machine(
+        &self,
+        call: &SecretFlowUse,
+        machine: Option<&str>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        self.secret_flow_use_inner(call, LOCAL_ASKING_MEMBER, Some(machine), clock)
     }
 
     /// [`Self::secret_flow_use`] for a flow run that `asking_member` forwarded to this
@@ -112,6 +121,16 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
+        self.secret_flow_use_inner(call, asking_member, None, clock)
+    }
+
+    fn secret_flow_use_inner(
+        &self,
+        call: &SecretFlowUse,
+        asking_member: &str,
+        local_machine: Option<Option<&str>>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
         agent_secret::validate_name(&call.name)?;
         call.target.validate()?;
         let method = call.method.as_ref().map(std::slice::from_ref);
@@ -119,6 +138,11 @@ impl EncryptedStore {
         if call.flow.validate().is_err() {
             self.record_secret_use_refusal(SecretSender::Basal, None, "flow_identity");
             return Err(SecretError::NotFound);
+        }
+        if let Some(machine) = local_machine {
+            if self.secret_release_mode_is_fleet()? {
+                return self.release_fleet_flow_secret(machine, call, clock);
+            }
         }
         let snapshot = self
             .store
@@ -375,6 +399,14 @@ impl EncryptedStore {
                 }
             }
             let version_sql = version.map(super::sql_i64).transpose()?;
+            let mut fleet_removed = 0;
+            if asking_member == LOCAL_ASKING_MEMBER {
+                crate::store::fleet_records::secrets::cancel_flow_preparations(
+                    tx, install_id, version_sql, crate::store::now_ms(),
+                )?;
+                fleet_removed =
+                    self.revoke_fleet_flow_grants_tx(tx, install_id, version, crate::store::now_ms())?;
+            }
             let mut stmt = tx.prepare("SELECT grant_id,secret_name,incarnation,flow_id,flow_version FROM secret_flow_grants WHERE flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3 ORDER BY grant_id")?;
             let grants = stmt.query_map(rusqlite::params![install_id, version_sql, asking_member], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?, super::get_sql_uint::<u64>(r, 4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, name, incarnation, flow_id, flow_version) in &grants {
@@ -383,7 +415,7 @@ impl EncryptedStore {
                     &[id.as_bytes(), incarnation.as_bytes(), flow_id.as_bytes(), flow_version.to_string().as_bytes()])?;
             }
             tx.execute("DELETE FROM secret_pending_requests WHERE consumed=0 AND flow_install_id=?1 AND (?2 IS NULL OR flow_version=?2) AND asking_member_id=?3", rusqlite::params![install_id, version_sql, asking_member])?;
-            let count = grants.len() + if asking_member == LOCAL_ASKING_MEMBER {
+            let count = grants.len() + fleet_removed + if asking_member == LOCAL_ASKING_MEMBER {
                 super::super::flow_entry_release::revoke_entry_flow(tx, &self.audit_key, install_id, version_sql)?
             } else {
                 0

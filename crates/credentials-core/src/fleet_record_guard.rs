@@ -16,24 +16,59 @@ use crate::agent_policy::github_vocabulary::{
 };
 use crate::store::fleet_records::{
     FleetRecordTransaction, HeldRecord, HoldOutcome, RecordAnswer, RecordKey, RecordPhase,
-    StoredAction,
+    SecretCatchUpStatus, StoredAction,
 };
 use crate::{EncryptedStore, StoreOpError};
 
 mod delivery;
 mod dispatch;
 mod effect;
+mod fixed_ids;
+mod flow_bindings;
 mod inventory;
 mod keybook;
+mod off_target;
 mod record_sign;
+mod secret_agent_holder;
+mod secret_delivery;
+mod secret_listing;
+pub(crate) mod secret_permission;
+mod secret_permission_rows;
+mod secret_preparation;
+mod secret_release;
+mod secret_removal;
+mod secret_switch;
+#[cfg(any(test, feature = "test-support"))]
+pub use fixed_ids::with_fixed_ids;
+pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
+pub(crate) use flow_bindings::fleet_holds_connection_fence;
 pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
 };
 pub(crate) use inventory::{fleet_inventory_for, fleet_permission_rows};
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
+pub(crate) use off_target::list_inert_secret_copies;
+pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
+pub use secret_agent_holder::VerifiedAgentStamp;
+pub(crate) use secret_listing::{
+    listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
+    OwnSecretGrant,
+};
+pub use secret_permission::{
+    AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
+    SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
+};
+pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
+pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
+pub(crate) use secret_removal::{
+    remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
+};
+pub use secret_switch::{
+    SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
+};
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);
@@ -45,6 +80,10 @@ pub struct FleetRecordGuard {
     machine: String,
     dispatch: Mutex<dispatch::Dispatch>,
     vocabulary: &'static Vocabulary,
+    #[cfg(test)]
+    secret_action: Option<&'static cingulate_grant::Action>,
+    #[cfg(test)]
+    secret_catalog_override: Option<claustrum_providers::catalog::ProviderCatalog<'static>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +121,8 @@ struct Evaluation<'a> {
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
+    secret_action: &'a cingulate_grant::Action,
+    secret_catalog: claustrum_providers::catalog::ProviderCatalog<'a>,
 }
 
 enum Step<T> {
@@ -95,6 +136,10 @@ impl FleetRecordGuard {
             machine,
             dispatch: Mutex::default(),
             vocabulary: &DEFAULT_GITHUB_VOCABULARY,
+            #[cfg(test)]
+            secret_action: None,
+            #[cfg(test)]
+            secret_catalog_override: None,
         }
     }
 
@@ -122,8 +167,12 @@ impl FleetRecordGuard {
             Ok(delivery) => delivery,
             Err(code) => return Ok(answer(code)),
         };
-        let run = |keys| {
+        let mut received_at = None;
+        let mut run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
+                if let Some(route) = off_target::classify(&incoming, env.machine) {
+                    return off_target::deliver(tx, env, &incoming, bytes, route, loaded);
+                }
                 let key = &incoming.header.key;
                 match delivery::replay(tx, key)? {
                     Some(delivery::Replay::Conflict) => {
@@ -140,19 +189,33 @@ impl FleetRecordGuard {
                     }
                     None => {}
                 }
-                if let Err(code) = incoming.stage_one(env) {
-                    let reply = answer(code);
-                    if code == "display_mismatch" {
-                        if let Some(held) = tx.containers(key)?.first() {
-                            tx.finalize(key, &held.hash, &reply)?;
-                            return Ok(Step::Done(
-                                reply,
-                                Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
-                            ));
+                let payload = match incoming.stage_one(env) {
+                    Ok(payload) => payload,
+                    Err(code) => {
+                        let reply = answer(code);
+                        if code == "display_mismatch" {
+                            if let Some(held) = tx.containers(key)?.first() {
+                                tx.finalize(key, &held.hash, &reply)?;
+                                return Ok(Step::Done(
+                                    reply,
+                                    Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                                ));
+                            }
                         }
+                        return Ok(Step::Done(reply, None));
                     }
-                    return Ok(Step::Done(reply, None));
-                }
+                };
+                let first_late = if payload.as_ref().is_some_and(secret_delivery::is_secret) {
+                    // A lazy KeyBook read can finish after a timely receipt's deadline.
+                    let now = *received_at.get_or_insert(env.now);
+                    incoming
+                        .header
+                        .deliver_until_ms
+                        .is_some_and(|end| now > end)
+                        && tx.held(key)?.is_none()
+                } else {
+                    false
+                };
                 let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
                 if gate.is_none() && !loaded {
                     return Ok(Step::NeedKeys);
@@ -165,10 +228,13 @@ impl FleetRecordGuard {
                 else {
                     return Err(rusqlite::Error::InvalidQuery);
                 };
-                let reply = delivery::settle_held(tx, key, env, Some(&container_hash))?
+                let reply = delivery::settle_held(tx, key, env, Some(&container_hash), first_late)?
                     .ok_or(rusqlite::Error::InvalidQuery)?;
                 effect::accepted_answers(tx, env)?;
-                let reply = if reply.reason.as_deref() == Some("signature_invalid") {
+                let reply = if matches!(
+                    reply.reason.as_deref(),
+                    Some("signature_invalid" | "signer_removed")
+                ) {
                     reply
                 } else {
                     tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer
@@ -204,6 +270,9 @@ impl FleetRecordGuard {
                     tx.held_records()?
                 };
                 if !loaded && !env.fleet.is_empty() {
+                    if tx.has_off_target_containers(env.fleet)? {
+                        return Ok(Step::NeedKeys);
+                    }
                     for row in held.iter().filter(|row| {
                         row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet
                     }) {
@@ -216,6 +285,14 @@ impl FleetRecordGuard {
                         }
                     }
                 }
+                off_target::recheck(tx, env)?;
+                tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
+                flow_bindings::retire_stale_flow_preparations(
+                    tx,
+                    Some(env.machine),
+                    None,
+                    env.now,
+                )?;
                 // The batch compares against the inventory left by all other held rows.
                 if let Some(id) = env.migration_id {
                     held.sort_by_key(|row| row.header.key.id == id);
@@ -225,7 +302,7 @@ impl FleetRecordGuard {
                     .filter(|row| row.phase == RecordPhase::Held)
                 {
                     if delivery::replay(tx, &row.header.key)?.is_none() {
-                        delivery::settle_held(tx, &row.header.key, env, None)?;
+                        delivery::settle_held(tx, &row.header.key, env, None, false)?;
                     }
                 }
                 let effective = effect::accepted_answers(tx, env)?;
@@ -256,6 +333,9 @@ impl FleetRecordGuard {
         ) -> rusqlite::Result<Step<T>>,
     ) -> Result<Option<T>, StoreOpError> {
         let mut dispatch = self.lock()?;
+        let secret_action = &*secret_delivery::PUBLISHED_ACTION;
+        #[cfg(test)]
+        let secret_action = self.secret_action.unwrap_or(secret_action);
         let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
             let migration_id = tx.frozen_migration_id()?;
             evaluate(
@@ -267,6 +347,8 @@ impl FleetRecordGuard {
                     now,
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,
+                    secret_action,
+                    secret_catalog: self.secret_catalog(),
                 },
                 keys.is_some(),
                 &dispatch,
@@ -361,12 +443,14 @@ impl FleetRecordGuard {
                 next_deadline_ms: None,
             };
             let fleet = tx.current_fleet()?;
+            work.retry |= !fleet.is_empty() && tx.has_off_target_containers(&fleet)?;
             let mut deadline = |time| {
                 if time > now_ms {
                     work.next_deadline_ms =
                         Some(work.next_deadline_ms.map_or(time, |old| old.min(time)));
                 }
             };
+            let mut awaiting_switch = false;
             for row in tx
                 .held_records()?
                 .into_iter()
@@ -376,10 +460,13 @@ impl FleetRecordGuard {
                     row.answer.reason.as_deref(),
                     Some("signer_unknown" | "signer_removed" | "keybook_unavailable")
                 );
+                awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
                     deadline(end.saturating_add(1));
                 }
             }
+            work.retry |=
+                awaiting_switch && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {
                 if let Some(expiry) = grant.expires_at_ms {
                     deadline(expiry);
@@ -419,6 +506,8 @@ fn answer(code: &str) -> RecordAnswer {
         | "migration_held"
         | "signer_unknown"
         | "vocabulary_unknown"
+        | "answer_pending"
+        | "awaiting_switch"
         | "subject_unknown"
         | "holder_not_bound" => State::Waiting,
         "replaced" => State::Superseded,

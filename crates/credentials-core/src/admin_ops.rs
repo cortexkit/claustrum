@@ -159,6 +159,23 @@ pub struct AgentPolicyMigrationArgs {
     pub v: u32,
 }
 
+/// The body of `admin.secret_switch_dry_run` and `admin.secret_switch_start`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSwitchArgs {
+    pub v: u32,
+    /// The installed app readers the operator confirmed, by reader id. The running vault
+    /// refuses an id it does not list with `invalid_params`.
+    pub confirmed_readers: Vec<String>,
+}
+
+/// The body of `admin.secret_switch_status`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSwitchStatusArgs {
+    pub v: u32,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -304,6 +321,12 @@ pub enum AdminOpBody {
     AgentPolicyMigrateStart(AgentPolicyMigrationArgs),
     #[serde(rename = "admin.agent_policy_migrate_cancel")]
     AgentPolicyMigrateCancel(AgentPolicyMigrationArgs),
+    #[serde(rename = "admin.secret_switch_dry_run")]
+    SecretSwitchDryRun(SecretSwitchArgs),
+    #[serde(rename = "admin.secret_switch_status")]
+    SecretSwitchStatus(SecretSwitchStatusArgs),
+    #[serde(rename = "admin.secret_switch_start")]
+    SecretSwitchStart(SecretSwitchArgs),
     #[serde(rename = "admin.agent_policy_export")]
     AgentPolicyExport { v: u32, version: i64 },
     #[serde(rename = "admin.agent_policy_derive")]
@@ -1023,9 +1046,22 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
             | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v }) => {
+            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
+            | AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v }) => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
+            AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
+                v,
+                confirmed_readers,
+            })
+            | AdminOpBody::SecretSwitchStart(SecretSwitchArgs {
+                v,
+                confirmed_readers,
+            }) => f
+                .debug_struct(self.op_name())
+                .field("v", v)
+                .field("confirmed_readers", confirmed_readers)
+                .finish(),
             AdminOpBody::AgentPolicyExport { v, version } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
@@ -1602,6 +1638,9 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
             | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
+            | AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs { v, .. })
+            | AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v })
+            | AdminOpBody::SecretSwitchStart(SecretSwitchArgs { v, .. })
             | AdminOpBody::AgentPolicyExport { v, .. }
             | AdminOpBody::AgentPolicyDerive { v, .. }
             | AdminOpBody::StoreWithIdentityPolicy { v, .. }
@@ -1725,6 +1764,9 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyMigrateStatus(_)
             | AdminOpBody::AgentPolicyMigrateStart(_)
             | AdminOpBody::AgentPolicyMigrateCancel(_)
+            | AdminOpBody::SecretSwitchDryRun(_)
+            | AdminOpBody::SecretSwitchStatus(_)
+            | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
@@ -1933,6 +1975,11 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyMigrateStatus(_)
             | AdminOpBody::AgentPolicyMigrateStart(_)
             | AdminOpBody::AgentPolicyMigrateCancel(_)
+            // The switch commits the mode in one store transaction that names no
+            // credential; the fenced write orders it.
+            | AdminOpBody::SecretSwitchDryRun(_)
+            | AdminOpBody::SecretSwitchStatus(_)
+            | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::ProviderSet { .. }
@@ -2056,6 +2103,9 @@ impl AdminOpBody {
             AdminOpBody::AgentPolicyMigrateStatus(_) => "admin.agent_policy_migrate_status",
             AdminOpBody::AgentPolicyMigrateStart(_) => "admin.agent_policy_migrate_start",
             AdminOpBody::AgentPolicyMigrateCancel(_) => "admin.agent_policy_migrate_cancel",
+            AdminOpBody::SecretSwitchDryRun(_) => "admin.secret_switch_dry_run",
+            AdminOpBody::SecretSwitchStatus(_) => "admin.secret_switch_status",
+            AdminOpBody::SecretSwitchStart(_) => "admin.secret_switch_start",
             AdminOpBody::AgentPolicyExport { .. } => "admin.agent_policy_export",
             AdminOpBody::AgentPolicyDerive { .. } => "admin.agent_policy_derive",
             AdminOpBody::ProviderSet { .. } => "admin.provider_set",
@@ -2161,6 +2211,8 @@ impl AdminOpBody {
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
             | AdminOpBody::AgentPolicyMigrateStatus(_)
+            // The switch status reads only this vault's store.
+            | AdminOpBody::SecretSwitchStatus(_)
             | AdminOpBody::AgentPolicyExport { .. }
             | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
@@ -2241,7 +2293,11 @@ impl AdminOpBody {
             | AdminOpBody::TransferAccept { .. }
             | AdminOpBody::RemoteAdd { .. }
             | AdminOpBody::MemberGrant { .. } => true,
-            AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            // The switch's readiness checks read Approvals, Connected Devices, Agents and
+            // Projects and the sync writer's view of each outgoing stream.
+            AdminOpBody::SecretSwitchDryRun(_)
+            | AdminOpBody::SecretSwitchStart(_)
+            | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::AgentPolicyMigrateStart(_)
             | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
@@ -2738,6 +2794,7 @@ fn apply_inner(
         AdminOpBody::AgentPolicyMigrateStatus(_) => Ok(serde_json::json!(
             store.migration_status(crate::store::now_ms())?
         )),
+        AdminOpBody::SecretSwitchStatus(_) => store.secret_switch_status_admin(),
         AdminOpBody::AgentPolicyExport { version, .. } => {
             serde_json::to_value(store.export_agent_policy_admin(version)?)
                 .map_err(|error| StoreOpError::Encode(error.to_string()))
@@ -3528,6 +3585,8 @@ fn apply_inner(
         }
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::SecretSwitchDryRun(_)
+        | AdminOpBody::SecretSwitchStart(_)
         | AdminOpBody::AgentPolicyMigrateStart(_)
         | AdminOpBody::AgentPolicyMigrateCancel(_)
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
@@ -4524,6 +4583,10 @@ mod admin_schema_v2_tests {
             r#"{"op":"recovery.key_create_confirm","v":2,"request_id":false,"recovery_key_id":"ffeeddccbbaa99887766554433221100"}"#,
             r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff"}"#,
             r#"{"op":"recovery.key_create_confirm","v":2,"request_id":"00112233445566778899aabbccddeeff","recovery_key_id":false}"#,
+            r#"{"op":"admin.secret_switch_dry_run","v":2}"#,
+            r#"{"op":"admin.secret_switch_start","v":2,"confirmed_readers":"secret-vocabulary-v1"}"#,
+            r#"{"op":"admin.secret_switch_start","v":2,"confirmed_readers":[],"yes":true}"#,
+            r#"{"op":"admin.secret_switch_status","v":2,"confirmed_readers":[]}"#,
         ] {
             assert!(serde_json::from_str::<AdminOpBody>(raw).is_err());
         }
@@ -4690,6 +4753,30 @@ mod admin_schema_v2_tests {
             (
                 "AgentPolicyMigrateCancel",
                 AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v: v2 }),
+                v2,
+                None,
+            ),
+            (
+                "SecretSwitchDryRun",
+                AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
+                    v: v2,
+                    confirmed_readers: Vec::new(),
+                }),
+                v2,
+                None,
+            ),
+            (
+                "SecretSwitchStatus",
+                AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v: v2 }),
+                v2,
+                None,
+            ),
+            (
+                "SecretSwitchStart",
+                AdminOpBody::SecretSwitchStart(SecretSwitchArgs {
+                    v: v2,
+                    confirmed_readers: Vec::new(),
+                }),
                 v2,
                 None,
             ),

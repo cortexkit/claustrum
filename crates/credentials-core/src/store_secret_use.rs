@@ -3,11 +3,15 @@ use crate::agent_secret::{
     AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
     MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
+use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use base64::Engine;
 use serde_json::{json, Value};
 
+#[path = "store_fleet_secret_release.rs"]
+mod fleet_release;
 #[path = "store_secret_flow.rs"]
 mod flow;
+pub use fleet_release::FleetAgentUse;
 
 pub struct SecretUseOutcome {
     pub reply: Value,
@@ -18,7 +22,7 @@ pub struct SecretUseOutcome {
 
 pub(super) struct Record {
     pub incarnation: String,
-    scope: SecretScope,
+    pub(super) scope: SecretScope,
     material: SecretMaterial,
 }
 
@@ -313,11 +317,22 @@ impl EncryptedStore {
         if call.sender != SecretSender::Aft {
             return Err(SecretError::NotFound);
         }
-        if !self
+        let enabled = self
             .store
             .with_conn(|conn| Ok(phone::local_programs_enabled(conn)))
-            .map_err(|_| SecretError::StoreError)?
-        {
+            .map_err(|_| SecretError::StoreError)?;
+        Self::validate_local_use_enabled(call, enabled, now)
+    }
+
+    fn validate_local_use_enabled(
+        call: &SecretUse,
+        enabled: bool,
+        now: i64,
+    ) -> Result<(), SecretError> {
+        if call.sender != SecretSender::Aft {
+            return Err(SecretError::NotFound);
+        }
+        if !enabled {
             return Err(SecretError::SecretLocalProgramsDisabled);
         }
         if call.coverage != "scope"
@@ -412,10 +427,34 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
+        self.ssh_sign_reply(call, asking_member, None, clock)
+    }
+
+    /// A local `secret.ssh_sign` on computer `machine`, asked from the caller's own scope
+    /// `asking`. A fleet vault with no local grant for it files a local-only fleet card and
+    /// answers `approval_required`; a vault in forwarded mode answers as `secret_ssh_sign`.
+    pub fn secret_ssh_sign_on_machine(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        machine: &str,
+        asking: &AskingScope,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        self.ssh_sign_reply(call, LOCAL_ASKING_MEMBER, Some((machine, asking)), clock)
+    }
+
+    fn ssh_sign_reply(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        asking_member: &str,
+        fleet: Option<(&str, &AskingScope)>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
         let answer = self.ssh_sign_run(
             call,
             asking_member,
             None,
+            fleet,
             |_| {
                 Ok::<_, std::convert::Infallible>(SealedRelease {
                     enc: vec![],
@@ -444,7 +483,7 @@ impl EncryptedStore {
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
         request.validate()?;
-        self.ssh_sign_run(call, request.requester, Some(request), seal, clock)
+        self.ssh_sign_run(call, request.requester, Some(request), None, seal, clock)
     }
 
     fn ssh_sign_run<E>(
@@ -452,6 +491,7 @@ impl EncryptedStore {
         ssh: &agent_secret::SecretSshSign,
         asking_member: &str,
         request: Option<&ReleaseRequest<'_>>,
+        fleet: Option<(&str, &AskingScope)>,
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
@@ -479,7 +519,18 @@ impl EncryptedStore {
                 if let Some(answer) = replay(tx, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
             }
             phone::sweep(tx, &self.audit_key, now)?;
-            let Some(grant) = choose_grant(tx, &call, asking_member, &record.incarnation, now)? else {
+            let fleet_grant = match fleet {
+                Some(fleet) => match self.fleet_ssh_grant(tx, &call, fleet, &record, now)? {
+                    Ok(grant) => grant,
+                    Err(error) => return Ok(Forwarded::Answer(Err(error))),
+                },
+                None => None,
+            };
+            let grant = match fleet_grant {
+                Some(grant) => Some(grant),
+                None => choose_grant(tx, &call, asking_member, &record.incarnation, now)?,
+            };
+            let Some(grant) = grant else {
                 return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -781,6 +832,43 @@ impl EncryptedStore {
             )?;
         }
         Ok(())
+    }
+
+    /// Fleet local grants belong to the original asking scope, not its mapped parent.
+    fn release_fleet_local_grant(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        call: &SecretUse,
+        asking: &AskingScope,
+        record: &Record,
+        now: i64,
+    ) -> rusqlite::Result<Option<SecretUseOutcome>> {
+        let local_use = match &call.target {
+            agent_secret::UseTarget::LocalProgram(local) => Some(local.members().to_string()),
+            _ => None,
+        };
+        let grant = tx.query_row(
+            "SELECT grant_id, duration, first_released FROM secret_grants
+              WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
+                AND asking_member_id = '' AND coverage = 'scope'
+                AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
+                AND settlement_destination = ?7 AND local_use IS ?8
+                AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
+              ORDER BY (duration = 'once'), CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
+                granted_at_ms, grant_id LIMIT 1",
+            rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
+                asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?],
+            |r| Ok(Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }),
+        ).optional()?;
+        let Some(grant) = grant else {
+            return Ok(None);
+        };
+        let reply = release(record, now).map_err(|_| rusqlite_err("secret release failed"))?;
+        self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
+        Ok(Some(SecretUseOutcome {
+            reply,
+            last_use: None,
+        }))
     }
 
     /// [`Self::secret_use_from`] for a call a paired computer forwarded, whose release
@@ -1100,6 +1188,9 @@ fn choose_grant(
     incarnation: &str,
     now: i64,
 ) -> rusqlite::Result<Option<Grant>> {
+    if permission_mode_is_fleet(conn)? {
+        return Ok(None);
+    }
     let mut stmt=conn.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR expires_at_ms>?3) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id")?;
     let rows = stmt.query_map(
         rusqlite::params![incarnation, call.name, now, asking_member],
@@ -1318,6 +1409,14 @@ fn pending(
     fingerprint: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
+    // A fleet vault files its cards on the fleet approval paths; a fleet call that reaches
+    // here had no computer to file for, so it gets no card.
+    if permission_mode_is_fleet(tx)? {
+        return Ok(Ok(SecretUseOutcome {
+            reply: json!({"status":"approval_required"}),
+            last_use: None,
+        }));
+    }
     let member = match phone::self_member(tx) {
         Ok(member) => member,
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),

@@ -99,6 +99,7 @@ pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInvent
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
+const SECRET_PERMISSION_SCHEMA_VERSION: u32 = 77;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::this_computer_only_ids_read_only;
@@ -960,6 +961,9 @@ pub enum StoreOpError {
     ModuleSecret(module_secrets::ModuleSecretError),
     /// SSH enrollment is malformed or was supplied through a generic record write.
     InvalidAgentSsh,
+    /// A secret grant id names grants on more than one computer, so a removal cannot tell
+    /// which one is meant. Nothing was removed.
+    GrantIdAmbiguous,
     /// The credential id does not exist.
     NotFound,
     SyncChangeStale,
@@ -1192,6 +1196,7 @@ impl std::fmt::Display for StoreOpError {
         match self {
             StoreOpError::ModuleSecret(error) => write!(f, "{}: {error}", error.code()),
             StoreOpError::InvalidAgentSsh => f.write_str("invalid_params: invalid SSH enrollment"),
+            StoreOpError::GrantIdAmbiguous => f.write_str("invalid_params: the grant id names grants on more than one computer"),
             StoreOpError::SecretSetupIncomplete => f.write_str("secret_setup_incomplete"),
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
@@ -1402,7 +1407,9 @@ impl StoreOpError {
             Self::PolicyMigrationStoreUnavailable => Some("store_error"),
             Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
-            StoreOpError::InvalidAgentSsh => Some("invalid_params"),
+            StoreOpError::InvalidAgentSsh | StoreOpError::GrantIdAmbiguous => {
+                Some("invalid_params")
+            }
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
             StoreOpError::SecretSetupIncomplete => Some("secret_setup_incomplete"),
             StoreOpError::SecretMultiHostDisabled => Some("secret_multi_host_disabled"),
@@ -1921,6 +1928,10 @@ impl<'a> AuthEventPrincipal<'a> {
 mod tests;
 
 #[cfg(test)]
+#[path = "store_secret_permission_schema_tests.rs"]
+mod secret_permission_schema_tests;
+
+#[cfg(test)]
 #[path = "store_taxonomy_tests.rs"]
 mod taxonomy_tests;
 
@@ -2159,16 +2170,20 @@ pub use store_agent_secrets::{
 /// Where agent secrets live: the `secrets.home_member` setting and the role it resolves to.
 pub use store_agent_secrets::{
     resolve_secret_home_role, secret_home_read_only, SecretHomeChange, SecretHomeRole,
-    SecretHomeStatus, SECRET_HOME_SELF, SECRET_HOME_SETTING,
+    SecretHomeStatus, SecretSwitchLocalState, SECRET_HOME_SELF, SECRET_HOME_SETTING,
 };
 
+pub use store_agent_secrets::{
+    flow_install_grants_declared, FleetFlowApproval, FLOW_INSTALL_GRANTS_FEATURE,
+    MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
+};
 pub use store_agent_secrets::{
     prepare_token_key_fields, secret_basic_auth_status_read_only,
     secret_local_programs_status_read_only, secret_multi_host_status_read_only,
     secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
-    EntryApprovalSelector, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
-    SecretDepositPublicKey, SecretUseOutcome,
+    EntryApprovalSelector, FleetAgentUse, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
+    PhoneDeposit, PhoneOperation, SecretDepositPublicKey, SecretUseOutcome,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.

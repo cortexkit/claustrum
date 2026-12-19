@@ -1,0 +1,229 @@
+{
+  "cases": [
+    {
+      "case": "missing-mode",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IiouZXhhbXBsZS50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "session"
+        ],
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "use": {
+          "location": "header:X-Api-Key",
+          "rules": [
+            {
+              "host": "*.example.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "v": "ck-secret-use-statement/v4"
+      }
+    },
+    {
+      "case": "asking-member-present",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0IiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwic2Vzc2lvbiJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJtb2RlIjoiZmxlZXQiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwicnVsZXMiOlt7Imhvc3QiOiIqLmV4YW1wbGUudGVzdCIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifV19LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjQifQ"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "asking_member_id": "fed-computer:44444444444444444444444444444444",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "session"
+        ],
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "mode": "fleet",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "use": {
+          "location": "header:X-Api-Key",
+          "rules": [
+            {
+              "host": "*.example.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "v": "ck-secret-use-statement/v4"
+      }
+    },
+    {
+      "case": "bad-member-id",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6Im5vdC1hLWNvbXB1dGVyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInJ1bGVzIjpbeyJob3N0IjoiKi5leGFtcGxlLnRlc3QiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn1dfSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3Y0In0"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "session"
+        ],
+        "member_id": "not-a-computer",
+        "mode": "fleet",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "use": {
+          "location": "header:X-Api-Key",
+          "rules": [
+            {
+              "host": "*.example.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "v": "ck-secret-use-statement/v4"
+      }
+    },
+    {
+      "case": "permanent-duration",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIiwicGVybWFuZW50Il0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IiouZXhhbXBsZS50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": "agent-A",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "session",
+          "permanent"
+        ],
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "mode": "fleet",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "use": {
+          "location": "header:X-Api-Key",
+          "rules": [
+            {
+              "host": "*.example.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "v": "ck-secret-use-statement/v4"
+      }
+    }
+  ]
+}

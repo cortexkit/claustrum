@@ -55,6 +55,8 @@ use crate::operator_admission::{OperatorBind, RouteEpochMap};
 
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
+#[path = "secret_switch_admin.rs"]
+mod secret_switch_admin;
 
 /// Challenge TTL. Long enough for a CLI to resolve the keychain key and MAC the op;
 /// short enough that a captured nonce is stale quickly (an attacker also needs the
@@ -97,6 +99,10 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
         only_grant_id: Option<&str>,
         deadline: Option<tokio::time::Instant>,
     ) -> Vec<MigrationWithdrawalStatus>;
+
+    /// Start the Approvals card pass now, so a card a commit just left pending is filed
+    /// without waiting for the next request to wake the pass.
+    fn wake_card_pass(&self);
 }
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
@@ -428,7 +434,12 @@ pub struct AdminSurface {
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
+    /// The sync writer's latest view of each outgoing stream, which the secrets switch's
+    /// preflight reads.
+    sync_outgoing: Arc<crate::federation::sync_status::OutgoingObservations>,
     fleet_revokes: Option<(String, Arc<tokio::sync::Notify>)>,
+    /// The other computers' latest grant-state reports for the Secrets page's copies.
+    grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -529,27 +540,48 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        crate::secret_use::serve(self.engine.store(), principal, params, || {
-            chrono::Utc::now().timestamp_millis()
-        })
+        let store = self.engine.store();
+        let clock = || chrono::Utc::now().timestamp_millis();
+        match &self.fleet_revokes {
+            Some((machine, _)) => {
+                crate::secret_use::serve_on_machine(store, Some(machine), principal, params, clock)
+            }
+            None => crate::secret_use::serve(store, principal, params, clock),
+        }
     }
     pub fn serve_secret_ssh_sign(
         &self,
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        crate::secret_use::serve_ssh_sign(self.engine.store(), principal, params, || {
-            chrono::Utc::now().timestamp_millis()
-        })
+        let machine = self
+            .fleet_revokes
+            .as_ref()
+            .map(|(machine, _)| machine.as_str());
+        crate::secret_use::serve_ssh_sign_on_machine(
+            self.engine.store(),
+            machine,
+            principal,
+            params,
+            || chrono::Utc::now().timestamp_millis(),
+        )
     }
     pub fn serve_flow_approval(
         &self,
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        crate::secret_use::serve_flow_approval(self.engine.store(), principal, params, || {
-            chrono::Utc::now().timestamp_millis()
-        })
+        let machine = self
+            .fleet_revokes
+            .as_ref()
+            .map(|(machine, _)| machine.as_str());
+        crate::secret_use::serve_flow_approval_on_machine(
+            self.engine.store(),
+            machine,
+            principal,
+            params,
+            || chrono::Utc::now().timestamp_millis(),
+        )
     }
     pub fn serve_revoke_flow_grants(
         &self,
@@ -564,14 +596,66 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
-        crate::secret_phone::serve_approver(
+        crate::secret_phone::serve_approver_with_page(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
             phone,
             method,
             params,
+            Some(Box::new(|| Box::pin(self.secret_page()))),
         )
         .await
+    }
+
+    /// The trusted Desktop's `secret.home`, `secret.list` and `secret.delete` requests.
+    pub async fn serve_trusted_desktop_secrets(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> crate::secret_phone::PhoneAnswer {
+        crate::secret_phone::serve_trusted_desktop_with_page(
+            Arc::clone(self.engine.store()),
+            method,
+            params,
+            Some(Box::new(|| Box::pin(self.secret_page()))),
+        )
+        .await
+    }
+
+    /// What a fleet-mode `secret.list` needs besides the store: this computer's machine
+    /// id and the other computers' grant-state reports, refreshed first where stale.
+    pub(crate) async fn secret_page(&self) -> crate::secret_phone::SecretPage {
+        let reports = self
+            .grant_states
+            .refresh(
+                Arc::clone(self.engine.store()),
+                self.grant_state_asker(),
+                Arc::new(crate::secret_phone::broker_action_clock()),
+            )
+            .await;
+        crate::secret_phone::SecretPage {
+            machine: self
+                .fleet_revokes
+                .as_ref()
+                .map(|(machine, _)| machine.clone()),
+            reports,
+        }
+    }
+
+    fn grant_state_asker(
+        &self,
+    ) -> Option<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>> {
+        self.home.outbound().map(|client| {
+            Arc::new(crate::federation::secret_grant_states::OutboundAsker(
+                client.clone(),
+            )) as Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>
+        })
+    }
+
+    /// The grant-state reports this surface keeps. Tests and recorded samples seed it.
+    #[cfg(test)]
+    pub(crate) fn grant_states(&self) -> &crate::federation::secret_grant_states::GrantStateCache {
+        &self.grant_states
     }
     pub async fn serve_dev_desktop_approval(
         &self,
@@ -605,7 +689,9 @@ impl AdminSurface {
             phone_requests: OnceLock::new(),
             login_data_dir: None,
             fleet_recovery: Arc::default(),
+            sync_outgoing: Arc::default(),
             fleet_revokes: None,
+            grant_states: Arc::default(),
             engine,
             mac_key,
             vault_id,
@@ -618,6 +704,13 @@ impl AdminSurface {
     #[allow(dead_code)] // Only the daemon starts the hub workers for this admin surface.
     pub(crate) fn fleet_recovery(&self) -> Arc<crate::federation::hub_recovery_key::FleetRecovery> {
         Arc::clone(&self.fleet_recovery)
+    }
+
+    #[allow(dead_code)] // Only the daemon starts the hub workers for this admin surface.
+    pub(crate) fn sync_outgoing(
+        &self,
+    ) -> Arc<crate::federation::sync_status::OutgoingObservations> {
+        Arc::clone(&self.sync_outgoing)
     }
 
     #[allow(dead_code)] // Not used by the standalone test library's admin surface.
@@ -1023,6 +1116,9 @@ impl AdminSurface {
         machine: Option<&str>,
         wake: &Arc<tokio::sync::Notify>,
     ) -> Self {
+        if let Some(machine) = machine {
+            self.home.set_fleet_machine(machine);
+        }
         self.fleet_revokes = machine.map(|machine| (machine.to_owned(), Arc::clone(wake)));
         self
     }
@@ -1535,6 +1631,12 @@ impl AdminSurface {
                 }
             };
             return AdminDispatch::Daemon(match op {
+                AdminOpBody::SecretSwitchDryRun(args) => {
+                    self.secret_switch_dry_run(args.confirmed_readers).await
+                }
+                AdminOpBody::SecretSwitchStart(args) => {
+                    self.secret_switch_start(args.confirmed_readers).await
+                }
                 AdminOpBody::AgentPolicyMigrateStart(_) => self.start_policy_migration().await,
                 AdminOpBody::AgentPolicyMigrateCancel(_) => self.cancel_policy_migration().await,
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {

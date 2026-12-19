@@ -5,7 +5,7 @@ use credentials_core::{
     hub_counters::HubGeneration,
     signing::{key_id_for_public, sign_ed25519},
     store::{EncryptedStore, StoreOpError, SyncApplyOutcome, SyncReadContext, SyncRestoreFeedback},
-    sync_seal::{self, KeyEntry, Plaintext, PublicKey},
+    sync_seal::{self, KeyEntry, Plaintext, PublicKey, SecretsMode},
 };
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -82,16 +82,25 @@ fn verify<T: DeserializeOwned>(
     serde_json::from_str(&signed.body).ok()
 }
 
+/// Sign this vault's key entry, stating its secrets mode.
 pub(super) fn sign_key(
     box_id: &str,
     public: &PublicKey,
+    mode: SecretsMode,
     pem: &str,
 ) -> Result<Vec<u8>, StoreOpError> {
     sign(
-        &KeyEntry::new(box_id.into(), box_id.into(), public),
+        &KeyEntry::new(box_id.into(), box_id.into(), public).stating(mode),
         sync_seal::key_entry_signing_input,
         pem,
     )
+}
+
+/// Sign an arbitrary key entry body, so a test can present an entry that this
+/// build never writes, such as one that states no secrets mode or an unknown one.
+#[cfg(test)]
+pub(super) fn sign_key_body(body: &serde_json::Value, pem: &str) -> Vec<u8> {
+    sign(body, sync_seal::key_entry_signing_input, pem).unwrap()
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -100,6 +109,9 @@ pub(super) struct VerifiedPeer {
     pub stream_key: String,
     pub box_id: String,
     pub public: PublicKey,
+    /// The mode the peer's signed key entry states, or `None` when it states
+    /// none. Reported in sync status only; nothing may gate on it.
+    pub secrets_mode: Option<SecretsMode>,
     fleet_key: [u8; 32],
 }
 
@@ -118,6 +130,7 @@ impl VerifiedPeer {
             stream_key: fleet_stream_key(&fleet_key),
             box_id: binding.box_id.clone(),
             public: key.public_key().ok()?,
+            secrets_mode: key.secrets_mode,
             fleet_key,
         })
     }
@@ -258,5 +271,138 @@ impl Incoming<'_> {
         store: &EncryptedStore,
     ) -> Result<Option<SyncRestoreFeedback>, StoreOpError> {
         store.sync_restore_feedback_from_verified_list(&self.ctx, self.plaintext.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use credentials_core::{signing::public_key_ed25519, sync_seal::PrivateKey};
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    const BOX: &str = "22222222222222222222222222222222";
+    const FP: &str = "33333333333333333333333333333333";
+
+    fn signing_pem(seed: u8) -> String {
+        let mut der = vec![
+            0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
+        ];
+        der.extend_from_slice(&[seed; 32]);
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(der)
+        )
+    }
+
+    struct Peer {
+        pem: String,
+        binding: HubBinding,
+        public: PublicKey,
+    }
+
+    fn peer() -> Peer {
+        let pem = signing_pem(7);
+        let fleet = crate::federation::ingress::decode_public_key_hex(
+            &public_key_ed25519(&pem).unwrap().public_key_hex,
+        )
+        .unwrap();
+        let public = PrivateKey::from_seed(&[0x11; 32], &[0x22; 64])
+            .unwrap()
+            .public_key()
+            .unwrap();
+        Peer {
+            pem,
+            binding: HubBinding {
+                member_id: format!("fed-computer:{FP}"),
+                box_id: BOX.into(),
+                pairing_id: "pair".into(),
+                vault_transfer_x25519: None,
+                fleet_record_ed25519: Some(fleet),
+            },
+            public,
+        }
+    }
+
+    fn entry(value: Vec<u8>) -> HubEntry {
+        HubEntry {
+            key: format!("{BOX}.key"),
+            value,
+            revision: 1,
+            operation: HubOperation::Put,
+        }
+    }
+
+    /// The body this build writes, with `secrets_mode` set when given.
+    fn body(peer: &Peer, mode: Option<Value>) -> Value {
+        let mut body =
+            serde_json::to_value(KeyEntry::new(BOX.into(), BOX.into(), &peer.public)).unwrap();
+        if let Some(mode) = mode {
+            body["secrets_mode"] = mode;
+        }
+        body
+    }
+
+    fn verify_body(peer: &Peer, mode: Option<Value>) -> Option<VerifiedPeer> {
+        let signed = sign_key_body(&body(peer, mode), &peer.pem);
+        VerifiedPeer::verify(&peer.binding, &entry(signed))
+    }
+
+    #[test]
+    fn key_entry_secrets_mode_verifies_when_known_and_reads_unknown_when_absent() {
+        let peer = peer();
+        let forwarded = verify_body(&peer, Some("forwarded".into())).unwrap();
+        assert_eq!(forwarded.secrets_mode, Some(SecretsMode::Forwarded));
+        let fleet = verify_body(&peer, Some("fleet".into())).unwrap();
+        assert_eq!(fleet.secrets_mode, Some(SecretsMode::Fleet));
+        assert_eq!(fleet.public, peer.public);
+
+        let absent = verify_body(&peer, None).unwrap();
+        assert_eq!(absent.secrets_mode, None);
+        // The entry this build publishes states its own mode, and verifies as that mode.
+        for mode in [SecretsMode::Forwarded, SecretsMode::Fleet] {
+            let own = sign_key(BOX, &peer.public, mode, &peer.pem).unwrap();
+            let own = VerifiedPeer::verify(&peer.binding, &entry(own)).unwrap();
+            assert_eq!(own.secrets_mode, Some(mode));
+            assert_eq!(own.public, absent.public);
+        }
+    }
+
+    #[test]
+    fn key_entry_with_an_unknown_secrets_mode_does_not_verify() {
+        let peer = peer();
+        for refused in [json!("local"), json!("FLEET"), Value::Null, json!(true)] {
+            assert!(
+                verify_body(&peer, Some(refused.clone())).is_none(),
+                "secrets_mode {refused} verified"
+            );
+        }
+    }
+
+    #[test]
+    fn key_entry_signature_without_secrets_mode_does_not_cover_one_added_later() {
+        let peer = peer();
+        let signed = sign_key_body(&body(&peer, None), &peer.pem);
+        assert!(VerifiedPeer::verify(&peer.binding, &entry(signed.clone())).is_some());
+        for mode in ["forwarded", "fleet"] {
+            let mut wrapper: Value = serde_json::from_slice(&signed).unwrap();
+            let added = serde_json::to_string(&body(&peer, Some(mode.into()))).unwrap();
+            wrapper["body"] = added.into();
+            let tampered = serde_json::to_vec(&wrapper).unwrap();
+            assert!(
+                VerifiedPeer::verify(&peer.binding, &entry(tampered)).is_none(),
+                "an added {mode} member verified under the old signature"
+            );
+        }
+        // Changing a signed mode is refused the same way.
+        let fleet = sign_key_body(&body(&peer, Some("fleet".into())), &peer.pem);
+        let mut wrapper: Value = serde_json::from_slice(&fleet).unwrap();
+        let changed = wrapper["body"]
+            .as_str()
+            .unwrap()
+            .replace("\"fleet\"", "\"forwarded\"");
+        wrapper["body"] = changed.into();
+        let tampered = serde_json::to_vec(&wrapper).unwrap();
+        assert!(VerifiedPeer::verify(&peer.binding, &entry(tampered)).is_none());
     }
 }

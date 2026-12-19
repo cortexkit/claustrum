@@ -9,6 +9,8 @@
 - Oversized or undecodable handshake messages report `InvalidResponse`, outbound
   handshake encoding failures report `Permanent`, and random-source failures
   report `Unavailable`: none is evidence that the caller must reauthenticate.
+- The README asks modules to read the launch nonce at startup: the daemon hands it
+  over only briefly after launch, and a missed read stays failed until restart.
 
 ## 0.23.0
 

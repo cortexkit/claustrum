@@ -75,6 +75,13 @@ identity and launch nonce obtained through `subc_os`. Scoped calls require a
 supervised process with that nonce and the corresponding vault grants; the
 client does not acquire grants or enroll a consumer.
 
+Read the nonce once at startup, before the first vault call: call
+`subc_os::launch_nonce()` before HELLO. The daemon hands it over only for a short
+time after launch (through a pipe on Windows), and `subc_os` caches the first
+result for the life of the process, including a failed read. A process that
+leaves the first read to its first vault call can miss the handover, and every
+later call then fails with `AuthRequired` until the process restarts.
+
 `resolve` reads a credential through a capability handle. `get_scoped` and
 `status_scoped` address a credential by its vault ID under the route's
 principal. Use `get_scoped_with_min_ttl(credential_id, min_ttl_ms)` when the

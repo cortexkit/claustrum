@@ -1740,6 +1740,24 @@ so a report latches them immediately.
 
 ## 9. Audit and diagnostics
 
+### `ck doctor`
+
+`ck doctor` checks the default vault directory without opening the master key or talking
+to the daemon. The vault reports on-disk findings; use `ck health claustrum` for live state.
+`ck doctor --full` adds a SQLite quick check when neither of the store's sidecar files exists.
+These findings do not apply changes automatically.
+
+| Finding | What it means and what to do |
+|---|---|
+| `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
+| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `store.in_use` | `store.db-wal` or `store.db-shm` exists. Doctor does not open the store; use `ck health claustrum` for live state. |
+| `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
+| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
+| `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
+| `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
+| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. |
+
 ### Verify the audit chain
 
 Every durable mutation is recorded in a tamper-evident, HMAC-keyed audit chain.

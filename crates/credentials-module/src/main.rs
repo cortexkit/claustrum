@@ -43,6 +43,7 @@ mod connect_describe;
 mod connectors;
 mod data_home;
 mod desktop_confirm;
+mod doctor;
 mod engram_catalog;
 mod error_class;
 
@@ -425,7 +426,17 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20 --manifest               print the module manifest as JSON and exit\n\
     \x20 --help, -h               show this usage and exit";
 
-fn main() -> Result<(), ModuleError> {
+fn main() -> std::process::ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some((verb, args)) = args.split_first() {
+        if verb == "doctor" {
+            return doctor::run(args);
+        }
+    }
+    std::process::Termination::report(daemon_main(args))
+}
+
+fn daemon_main(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {
     ensure_tls_provider();
     subc_os::protect_current_thread()
         .map_err(|error| ModuleError::Message(format!("main thread protection failed: {error}")))?;
@@ -446,11 +457,10 @@ fn main() -> Result<(), ModuleError> {
         })
         .build()
         .map_err(|error| ModuleError::Message(format!("cannot build daemon runtime: {error}")))?
-        .block_on(run_from_args())
+        .block_on(run_from_args(args))
 }
 
-async fn run_from_args() -> Result<(), ModuleError> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {
     // Lone probes are answered before the --subc gate, so a placed binary can say
     // what it is without a connection file or a live supervisor. A probe next to
     // any other argument is refused below like any extra argument.
@@ -2221,23 +2231,7 @@ const MAX_DOCTOR_HEALTH_IDS: usize = 3;
 const HEALTH_LOGIN_TEMPLATE: &str = "ck auth login --provider <provider> --id <id> --replace";
 
 fn health_login_command(id: &str) -> Option<String> {
-    use credentials_core::catalog::{api_key_provider, login_provider};
-    use credentials_core::oauth_login::login_id_is_valid;
-
-    health_summary::command_id(id)?;
-    let (method, rest) = id.split_once(':')?;
-    let provider = rest.split(':').next()?;
-    // Health reads metadata without opening envelopes, so the catalog and id
-    // determine the suggestion; neither can confirm the existing record's kind.
-    let matches_login = if method == "apikey" {
-        login_id_is_valid(api_key_provider(provider)?.default_id, id)
-    } else if provider == "snowflake" {
-        let account = rest.split(':').nth(1)?;
-        credentials_core::refresh_adapters::snowflake::validate_credential_id(account, id).is_ok()
-    } else {
-        login_id_is_valid(login_provider(provider)?.default_id, id)
-    };
-    matches_login.then(|| format!("ck auth login --provider {provider} --id {id} --replace"))
+    health_summary::login_command(id, health_summary::command_id(id)?)
 }
 
 fn append_health_ids(
@@ -2273,7 +2267,7 @@ fn health_action_count(n: usize, compact_counts: bool) -> String {
 fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> String {
     use health_summary::{fits, summary_id};
 
-    let render = |login_ids, corrupt_ids, command, compact_counts| {
+    let render = |login_ids, corrupt_ids, command: &str, command_count, compact_counts| {
         let mut summary = String::new();
         if health.corrupt > 0 {
             let count = health_action_count(health.corrupt, compact_counts);
@@ -2304,6 +2298,14 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
             } else {
                 ("logins need", "each one")
             };
+            if command_count > 0 {
+                summary.push_str(&format!("Sign in again ({count} logins)"));
+                if command_count < health.needs_reauth {
+                    summary.push_str(". ck doctor lists the others");
+                }
+                summary.push_str(&format!(": `{command}`"));
+                return summary;
+            }
             summary.push_str(&format!("{count} {subject} signing in again"));
             append_health_ids(
                 &mut summary,
@@ -2320,17 +2322,29 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
     };
     let login_ids = health.needs_reauth_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
     let corrupt_ids = health.corrupt_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
-    let concrete = if health.needs_reauth == 1 {
-        health
-            .needs_reauth_ids
-            .first()
-            .and_then(|id| health_login_command(id))
-    } else {
-        None
-    };
-    let command = concrete.as_deref().unwrap_or(HEALTH_LOGIN_TEMPLATE);
+    let mut commands: Vec<_> = health
+        .needs_reauth_ids
+        .iter()
+        .take(login_ids)
+        .filter_map(|id| health_login_command(id))
+        .collect();
+    if health.needs_reauth > 1 {
+        commands.retain(|cmd| fits(&render(0, 0, cmd, 1, false)));
+        for n in (1..=commands.len()).rev() {
+            let spans = commands[..n].join("`; `");
+            for shown in (0..=corrupt_ids).rev() {
+                let summary = render(0, shown, spans.as_str(), n, false);
+                if fits(&summary) {
+                    return health_summary::with_token_end(&summary, health).unwrap_or(summary);
+                }
+            }
+        }
+    }
+    let command = commands
+        .first()
+        .map_or(HEALTH_LOGIN_TEMPLATE, String::as_str);
     if health.token_ends_soon > 0 {
-        let full = render(login_ids, corrupt_ids, command, false);
+        let full = render(login_ids, corrupt_ids, command, 0, false);
         if let Some(summary) = health_summary::with_token_end(&full, health) {
             return summary;
         }
@@ -2342,20 +2356,20 @@ fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> Strin
         .map(|shown| (login_ids, shown))
         .chain((0..login_ids).rev().map(|shown| (shown, 0)));
     for (login_ids, corrupt_ids) in id_counts {
-        let summary = render(login_ids, corrupt_ids, command, false);
+        let summary = render(login_ids, corrupt_ids, command, 0, false);
         if fits(&summary) {
             return summary;
         }
     }
-    if concrete.is_some() {
+    if !commands.is_empty() {
         for shown in (0..=login_ids).rev() {
-            let summary = render(shown, 0, HEALTH_LOGIN_TEMPLATE, false);
+            let summary = render(shown, 0, HEALTH_LOGIN_TEMPLATE, 0, false);
             if fits(&summary) {
                 return summary;
             }
         }
     }
-    render(0, 0, HEALTH_LOGIN_TEMPLATE, true)
+    render(0, 0, HEALTH_LOGIN_TEMPLATE, 0, true)
 }
 
 /// A read-surface request body: `{ "method": "...", "params": { ... } }`.
@@ -4191,6 +4205,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
+            "doctor/v1".to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -5093,6 +5108,7 @@ mod tests {
                 "installation-repositories/v1",
                 "flow-install-grants/v1",
                 "fleet-record-sign/v1",
+                "doctor/v1",
             ]
         );
     }
@@ -17669,7 +17685,7 @@ mod tests {
     }
 
     #[test]
-    fn health_summary_puts_the_only_command_last_and_omits_suffixes() {
+    fn health_summary_puts_complete_commands_last_and_omits_suffixes() {
         for (logins, corrupt, expected) in [
             (
                 &["oauth:anthropic:dogaseker"][..],
@@ -17685,6 +17701,25 @@ mod tests {
                  `ck auth login --provider exa --id apikey:exa --replace`",
             ),
             (
+                &["antigravity:google"],
+                &[],
+                "1 login needs signing in again: antigravity:google. Signing in again usually fixes it: run \
+                 `ck auth login --provider antigravity --id antigravity:google --replace`",
+            ),
+            (
+                &["antigravity:google", "oauth:anthropic:x"],
+                &[],
+                "Sign in again (2 logins): `ck auth login --provider antigravity --id antigravity:google --replace`; \
+                 `ck auth login --provider anthropic --id oauth:anthropic:x --replace`",
+            ),
+            (
+                &["apikey:exa", "apikey:fal", "apikey:zai"],
+                &[],
+                "Sign in again (3 logins): `ck auth login --provider exa --id apikey:exa --replace`; \
+                 `ck auth login --provider fal --id apikey:fal --replace`; \
+                 `ck auth login --provider zai --id apikey:zai --replace`",
+            ),
+            (
                 &["dsn:warehouse"],
                 &[],
                 "1 login needs signing in again: dsn:warehouse. Signing in again usually fixes it: run \
@@ -17696,12 +17731,11 @@ mod tests {
                     "chatgpt:openai",
                     "oauth:xai",
                     "oauth:google",
-                    "oauth:cursor",
                 ],
                 &[],
-                "5 logins need signing in again: oauth:anthropic, chatgpt:openai, oauth:xai and 2 more. \
-                 Signing in again usually fixes each one: run \
-                 `ck auth login --provider <provider> --id <id> --replace`",
+                "Sign in again (4 logins). ck doctor lists the others: \
+                 `ck auth login --provider anthropic --id oauth:anthropic --replace`; \
+                 `ck auth login --provider openai --id chatgpt:openai --replace`",
             ),
             (
                 &[],
@@ -17803,11 +17837,13 @@ mod tests {
         assert!(!summary.chars().any(char::is_control));
         assert!(!summary.contains(['{', '[', '\u{2028}', '\u{2029}']));
         if let Some((_, span)) = summary.split_once('`') {
-            let command = span
+            let spans = span
                 .strip_suffix('`')
                 .expect("command must end the summary");
-            let args = command.strip_prefix("ck ").expect("expected a ck command");
-            assert!(!args.trim().is_empty() && !args.contains('`'));
+            for command in spans.split("`; `") {
+                let args = command.strip_prefix("ck ").expect("expected a ck command");
+                assert!(!args.trim().is_empty() && !args.contains('`'));
+            }
         }
         assert_eq!(summary, expected);
     }
@@ -24070,6 +24106,12 @@ mod tests {
     ///   error!    hub login writer for a recipient stopped and restarted: fixed text
     ///             and member id only
     ///   info!     login-sharing config apply recovered: path and fixed text only
+    ///   warn/info! hub bucket watch failed or opened again: bucket name and the bus
+    ///             client's error text, once per new cause; never credentials or values
+    ///   warn/info! synced-items bucket permission refused or restored: the fixed
+    ///             refused subject and retry seconds only
+    ///   warn/info! vault sync round failed or recovered: the error kind only
+    ///             (`Hub(..)` or `Other`), never item names, values or peer ids
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24151,6 +24193,10 @@ mod tests {
             )),
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
+                "/src/federation/sync_writer.rs"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
                 "/src/federation/hub_manifest_reporter.rs"
             )),
             include_str!(concat!(
@@ -24194,7 +24240,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 49, 0),
+            (3, 4, 1, 55, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

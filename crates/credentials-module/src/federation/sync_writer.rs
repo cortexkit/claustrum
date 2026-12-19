@@ -341,6 +341,8 @@ impl Worker {
         let mut state = self.hub.connection_state();
         let mut backoff = Backoff::default();
         let mut permission = PermissionRetry::default();
+        // A failed round retries quietly; log the first failure and the recovery.
+        let mut round_failed = false;
         loop {
             self.progress.reconnected();
             let mut bucket = match self.hub.watch_bucket(SYNC_BUCKET).await {
@@ -368,6 +370,9 @@ impl Worker {
                     dirty = false;
                     match self.reconcile().await {
                         Ok(again) => {
+                            if std::mem::take(&mut round_failed) {
+                                tracing::info!(target: "federation", "vault sync round recovered");
+                            }
                             backoff.reset();
                             permission.restored();
                             retry = None;
@@ -377,7 +382,10 @@ impl Worker {
                             let delay = permission.refused(subject);
                             retry = Some((tokio::time::Instant::now() + delay, true));
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            if !std::mem::replace(&mut round_failed, true) {
+                                tracing::warn!(target: "federation", error = ?error, "vault sync round failed; retrying");
+                            }
                             retry = Some((
                                 tokio::time::Instant::now() + backoff.next_delay(),
                                 false,
@@ -602,7 +610,9 @@ impl Worker {
         store_work(move || {
             for peer in targets {
                 let mut hold = views.hold();
-                store.record_verified_sync_target(&peer.target(), || hold.check())?;
+                store.record_verified_sync_target(&peer.target(), peer.secrets_mode, || {
+                    hold.check()
+                })?;
                 if !hold.current() {
                     break;
                 }
@@ -1540,6 +1550,72 @@ mod tests {
         assert_eq!(fixture.decode_to_b(&ended), json!({"kind":"ended"}));
         fixture.worker.reconcile().await.unwrap();
         assert_eq!(fixture.outgoing().await.unwrap().revision, ended.revision);
+    }
+
+    #[tokio::test]
+    async fn sync_status_reports_the_secrets_mode_a_verified_key_entry_states() {
+        use super::super::sync_reader::sign_key_body;
+        use credentials_core::store::SyncStatus;
+
+        let dir = TestTempDir::new("hub-sync-secrets-mode");
+        let mut fixture = Lifecycle::new(&dir).await;
+        let status = || {
+            let report =
+                SyncStatus::read(&dir.join("a/store.db"), &MasterKey::from_bytes([31; 32]))
+                    .unwrap();
+            let json = serde_json::to_value(&report).unwrap();
+            let peers = json["peers"].as_array().unwrap();
+            let peer = peers.iter().find(|p| p["fingerprint"] == FP).unwrap();
+            let unverified = peer["conditions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("key_unverified"));
+            (peer["secrets_mode"].clone(), unverified)
+        };
+        let b_public = fixture.b_peer.public.clone();
+        let b_pem = fixture.b_pem.clone();
+        let publish = |mode: Option<&str>| {
+            let mut body = serde_json::to_value(credentials_core::sync_seal::KeyEntry::new(
+                B.into(),
+                B.into(),
+                &b_public,
+            ))
+            .unwrap();
+            if let Some(mode) = mode {
+                body["secrets_mode"] = mode.into();
+            }
+            sign_key_body(&body, &b_pem)
+        };
+
+        for mode in ["fleet", "forwarded"] {
+            put(&fixture.remote, &format!("{B}.key"), &publish(Some(mode)))
+                .await
+                .unwrap();
+            fixture.worker.reconcile().await.unwrap();
+            assert_eq!(status(), (json!(mode), false));
+        }
+
+        put(&fixture.remote, &format!("{B}.key"), &publish(Some("local")))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status(), (serde_json::Value::Null, true));
+
+        put(&fixture.remote, &format!("{B}.key"), &publish(Some("fleet")))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, json!("fleet"));
+        // The entry this build publishes states no mode, which reads as unknown.
+        put(
+            &fixture.remote,
+            &format!("{B}.key"),
+            &sign_key(B, &b_public, &b_pem).unwrap(),
+        )
+        .await
+        .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, serde_json::Value::Null);
     }
 
     #[test]

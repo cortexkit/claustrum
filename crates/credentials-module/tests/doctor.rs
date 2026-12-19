@@ -1,0 +1,470 @@
+use cortexkit_doctor::{runner, CheckOutput, EvidenceValue, Finding, FixClass, Mode, Severity};
+use cortexkit_doctor_conformance::{Adapter, Outcome};
+use credentials_core::{store::newest_migration_version, test_support::TestTempDir};
+use rusqlite::Connection;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+mod common;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_ck-claustrum");
+
+struct Vault {
+    root: TestTempDir,
+    data: PathBuf,
+}
+
+impl Vault {
+    fn new() -> Self {
+        let root = common::tmp_root("doctor");
+        #[cfg(unix)]
+        let data = root.join("data ? #");
+        #[cfg(windows)]
+        let data = root.join("data #");
+        Self { root, data }
+    }
+
+    fn dir(&self) -> PathBuf {
+        vault_dir(&self.data)
+    }
+
+    fn seed(&self) -> Connection {
+        seed(&self.data).unwrap()
+    }
+
+    fn check(&self, mode: Mode) -> CheckOutput {
+        let config = self.root.join("config");
+        fs::create_dir_all(&config).unwrap();
+        runner::check(
+            PROGRAM,
+            mode,
+            &runner::Options::new()
+                .with_data_home(&self.data)
+                .with_config_home(config),
+        )
+        .unwrap()
+    }
+}
+
+fn vault_dir(home: &Path) -> PathBuf {
+    home.join("cortexkit").join("claustrum")
+}
+
+fn seed(home: &Path) -> io::Result<Connection> {
+    let dir = vault_dir(home);
+    fs::create_dir_all(dir.parent().unwrap())?;
+    cortexkit_lease::create_private_dir(&dir)?;
+    let path = dir.join("store.db");
+    let conn = Connection::open(&path).map_err(io::Error::other)?;
+    cortexkit_lease::protect_file(&path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE cortexkit_schema_version (
+           namespace TEXT, version INTEGER, applied_at_unix INTEGER
+         );
+         CREATE TABLE credentials (credential_id TEXT PRIMARY KEY, state TEXT);
+         CREATE TABLE refresh_intent (credential_id TEXT PRIMARY KEY);",
+    )
+    .map_err(io::Error::other)?;
+    conn.execute(
+        "INSERT INTO cortexkit_schema_version VALUES ('credentials', ?1, 0)",
+        [newest_migration_version()],
+    )
+    .map_err(io::Error::other)?;
+    let path = dir.join("key-source");
+    let mut record = cortexkit_lease::create_private_file(&path)?;
+    // The test deliberately does not install a key at that source.
+    record.write_all(b"version:1\nkeychain\n")?;
+    Ok(conn)
+}
+
+fn get<'a>(output: &'a CheckOutput, id: &str, severity: Severity) -> &'a Finding {
+    let found = output
+        .findings()
+        .iter()
+        .find(|f| f.id().as_str() == id)
+        .unwrap_or_else(|| panic!("missing doctor finding {id}"));
+    assert_eq!(found.severity(), severity);
+    assert_eq!(found.fix().class(), FixClass::None);
+    assert!(!found.fix().needs_stop());
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn data_permissions_lists_directory_and_each_file_with_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new();
+    drop(vault.seed());
+    let lease = vault.dir().join("fixture.lease");
+    drop(cortexkit_lease::create_private_file(&lease).unwrap());
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+    for (path, loose, owner_only) in [
+        (vault.dir(), 0o750, 0o700),
+        (vault.dir().join("store.db"), 0o640, 0o600),
+        (vault.dir().join("key-source"), 0o604, 0o600),
+        (lease, 0o640, 0o600),
+    ] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(loose)).unwrap();
+        let output = vault.check(Mode::Quick);
+        let finding = get(&output, "data.permissions", Severity::Warning);
+        assert_eq!(finding.summary(), "Other accounts on this computer can read the Credential Vault's data folder or files. Run `chmod -R go-rwx` on the folder shown so only you can read them.");
+        assert!(
+            matches!(finding.evidence()[1].value(), EvidenceValue::Path { path: value, .. } if Path::new(value) == path)
+        );
+        assert_eq!(
+            finding.evidence()[2].value(),
+            &EvidenceValue::Code(format!("{loose:04o}"))
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            loose
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(owner_only)).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn data_permissions_names_the_entry_with_an_inherited_dacl() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    let path = vault.dir().join("key-source");
+    cortexkit_lease::reset_to_inherited(&path, false).unwrap();
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "data.permissions", Severity::Warning);
+    assert_eq!(
+        finding.summary(),
+        "Other accounts on this computer can open the Credential Vault's data folder or files."
+    );
+    assert!(finding
+        .evidence()
+        .iter()
+        .any(|entry| matches!(entry.value(),
+        EvidenceValue::Path { path: value, .. } if Path::new(value) == path)));
+}
+
+#[test]
+fn key_source_unreadable_only_reports_records_that_startup_refuses() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    let path = vault.dir().join("key-source");
+    fs::remove_file(&path).unwrap();
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+
+    let canary = "malformed-record-canary";
+    fs::write(&path, canary).unwrap();
+    cortexkit_lease::protect_file(&path).unwrap();
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "key_source.unreadable", Severity::Error);
+    assert_eq!(finding.summary(), "The Credential Vault can't read its record of where the master key is kept, so it won't start. Send a doctor report so it can be repaired.");
+    assert!(!serde_json::to_string(&output).unwrap().contains(canary));
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    get(
+        &vault.check(Mode::Quick),
+        "key_source.unreadable",
+        Severity::Error,
+    );
+}
+
+#[test]
+fn store_newer_than_program_uses_namespace_and_not_header_version() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    let future = newest_migration_version() + 1;
+    conn.execute(
+        "INSERT INTO cortexkit_schema_version VALUES ('other', ?1, 0)",
+        [future],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
+    conn.execute(
+        "INSERT INTO cortexkit_schema_version VALUES ('credentials', ?1, 0)",
+        [future],
+    )
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "store.newer_than_program", Severity::Error);
+    assert_eq!(finding.summary(), "The Credential Vault's store was upgraded by a newer build, so this build won't start on it. Run `ck upgrade` to install the newest release.");
+    assert_eq!(
+        finding.evidence()[0].value(),
+        &EvidenceValue::Count(u64::from(future))
+    );
+    assert_eq!(
+        finding.evidence()[1].value(),
+        &EvidenceValue::Count(u64::from(newest_migration_version()))
+    );
+}
+
+#[test]
+fn store_in_use_skips_sqlite_if_either_sidecar_is_present() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute(
+        "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    for name in ["store.db-wal", "store.db-shm"] {
+        let marker = vault.dir().join(name);
+        fs::write(&marker, "sidecar-canary").unwrap();
+        for mode in [Mode::Quick, Mode::Full] {
+            let output = vault.check(mode);
+            let finding = get(&output, "store.in_use", Severity::Info);
+            assert_eq!(finding.summary(), "The Credential Vault's store is in use, so this check skipped it. Run `ck health claustrum` to see its live state.");
+            assert_eq!(output.findings().len(), 1);
+        }
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "sidecar-canary");
+        fs::remove_file(marker).unwrap();
+    }
+    get(
+        &vault.check(Mode::Quick),
+        "login.needs_reauth",
+        Severity::Warning,
+    );
+}
+
+#[test]
+fn login_needs_reauth_maps_real_provider_and_id_without_exposing_key_rows() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute_batch(
+        "INSERT INTO credentials VALUES
+        ('oauth:anthropic:work', 'needs_reauth'),
+        ('antigravity:google:personal', 'needs_reauth'),
+        ('apikey:openai:work', 'needs_reauth'),
+        ('chatgpt:openai:work', 'needs_reauth'),
+        ('oauth:anthropic:ignored', 'active'),
+        ('kem:local', 'needs_reauth'),
+        ('signing:local', 'needs_reauth');",
+    )
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "login.needs_reauth", Severity::Warning);
+    let entries: Vec<_> = finding
+        .evidence()
+        .iter()
+        .map(|e| (e.name(), e.value().clone()))
+        .collect();
+    assert_eq!(entries, [
+        ("command_1", EvidenceValue::Ref("ck auth login --provider antigravity --id antigravity:google:personal --replace".into())),
+        ("command_2", EvidenceValue::Ref("ck auth login --provider openai --id apikey:openai:work --replace".into())),
+        ("command_3", EvidenceValue::Ref("ck auth login --provider openai --id chatgpt:openai:work --replace".into())),
+        ("command_4", EvidenceValue::Ref("ck auth login --provider anthropic --id oauth:anthropic:work --replace".into())),
+    ]);
+    assert_eq!(
+        finding.summary(),
+        "Some sign-ins need signing in again. Run the command shown for each."
+    );
+}
+
+#[test]
+fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    for i in 0..15 {
+        conn.execute(
+            "INSERT INTO credentials VALUES (?1, 'needs_reauth')",
+            [format!("oauth:anthropic:work {i:02}")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "login.needs_reauth", Severity::Warning);
+    assert_eq!(finding.evidence().len(), 15);
+    assert_eq!(
+        finding.evidence()[0].value(),
+        &EvidenceValue::Ref(
+            "ck auth login --provider anthropic --id 'oauth:anthropic:work 00' --replace".into()
+        )
+    );
+
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
+    conn.execute(
+        "INSERT INTO credentials VALUES ('oauth:anthropic:work 15', 'needs_reauth')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "login.needs_reauth", Severity::Warning);
+    assert_eq!(finding.evidence().len(), 16);
+    assert_eq!(finding.evidence()[15].name(), "more");
+    assert_eq!(finding.evidence()[15].value(), &EvidenceValue::Count(1));
+}
+
+#[test]
+fn refresh_intent_left_lists_the_real_login_command() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute(
+        "INSERT INTO refresh_intent VALUES ('oauth:anthropic:stalled')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "refresh.intent_left", Severity::Warning);
+    assert_eq!(finding.summary(), "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.");
+    assert_eq!(finding.evidence()[0].name(), "command_1");
+    assert_eq!(
+        finding.evidence()[0].value(),
+        &EvidenceValue::Ref(
+            "ck auth login --provider anthropic --id oauth:anthropic:stalled --replace".into()
+        )
+    );
+}
+
+#[test]
+fn store_corrupt_rows_points_to_replacement_in_place() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute_batch("INSERT INTO credentials VALUES ('apikey:openai', 'corrupt'), ('oauth:anthropic', 'active')").unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "store.corrupt_rows", Severity::Warning);
+    assert_eq!(finding.summary(), "Some saved keys or sign-ins can't be read. Sign in again, or replace each key shown with `ck auth put --replace`.");
+    assert_eq!(
+        finding.evidence()[0].value(),
+        &EvidenceValue::Ref("apikey:openai".into())
+    );
+}
+
+/// SQLite refuses a no-follow open when any folder above the store is a link,
+/// and macOS reaches its temporary folders through one. A data home behind a
+/// linked folder must still be read, with nothing to report in either mode.
+#[cfg(unix)]
+#[test]
+fn data_home_behind_a_linked_folder_is_read() {
+    let vault = Vault::new();
+    let real = vault.root.join("real");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, vault.root.join("linked")).unwrap();
+    let data = vault.root.join("linked").join("data ? #");
+    drop(seed(&data).unwrap());
+    let config = vault.root.join("config");
+    fs::create_dir_all(&config).unwrap();
+    for (label, mode) in [("quick", Mode::Quick), ("full", Mode::Full)] {
+        let output = runner::check(
+            PROGRAM,
+            mode,
+            &runner::Options::new()
+                .with_data_home(&data)
+                .with_config_home(&config),
+        )
+        .unwrap();
+        assert!(
+            output.findings().is_empty(),
+            "{label} check reported findings"
+        );
+    }
+}
+
+#[test]
+fn store_quick_check_reports_a_damaged_page_only_in_full_mode() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute_batch("CREATE TABLE damaged_page (value TEXT)")
+        .unwrap();
+    let page: u32 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = 'damaged_page'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let size: u32 = conn
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap();
+    drop(conn);
+    assert!(vault.check(Mode::Full).findings().is_empty());
+
+    let mut store = fs::OpenOptions::new()
+        .write(true)
+        .open(vault.dir().join("store.db"))
+        .unwrap();
+    store
+        .seek(SeekFrom::Start(u64::from(page - 1) * u64::from(size)))
+        .unwrap();
+    store.write_all(&[0]).unwrap();
+    drop(store);
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+    let output = vault.check(Mode::Full);
+    assert_eq!(get(&output, "store.corrupt", Severity::Error).summary(), "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.");
+}
+
+fn filenames(path: &Path) -> Vec<OsString> {
+    let mut files: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn doctor_check_creates_no_files_in_stopped_wal_store() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute(
+        "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let before = filenames(&vault.dir());
+    assert_eq!(before, ["key-source", "store.db"]);
+    for mode in [Mode::Quick, Mode::Full] {
+        let output = vault.check(mode);
+        // A finding from SQLite proves the check did not simply skip the store.
+        get(&output, "login.needs_reauth", Severity::Warning);
+        assert_eq!(filenames(&vault.dir()), before);
+    }
+}
+
+struct DoctorAdapter;
+
+impl Adapter for DoctorAdapter {
+    fn program(&self) -> &Path {
+        Path::new(PROGRAM)
+    }
+
+    fn seed(&mut self, data: &Path, _: &Path) -> io::Result<()> {
+        let conn = seed(data)?;
+        conn.execute(
+            "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
+            [],
+        )
+        .map_err(io::Error::other)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn doctor_v1_conformance() {
+    let results = cortexkit_doctor_conformance::run(&mut DoctorAdapter);
+    for rule in &results {
+        println!("{}: {:?}", rule.name, rule.outcome);
+        if rule.name.starts_with("fix.") {
+            // None of the vault's findings advertises an automatic fix.
+            assert!(
+                matches!(rule.outcome, Outcome::Skipped { .. }),
+                "{}: {:?}",
+                rule.name,
+                rule.outcome
+            );
+        } else {
+            assert_eq!(rule.outcome, Outcome::Passed, "{}", rule.name);
+        }
+    }
+}

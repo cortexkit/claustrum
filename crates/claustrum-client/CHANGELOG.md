@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.23.0
+
+- `ListedCredential` and `ResolvedCredential` carry `person_id`: for a ChatGPT
+  sign-in, the person behind the seat. `account_id` stays the workspace, so two
+  seats in one ChatGPT Business workspace share `account_id` and differ in
+  `person_id`. `None` means the vault has not established the person yet, never
+  "same person". Claude sign-ins carry it as before.
+- `ListedCredential` carries `charge_basis` (`MeteredApi`, `SubscriptionIncluded`
+  or `Unknown`) and `charge_basis_source` (`Override`, `Plan`, `Method` or
+  `Unknown`). An absent or unfamiliar value decodes as `Unknown`.
+- `ListedCredential` carries `scopes`: the granted OAuth scopes of a Google
+  Workspace or Slack login. Other logins and older vaults omit it.
+- `CredentialResolver::account_identity` reads this computer's enrolled
+  CortexKit account id (an `account_identity` grant; it mints no token), with the
+  transport-independent `decode_account_identity_reply`. The trait method has a
+  default body that answers unavailable.
+- The new public struct fields break struct literals, hence a minor release.
+
 ## 0.22.3
 
 - The `consumer` feature accepts `subc-client-rs` 0.51 and 0.52 as well

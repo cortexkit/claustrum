@@ -3519,7 +3519,7 @@ and unknown fields. In this section `?` denotes a field omitted when absent,
 not a JSON `null`.
 
 A key entry's body is
-`{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64}`. The public
+`{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64, secrets_mode?}`. The public
 halves are the raw FIPS 203 ML-KEM-768 encapsulation key (1,184 bytes) and the raw
 X25519 public key (32 bytes). Here the **body's** `key_id` identifies the hybrid
 key. It is the first 16 bytes of
@@ -3531,6 +3531,15 @@ the recomputed hybrid id, and verify under the current binding's
 not publish lists to or read lists from a peer whose sync key has not verified
 (`key_unverified`). It verifies again when the entry or binding changes and
 seals anew on a verified recipient key change.
+
+`secrets_mode` is optional and states how the writer decides its secret
+permissions: the string `"forwarded"` or `"fleet"`. No vault emits it yet;
+readers accept it so a later writer can add it without breaking them. Absent
+means unknown. Any other value, including `null`, is a malformed member, so the
+entry does not verify and the peer is `key_unverified`. Like every body member
+it is inside the signed bytes. The reader keeps the verified value only to
+report it as the peer's `secrets_mode` in `ck auth sync status --json`
+(`"forwarded"`, `"fleet"` or `null`); it grants and gates nothing.
 
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
@@ -11050,7 +11059,10 @@ they do not store a credential or change the prior one on replacement:
 | `account_changed` | permanent | The Google `sub` differs from the one already bound to this id; use another id for the other account. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
-show start, progress, refusals, inventory and CLI output.
+show start, progress, refusals, inventory and CLI output. The [own-client start
+samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
+pin the exact trusted-desktop request parameters beside the start replies and
+terminal events.
 The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
 show verified and unverified identity in the connector reader's listing.
 
@@ -11077,7 +11089,10 @@ access token has no expiry and the vault does not attempt to refresh it. With
 rotation, revoked, expired, or invalid refresh tokens latch `needs_reauth`.
 
 The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-signin-v1/README.md)
-show start, progress, refusals, inventory and CLI output.
+show start, progress, refusals, inventory and CLI output. The [own-client start
+samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
+pin the exact trusted-desktop request parameters beside the start replies and
+terminal events.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything

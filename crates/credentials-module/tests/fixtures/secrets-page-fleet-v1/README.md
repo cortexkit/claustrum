@@ -8,10 +8,19 @@ the route's `result` envelope. All identities are synthetic, and the stored
 state behind each case is written by `credentials_core::test_support::secret_page`
 rather than by signed deliveries.
 
+Each `local_use` is stored as a real approval stores it: the helper parses the
+request members with the vault's `LocalUse` parser, and the request members are the
+ones `credentials-core/tests/vectors/secret-local-use-vectors-v1.2` records. A listing
+shows `{program, use, target}`: `sudo` / `sudo_password` with `{user}`, or `ssh` /
+`ssh_sign` with `{user, host, port}`. The SSH key is that pack's test-only key, so its
+`fingerprint` is the one the pack records, in the vault's `SHA256:` format.
+`secrets_page_fleet_samples_list_only_local_uses_the_vault_parses` checks every
+recorded `local_use` with the same parser.
+
 | Case | What it shows |
 | --- | --- |
 | `forwarded` | A vault still in forwarded mode: the existing `secret.list` reply, with no `mode` or other fleet member. |
-| `fleet_own_grants` | This computer's grants: an agent head, an agent with workers, an hour grant, a flow grant with methods and a last use, local `once` and `session` grants, and an SSH key's `once` grant under `ssh_keys`. `grants` and `flow_grants` stay empty. |
+| `fleet_own_grants` | This computer's grants: an agent head, an agent with workers, an hour grant, a flow grant with methods and a last use, and local `once` and `session` grants on an API key (no `local_use`); a `sudo` `once` grant on a local program secret; and an SSH `session` grant under `ssh_keys` on an enrolled key. `grants` and `flow_grants` stay empty. |
 | `copy_live` | A copy on another computer that reported within five minutes that it serves it, with that computer's `sync` member. |
 | `copy_unconfirmed` | A copy with no report: `unconfirmed`, never `live`. |
 | `copy_removed_revoke`, `copy_removed` | `secret.revoke_grant` on another computer's grant, then the copy listed `removed` before the signed revoke has reached its target. |

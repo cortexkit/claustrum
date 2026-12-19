@@ -241,17 +241,9 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
     )
     .await;
     let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
-    let local_use =
-        r#"{"program":"curl","use":"header","target":"https://x.test","command":"curl -H"}"#;
-    local_grant(
-        &store,
-        ONCE,
-        "sample",
-        SECRET_INC,
-        "once",
-        Some(local_use),
-        None,
-    );
+    // An API key's local grant records no local use; an SSH key's records the request
+    // members and the key, as the vault's own approvals store them.
+    local_grant(&store, ONCE, "sample", SECRET_INC, "once", None, None);
     local_grant(
         &store,
         SESSION,
@@ -261,14 +253,26 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
         None,
         Some(7),
     );
-    let ssh_use = r#"{"program":"ssh","use":"sign","target":"git@x.test","key":{"credential_id":"signing:deploy","fingerprint":"SHA256:abc"}}"#;
+    let ssh_request = json!({"program": "ssh", "use": "ssh_sign",
+        "target": {"user": "alice", "host": "127.0.0.1", "port": 22},
+        "command": "ssh alice@127.0.0.1", "workdir": "/home/alice"});
+    let ssh_fingerprint = crate::test_support::secret_page::ssh_fingerprint(
+        &crate::test_support::secret_page::ed25519_pem([11; 32]),
+    );
+    let ssh_use = crate::test_support::secret_page::stored_local_use(
+        "signing:deploy",
+        crate::test_support::secret_page::LocalUseRequest::Ssh {
+            request: &ssh_request,
+            fingerprint: &ssh_fingerprint,
+        },
+    );
     local_grant(
         &store,
         SSH_ONCE,
         "signing:deploy",
         "ssh-inc",
         "once",
-        Some(ssh_use),
+        Some(&ssh_use),
         None,
     );
 
@@ -324,8 +328,7 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
         by_id(ONCE),
         json!({"grant_id": ONCE, "state": "live", "duration": "once",
                "expires_at_ms": 90000000000_i64,
-               "holder": {"kind": "agent", "agent_id": AGENT, "workers": false},
-               "local_use": {"program": "curl", "use": "header", "target": "https://x.test"}})
+               "holder": {"kind": "agent", "agent_id": AGENT, "workers": false}})
     );
     let session = by_id(SESSION);
     assert_eq!(
@@ -333,14 +336,17 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
         (&json!("session"), &json!(7))
     );
     assert!(session.get("record_digest").is_none());
+    // The listing shows only the reviewed program, use and target: never the command,
+    // working directory or key the grant stores.
     assert_eq!(
         listed["ssh_keys"],
         json!([{"credential_id": "signing:deploy", "incarnation": "ssh-inc",
-                "fingerprint": "SHA256:abc", "grants": [],
+                "fingerprint": ssh_fingerprint, "grants": [],
                 "fleet_grants": [{"grant_id": SSH_ONCE, "state": "live", "duration": "once",
                     "expires_at_ms": 90000000000_i64,
                     "holder": {"kind": "agent", "agent_id": AGENT, "workers": false},
-                    "local_use": {"program": "ssh", "use": "sign", "target": "git@x.test"}}]}])
+                    "local_use": {"program": "ssh", "use": "ssh_sign",
+                        "target": {"user": "alice", "host": "127.0.0.1", "port": 22}}}]}])
     );
     assert!(listed.get("other_computers").is_none());
 

@@ -57,7 +57,10 @@ type Hook = Box<dyn Fn() + Send + Sync>;
 
 struct Rig {
     admin: Arc<AdminSurface>,
+    /// The read surface the daemon's route dispatcher serves `connectors.list` from.
+    surface: Arc<crate::ReadSurface>,
     store: Arc<EncryptedStore>,
+    db: std::path::PathBuf,
     epochs: Arc<RouteEpochMap>,
     stand: Option<Arc<StandIn>>,
     _root: TestTempDir,
@@ -71,7 +74,7 @@ fn rig_with(
     reply: Option<Result<Value, &'static str>>,
     hook: impl FnOnce(Arc<EncryptedStore>, Arc<RouteEpochMap>) -> Option<Hook>,
 ) -> Rig {
-    let (_, store, db_path, root) = crate::tests::tmp_surface_with_store(seed);
+    let (surface, store, db_path, root) = crate::tests::tmp_surface_with_store(seed);
     let engine = Arc::new(RefreshEngine::new(
         Arc::clone(&store),
         Vec::new(),
@@ -94,7 +97,9 @@ fn rig_with(
     let stand = reply.map(|reply| StandIn::attach(&admin, reply, hook));
     Rig {
         admin,
+        surface,
         store,
+        db: db_path,
         epochs,
         stand,
         _root: root,

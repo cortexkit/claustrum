@@ -16,6 +16,25 @@ holds:
   `manage.logout` on three routes. Desktop's own route and a `fed-app:` route
   get the uniform `not_found`. A production phone route on a daemon with no
   Callosum client gets `pairing_unavailable`.
+- `connectors_list`: the `connectors.list` request (`{}`) the phone sends on its
+  production route and the whole frame the daemon's route dispatcher sends
+  back, from one fixture vault built like the ones the `ops` cases use. Its
+  rows hold the fixture key `apikey:openai:manage-fixture` with the `plus` plan,
+  which the vault prices (`charge_basis` `subscription_included` from `plan`),
+  and one permission for `plexus`; `apikey:anthropic:manage-unpriced` with the
+  `max` plan, which the vault can't price, so the row has no `charge_basis`
+  (`connectors.list` omits the charge basis when it is unknown); two login
+  copies held on other computers, each with `home_computer`:
+  `oauth:anthropic:manage-imac` on the `aaaa…` computer and
+  `oauth:anthropic:manage-copy` on `fed-computer:0123456789abcdef0123456789abcdef`,
+  which is on no list the phone reads; `oauth:antigravity:manage-condition`
+  with the reported problem `provider_verification_required`; the fixture
+  vault's `apikey:dead`, which is in `needs_reauth` (`key_refused`); and the
+  sync fixture's `apikey:sync-listing` with its two same-name candidates.
+  Every time the vault stamps while the fixture is built (a row's
+  `added_at_ms`, a problem's `since_ms`, and when this computer saved a version
+  for sync) is set to `1704067200000` (1 Jan 2024); the sync fixture's other
+  computers keep their own times.
 - `ops`: for each of the eight operations, a `success` map and a `refusals`
   map. Each case holds `given` (a one-line description of the setup), the
   `request` (`method` and `params`), and the `reply` (`frame` and `body`). A
@@ -26,7 +45,10 @@ holds:
 The phone is `fed-phone:11111111111111111111111111111111`. The vault's own
 `fed-computer:` id comes from the `self` key in Callosum's pairing roster. All
 ids and values are synthetic. A fresh vault draws row incarnations at random,
-so every real incarnation is recorded as `<incarnation>`.
+so every real incarnation is recorded as `<incarnation>`. For the same reason the
+`connectors.list` `version`, a digest over rows that hold incarnations, is
+recorded as `<version>`, and each sync item id the vault draws for its own rows
+as `<item_id>`.
 `00000000000000000000000000000000` is an incarnation no row has. No secret
 value, key payload or token appears in any request, reply or summary.
 

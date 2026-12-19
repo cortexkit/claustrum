@@ -17,6 +17,12 @@ const INCARNATION: &str = "<incarnation>";
 /// An incarnation no row in the fixture has.
 const STALE: &str = "00000000000000000000000000000000";
 const ABSENT: &str = "apikey:manage-absent";
+/// Recorded in place of the `connectors.list` version, a digest over rows that hold
+/// real incarnations.
+const VERSION: &str = "<version>";
+/// Recorded in place of each sync item id the vault draws at random for its own rows.
+const ITEM_ID: &str = "<item_id>";
+const LIST: &str = "connectors.list";
 const ROW_OPS: [&str; 6] = [
     LOGOUT,
     REMOVE,
@@ -26,11 +32,13 @@ const ROW_OPS: [&str; 6] = [
     CLEAR_CONDITION,
 ];
 
-/// Every case recorded so far, by operation, and the real incarnations to replace.
+/// Every case recorded so far, by operation, and the drawn-at-random values to replace.
 #[derive(Default)]
 struct Recorder {
     ops: Map<String, Value>,
     incarnations: Vec<String>,
+    /// The sync item ids this vault minted for its own rows, recorded as [`ITEM_ID`].
+    item_ids: Vec<String>,
 }
 
 impl Recorder {
@@ -407,18 +415,30 @@ async fn through_route(
     method: &str,
     params: &Value,
 ) -> Value {
+    dispatch((&rig.surface, &rig.admin), caller, (1, 1), method, params).await
+}
+
+/// One request through the daemon's route dispatcher on `channel` at `epoch`, recorded
+/// as the whole frame the dispatcher sends back.
+async fn dispatch(
+    (surface, admin): (&Arc<crate::ReadSurface>, &Arc<AdminSurface>),
+    caller: federation::RouteCaller,
+    (channel, epoch): (u16, u32),
+    method: &str,
+    params: &Value,
+) -> Value {
     let (writer, mut replies) = mpsc::channel(1);
     let frame = Frame::build_with_version(
         PROTOCOL_VERSION,
         FrameType::Request,
         Flags::new(false, Priority::Interactive, false),
-        1,
-        1,
+        channel,
+        epoch,
         1,
         serde_json::to_vec(&json!({"method":method, "params":params})).unwrap(),
     )
     .unwrap();
-    crate::dispatch_route_request(frame, &writer, &rig.surface, &rig.admin, caller, None)
+    crate::dispatch_route_request(frame, &writer, surface, admin, caller, None)
         .await
         .unwrap();
     crate::operator_op_tests::desktop_samples::sample(&replies.recv().await.unwrap())
@@ -466,6 +486,215 @@ async fn record_routes() -> Value {
     })
 }
 
+/// A login copy whose home is the `aaaa…` computer, which Connected Devices names
+/// "Home iMac". [`COPY`]'s home, [`HOME`], is on no list the phone reads.
+const NAMED_COPY: &str = "oauth:anthropic:manage-imac";
+/// A key with a plan the catalog copy has no rate for, so the vault can't price it.
+const UNPRICED: &str = "apikey:anthropic:manage-unpriced";
+/// A login with a reported provider problem that `manage.clear_condition` clears.
+const CONDITION: &str = "oauth:antigravity:manage-condition";
+/// Written in place of each wall-clock time the vault stamps while the fixture is built:
+/// when a row was added and since when its problem has stood. 2024-01-01T00:00:00Z.
+const FIXED_MS: i64 = 1_704_067_200_000;
+const TOKEN_CANARY: &str = "manage-fixture-token-canary";
+
+/// The store state behind the `connectors_list` sample, on the manage samples' fixture
+/// vault: the fixture key with a plan and a permission, two login copies held on other
+/// computers, a key the vault can't price, a login with a reported problem, the
+/// fixture's `needs_reauth` key, and the sync fixture's same-name choice.
+fn seed_inventory(rig: &Rig) {
+    use credentials_core::charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines};
+    use credentials_core::store::{AuthEventPrincipal, ConditionReport};
+    key(&rig.store);
+    copy(&rig.store);
+    rig.store
+        .remote_add_audited(&NewRemoteRecord {
+            provider_ids: Vec::new(),
+            credential_id: NAMED_COPY.into(),
+            home_member: format!("{MEMBER_ID_PREFIX}{}", "a".repeat(32)),
+            refresh_adapter: Some("anthropic".into()),
+            detected_plan: None,
+            identity: RecordIdentity::default(),
+            home_version: 1,
+            categories: vec![],
+        })
+        .unwrap();
+    grant(&rig.store);
+    rig.store
+        .set_plan_audited(ID, Some("plus"), AuditCtx::admin(AuditOp::SetPlan))
+        .unwrap();
+    let unpriced =
+        VaultRecord::new_static(CredentialKind::ApiKey, "test", KEY_CANARY.to_vec(), None);
+    rig.store.create(UNPRICED, &unpriced).unwrap();
+    rig.store
+        .set_plan_audited(UNPRICED, Some("max"), AuditCtx::admin(AuditOp::SetPlan))
+        .unwrap();
+    // The catalog copy rates OpenAI's `plus` plan and nothing for Anthropic keys.
+    let claim = |key: &str, basis: &str| CatalogClaim {
+        provider_id: "openai".into(),
+        key: key.into(),
+        basis: basis.into(),
+        established_at_ms: 25,
+        until_ms: None,
+    };
+    rig.store
+        .save_catalog_copy(&CatalogCopy {
+            rates_version: 1,
+            fetched_at_ms: 25,
+            timelines: CatalogTimelines::new(
+                vec![claim("plus", "subscription_included")],
+                vec![claim("apikey", "metered_api")],
+            )
+            .unwrap(),
+        })
+        .unwrap();
+    let login = credentials_core::OAuthCredential {
+        access_token: TOKEN_CANARY.to_owned().into(),
+        refresh_token: TOKEN_CANARY.to_owned().into(),
+        expires_at_ms: None,
+        token_url: "https://example.invalid/token".into(),
+        client_id: None,
+        client_secret: None,
+        scopes: Vec::new(),
+    };
+    let login = VaultRecord::new_oauth("test", "antigravity", login, KEY_CANARY.to_vec());
+    rig.store.create(CONDITION, &login).unwrap();
+    let incarnation = rig.store.credential_incarnation(CONDITION).unwrap();
+    let reported = rig
+        .store
+        .report_condition_in_incarnation(
+            CONDITION,
+            1,
+            &incarnation,
+            ConditionReport {
+                reason: "provider_verification_required",
+                provider_status: 403,
+                action_url: None,
+            },
+            AuditCtx::route_admin(AuditOp::ReportCondition, "manage-fixture"),
+            AuthEventPrincipal::Reserved("manage-fixture"),
+        )
+        .unwrap();
+    assert!(reported);
+    apply_copy(&rig.store, 0);
+    apply_copy(&rig.store, 1);
+    rig.store
+        .set_federation_self_member_audited(
+            &this_computer(),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    // Rows, the versions this computer saved for sync, and the reported problem carry
+    // the time the fixture ran; the sync fixture's other computers give their own.
+    for table in [
+        "UPDATE credentials SET created_at_ms = ?1",
+        "UPDATE remote_records SET created_at_ms = ?1",
+        "UPDATE sync_owned_items SET created_at_ms = ?1",
+        "UPDATE credential_conditions SET since_ms = ?1",
+    ] {
+        db.execute(table, [FIXED_MS]).unwrap();
+    }
+}
+
+/// `connectors.list` from the paired production phone, through the daemon's route
+/// dispatcher, on the vault [`seed_inventory`] builds. Every row incarnation it names
+/// is remembered so it is recorded as [`INCARNATION`], and the list's `version` (a
+/// digest over rows that hold those incarnations) as [`VERSION`].
+async fn record_connectors_list(record: &mut Recorder, seed: u8) -> Value {
+    let rig = rig(seed);
+    seed_inventory(&rig);
+    rig.store
+        .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+        .unwrap();
+    rig.admin.record_connector_bind(
+        CHANNEL,
+        EPOCH,
+        subc_protocol::Principal::Reserved {
+            module_id: "callosum".into(),
+        },
+        &format!("fed-phone:{PHONE}"),
+        None,
+        None,
+        None,
+        Some("production".into()),
+    );
+    let caller = rig.admin.route_caller(CHANNEL);
+    let federation::RouteCaller::Phone(bound) = &caller else {
+        panic!("the bind is not a phone route");
+    };
+    assert_eq!(*bound, phone());
+    let params = json!({});
+    let mut reply = dispatch(
+        (&rig.surface, &rig.admin),
+        caller,
+        (CHANNEL, EPOCH),
+        LIST,
+        &params,
+    )
+    .await;
+    assert_eq!(reply["frame"], "Response", "{reply}");
+    let result = &mut reply["body"]["result"];
+    assert!(result.get("error").is_none(), "{result}");
+    assert_inventory(result);
+    let version = result["version"].as_str().unwrap();
+    assert!(version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()));
+    result["version"] = json!(VERSION);
+    for row in result["rows"].as_array().unwrap() {
+        record.remember(row["incarnation"].as_str().unwrap());
+    }
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    let mut minted = db.prepare("SELECT item_id FROM sync_owned_items").unwrap();
+    record.item_ids = minted
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    json!({
+        "given": "The manage samples' fixture vault, asked by the paired production phone.",
+        "request": {"method":LIST, "params":params},
+        "reply": reply,
+    })
+}
+
+/// The listing shows each kind of row the phone draws, so a fixture change can't drop
+/// one without this check naming it.
+fn assert_inventory(result: &Value) {
+    let rows = result["rows"].as_array().unwrap();
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} row in {result}"))
+    };
+    assert_eq!(result["computer"], this_computer());
+    // A copy's home that Connected Devices names, and one that no list the phone reads has.
+    assert_eq!(
+        row(NAMED_COPY)["home_computer"],
+        format!("{MEMBER_ID_PREFIX}{}", "a".repeat(32))
+    );
+    assert_eq!(row(COPY)["home_computer"], HOME);
+    assert!(rows.iter().all(|row| row["incarnation"].is_string()));
+    // A priced plan, and a plan the vault can't price: unknown omits the charge basis.
+    assert_eq!(row(ID)["plan"]["tier"], "plus");
+    assert_eq!(row(ID)["charge_basis"], "subscription_included");
+    assert_eq!(row(UNPRICED)["plan"]["tier"], "max");
+    assert!(row(UNPRICED).get("charge_basis").is_none());
+    assert_eq!(
+        row(CONDITION)["condition"]["reason"],
+        "provider_verification_required"
+    );
+    // The fixture vault's invalidated key is in needs_reauth.
+    assert_eq!(row("apikey:dead")["status"]["state"], "key_refused");
+    assert_eq!(row(ID)["permissions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        row(KEY_ID)["sync_conflict"]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 /// The manifest entry and title of each operation, as Connected Devices lists them.
 fn manifest_entries() -> Value {
     let declared = with_operations(Vec::new());
@@ -482,14 +711,16 @@ fn manifest_entries() -> Value {
         .collect()
 }
 
-/// Replace every real incarnation, wherever it appears, with [`INCARNATION`].
-fn scrub(value: &mut Value, incarnations: &[String]) {
+/// Replace every string in `real`, wherever it appears, with `placeholder`.
+fn scrub(value: &mut Value, real: &[String], placeholder: &str) {
     match value {
-        Value::String(text) if incarnations.contains(text) => *text = INCARNATION.into(),
-        Value::Array(items) => items.iter_mut().for_each(|item| scrub(item, incarnations)),
+        Value::String(text) if real.contains(text) => *text = placeholder.into(),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| scrub(item, real, placeholder)),
         Value::Object(members) => members
             .values_mut()
-            .for_each(|member| scrub(member, incarnations)),
+            .for_each(|member| scrub(member, real, placeholder)),
         _ => {}
     }
 }
@@ -534,17 +765,21 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
     record_revoke_grant(&mut record, 171).await;
     record_sync_resolve(&mut record, 172).await;
     assert_eq!(record.ops.len(), OPS.len());
+    let connectors_list = record_connectors_list(&mut record, 173).await;
 
     let mut corpus = json!({
         "v": "ck-manage-phone-samples/v1",
+        "connectors_list": connectors_list,
         "manifest": manifest_entries(),
         "routes": record_routes().await,
         "ops": record.ops,
     });
-    scrub(&mut corpus, &record.incarnations);
+    scrub(&mut corpus, &record.incarnations, INCARNATION);
+    scrub(&mut corpus, &record.item_ids, ITEM_ID);
     let bytes = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
     assert_no_material(&bytes);
     assert!(!bytes.contains(std::str::from_utf8(KEY_CANARY).unwrap()));
+    assert!(!bytes.contains(TOKEN_CANARY));
     assert!(!bytes.contains("home_computer_name"));
     pin(&[
         (

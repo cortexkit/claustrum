@@ -1,4 +1,304 @@
 {
+  "connectors_list": {
+    "given": "The manage samples' fixture vault, asked by the paired production phone.",
+    "reply": {
+      "body": {
+        "result": {
+          "computer": "fed-computer:9a2db2e23f1504cd056606553ac049c5",
+          "rows": [
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:active",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:active",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [
+                "llm-provider"
+              ],
+              "id": "apikey:anthropic:manage-unpriced",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-unpriced",
+              "name": "Anthropic",
+              "permissions": [],
+              "plan": {
+                "source": "operator",
+                "tier": "max"
+              },
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 2
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:dead",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:dead",
+              "permissions": [],
+              "setup": [
+                {
+                  "remedy": "replace_key",
+                  "state": "needed",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "key_refused"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "charge_basis": "subscription_included",
+              "charge_basis_source": "plan",
+              "fusiform_provider_id": "openai",
+              "groups": [
+                "llm-provider",
+                "media-provider"
+              ],
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-fixture",
+              "name": "OpenAI",
+              "permissions": [
+                "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+              ],
+              "plan": {
+                "name": "Plus",
+                "source": "operator",
+                "tier": "plus"
+              },
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 2
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:sync-listing",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "11111111111111111111111111111111",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  },
+                  {
+                    "created_at_ms": 1700000001000,
+                    "in_use": false,
+                    "item_id": "22222222222222222222222222222222",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ]
+              },
+              "sync_conflict": {
+                "candidates": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "11111111111111111111111111111111",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  },
+                  {
+                    "created_at_ms": 1700000001000,
+                    "item_id": "22222222222222222222222222222222",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [],
+              "home_computer": "fed-computer:0123456789abcdef0123456789abcdef",
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-copy",
+              "name": "Claude",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                },
+                {
+                  "state": "unknown",
+                  "step": "home",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [],
+              "home_computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "id": "oauth:anthropic:manage-imac",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-imac",
+              "name": "Claude",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                },
+                {
+                  "state": "unknown",
+                  "step": "home",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "condition": {
+                "reason": "provider_verification_required",
+                "since_ms": 1704067200000
+              },
+              "groups": [
+                "antigravity-native"
+              ],
+              "id": "oauth:antigravity:manage-condition",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-condition",
+              "name": "oauth:antigravity:manage-condition",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "<version>",
+          "watch": true
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "connectors.list",
+      "params": {}
+    }
+  },
   "manifest": [
     {
       "description": "Sign out of a sign-in held on this computer, after the phone confirms.",

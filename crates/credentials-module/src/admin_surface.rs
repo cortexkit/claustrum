@@ -418,6 +418,8 @@ pub struct AdminSurface {
     /// preflight reads.
     sync_outgoing: Arc<crate::federation::sync_status::OutgoingObservations>,
     fleet_revokes: Option<(String, Arc<tokio::sync::Notify>)>,
+    /// The other computers' latest grant-state reports for the Secrets page's copies.
+    grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -574,14 +576,66 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
-        crate::secret_phone::serve_approver(
+        crate::secret_phone::serve_approver_with_page(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
             phone,
             method,
             params,
+            Some(Box::new(|| Box::pin(self.secret_page()))),
         )
         .await
+    }
+
+    /// The trusted Desktop's `secret.home`, `secret.list` and `secret.delete` requests.
+    pub async fn serve_trusted_desktop_secrets(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> crate::secret_phone::PhoneAnswer {
+        crate::secret_phone::serve_trusted_desktop_with_page(
+            Arc::clone(self.engine.store()),
+            method,
+            params,
+            Some(Box::new(|| Box::pin(self.secret_page()))),
+        )
+        .await
+    }
+
+    /// What a fleet-mode `secret.list` needs besides the store: this computer's machine
+    /// id and the other computers' grant-state reports, refreshed first where stale.
+    pub(crate) async fn secret_page(&self) -> crate::secret_phone::SecretPage {
+        let reports = self
+            .grant_states
+            .refresh(
+                Arc::clone(self.engine.store()),
+                self.grant_state_asker(),
+                Arc::new(crate::secret_phone::broker_action_clock()),
+            )
+            .await;
+        crate::secret_phone::SecretPage {
+            machine: self
+                .fleet_revokes
+                .as_ref()
+                .map(|(machine, _)| machine.clone()),
+            reports,
+        }
+    }
+
+    fn grant_state_asker(
+        &self,
+    ) -> Option<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>> {
+        self.home.outbound().map(|client| {
+            Arc::new(crate::federation::secret_grant_states::OutboundAsker(
+                client.clone(),
+            )) as Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>
+        })
+    }
+
+    /// The grant-state reports this surface keeps. Tests and recorded samples seed it.
+    #[cfg(test)]
+    pub(crate) fn grant_states(&self) -> &crate::federation::secret_grant_states::GrantStateCache {
+        &self.grant_states
     }
     pub async fn serve_dev_desktop_approval(
         &self,
@@ -617,6 +671,7 @@ impl AdminSurface {
             fleet_recovery: Arc::default(),
             sync_outgoing: Arc::default(),
             fleet_revokes: None,
+            grant_states: Arc::default(),
             engine,
             mac_key,
             vault_id,
@@ -1017,6 +1072,9 @@ impl AdminSurface {
         machine: Option<&str>,
         wake: &Arc<tokio::sync::Notify>,
     ) -> Self {
+        if let Some(machine) = machine {
+            self.home.set_fleet_machine(machine);
+        }
         self.fleet_revokes = machine.map(|machine| (machine.to_owned(), Arc::clone(wake)));
         self
     }

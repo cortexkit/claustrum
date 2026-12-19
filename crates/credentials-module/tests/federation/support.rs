@@ -319,6 +319,7 @@ fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
             "OP_SECRET_REVOKE_FLOW_GRANTS",
             ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
         ),
+        ("OP_SECRET_GRANT_STATES", ingress::OP_SECRET_GRANT_STATES),
     ];
     let main_constant = |name: &str| -> String {
         let marker = format!("\nconst {name}: &str = \"");

@@ -395,7 +395,7 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_execute(
         &self,
         sql: &str,

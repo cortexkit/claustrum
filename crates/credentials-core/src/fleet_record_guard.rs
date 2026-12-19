@@ -52,15 +52,15 @@ pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_agent_holder::VerifiedAgentStamp;
+pub(crate) use secret_listing::{
+    listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
+    OwnSecretGrant,
+};
 pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
 pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
-pub(crate) use secret_listing::{
-    listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
-    OwnSecretGrant,
-};
 pub(crate) use secret_removal::{remove_flow_install_grants, remove_secret_grant, SecretRemoval};
 pub use secret_switch::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS};
 

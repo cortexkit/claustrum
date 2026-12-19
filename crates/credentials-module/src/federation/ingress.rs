@@ -78,11 +78,13 @@ pub const OP_SECRET_SSH_SIGN: &str = "federation.secret_ssh_sign";
 pub const OP_SECRET_REQUEST_FLOW_APPROVAL: &str = "federation.secret_request_flow_approval";
 /// A peer forwards its basal's `secret.revoke_flow_grants` to the secret home.
 pub const OP_SECRET_REVOKE_FLOW_GRANTS: &str = "federation.secret_revoke_flow_grants";
+/// A paired computer asks whether this computer serves the grants it keeps copies of.
+pub const OP_SECRET_GRANT_STATES: &str = "federation.secret_grant_states";
 pub const OP_MANIFEST_LATEST: &str = "federation.manifest_latest";
 pub const OP_MANIFEST_WATCH: &str = "federation.manifest_watch";
 
 /// The closed allowlist of a federation channel. Nothing else is dispatched there.
-pub const FEDERATION_OPS: [&str; 11] = [
+pub const FEDERATION_OPS: [&str; 12] = [
     OP_REMOTE_TOKEN,
     OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION,
@@ -92,6 +94,7 @@ pub const FEDERATION_OPS: [&str; 11] = [
     OP_SECRET_SSH_SIGN,
     OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS,
+    OP_SECRET_GRANT_STATES,
     OP_MANIFEST_LATEST,
     OP_MANIFEST_WATCH,
 ];
@@ -1254,6 +1257,9 @@ pub struct HomeVault {
     /// time unless a test replaces it.
     secret_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     op_deadline: Duration,
+    /// This computer's machine id, which decides which accepted fleet grants are its own.
+    /// Set once at startup when the supervisor names it.
+    fleet_machine: OnceLock<String>,
     #[cfg(any(test, feature = "test-support"))]
     issue_audit_gate: Option<IssueAuditGate>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1280,6 +1286,7 @@ impl HomeVault {
             cooldown_clock: Arc::new(wall_now_ms),
             secret_clock: Arc::new(wall_now_ms),
             op_deadline: HOME_OP_DEADLINE,
+            fleet_machine: OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             issue_audit_gate: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1334,6 +1341,12 @@ impl HomeVault {
     /// takes effect; returns whether this one did.
     pub fn attach_outbound(&self, client: OutboundClient) -> bool {
         self.callosum.set(client).is_ok()
+    }
+
+    /// Record this computer's machine id for `federation.secret_grant_states`. Only the
+    /// first call takes effect.
+    pub fn set_fleet_machine(&self, machine: &str) {
+        let _ = self.fleet_machine.set(machine.to_owned());
     }
 
     /// Whether an outbound client is attached.
@@ -1391,6 +1404,9 @@ impl HomeVault {
                     OP_SECRET_SSH_SIGN => self.secret_use(member, params, budget, true).await,
                     OP_SECRET_REQUEST_FLOW_APPROVAL | OP_SECRET_REVOKE_FLOW_GRANTS => {
                         self.secret_flow_op(member, method, params, budget).await
+                    }
+                    OP_SECRET_GRANT_STATES => {
+                        self.secret_grant_states(member, params, budget).await
                     }
                     _ => Err(Refusal::NotFound),
                 }
@@ -1999,6 +2015,42 @@ impl HomeVault {
                 "invalid flow secret parameters".into(),
             )),
         }
+    }
+
+    /// `federation.secret_grant_states`: whether this computer serves the exact records a
+    /// paired computer keeps inert copies of. Any `fed-computer:` member on a current
+    /// pairing may ask, and nobody else (uniform `not_found`). No member grant is needed:
+    /// every paired vault in the fleet already receives these records and can read the
+    /// sync items on the hub, and the answer covers only records in this vault's current
+    /// fleet that list exactly this computer (any other entry reads `absent`), so it
+    /// discloses nothing the asker's copies don't already hold.
+    async fn secret_grant_states(
+        &self,
+        member: &str,
+        params: &Value,
+        budget: tokio::time::Instant,
+    ) -> Result<Value, Refusal> {
+        if !member.starts_with(MEMBER_ID_PREFIX)
+            || !credentials_core::federation::valid_member_id(member)
+        {
+            return Err(Refusal::NotFound);
+        }
+        self.current_pairing(member, OP_SECRET_GRANT_STATES, budget)
+            .await?;
+        let records =
+            super::secret_grant_states::parse_request(params).map_err(Refusal::InvalidParams)?;
+        // Without its machine id this vault can place no grant on itself; an empty id
+        // matches none, so every entry reads `absent`.
+        let machine = self.fleet_machine.get().cloned().unwrap_or_default();
+        let clock = Arc::clone(&self.secret_clock);
+        let states = self
+            .forwarded_secret_store(move |store| {
+                store
+                    .fleet_secret_grant_states(&machine, &records, clock())
+                    .map_err(|_| STORE_ERROR)
+            })
+            .await?;
+        Ok(json!({ "states": states }))
     }
 
     async fn forwarded_secret_store<T: Send + 'static>(

@@ -241,11 +241,36 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
     )
     .await;
     let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
-    let local_use = r#"{"program":"curl","use":"header","target":"https://x.test","command":"curl -H"}"#;
-    local_grant(&store, ONCE, "sample", SECRET_INC, "once", Some(local_use), None);
-    local_grant(&store, SESSION, "sample", SECRET_INC, "session", None, Some(7));
+    let local_use =
+        r#"{"program":"curl","use":"header","target":"https://x.test","command":"curl -H"}"#;
+    local_grant(
+        &store,
+        ONCE,
+        "sample",
+        SECRET_INC,
+        "once",
+        Some(local_use),
+        None,
+    );
+    local_grant(
+        &store,
+        SESSION,
+        "sample",
+        SECRET_INC,
+        "session",
+        None,
+        Some(7),
+    );
     let ssh_use = r#"{"program":"ssh","use":"sign","target":"git@x.test","key":{"credential_id":"signing:deploy","fingerprint":"SHA256:abc"}}"#;
-    local_grant(&store, SSH_ONCE, "signing:deploy", "ssh-inc", "once", Some(ssh_use), None);
+    local_grant(
+        &store,
+        SSH_ONCE,
+        "signing:deploy",
+        "ssh-inc",
+        "once",
+        Some(ssh_use),
+        None,
+    );
 
     let listed = page(&store, &GrantStateReports::new());
     assert_eq!(listed["mode"], "fleet");
@@ -302,7 +327,10 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
                "local_use": {"program": "curl", "use": "header", "target": "https://x.test"}})
     );
     let session = by_id(SESSION);
-    assert_eq!((&session["duration"], &session["last_use_ms"]), (&json!("session"), &json!(7)));
+    assert_eq!(
+        (&session["duration"], &session["last_use_ms"]),
+        (&json!("session"), &json!(7))
+    );
     assert!(session.get("record_digest").is_none());
     assert_eq!(
         listed["ssh_keys"],
@@ -383,11 +411,7 @@ async fn nothing_is_listed_as_a_fleet_grant_or_copy_until_the_catch_up_completes
     let guard = FleetRecordGuard::new(MACHINE.into());
     let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
     local_grant(&store, SESSION, "sample", SECRET_INC, "session", None, None);
-    let fresh = reports(&[(
-        OTHER,
-        &copy,
-        report(ReportedGrantState::Live, PAGE_NOW),
-    )]);
+    let fresh = reports(&[(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))]);
 
     let pending = page(&store, &fresh);
     assert_eq!(pending["mode"], "fleet");
@@ -429,22 +453,55 @@ async fn a_copy_is_live_or_held_only_on_a_fresh_report_for_its_exact_record() {
     let synced = json!({"items": [{"item_id": "item-1", "version": 2}]});
     let cases = [
         (vec![], "unconfirmed"),
-        (vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))], "live"),
         (
-            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW - GRANT_STATE_FRESH_MS))],
+            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))],
             "live",
         ),
         (
-            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW - GRANT_STATE_FRESH_MS - 1))],
+            vec![(
+                OTHER,
+                &copy,
+                report(ReportedGrantState::Live, PAGE_NOW - GRANT_STATE_FRESH_MS),
+            )],
+            "live",
+        ),
+        (
+            vec![(
+                OTHER,
+                &copy,
+                report(
+                    ReportedGrantState::Live,
+                    PAGE_NOW - GRANT_STATE_FRESH_MS - 1,
+                ),
+            )],
             "unconfirmed",
         ),
-        (vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW + 1))], "unconfirmed"),
-        (vec![(OTHER, &copy, report(ReportedGrantState::Held, PAGE_NOW))], "held"),
-        (vec![(OTHER, &copy, report(ReportedGrantState::Absent, PAGE_NOW))], "unconfirmed"),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW + 1))],
+            "unconfirmed",
+        ),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Held, PAGE_NOW))],
+            "held",
+        ),
+        (
+            vec![(OTHER, &copy, report(ReportedGrantState::Absent, PAGE_NOW))],
+            "unconfirmed",
+        ),
         // A report about another digest of the same id, or from another computer, says
         // nothing about this copy.
-        (vec![(OTHER, &other_digest, report(ReportedGrantState::Live, PAGE_NOW))], "unconfirmed"),
-        (vec![(THIRD, &copy, report(ReportedGrantState::Live, PAGE_NOW))], "unconfirmed"),
+        (
+            vec![(
+                OTHER,
+                &other_digest,
+                report(ReportedGrantState::Live, PAGE_NOW),
+            )],
+            "unconfirmed",
+        ),
+        (
+            vec![(THIRD, &copy, report(ReportedGrantState::Live, PAGE_NOW))],
+            "unconfirmed",
+        ),
     ];
     for (entries, expected) in cases {
         let (state, entry) = listed(&reports(&entries));
@@ -487,7 +544,10 @@ async fn removing_a_copy_lists_it_removed_at_once_whatever_its_target_reported()
             .unwrap(),
         json!({"outcome": "revoked"})
     );
-    assert!(store.next_local_fleet_revoke(MACHINE, "").unwrap().is_some());
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_some());
     assert_eq!(state(&store), "removed");
 }
 
@@ -531,7 +591,9 @@ async fn copies_list_one_entry_per_digest_sorted_by_computer_name_id_and_digest(
         grant_ids(&computers[0]["secrets"][0]["fleet_grants"]),
         [absent_here.id.clone()]
     );
-    let sample = computers[0]["secrets"][1]["fleet_grants"].as_array().unwrap();
+    let sample = computers[0]["secrets"][1]["fleet_grants"]
+        .as_array()
+        .unwrap();
     let mut digests = [first.digest.clone(), second.digest.clone()];
     digests.sort();
     assert_eq!(
@@ -561,11 +623,23 @@ async fn the_page_carries_no_secret_value_payload_or_payload_digest() {
     let guard = FleetRecordGuard::new(MACHINE.into());
     let signer = key(52);
     let built = guard
-        .prepare_secret_permission(&store, 2, SecretPreparation::FlowSecret(&versioned("sample", 1)))
+        .prepare_secret_permission(
+            &store,
+            2,
+            SecretPreparation::FlowSecret(&versioned("sample", 1)),
+        )
         .unwrap();
     let (_, bytes) = signed_preparation(&built, &signer);
     assert_eq!(
-        deliver(&guard, &store, &bytes, 3, &signer_book(&signer), &Reports::default()).await,
+        deliver(
+            &guard,
+            &store,
+            &bytes,
+            3,
+            &signer_book(&signer),
+            &Reports::default()
+        )
+        .await,
         applied()
     );
     let input = copy_input(8, OTHER, "sample");
@@ -593,9 +667,18 @@ async fn the_page_carries_no_secret_value_payload_or_payload_digest() {
         hex(&copy_payload),
     ];
     for needle in &forbidden {
-        assert!(!text.contains(needle.as_str()), "the page leaks {needle}: {text}");
+        assert!(
+            !text.contains(needle.as_str()),
+            "the page leaks {needle}: {text}"
+        );
     }
-    for member in ["\"payload", "\"material", "\"value\"", "\"envelope", "\"secret\""] {
+    for member in [
+        "\"payload",
+        "\"material",
+        "\"value\"",
+        "\"envelope",
+        "\"secret\"",
+    ] {
         assert!(!text.contains(member), "the page names {member}: {text}");
     }
 }
@@ -620,12 +703,15 @@ async fn grant_states_answer_only_for_this_computers_exact_records_in_request_or
             .fleet_secret_grant_states(MACHINE, records, PAGE_NOW)
             .unwrap()
     };
-    let absent = |key: &RecordKey| {
-        json!({"grant_id": key.id, "record_digest": key.digest, "state": "absent"})
-    };
+    let absent = |key: &RecordKey| json!({"grant_id": key.id, "record_digest": key.digest, "state": "absent"});
     // `sample` exists here and is not synced, so a known grant reports `local: true`.
     assert_eq!(
-        ask(&[unknown.clone(), flow.clone(), wrong_digest.clone(), copy.clone()]),
+        ask(&[
+            unknown.clone(),
+            flow.clone(),
+            wrong_digest.clone(),
+            copy.clone()
+        ]),
         [
             absent(&unknown),
             json!({"grant_id": flow.id, "record_digest": flow.digest, "state": "live",

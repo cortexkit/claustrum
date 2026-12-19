@@ -26,7 +26,10 @@ const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.1";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.2";
+/// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
+/// the `secret-use-fleet-statements-v1.2` tag of its repository.
+const SUMS_SHA256: &str = "f0a93755c12d98c2c342c6d760ae3c45d65dc54319cd709d00a666e23e75ae88";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -35,6 +38,25 @@ fn recorded(name: &str) -> Vec<u8> {
             .join(name),
     )
     .unwrap()
+}
+
+/// A sample, checked against the digest the pinned `SHA256SUMS` records for it. A test that
+/// compares only the parsed JSON would miss a changed byte of whitespace; this check fails
+/// on any changed byte.
+fn pinned_json(name: &str) -> Value {
+    let sums = recorded("SHA256SUMS");
+    assert_eq!(sha256_hex_of_bytes(&sums), SUMS_SHA256);
+    let digest = String::from_utf8(sums)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let (digest, file) = line.split_once("  ")?;
+            (file == name).then(|| digest.to_owned())
+        })
+        .unwrap_or_else(|| panic!("SHA256SUMS lists {name}"));
+    let bytes = recorded(name);
+    assert_eq!(sha256_hex_of_bytes(&bytes), digest, "{name}");
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 fn recorded_json(name: &str) -> Value {
@@ -481,7 +503,7 @@ fn an_allow_whose_envelope_says_session_on_a_once_only_ssh_card_is_void() {
 #[test]
 fn recorded_fleet_samples_are_the_pinned_approvals_corpus() {
     let sums = recorded("SHA256SUMS");
-    assert!(sha256_hex_of_bytes(&sums).starts_with("58504b6d67f193cc"));
+    assert_eq!(sha256_hex_of_bytes(&sums), SUMS_SHA256);
     let sums = String::from_utf8(sums).unwrap();
     for line in sums.lines() {
         let (digest, name) = line.split_once("  ").unwrap();
@@ -569,42 +591,58 @@ fn sudo_call() -> SecretUse {
 
 /// Store the samples' sudo secret at the incarnation Approvals recorded.
 fn seed_sudo(store: &EncryptedStore) {
-    let material =
-        agent_secret::SecretMaterial::LocalProgram(crate::secret::Secret::new("pw".into()));
+    seed_secret(
+        store,
+        ("sudo", SUDO_INCARNATION),
+        (
+            "local_program",
+            &json!({"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]}),
+            None,
+        ),
+        agent_secret::SecretMaterial::LocalProgram(crate::secret::Secret::new("pw".into())),
+    );
+}
+
+/// Store the secret `name` at `incarnation`, with the scope `fields` of `kind` (and the
+/// `location` an API key needs), so the vault files statements naming the incarnation
+/// Approvals recorded.
+fn seed_secret(
+    store: &EncryptedStore,
+    (name, incarnation): (&str, &str),
+    (kind, fields, location): (&str, &Value, Option<&str>),
+    material: agent_secret::SecretMaterial,
+) {
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);
     store
         .secret_put_audited(
             &agent_secret::SecretPut {
-                name: "sudo".into(),
-                kind: "local_program".into(),
-                host: None,
-                path_prefix: None,
-                location: None,
-                origin: None,
+                name: name.into(),
+                kind: kind.into(),
+                host: text("host"),
+                path_prefix: text("path_prefix"),
+                location: location.map(str::to_owned),
+                origin: text("origin"),
                 rules: None,
                 origins: None,
-                program: Some("sudo".into()),
-                r#use: Some("sudo_password".into()),
-                targets: Some(json!([{"user":"root"}])),
+                program: text("program"),
+                r#use: text("use"),
+                targets: fields.get("targets").cloned(),
                 material_b64url: URL_SAFE_NO_PAD
                     .encode(agent_secret::deposit_plaintext(&material).expose()),
             },
             "fixture",
         )
         .unwrap();
-    let scope = agent_secret::SecretScope::from_input(
-        "local_program",
-        &json!({"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]}),
-        None,
-    )
-    .unwrap()
-    .canonicalized()
-    .unwrap();
-    let blob = agent_secret::seal(&store.key, SUDO_INCARNATION, "sudo", &scope, &material).unwrap();
+    let scope = agent_secret::SecretScope::from_input(kind, fields, location)
+        .unwrap()
+        .canonicalized()
+        .unwrap();
+    let blob = agent_secret::seal(&store.key, incarnation, name, &scope, &material).unwrap();
     store
         .fenced_write(|tx| {
             tx.execute(
-                "UPDATE agent_secrets SET incarnation=?1, envelope=?2 WHERE name='sudo'",
-                rusqlite::params![SUDO_INCARNATION, blob],
+                "UPDATE agent_secrets SET incarnation=?1, envelope=?2 WHERE name=?3",
+                rusqlite::params![incarnation, blob, name],
             )
         })
         .unwrap();
@@ -625,6 +663,169 @@ fn use_sudo(store: &EncryptedStore) -> Option<Value> {
         crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
         crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
     }
+}
+
+/// The incarnation of the secret `key` that Approvals' agent-secret samples name.
+const AGENT_SECRET_INCARNATION: &str = "00000000000000000000000000000149";
+
+/// A request to `https://api.example.test` at `path`.
+fn api_target(path: &str) -> UseTarget {
+    UseTarget::ApiKey {
+        scheme: "https".into(),
+        host: "api.example.test".into(),
+        port: 443,
+        path: path.into(),
+        query: None,
+    }
+}
+
+/// Agent `agent-A`'s request from `scope` to use the secret `key` at `target`. A login is
+/// used through Cerebellum and an API key through AFT.
+fn agent_call(scope: AskingScope, target: UseTarget) -> SecretUse {
+    let sender = match target {
+        UseTarget::SiteLogin { .. } => SecretSender::Cerebellum,
+        _ => SecretSender::Aft,
+    };
+    SecretUse {
+        name: "key".into(),
+        sender,
+        scope,
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some("agent-A".into()),
+        target,
+    }
+}
+
+/// Ask the vault for `call`, which holds no grant, so the vault files one card for it.
+fn file_agent_card(
+    store: &EncryptedStore,
+    stamp: crate::fleet_record_guard::VerifiedAgentStamp<'_>,
+    asking: &AskingScope,
+    call: &SecretUse,
+) {
+    let answer = store
+        .fleet_agent_use_for_card(SSH_MACHINE, stamp, asking, call, || NOW)
+        .unwrap();
+    assert!(matches!(
+        answer,
+        crate::store::FleetAgentUse::ApprovalRequired { .. }
+    ));
+    assert_eq!(open_cards(store), 1);
+}
+
+#[test]
+fn recorded_v4_flat_filings_are_the_statements_the_vault_files() {
+    let api_key = "agent_api_key";
+    let cases = [
+        (
+            "v4-flat-host-filing.json",
+            (
+                api_key,
+                json!({"host":"api.example.test"}),
+                Some("authorization_bearer"),
+            ),
+            api_target("/v1/models"),
+        ),
+        (
+            "v4-flat-prefix-filing.json",
+            (
+                api_key,
+                json!({"host":"api.example.test","path_prefix":"/repos/a"}),
+                Some("header:X-Api-Key"),
+            ),
+            api_target("/repos/a/issues"),
+        ),
+        (
+            "v4-flat-login-filing.json",
+            (
+                "site_login",
+                json!({"origin":"https://login.example.test"}),
+                None,
+            ),
+            UseTarget::SiteLogin {
+                origin: "https://login.example.test".into(),
+            },
+        ),
+    ];
+    for (sample, (kind, fields, location), target) in cases {
+        let (_root, store) = setup(sample.trim_end_matches(".json"), SSH_MACHINE);
+        let material = if kind == api_key {
+            agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec()))
+        } else {
+            agent_secret::SecretMaterial::SiteLogin {
+                username: crate::secret::Secret::new("alice".into()),
+                password: crate::secret::Secret::new("pw".into()),
+                otpauth: None,
+            }
+        };
+        seed_secret(
+            &store,
+            ("key", AGENT_SECRET_INCARNATION),
+            (kind, &fields, location),
+            material,
+        );
+        // An identified head's card: the vault files this statement as the card's local
+        // choice, beside the fleet grants it prepares for the same head.
+        let scope = asking();
+        let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+            scope: &scope,
+            agent_id: Some("agent-A"),
+        };
+        file_agent_card(&store, stamp, &scope, &agent_call(asking(), target));
+        let filing = pinned_json(sample);
+        let item = &filing["params"]["secret_use"]["items"][0];
+        let bytes = adopt_request_id(&store, item["request_id"].as_str().unwrap());
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            String::from_utf8(decoded(&item["statement_b64url"])).unwrap(),
+            "{sample}"
+        );
+    }
+}
+
+#[test]
+fn recorded_vault_worker_filing_is_the_card_the_vault_files() {
+    let (_root, store) = setup("fleet-vault-worker", SSH_MACHINE);
+    seed_secret(
+        &store,
+        ("key", AGENT_SECRET_INCARNATION),
+        (
+            "agent_api_key",
+            &json!({"host":"api.example.test"}),
+            Some("authorization_bearer"),
+        ),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+    );
+    let worker = AskingScope {
+        kind: "worker".into(),
+        scope_ref: "W1".into(),
+        ..asking()
+    };
+    let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Worker {
+        scope: &worker,
+        linked_parent: None,
+        on_behalf_of_agent: None,
+    };
+    let call = agent_call(worker.clone(), api_target("/v1/models"));
+    file_agent_card(&store, stamp, &worker, &call);
+    let (filed, statement) = open_card(&store);
+
+    // The request id is the only random member of the card. It is the dedup key, the
+    // item's id and the statement's `request_id`; give all three the recorded id. The
+    // card's stored body keeps the id it was filed under, so the body is rewritten here.
+    let recorded = pinned_json("vault-worker-filing.json");
+    let id = recorded["params"]["dedup_key"].as_str().unwrap();
+    let adopted = adopt_request_id(&store, id);
+    let mut params = file_with_approvals(&store, id, "el_1");
+    assert_eq!(params["dedup_key"], json!(filed));
+    params["dedup_key"] = json!(id);
+    let item = &mut params["secret_use"]["items"][0];
+    assert_eq!(item["request_id"], json!(filed));
+    assert_eq!(decoded(&item["statement_b64url"]), statement);
+    item["request_id"] = json!(id);
+    item["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(adopted));
+    assert_eq!(params, recorded["params"]);
 }
 
 /// A fresh fleet vault whose only open card has been sent to Approvals as `card-1`, with

@@ -1294,6 +1294,8 @@ crates/credentials-core/src/store_condition_tests.rs INLINE_008 accounts.google.
 crates/credentials-core/src/store_condition_tests.rs INLINE_009 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs INLINE_010 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs LINK accounts.google.com
+crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_001 login.example.test
+crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_002 login.example.test
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_001 login.test
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_002 login.test
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_003 login.test

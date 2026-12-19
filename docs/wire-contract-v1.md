@@ -2946,6 +2946,7 @@ answer uniform `not_found`. Only a federation member channel can invoke these op
 | `federation.secret_use` | Query | Forward a member vault's sender `secret.use` to the secret home; the release is Auth-sealed, so callosum must not persist query replies. |
 | `federation.secret_request_flow_approval` | Mutate | Record a member vault's flow consent request for a secret this vault holds. |
 | `federation.secret_revoke_flow_grants` | Mutate | Revoke a member vault's flow grants for one flow install. |
+| `federation.secret_grant_states` | Query | Report whether this computer serves the grants a member vault keeps copies of; writes nothing and holds no material. |
 
 The manifest read and watch in §17 also use these channels. Other unlisted methods
 on member channels answer `not_found`, except for the retired `federation.remote_watch`
@@ -3305,6 +3306,48 @@ carry the same bytes as `request_flow_approval.request.api_key` and
 `request_flow_approval.result` and `revoke_flow_grants.result`. `secret_contract_tests.rs`
 (`federation_flow_goldens_are_the_unchanged_secret_shapes`) checks the equalities and that
 the approval result's statement decodes to the §15 `statement.flow.v2` golden.
+
+### Grant states: `federation.secret_grant_states`
+
+A vault that uses fleet permissions keeps inert copies of the secret grants that serve on
+other computers, for its Secrets page. It asks each copy's computer whether that
+computer serves the exact record.
+
+Request `{records: [{grant_id, record_digest}]}`: 1 to 256 entries
+(`MAX_GRANT_STATE_RECORDS`), each a 32-lowercase-hex record id and a 64-lowercase-hex
+record digest, no pair repeated and no other member. Anything else answers
+`invalid_params`. Reply `{states: [{grant_id, record_digest, state, sync?, local?}]}`, one
+entry per requested record in request order. `state` is `live` when the answering vault
+has an accepted grant with exactly that id and digest that lists only its own computer
+and serves, `held` when it holds such a grant without serving it (the secret changed
+incarnation or destination, or a removal started there), and `absent` otherwise. A
+`live` or `held` entry also carries the answering vault's `sync` member for the grant's
+secret name (the `secret.list` shape) when the name is synced there, or `local: true`
+when it is that vault's own unsynced secret. Nothing is written.
+
+Admission takes no member grant. Any `fed-computer:` member on a current pairing may ask;
+anyone else, and a member that isn't paired now, gets the uniform `not_found` before the
+params are read. Every paired vault in the fleet already receives these records and can
+read the sync items on the hub, and the answer covers only records in the answering
+vault's current fleet that list exactly its own computer, so it discloses nothing the
+asker's copies don't already hold. A vault without this op (an older build) answers
+`not_found`, and the asker lists its copies `unconfirmed`.
+
+```json
+{"records":[{"grant_id":"01010101010101010101010101010101","record_digest":"0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90"},{"grant_id":"63636363636363636363636363636363","record_digest":"abababababababababababababababababababababababababababababababab"}]}
+```
+
+```json
+{"states":[{"grant_id":"01010101010101010101010101010101","record_digest":"0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90","state":"live","local":true},{"grant_id":"63636363636363636363636363636363","record_digest":"abababababababababababababababababababababababababababababababab","state":"absent"}]}
+```
+
+The asking vault calls this op only while it lists the Secrets page (`secret.list`) in
+fleet mode. It asks each paired computer it holds copies for whose last report is older
+than five minutes, in parallel, and waits at most 2 seconds in total
+(`GRANT_STATE_WAIT_LIMIT_MS`). A later answer is kept for the next listing. Reports live
+in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
+after a restart copies list `unconfirmed` until a refresh answers. On the phone route
+this wait is not taken from the phone op's own admission budget.
 
 ### Transfers: delivery, body v1 and sender action
 
@@ -4777,6 +4820,61 @@ envelope, and the exact reply bytes as unpadded base64url with their SHA-256. Th
 emits these samples from real deposits, signed approvals and listing; regenerate them
 with `CK_EMIT_SECRET_VECTORS=1` and the
 `secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned` test.
+
+##### `secret.list` after the switch to fleet permissions
+
+Once this vault uses fleet permissions (`secret.home` reports `mode: "fleet"`), the
+reply keeps every member above and adds `mode: "fleet"` and `catch_up: {complete}`.
+Before the switch the reply is byte for byte the one above, with none of these members.
+Readers fail closed on a `mode` other than absent and `"fleet"`.
+
+```text
+{mode: "fleet", catch_up: {complete},
+ secrets: [{...the members above, grants: [], flow_grants: [], fleet_grants: [<grant>]}],
+ ssh_keys?: [{credential_id, incarnation, fingerprint, grants: [], fleet_grants: [<grant>]}],
+ other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, sync?, local?,
+   fleet_grants: [<grant>]}]}]}
+```
+
+`grants` and `flow_grants` are always empty: the switch retires the rows they listed.
+`fleet_grants` lists the grants that serve on this computer: its accepted fleet grants
+for the secret, and its local `once` and `session` grants (which serve only on the
+computer that settled them). `ssh_keys` lists keys with local SSH signing grants and is
+omitted when there are none. `other_computers` lists the copies this vault keeps of grants
+that serve on other computers, by computer and then secret name, including names this
+computer has no secret for; it is omitted when there are none. Until `catch_up.complete`
+is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
+
+`<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
+local_use?, last_use_ms?, state}`. `grant_id` is the record id (32 lowercase hex) of a
+record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
+workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
+is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
+`session`, `hour`, `permanent` or `version` (a flow). `expires_at_ms` is present when
+the grant has an end time. `record_digest`, present on record-backed grants only, is the
+SHA-256 of the signed record, which holds no secret value. `methods` is an API key's
+flow-grant methods, `local_use` a local-program grant's `{program, use, target}`, and
+`last_use_ms` appears on this computer's own grants after their first served call.
+
+On this computer's own grants `state` is `live` (it serves), `held` (accepted but
+waiting: the secret changed incarnation or destination) or `removed` (removal started
+here and the signed revoke hasn't come back). On another computer's grant it is `live` or
+`held` only when that computer said so in a
+[`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
+within the last five minutes for that exact record id and digest, `removed` when this
+vault has a verified revoke for the copy or started its removal (at once, before
+`secret.revoke_grant` returns), and `unconfirmed` otherwise. A copy is never `live` on an
+old or missing report. An `other_computers[].secrets[]` entry carries that computer's
+last fresh report about the name: its `sync` member when the name is synced there, or
+`local: true` when it is that computer's own unsynced secret. Without a fresh report it
+carries neither, and readers must not take it for the same secret as a local one of that
+name. Two copies with one record id and different digests are two entries.
+`other_computers` is sorted by `computer`, then `name`, then `grant_id`, then
+`record_digest`; each `fleet_grants` is sorted by `grant_id`, then `record_digest`.
+
+`crates/credentials-module/tests/fixtures/secrets-page-fleet-v1/` pins recorded phone
+and trusted Desktop samples of this reply, a `secret.revoke_grant` that removes another
+computer's grant, and a `federation.secret_grant_states` request and reply.
 
 #### `secret.delete`
 

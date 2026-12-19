@@ -102,13 +102,13 @@ fn request_body(records: &[RecordKey]) -> Value {
     })
 }
 
+/// One answered record: its key, the reported state, the `sync` member and `local`.
+type AnsweredRecord = (RecordKey, ReportedGrantState, Option<Value>, bool);
+
 /// Read an answer to `records`: `{states: [...]}` with one entry per asked record, in the
 /// same order. Anything else (a refusal from an older build, a wrong order, an unknown
 /// state) is dropped whole, and the copies stay `unconfirmed`.
-fn parse_reply(
-    records: &[RecordKey],
-    reply: &Value,
-) -> Option<Vec<(RecordKey, ReportedGrantState, Option<Value>, bool)>> {
+fn parse_reply(records: &[RecordKey], reply: &Value) -> Option<Vec<AnsweredRecord>> {
     let states = reply.get("states")?.as_array()?;
     if states.len() != records.len() {
         return None;

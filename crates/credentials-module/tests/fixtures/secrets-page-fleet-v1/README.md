@@ -10,7 +10,7 @@ rather than by signed deliveries.
 
 | Case | What it shows |
 | --- | --- |
-| `forwarded` | A vault that still forwards: today's reply, unchanged, with no fleet member. |
+| `forwarded` | A vault still in forwarded mode: the existing `secret.list` reply, with no `mode` or other fleet member. |
 | `fleet_own_grants` | This computer's grants: an agent head, an agent with workers, an hour grant, a flow grant with methods and a last use, local `once` and `session` grants, and an SSH key's `once` grant under `ssh_keys`. `grants` and `flow_grants` stay empty. |
 | `copy_live` | A copy on another computer that reported within five minutes that it serves it, with that computer's `sync` member. |
 | `copy_unconfirmed` | A copy with no report: `unconfirmed`, never `live`. |

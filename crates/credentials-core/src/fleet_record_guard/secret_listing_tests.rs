@@ -1,6 +1,6 @@
-//! The fleet-mode Secrets page (`secret.list` after the switch) and this computer's answer
-//! to `federation.secret_grant_states`: which grants are listed, where, in which state and
-//! order, and what never appears in the reply.
+//! The fleet-mode Secrets page (`secret.list` once the vault uses fleet permissions) and
+//! this computer's answer to `federation.secret_grant_states`: which grants are listed,
+//! where, in which state and order, and what never appears in the reply.
 
 use super::secret_preparation_tests::signed_preparation;
 use super::secret_removal_tests::{apply_flow, signer_book, versioned};
@@ -12,8 +12,8 @@ use crate::store::fleet_records::{
 use crate::store::FleetPageInputs;
 
 const THIRD: &str = "deadbeef300000000000000000000000";
-/// The page's clock: old enough that a report can be exactly as old as the freshness
-/// window without going below zero.
+/// The page's clock: late enough that a report can be exactly as old as the freshness
+/// window without going below zero, and before the hour-long grant below ends.
 const PAGE_NOW: i64 = 1_000_000;
 const ONCE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const SESSION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
@@ -276,7 +276,8 @@ async fn fleet_page_lists_own_record_once_session_and_ssh_grants_with_typed_hold
     assert_eq!(listed["mode"], "fleet");
     assert_eq!(listed["catch_up"], json!({"complete": true}));
     let sample = secret_entry(&listed, "sample");
-    // The switch retired the old rows, so the forwarded members stay present and empty.
+    // Fleet mode keeps the forwarded-mode `grants` and `flow_grants` arrays present and
+    // empty; the grants that serve here are listed in `fleet_grants`.
     assert_eq!(sample["grants"], json!([]));
     assert_eq!(sample["flow_grants"], json!([]));
     let grants = &sample["fleet_grants"];
@@ -589,7 +590,7 @@ async fn copies_list_one_entry_per_digest_sorted_by_computer_name_id_and_digest(
         .all(|secret| secret["name"] != "elsewhere"));
     assert_eq!(
         grant_ids(&computers[0]["secrets"][0]["fleet_grants"]),
-        [absent_here.id.clone()]
+        std::slice::from_ref(&absent_here.id)
     );
     let sample = computers[0]["secrets"][1]["fleet_grants"]
         .as_array()

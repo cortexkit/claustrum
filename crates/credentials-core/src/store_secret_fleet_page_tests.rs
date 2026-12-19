@@ -256,7 +256,7 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
         Ok(json!({"status":"stored"}))
     );
     assert_eq!(phone(&store, &page_ops[1].1).unwrap()["member_id"], SELF);
-    // The fleet-mode page: no secrets yet, and no catch-up receipt since the switch.
+    // The fleet-mode page: no secrets yet, and catch-up is not complete.
     assert_eq!(
         phone(&store, &PhoneOperation::List),
         Ok(json!({"mode":"fleet","catch_up":{"complete":false},"secrets":[]}))

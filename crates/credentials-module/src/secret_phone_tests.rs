@@ -1171,7 +1171,7 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
         manifest_phone(&store, "secret.phone_keys_register", &register).await,
         json!({"status":"stored"})
     );
-    // The fleet-mode page: no secrets yet, and no catch-up receipt since the switch.
+    // The fleet-mode page: no secrets yet, and catch-up is not complete.
     assert_eq!(
         manifest_phone(&store, "secret.list", &json!({})).await,
         json!({"mode":"fleet","catch_up":{"complete":false},"secrets":[]})

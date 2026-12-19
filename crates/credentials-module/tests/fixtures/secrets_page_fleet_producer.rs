@@ -206,7 +206,8 @@ fn copy(vault: &Vault, n: u8, computer: &str, name: &str, issued: u64) -> Record
 }
 
 async fn record(cases: &mut Map<String, Value>) {
-    // Forwarded: exactly today's reply, whatever the daemon passes in for the fleet page.
+    // Forwarded mode: the reply equals the store's plain listing, even though the daemon
+    // passes in fleet-page inputs.
     let forwarded = vault("forwarded");
     seed::local_secret_grant(
         &forwarded.store,

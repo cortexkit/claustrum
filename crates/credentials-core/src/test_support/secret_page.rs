@@ -285,8 +285,9 @@ pub fn keep_inert_copy(
     key
 }
 
-/// A local grant as a settled fleet card leaves it: `once` or `session`, for the agent
-/// (if any) asking from one scope, optionally with the reviewed local-program use.
+/// A local `once` or `session` grant, the kind a phone's answer to a fleet-mode card
+/// stores, for the agent (if any) asking from one scope, optionally with the reviewed
+/// local-program use.
 #[allow(clippy::too_many_arguments)]
 pub fn local_secret_grant(
     store: &EncryptedStore,

@@ -24237,6 +24237,7 @@ mod tests {
     ///   warn/info! synced-items bucket permission refused or restored: the fixed
     ///             refused subject and retry seconds only
     ///   warn/info! vault sync round failed or recovered: the error kind only
+    ///   warn/info! vault sync rounds paced or settled again: fixed text, no fields
     ///             (`Hub(..)` or `Other`), never item names, values or peer ids
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
@@ -24366,7 +24367,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 55, 0),
+            (3, 4, 1, 57, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

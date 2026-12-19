@@ -220,6 +220,55 @@ pub(super) struct RoundPeer {
     pub(super) outgoing: Option<HubEntry>,
 }
 
+/// Rounds that keep asking to run again are paced. A round asks again when a view or
+/// a hub entry moved under it; a few quick repeats are normal, but a cause that never
+/// settles would otherwise re-read every peer entry as fast as the hub answers.
+#[derive(Default)]
+struct RoundPace {
+    repeats: u32,
+    next: Option<tokio::time::Instant>,
+}
+
+impl RoundPace {
+    /// Repeats allowed back to back before pacing starts.
+    const FREE_REPEATS: u32 = 3;
+    const FIRST_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+    const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// When the next round may start, if it must wait.
+    fn gate(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.next.filter(|next| now < *next)
+    }
+
+    /// A round asked to run again. Returns when the next round may start, or `None`
+    /// to start it at once.
+    fn again(&mut self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.repeats = self.repeats.saturating_add(1);
+        if self.repeats <= Self::FREE_REPEATS {
+            return None;
+        }
+        let doublings = (self.repeats - Self::FREE_REPEATS - 1).min(7);
+        let delay = Self::FIRST_DELAY
+            .saturating_mul(1 << doublings)
+            .min(Self::MAX_DELAY);
+        if self.repeats == Self::FREE_REPEATS + 1 {
+            tracing::warn!(target: "federation", "vault sync rounds keep asking to run again; pacing them");
+        }
+        let next = now + delay;
+        self.next = Some(next);
+        Some(next)
+    }
+
+    /// A round finished with nothing left to do.
+    fn settled(&mut self) {
+        if self.repeats > Self::FREE_REPEATS {
+            tracing::info!(target: "federation", "vault sync rounds settled");
+        }
+        self.repeats = 0;
+        self.next = None;
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     key_entry: Vec<u8>,
@@ -344,6 +393,7 @@ impl Worker {
         let mut state = self.hub.connection_state();
         let mut backoff = Backoff::default();
         let mut permission = PermissionRetry::default();
+        let mut pace = RoundPace::default();
         // A failed round retries quietly; log the first failure and the recovery.
         let mut round_failed = false;
         loop {
@@ -370,6 +420,12 @@ impl Worker {
             let mut retry = None;
             loop {
                 if dirty {
+                    if let Some(until) = pace.gate(tokio::time::Instant::now()) {
+                        dirty = false;
+                        retry = Some((until, false));
+                    }
+                }
+                if dirty {
                     dirty = false;
                     match self.reconcile().await {
                         Ok(again) => {
@@ -379,7 +435,13 @@ impl Worker {
                             backoff.reset();
                             permission.restored();
                             retry = None;
-                            dirty = again;
+                            if !again {
+                                pace.settled();
+                            } else if let Some(until) = pace.again(tokio::time::Instant::now()) {
+                                retry = Some((until, false));
+                            } else {
+                                dirty = true;
+                            }
                         }
                         Err(SyncError::Hub(HubError::PermissionDenied { subject })) => {
                             let delay = permission.refused(subject);

@@ -33,6 +33,7 @@ mod secret_agent_holder;
 mod secret_delivery;
 mod secret_listing;
 pub(crate) mod secret_permission;
+mod secret_permission_rows;
 mod secret_preparation;
 mod secret_release;
 mod secret_removal;
@@ -60,8 +61,11 @@ pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
+pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
 pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
-pub(crate) use secret_removal::{remove_flow_install_grants, remove_secret_grant, SecretRemoval};
+pub(crate) use secret_removal::{
+    remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
+};
 pub use secret_switch::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS};
 
 /// Maximum unpadded base64url size of a container the guard can decode.

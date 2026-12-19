@@ -25,6 +25,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 #[path = "../../tests/fixtures/fleet_revoke_producer.rs"]
 mod producer;
+#[path = "../../tests/fixtures/permissions_secret_fleet_producer.rs"]
+mod secret_producer;
 use crate::switch_samples;
 
 const MACHINE: &str = "0000000000000000000000000000000a";

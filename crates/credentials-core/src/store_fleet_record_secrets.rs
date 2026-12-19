@@ -586,6 +586,36 @@ impl FleetRecordTransaction<'_, '_> {
         ).optional()
     }
 
+    /// The methods the accepted signed row allows, as stored at acceptance; `None` when the
+    /// row signs no method list. Unlike [`Self::accepted_secret_use`] this also reads a row
+    /// held for a changed destination, since such a row is still listed and removable.
+    pub(crate) fn accepted_secret_methods(
+        &self,
+        id: &str,
+        row: &str,
+    ) -> rusqlite::Result<Option<Vec<String>>> {
+        let stored: Option<Option<String>> = self
+            .tx
+            .query_row(
+                "SELECT methods FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+                params![id, row],
+                |r| r.get(0),
+            )
+            .optional()?;
+        stored
+            .flatten()
+            .map(|text| {
+                serde_json::from_str(&text).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()
+    }
+
     pub(crate) fn hold_changed_secret_use(&self, id: &str, row: &str) -> rusqlite::Result<()> {
         self.tx.execute(
             "UPDATE fleet_secret_grant_use SET destination_changed = 1

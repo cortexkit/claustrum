@@ -19,6 +19,8 @@ mod secret_agent_holder_tests;
 mod secret_catch_up_tests;
 #[path = "secret_listing_tests.rs"]
 mod secret_listing_tests;
+#[path = "secret_permission_list_tests.rs"]
+mod secret_permission_list_tests;
 #[path = "secret_preparation_tests.rs"]
 mod secret_preparation_tests;
 #[path = "secret_release_tests.rs"]

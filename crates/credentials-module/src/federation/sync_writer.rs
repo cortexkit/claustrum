@@ -1918,6 +1918,319 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    /// The running worker against a hub that, like the real one, sends every write back
+    /// on the bucket watch. Publishing this vault's own key entry makes such a write, so
+    /// the worker must publish it once per watch connection and must not treat the
+    /// echo as a reason for another round; otherwise each round starts the next.
+    mod settle {
+        use std::time::Duration;
+
+        use super::*;
+        use crate::federation::hub::{
+            stand_in::{StandIn, StandInClient},
+            HubWatch,
+        };
+
+        /// After this many rounds the counting hub stops answering reads, so a worker
+        /// that never settles parks and the test fails on its counts instead of hanging.
+        const ROUND_LIMIT: usize = 20;
+
+        #[derive(Default)]
+        struct Counts {
+            generation_samples: usize,
+            reads: BTreeMap<String, usize>,
+            writes: BTreeMap<String, usize>,
+        }
+
+        impl Counts {
+            /// `Worker::run` samples the connection generation once when it starts, and
+            /// `Worker::reconcile` samples it once at the start of every round.
+            fn rounds(&self) -> usize {
+                self.generation_samples.saturating_sub(1)
+            }
+        }
+
+        /// Passes every call through to a stand-in hub client and counts it.
+        struct Counting {
+            inner: StandInClient,
+            counts: Arc<Mutex<Counts>>,
+        }
+
+        impl Counting {
+            fn wrote(&self, key: &str) {
+                *self
+                    .counts
+                    .lock()
+                    .unwrap()
+                    .writes
+                    .entry(key.into())
+                    .or_default() += 1;
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Hub for Counting {
+            fn box_id(&self) -> &str {
+                self.inner.box_id()
+            }
+
+            fn connection_changes(&self) -> watch::Receiver<u64> {
+                self.counts.lock().unwrap().generation_samples += 1;
+                self.inner.connection_changes()
+            }
+
+            async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
+                self.inner.watch_bucket(bucket).await
+            }
+
+            async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
+                let over_limit = {
+                    let mut counts = self.counts.lock().unwrap();
+                    *counts.reads.entry(key.into()).or_default() += 1;
+                    counts.rounds() > ROUND_LIMIT
+                };
+                if over_limit {
+                    std::future::pending::<()>().await;
+                }
+                self.inner.entry(bucket, key).await
+            }
+
+            async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> Result<u64, HubError> {
+                let revision = self.inner.create(bucket, key, value).await?;
+                self.wrote(key);
+                Ok(revision)
+            }
+
+            async fn update(
+                &self,
+                bucket: &str,
+                key: &str,
+                value: Vec<u8>,
+                revision: u64,
+            ) -> Result<u64, HubError> {
+                let revision = self.inner.update(bucket, key, value, revision).await?;
+                self.wrote(key);
+                Ok(revision)
+            }
+        }
+
+        struct Rig {
+            stand_in: StandIn,
+            client: StandInClient,
+            counts: Arc<Mutex<Counts>>,
+            task: tokio::task::JoinHandle<()>,
+            own_key: String,
+            peer_key: String,
+            _views: (
+                watch::Sender<Option<HubBindings>>,
+                watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+            ),
+        }
+
+        impl Rig {
+            /// Start vault A's worker with sync enabled and vault B as a verified,
+            /// listed peer whose key entry is already on the hub. With
+            /// `hold_live_events`, writes made after the watch opens stay queued on the
+            /// hub until `release_live_events`.
+            async fn start(dir: &TestTempDir, hold_live_events: bool) -> Self {
+                let Lifecycle {
+                    mut worker,
+                    stand_in,
+                    bindings,
+                    pairings,
+                    ..
+                } = Lifecycle::new(dir).await;
+                let client = stand_in.client(A);
+                let counts = Arc::<Mutex<Counts>>::default();
+                worker.hub = Arc::new(Counting {
+                    inner: client.clone(),
+                    counts: Arc::clone(&counts),
+                });
+                if hold_live_events {
+                    stand_in.pause_delivery(SYNC_BUCKET);
+                }
+                let task = tokio::spawn(worker.run());
+                Self {
+                    stand_in,
+                    client,
+                    counts,
+                    task,
+                    own_key: format!("{A}.key"),
+                    peer_key: format!("{B}.key"),
+                    _views: (bindings, pairings),
+                }
+            }
+
+            /// With the clock paused, a sleep ends only once every task is idle, store
+            /// work on blocking threads included. The worker has then run every round
+            /// that the events so far can start, and waits on its watch.
+            async fn settle(&self) {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                assert!(!self.task.is_finished(), "the sync worker stopped");
+            }
+
+            fn release_live_events(&self) {
+                self.stand_in.resume_delivery(SYNC_BUCKET);
+            }
+
+            fn rounds(&self) -> usize {
+                self.counts.lock().unwrap().rounds()
+            }
+
+            fn reads(&self, key: &str) -> usize {
+                self.counts.lock().unwrap().reads.get(key).copied().unwrap_or(0)
+            }
+
+            fn all_reads(&self) -> usize {
+                self.counts.lock().unwrap().reads.values().sum()
+            }
+
+            fn writes(&self, key: &str) -> usize {
+                self.counts.lock().unwrap().writes.get(key).copied().unwrap_or(0)
+            }
+
+            /// Every publication of the own key entry reads the hub's copy first, to
+            /// compare it before writing, and nothing else reads that entry.
+            fn key_publications(&self) -> usize {
+                self.reads(&self.own_key)
+            }
+
+            async fn stop(self) {
+                self.task.abort();
+                assert!(self.task.await.unwrap_err().is_cancelled());
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_echo_of_its_own_key_entry_starts_no_round_and_the_key_is_published_once() {
+            let dir = TestTempDir::new("hub-sync-settles");
+            let rig = Rig::start(&dir, true).await;
+
+            // The first round publishes the key entry. The watch replays the peer's
+            // key entry, and the first round's store writes wake the worker too, so
+            // later rounds run before any echo of the worker's own writes arrives.
+            rig.settle().await;
+            assert!(
+                rig.rounds() >= 2,
+                "expected the replayed peer key to start a second round, saw {}",
+                rig.rounds()
+            );
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(
+                rig.key_publications(),
+                1,
+                "the key entry was published again on the same connection"
+            );
+            let rounds = rig.rounds();
+            let reads = rig.all_reads();
+
+            // Now deliver the echoes of the first round's writes: the own key entry
+            // and the outgoing list for the peer.
+            rig.release_live_events();
+            rig.settle().await;
+            assert_eq!(
+                rig.rounds(),
+                rounds,
+                "the echo of the worker's own writes started another round"
+            );
+            assert_eq!(rig.all_reads(), reads, "the worker read the hub again");
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_reconnect_publishes_the_key_entry_exactly_once_more() {
+            let dir = TestTempDir::new("hub-sync-reconnect-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+
+            // Remove the hub's copy so that republishing it is a real write; an
+            // unchanged copy is only compared, not written again. The removal comes
+            // back on the watch as an event for the own key, which starts no round.
+            let rounds = rig.rounds();
+            rig.stand_in.purge(SYNC_BUCKET, &rig.own_key).unwrap();
+            rig.settle().await;
+            assert_eq!(rig.rounds(), rounds);
+            assert_eq!(rig.key_publications(), 1);
+
+            rig.client.replace_connection();
+            rig.settle().await;
+            assert!(rig.rounds() > rounds);
+            assert_eq!(rig.writes(&rig.own_key), 2);
+            assert_eq!(rig.key_publications(), 2);
+            assert_eq!(
+                rig.stand_in
+                    .entry(SYNC_BUCKET, &rig.own_key)
+                    .unwrap()
+                    .unwrap()
+                    .operation,
+                HubOperation::Put
+            );
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_bucket_reset_publishes_the_key_entry_exactly_once_more() {
+            let dir = TestTempDir::new("hub-sync-reset-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+
+            // The recreated bucket holds only the peer's key entry.
+            let peer_entry = rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.peer_key)
+                .unwrap()
+                .unwrap();
+            rig.stand_in.reset_bucket(
+                SYNC_BUCKET,
+                &[(rig.peer_key.as_str(), peer_entry.value.as_slice())],
+            );
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 2);
+            assert_eq!(rig.key_publications(), 2);
+            assert!(rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.own_key)
+                .unwrap()
+                .is_some());
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_key_entry_event_still_starts_a_round() {
+            let dir = TestTempDir::new("hub-sync-peer-key-event");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            let rounds = rig.rounds();
+            let peer_reads = rig.reads(&rig.peer_key);
+
+            // Rewrite the peer's key entry unchanged: only the new revision on the
+            // watch can make the worker look at it again.
+            let peer_entry = rig
+                .stand_in
+                .entry(SYNC_BUCKET, &rig.peer_key)
+                .unwrap()
+                .unwrap();
+            rig.stand_in
+                .tamper(SYNC_BUCKET, &rig.peer_key, &peer_entry.value)
+                .unwrap();
+            rig.settle().await;
+            assert!(
+                rig.rounds() > rounds,
+                "a peer's key entry event started no round"
+            );
+            assert!(rig.reads(&rig.peer_key) > peer_reads);
+            assert_eq!(rig.key_publications(), 1);
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            rig.stop().await;
+        }
+    }
 }
 
 #[cfg(test)]

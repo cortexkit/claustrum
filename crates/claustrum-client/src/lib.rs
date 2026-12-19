@@ -3779,7 +3779,6 @@ mod tests {
             );
             assert!(!refusal.retryable(), "{read:?}");
         }
-
     }
 
     #[test]

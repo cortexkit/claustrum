@@ -2002,7 +2002,7 @@ mod tests {
 
         /// After this many rounds the counting hub stops answering reads, so a worker
         /// that never settles parks and the test fails on its counts instead of hanging.
-        const ROUND_LIMIT: usize = 20;
+        const PARK_AFTER_ROUNDS: usize = 20;
 
         #[derive(Default)]
         struct Counts {
@@ -2056,7 +2056,7 @@ mod tests {
                 let over_limit = {
                     let mut counts = self.counts.lock().unwrap();
                     *counts.reads.entry(key.into()).or_default() += 1;
-                    counts.rounds() > ROUND_LIMIT
+                    counts.rounds() > PARK_AFTER_ROUNDS
                 };
                 if over_limit {
                     std::future::pending::<()>().await;

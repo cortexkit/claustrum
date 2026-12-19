@@ -88,6 +88,7 @@ async fn drop_committed_reply(rig: &Rig, params: &Value) -> Value {
     let hold = held.clone();
     let home = Arc::downgrade(&rig.home);
     let member = rig.requester();
+    let test_runtime = tokio::runtime::Handle::current();
     rig.vaults.callosum.answer(
         TARGET_MODULE,
         OP_SECRET_USE,
@@ -96,14 +97,18 @@ async fn drop_committed_reply(rig: &Rig, params: &Value) -> Value {
             let home = home.upgrade().expect("home is running");
             let member = member.clone();
             let hold = hold.clone();
+            let test_runtime = test_runtime.clone();
             Box::pin(async move {
-                let HomeAnswer::Reply(body) = home.serve(&member, OP_SECRET_USE, &params).await
-                else {
-                    panic!("release params were invalid")
-                };
-                assert_eq!(body["status"], "sealed", "{body}");
-                *capture.lock().unwrap() = Some(body);
-                Reply::Hold(hold)
+                answer_on_test_runtime(&test_runtime, async move {
+                    let HomeAnswer::Reply(body) = home.serve(&member, OP_SECRET_USE, &params).await
+                    else {
+                        panic!("release params were invalid")
+                    };
+                    assert_eq!(body["status"], "sealed", "{body}");
+                    *capture.lock().unwrap() = Some(body);
+                    Reply::Hold(hold)
+                })
+                .await
             })
         }))),
     );
@@ -137,17 +142,22 @@ async fn drop_committed_reply(rig: &Rig, params: &Value) -> Value {
 fn restore_use_route(rig: &Rig) {
     let home = Arc::downgrade(&rig.home);
     let member = rig.requester();
+    let test_runtime = tokio::runtime::Handle::current();
     rig.vaults.callosum.answer(
         TARGET_MODULE,
         OP_SECRET_USE,
         Reply::Handler(Responder(Arc::new(move |params| {
             let home = home.upgrade().expect("home is running");
             let member = member.clone();
+            let test_runtime = test_runtime.clone();
             Box::pin(async move {
-                match home.serve(&member, OP_SECRET_USE, &params).await {
-                    HomeAnswer::Reply(body) => Reply::Ok(body),
-                    HomeAnswer::InvalidParams(_) => panic!("retry params were invalid"),
-                }
+                answer_on_test_runtime(&test_runtime, async move {
+                    match home.serve(&member, OP_SECRET_USE, &params).await {
+                        HomeAnswer::Reply(body) => Reply::Ok(body),
+                        HomeAnswer::InvalidParams(_) => panic!("retry params were invalid"),
+                    }
+                })
+                .await
             })
         }))),
     );
@@ -189,6 +199,7 @@ async fn a_dropped_once_release_survives_restart_and_two_gated_duplicates() {
     let member = rig.requester();
     let gate = Arc::clone(&arrived);
     let open = Arc::clone(&release);
+    let test_runtime = tokio::runtime::Handle::current();
     rig.vaults.callosum.answer(
         TARGET_MODULE,
         OP_SECRET_USE,
@@ -197,6 +208,7 @@ async fn a_dropped_once_release_survives_restart_and_two_gated_duplicates() {
             let member = member.clone();
             let gate = Arc::clone(&gate);
             let open = Arc::clone(&open);
+            let test_runtime = test_runtime.clone();
             Box::pin(async move {
                 // Register the waiter before announcing arrival so opening the gate
                 // cannot miss either duplicate.
@@ -205,10 +217,13 @@ async fn a_dropped_once_release_survives_restart_and_two_gated_duplicates() {
                 wait.as_mut().enable();
                 gate.wait().await;
                 wait.await;
-                match home.serve(&member, OP_SECRET_USE, &params).await {
-                    HomeAnswer::Reply(body) => Reply::Ok(body),
-                    HomeAnswer::InvalidParams(_) => panic!("duplicate params were invalid"),
-                }
+                answer_on_test_runtime(&test_runtime, async move {
+                    match home.serve(&member, OP_SECRET_USE, &params).await {
+                        HomeAnswer::Reply(body) => Reply::Ok(body),
+                        HomeAnswer::InvalidParams(_) => panic!("duplicate params were invalid"),
+                    }
+                })
+                .await
             })
         }))),
     );

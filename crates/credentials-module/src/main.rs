@@ -8495,7 +8495,8 @@ mod tests {
     async fn the_route_dispatcher_future_holds_no_large_handler_inline() {
         // The dispatcher's future measured 10,808 bytes in a debug build with every
         // large handler boxed, and 26,056 bytes with the phone's change handler
-        // inline. 16 KiB sits between the two with room for small arms.
+        // inline. 16 KiB sits between the two, leaving room for new dispatch arms whose
+        // futures are small.
         let budget_bytes = 16 * 1024;
         let (surface, admin, _store) = scoped_rig(91);
         let (writer, _responses) = mpsc::channel(1);

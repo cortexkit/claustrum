@@ -459,6 +459,11 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
         if let Some(sync) = entry.sync {
             value["sync"] = json!(sync);
         }
+        // Only on a marked row, never `false`. The row is part of the listing's
+        // `version` digest, so setting or clearing the mark wakes watchers.
+        if record.this_computer_only {
+            value["this_computer_only"] = json!(true);
+        }
         rows.push(value);
     }
     for entry in inventory.remote {

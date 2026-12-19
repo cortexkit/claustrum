@@ -142,6 +142,8 @@ pub struct ConnectorRecordMetadata {
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,
     pub token_ends_at_ms: Option<i64>,
+    /// The person kept this key on this computer only; sync never publishes it.
+    pub this_computer_only: bool,
 }
 
 pub struct ConnectorRow<T> {

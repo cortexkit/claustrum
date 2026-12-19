@@ -262,7 +262,9 @@ type AdminBinds = Mutex<HashMap<u16, BindState>>;
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
     Direct(DirectApproval),
-    OperatorChargeBasis(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
+    /// A desktop `operator.op` prepared like the signed route: any confirmation it
+    /// needed was given, and the approval is rechecked when it applies.
+    OperatorConfirmed(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
 }
 
 pub(crate) enum AdminPreparationFailure {
@@ -1517,7 +1519,7 @@ impl AdminSurface {
     ) -> AdminDispatch {
         let ControlFlow::Continue(op) = RecoveryAdminOp::split(op) else {
             return AdminDispatch::Daemon(match admission {
-                AdminAdmission::Exempt(_) | AdminAdmission::OperatorChargeBasis(..) => {
+                AdminAdmission::Exempt(_) | AdminAdmission::OperatorConfirmed(..) => {
                     refused("operator_op_not_allowed", "permanent", None)
                 }
                 AdminAdmission::Direct(_) => approval_unavailable("unsupported_platform"),
@@ -1611,7 +1613,7 @@ impl AdminSurface {
                     }
                 }
                 AdminAdmission::Exempt(_) => (op, None, None),
-                AdminAdmission::OperatorChargeBasis(..) => {
+                AdminAdmission::OperatorConfirmed(..) => {
                     return AdminDispatch::Daemon(refused(
                         "operator_op_not_allowed",
                         "permanent",
@@ -1754,7 +1756,7 @@ impl AdminSurface {
                 }
             }
             AdminAdmission::Exempt(None) => spawn(None, None),
-            AdminAdmission::OperatorChargeBasis(
+            AdminAdmission::OperatorConfirmed(
                 DirectApproval {
                     effects, flow_pins, ..
                 },

@@ -32,6 +32,9 @@ mod charge_basis_connectors_samples;
 #[path = "this_computer_only_admin.rs"]
 mod this_computer_only_admin;
 
+#[path = "this_computer_only_desktop_samples.rs"]
+mod this_computer_only_desktop_samples;
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
@@ -1017,25 +1020,26 @@ async fn operator_op_agent_secret_put_does_not_echo_material_in_debug_or_errors(
 }
 
 #[tokio::test]
-async fn operator_op_refuses_a_marked_agent_secret_put_and_stores_nothing() {
+async fn operator_op_applies_agent_secret_put_v3_like_v2() {
     let rig = Rig::new(vec![]);
     rig.bind_desktop().await;
     let audit = rig.store.read_audit(None).unwrap();
-    // admin.secret_put v3 creates a this-computer-only secret; the desktop route
-    // does not offer it yet, with or without the mark.
+    // admin.secret_put v3 (a marked create) is dispatched like v2, so a body the
+    // apply refuses gets the refusal v2 gets, rather than `operator_op_not_allowed`.
+    // The desktop samples record a successful marked create.
+    let v2 = json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key",
+        "host":"x.test","location":"authorization_bearer","material_b64url":"inert"});
+    let expected: Value = serde_json::from_slice(&rig.request(OP_OPERATOR_OP, v2.clone()).await.body).unwrap();
+    assert!(expected["result"]["error"]["code"].is_string(), "{expected}");
+    assert_ne!(expected["result"]["error"]["code"], "operator_op_not_allowed");
     for mark in [Some(true), None] {
-        let mut body = json!({"op":"admin.secret_put","v":3,"name":"fixture","kind":"agent_api_key",
-            "host":"x.test","location":"authorization_bearer","material_b64url":"inert"});
+        let mut body = v2.clone();
+        body["v"] = json!(3);
         if let Some(mark) = mark {
             body["this_computer_only"] = json!(mark);
         }
-        let reply = rig.request(OP_OPERATOR_OP, body).await;
-        assert_refusal(
-            reply,
-            "operator_op_not_allowed",
-            "permanent",
-            "This operation is not available from the desktop app.",
-        );
+        let reply: Value = serde_json::from_slice(&rig.request(OP_OPERATOR_OP, body).await.body).unwrap();
+        assert_eq!(reply, expected);
     }
     let secrets: i64 = rig
         .db()

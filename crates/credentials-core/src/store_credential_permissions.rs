@@ -94,6 +94,7 @@ impl EncryptedStore {
         let schema_version = read_schema_version(conn)?;
         let mut sync =
             sync::inventory_from_snapshot(conn, &self.key, sync::ConflictDomain::Credential)?;
+        let local_only = this_computer_only::ids(conn)?;
         let token_end = metadata::token_ends_at_column(schema_version);
         let provider_ids = metadata::provider_ids_column(schema_version);
         let install_pending = github_app_store::install_pending_column(schema_version);
@@ -156,6 +157,7 @@ impl EncryptedStore {
                 None
             };
             let synced = sync.remove(&id);
+            let this_computer_only = local_only.contains(&id);
             local.push(ConnectorRow {
                 sync_conflict: synced.as_ref().and_then(|row| row.conflict.clone()),
                 sync: synced.map(|row| row.live),
@@ -187,6 +189,7 @@ impl EncryptedStore {
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,
                     token_ends_at_ms: row.get(7)?,
+                    this_computer_only,
                 },
             });
         }

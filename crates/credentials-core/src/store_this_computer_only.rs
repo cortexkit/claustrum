@@ -43,7 +43,7 @@ pub(super) fn ids(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     rows.collect()
 }
 
-fn secret_names(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+pub(super) fn secret_names(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     if read_schema_version(conn)? < SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION {
         return Ok(BTreeSet::new());
     }

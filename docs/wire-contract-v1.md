@@ -1766,8 +1766,10 @@ the same confirmation. `ck auth put` sends a newer body version only when
 `--this-computer-only` is set, and v3 only for a replacement. Never retry a
 refused new version without the mark. Replacing a credential keeps its mark;
 removing the row removes the mark. `ck auth list` displays the mark and `--json`
-includes `this_computer_only: true` only on marked rows. App-facing listings do
-not carry the mark.
+includes `this_computer_only: true` only on marked rows. On app-facing listings,
+saved keys show the mark on `connectors.list` (local rows) and agent secrets on
+`secret.list` (`secrets[]` rows), as `this_computer_only: true` on a marked row
+only; the member is absent otherwise, never `false` or `null`.
 
 #### `admin.secret_set_this_computer_only` and `admin.secret_put` v3: agent secrets
 
@@ -1813,8 +1815,8 @@ transaction and is never published. A local-program secret with the mark refuses
 only with `--this-computer-only`; `ck auth secret this-computer-only --name
 <name> [--off]` sends the setter and reads the reviewed set itself. `ck auth
 secret list` ends a marked secret's line with `(this computer only)`. The
-trusted desktop's `operator.op` does not offer either change yet: it refuses
-`admin.secret_put` v3 with `operator_op_not_allowed/permanent`.
+trusted desktop's `operator.op` offers the setter and `admin.secret_put` v3; see
+[§ 20](#20-operatorop--desktop-vault-operations).
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -4921,12 +4923,15 @@ keys. It gets the same inventory and home-role refusals as the paired, registere
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
 Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
-location?, origin?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
+location?, origin?, this_computer_only?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
 ssh_keys?: [{credential_id, incarnation, fingerprint, grants}]}`. An API key carries `host`,
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
-`state` is `active` or `corrupt`. A Fonso grant always names its `agent_id`, `null` when
+`state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
+carries `this_computer_only: true`; the member is absent on every other secret, never
+`false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
+`other_computers` never carry it. A Fonso grant always names its `agent_id`, `null` when
 the statement named no Fonso, and omits `expires_at_ms` when its duration is `permanent`.
 A flow grant appears in `flow_grants` with `flow` and duration `version` in place of an
 asking scope and coverage, and carries `methods` only for an API key. A grant of either
@@ -6419,6 +6424,7 @@ and the vault's health counts.
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
+| `this_computer_only?` | Local rows only: `true` when the key is [marked this computer only](#adminset_this_computer_only). Absent otherwise, never `false` or `null`; copies never carry it. Like every row member it is covered by `version`, so setting or clearing the mark changes `version` and wakes watchers. |
 
 Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
@@ -10582,8 +10588,10 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
-| `admin.secret_put` | 2 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 is refused with `operator_op_not_allowed` |
+| `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
 | `admin.secret_revoke_grant` | 2 | `grant_id` |
+| `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
+| `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
 
 All other decoded bodies are refused before dispatch, including enrollment
 approval, grant creation, the legacy grant revoke, and `admin.secret_delete`.
@@ -10604,6 +10612,18 @@ For sudo, the only field after the tag is the UTF-8 password. The request
 material is never included in diagnostics or replies.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
+
+The two [this-computer-only setters](#adminset_this_computer_only) and
+`admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target
+and reviewed-set refusals before any prompt, the same `operator.confirm` prompt
+at Careful and Locked (for example `Keep <credential-id> on this computer only and
+delete it from your other computers` when the name has live sync items, and the
+prompt for clearing a mark), and the same recheck in the write's transaction.
+A declined prompt answers `approval_declined/permanent` and an unavailable one
+`approval_unavailable/transient`, with nothing changed. `admin.secret_put` v3 is
+applied like v2 and only marks a create. Recorded Desktop samples of these
+operations and of the listings' `this_computer_only` member are in
+`crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
 An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is
@@ -10716,6 +10736,8 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `charge_basis_override_not_allowed` | Only saved API keys and gateways can have a charge basis override. |
 | `approval_declined` (charge basis) | The operator declined this charge basis change. |
 | `approval_unavailable` (charge basis) | The vault could not confirm this charge basis change. |
+| `approval_declined` (this-computer-only setters) | The operator declined this change. |
+| `approval_unavailable` (this-computer-only setters) | The vault could not confirm this change. |
 | `invalid_provider_id` | A provider ID is invalid. |
 | `declared_grant` | This grant is managed by its module. |
 | `member_grant_sharing_switch` | This grant is managed by the sharing switch. |

@@ -35,6 +35,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "secret_put",
             json!({"kind":"api_key","name":"fixture","material_b64url":"inert"}),
         ),
+        (
+            "secret_set_this_computer_only",
+            json!({"name":"fixture","this_computer_only":true}),
+        ),
         ("secret_revoke_grant", json!({"grant_id":"fixture"})),
     ];
     let refused = [
@@ -126,13 +130,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"id":id,"record":record,"audit_op":"put","clear_identity":false}),
         ),
         ("set_identity", json!({"id":id,"identity":{}})),
+        // Only v2 is offered; this body's unknown version and v1 are both refused.
         (
             "set_this_computer_only",
             json!({"credential_id":id,"this_computer_only":true}),
-        ),
-        (
-            "secret_set_this_computer_only",
-            json!({"name":"fixture","this_computer_only":true}),
         ),
         ("invalidate", json!({"id":id})),
         ("mint_handle", json!({"id":id})),

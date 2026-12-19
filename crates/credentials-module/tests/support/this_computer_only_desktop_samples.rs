@@ -522,7 +522,10 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     careful(&paused);
     paused.store.record_secrets_sync(false).unwrap();
     for (name, op) in [
-        ("key.set_never_synced_sync_off", set_key(LOCAL_KEY, true, None)),
+        (
+            "key.set_never_synced_sync_off",
+            set_key(LOCAL_KEY, true, None),
+        ),
         (
             "secret.set_never_synced_sync_off",
             set_secret(LOCAL_SECRET, true, None),
@@ -566,7 +569,9 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     record("secret.set_synced_sync_off", case);
     let waiting_notes: i64 = paused
         .db()
-        .query_row("SELECT count(*) FROM sync_replace_notes", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM sync_replace_notes", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(waiting_notes, 2, "one delete note for each received copy");
     assert!(!paused.store.secrets_sync().unwrap());

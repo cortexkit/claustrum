@@ -1304,17 +1304,28 @@ async fn this_computer_only_v2_while_secrets_sync_is_off_deletes_peer_copies_aft
     round_from(&rig.hub, b, a, PEER_ROUND).await;
     assert_eq!(outgoing(&rig.hub, a, b), json!({"kind":"ended"}));
     assert!(b.has(KEY, Some("published value")));
-    assert!(a.has(PEER_ROUND, None), "a paused vault applied a peer list");
+    assert!(
+        a.has(PEER_ROUND, None),
+        "a paused vault applied a peer list"
+    );
 
     // Resuming publishes a list without the name, and B deletes its copy.
     a.store.record_secrets_sync(true).unwrap();
     values(&[b], KEY, None).await;
-    values(&[a], PEER_ROUND, Some("written while the other computer is paused")).await;
+    values(
+        &[a],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
     a.create(CONTROL, "after the resume");
     values(&[b], CONTROL, Some("after the resume")).await;
     let sent = names_sent(&outgoing(&rig.hub, a, b));
     assert!(sent.contains(&CONTROL.to_owned()));
-    assert!(!sent.contains(&KEY.to_owned()), "the kept key was published");
+    assert!(
+        !sent.contains(&KEY.to_owned()),
+        "the kept key was published"
+    );
     assert!(b.has(KEY, None));
     assert!(a.has(KEY, Some("published value")));
     assert_eq!(a.store.meta(KEY).unwrap(), before);
@@ -1353,11 +1364,16 @@ async fn this_computer_only_v2_on_a_received_copy_while_secrets_sync_is_off_dele
     b.store.record_secrets_sync(true).unwrap();
     values(&[a], KEY, None).await;
     wait_until(|| a.owned(KEY).is_empty()).await;
-    values(&[b], PEER_ROUND, Some("written while the other computer is paused")).await;
+    values(
+        &[b],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
     assert!(b.has(KEY, Some("owner value")));
     assert!(b.owned(KEY).is_empty());
     assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&KEY.to_owned()));
-    // The owner acknowledged the note and no longer lists the item, so it is pruned.
+    // The owner acknowledged the note and no longer lists the item, so B prunes the note.
     wait_for_stores(&[b], || b.notes() == 0).await;
 }
 
@@ -1390,7 +1406,12 @@ async fn secret_this_computer_only_while_secrets_sync_is_off_deletes_peer_copies
 
     a.store.record_secrets_sync(true).unwrap();
     wait_until(|| b.secret_incarnation().is_none()).await;
-    values(&[a], PEER_ROUND, Some("written while the other computer is paused")).await;
+    values(
+        &[a],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
     assert!(!names_sent(&outgoing(&rig.hub, a, b)).contains(&AGENT.to_owned()));
     assert_eq!(secret_row(a), before);
 }

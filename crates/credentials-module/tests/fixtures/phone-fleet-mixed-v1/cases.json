@@ -1,0 +1,809 @@
+{
+  "cases": {
+    "1_laptop_first_refused": {
+      "steps": [
+        {
+          "frame": "error",
+          "reply": {
+            "code": "admin_refused",
+            "message": "home_not_switched/permanent: remedy_member=fed-computer:de5c0000000000000000000000000001"
+          },
+          "request": {
+            "method": "admin.op",
+            "op_body": {
+              "confirmed_readers": [
+                "cingulate-grant-0.4.0",
+                "secret-vocabulary-v1",
+                "automations-flow-install-grants",
+                "phone-consent-key-signing",
+                "desktop-consent-key-signing",
+                "phone-secret-home-mode",
+                "desktop-secret-home-mode"
+              ],
+              "op": "admin.secret_switch_start",
+              "v": 2
+            }
+          },
+          "route": "admin",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": "fed-computer:de5c0000000000000000000000000001"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "secrets": [
+                {
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000001",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": false,
+              "home_member_id": "fed-computer:de5c0000000000000000000000000001"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "laptop"
+        }
+      ]
+    },
+    "2_desk_switched_catch_up_pending": {
+      "steps": [
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": null,
+              "mode": "fleet"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": false
+              },
+              "mode": "fleet",
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000001",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": false,
+              "home_member_id": "fed-computer:de5c0000000000000000000000000001"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "laptop"
+        }
+      ]
+    },
+    "3_desk_switched_laptop_forwarded": {
+      "steps": [
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": null,
+              "mode": "fleet"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "other_computers": [
+                {
+                  "computer": "fed-computer:1a970000000000000000000000000002",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "10101010101010101010101010101010",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "418709d4b76ad81d9a2fe770f89f1c70f19e720ce847dd06dc169ae826cd7778",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                },
+                {
+                  "computer": "fed-computer:57d10000000000000000000000000003",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "11111111111111111111111111111111",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "27ab5d44a28a4d0c93e45500b06d5d06b6905e37e7582fe3a296ea1795ae03e3",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                }
+              ],
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000001",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": false,
+              "home_member_id": "fed-computer:de5c0000000000000000000000000001"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "frame": "error",
+          "reply": {
+            "code": "admin_refused",
+            "message": "home_not_switched/permanent: remedy_member=fed-computer:de5c0000000000000000000000000001"
+          },
+          "request": {
+            "method": "admin.op",
+            "op_body": {
+              "confirmed_readers": [
+                "cingulate-grant-0.4.0",
+                "secret-vocabulary-v1",
+                "automations-flow-install-grants",
+                "phone-consent-key-signing",
+                "desktop-consent-key-signing",
+                "phone-secret-home-mode",
+                "desktop-secret-home-mode"
+              ],
+              "op": "admin.secret_switch_start",
+              "v": 2
+            }
+          },
+          "route": "admin",
+          "vault": "laptop"
+        }
+      ]
+    },
+    "4_studio_unpaired": {
+      "steps": [
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": null,
+              "mode": "fleet"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "other_computers": [
+                {
+                  "computer": "fed-computer:1a970000000000000000000000000002",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "10101010101010101010101010101010",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "418709d4b76ad81d9a2fe770f89f1c70f19e720ce847dd06dc169ae826cd7778",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                },
+                {
+                  "computer": "fed-computer:57d10000000000000000000000000003",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "11111111111111111111111111111111",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "27ab5d44a28a4d0c93e45500b06d5d06b6905e37e7582fe3a296ea1795ae03e3",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                }
+              ],
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000001",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": false,
+              "home_member_id": "fed-computer:de5c0000000000000000000000000001"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "error": {
+                "class": "permanent",
+                "code": "secret_home_elsewhere",
+                "remedy_member": "fed-computer:de5c0000000000000000000000000001"
+              }
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "laptop"
+        }
+      ]
+    },
+    "5_laptop_switched_after_unpair": {
+      "steps": [
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": null,
+              "mode": "fleet"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000002",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MWE5NzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMiIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "laptop"
+        },
+        {
+          "reply": {
+            "result": {
+              "home": true,
+              "home_member_id": null,
+              "mode": "fleet"
+            }
+          },
+          "request": {
+            "method": "secret.home",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "catch_up": {
+                "complete": true
+              },
+              "mode": "fleet",
+              "other_computers": [
+                {
+                  "computer": "fed-computer:1a970000000000000000000000000002",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "10101010101010101010101010101010",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "418709d4b76ad81d9a2fe770f89f1c70f19e720ce847dd06dc169ae826cd7778",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                },
+                {
+                  "computer": "fed-computer:57d10000000000000000000000000003",
+                  "secrets": [
+                    {
+                      "fleet_grants": [
+                        {
+                          "duration": "permanent",
+                          "grant_id": "11111111111111111111111111111111",
+                          "holder": {
+                            "agent_id": "agent_build",
+                            "kind": "agent",
+                            "workers": false
+                          },
+                          "record_digest": "27ab5d44a28a4d0c93e45500b06d5d06b6905e37e7582fe3a296ea1795ae03e3",
+                          "state": "unconfirmed"
+                        }
+                      ],
+                      "name": "deploy-key"
+                    }
+                  ]
+                }
+              ],
+              "secrets": [
+                {
+                  "fleet_grants": [],
+                  "flow_grants": [],
+                  "grants": [],
+                  "host": "api.example.test",
+                  "incarnation": "0123456789abcdef0123456789abcdef",
+                  "kind": "agent_api_key",
+                  "location": "authorization_bearer",
+                  "name": "deploy-key",
+                  "path_prefix": "/v1",
+                  "state": "active"
+                }
+              ]
+            }
+          },
+          "request": {
+            "method": "secret.list",
+            "params": {}
+          },
+          "route": "phone",
+          "vault": "desk"
+        },
+        {
+          "reply": {
+            "result": {
+              "expires_at_ms": 1766000600000,
+              "request_id": "01KCPWTZ000000000000000001",
+              "statement_b64url": "eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6ZGU1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjYwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoiZGVwbG95LWtleSJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjEifQ",
+              "status": "approval_required"
+            }
+          },
+          "request": {
+            "method": "secret.delete",
+            "params": {
+              "name": "deploy-key"
+            }
+          },
+          "route": "phone",
+          "vault": "desk"
+        }
+      ]
+    }
+  },
+  "rig": {
+    "fleet_id": "f1ee7000000000000000000000000001",
+    "phone": {
+      "build": "production",
+      "fingerprint": "9407e000000000000000000000000004"
+    },
+    "secret": {
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "name": "deploy-key"
+    },
+    "vaults": {
+      "desk": {
+        "connected_devices": [
+          "phone",
+          "fed-computer:1a970000000000000000000000000002",
+          "fed-computer:57d10000000000000000000000000003"
+        ],
+        "member_id": "fed-computer:de5c0000000000000000000000000001",
+        "secrets_home": "self"
+      },
+      "laptop": {
+        "connected_devices": [
+          "phone",
+          "fed-computer:de5c0000000000000000000000000001",
+          "fed-computer:57d10000000000000000000000000003"
+        ],
+        "member_id": "fed-computer:1a970000000000000000000000000002",
+        "secrets_home": "fed-computer:de5c0000000000000000000000000001"
+      }
+    }
+  }
+}

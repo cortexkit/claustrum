@@ -148,7 +148,9 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
             supported: match op {
                 AdminOpBody::AgentPolicyDerive { .. } => "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release",
                 AdminOpBody::SetChargeBasis { .. } => "SetChargeBasis accepts v2 and v3",
-                AdminOpBody::Store { .. } | AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
+                AdminOpBody::Store { .. } => "admin.store accepts v1 to v3; this_computer_only requires v2 or v3",
+                AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
+                AdminOpBody::SetThisComputerOnly { .. } => "SetThisComputerOnly accepts v1 and v2; items require v2",
                 AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
             },
@@ -1395,10 +1397,17 @@ impl AdminSurface {
             if let AdminOpBody::SetThisComputerOnly {
                 credential_id,
                 incarnation,
+                items,
                 ..
             } = &op
             {
-                store.check_this_computer_only_target(credential_id, incarnation.as_deref())?;
+                let marked =
+                    store.check_this_computer_only_target(credential_id, incarnation.as_deref())?;
+                // A stale or missing reviewed set refuses before the person is asked.
+                // Setting an existing mark is a no-op and reviews nothing.
+                if op.keeps_only_here().is_some() && !marked {
+                    store.check_credential_sync_change(credential_id, items.as_deref())?;
+                }
             }
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
@@ -4478,6 +4487,10 @@ mod tests {
             if op == "set_charge_basis" {
                 body["v"] = json!(4);
             }
+            // admin.store v3 is a marked replacement; v4 is the first unknown version.
+            if op == "store" {
+                body["v"] = json!(4);
+            }
             if matches!(op, "set_category" | "set_providers") {
                 body["mode"] = json!("set");
             }
@@ -4496,8 +4509,12 @@ mod tests {
             };
             let expected = if op == "set_charge_basis" {
                 "unsupported admin op schema version/variant pairing 4 (SetChargeBasis accepts v2 and v3)"
-            } else if matches!(op, "store" | "store_with_categories") {
+            } else if op == "store" {
+                "unsupported admin op schema version/variant pairing 4 (admin.store accepts v1 to v3; this_computer_only requires v2 or v3)"
+            } else if op == "store_with_categories" {
                 "unsupported admin op schema version/variant pairing 3 (credential write accepts v1 and v2; this_computer_only requires v2)"
+            } else if op == "set_this_computer_only" {
+                "unsupported admin op schema version/variant pairing 3 (SetThisComputerOnly accepts v1 and v2; items require v2)"
             } else {
                 "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
             };

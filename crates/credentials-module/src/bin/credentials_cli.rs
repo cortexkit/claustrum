@@ -2026,8 +2026,9 @@ fn help_verb(verb: &str) -> String {
                keep them working. Without that check, they need fresh approval.\n\
                Replacing a synced key changes it on all your computers. Resolve different\n\
                 live values first. The CLI reads the latest set without an extra flag.\n\
-                --this-computer-only marks the key in the same write; it refuses if\n\
-                this vault owns a sync item. Replacing a key keeps any existing mark.\n\
+                --this-computer-only marks the key in the same write. On a synced\n\
+                key it keeps the value here and deletes it from your other computers.\n\
+                Replacing a key keeps any existing mark.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\
@@ -2873,12 +2874,19 @@ fn attach_cli_sync_review(
         op,
         AdminOpBody::Remove { .. } | AdminOpBody::SecretDelete { .. }
     );
+    let keeps_only_here = op.keeps_only_here().is_some();
     if let Some((domain, id, items)) = op.sync_change_target() {
         if items.is_none() {
             *items = read(domain, id)?;
             if items.is_some() && !*warned {
-                let action = if removes { "removes" } else { "replaces" };
-                eprintln!("This change {action} the value on all your computers.");
+                if keeps_only_here {
+                    eprintln!(
+                        "This change keeps the value on this computer and deletes it from your other computers."
+                    );
+                } else {
+                    let action = if removes { "removes" } else { "replaces" };
+                    eprintln!("This change {action} the value on all your computers.");
+                }
                 *warned = true;
             }
         }

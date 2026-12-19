@@ -20,6 +20,7 @@ use credentials_core::{
     admin_approval::ApprovalContext,
     admin_ops::{
         self, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+        ADMIN_OP_SCHEMA_V3,
     },
     agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
     audit::{AuditCtx, AuditOp},
@@ -31,7 +32,7 @@ use credentials_core::{
     signing::public_key_ed25519,
     store::{
         EncryptedStore, SetCategoryMode, StoreOpError, SyncApplyOutcome, SyncReadContext,
-        SyncRejection, SyncResolve,
+        SyncRejection, SyncResolve, SyncResolveCandidate,
     },
     test_support::TestTempDir,
 };
@@ -553,10 +554,66 @@ fn set_local_mark(vault: &Vault, name: &str) -> Result<Value, StoreOpError> {
             credential_id: name.into(),
             this_computer_only: true,
             incarnation: None,
+            items: None,
         },
         "fixture",
         ApprovalContext::Exempt,
     )
+}
+
+/// The v2 setter: keep the key here and delete it from the other computers.
+fn keep_here(
+    vault: &Vault,
+    name: &str,
+    items: Option<Vec<SyncResolveCandidate>>,
+) -> Result<Value, StoreOpError> {
+    admin_ops::apply(
+        &vault.store,
+        AdminOpBody::SetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V2,
+            credential_id: name.into(),
+            this_computer_only: true,
+            incarnation: None,
+            items,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+}
+
+fn reviewed(vault: &Vault, name: &str) -> Option<Vec<SyncResolveCandidate>> {
+    vault.store.sync_items_for("credential", name).unwrap()
+}
+
+fn local_mark(vault: &Vault, name: &str) -> bool {
+    vault
+        .sql
+        .query_row(
+            "SELECT this_computer_only FROM credentials WHERE credential_id = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn mark_audits(vault: &Vault) -> i64 {
+    vault
+        .sql
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE op = 'set_this_computer_only'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn names_sent(sent: &Value) -> Vec<String> {
+    sent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"]["id"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn put_local(vault: &Vault, name: &str, value: &str, mode: StoreMode) {
@@ -810,6 +867,158 @@ async fn this_computer_only_discards_a_seeded_unsent_item_without_notes() {
     assert_eq!(sent["notes"].as_array().unwrap().len(), 0);
     assert!(b.has(KEY, None));
     assert!(b.has(REPLACED, None));
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_keeps_published_keys_here_and_deletes_peer_copies() {
+    const REPLACED: &str = "apikey:openrouter:keep-replaced";
+    const CONTROL: &str = "apikey:openrouter:keep-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    for id in [KEY, REPLACED] {
+        a.create(id, "published value");
+        values(&[b], id, Some("published value")).await;
+    }
+    wait_for_stores(&[a], || {
+        a.sql
+            .query_row("SELECT ever_published FROM sync_state", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    })
+    .await;
+    let before = a.store.meta(KEY).unwrap();
+    let items = reviewed(a, KEY);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        keep_here(a, KEY, items).unwrap()["this_computer_only"],
+        true
+    );
+    // The row, its value, incarnation and record version stay; only the mark changes.
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(a, KEY));
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.backing(KEY).is_none());
+    assert_eq!(mark_audits(a), 1);
+
+    // A marked replacement through `admin.store` v3 follows the same rule.
+    let replace = admin_ops::apply(
+        &a.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V3,
+            id: REPLACED.into(),
+            record: Box::new(key("replaced here only")),
+            audit_op: AdminAuditOp::Overwrite,
+            mode: StoreMode::ReplaceUnconditional,
+            this_computer_only: Some(true),
+            items: reviewed(a, REPLACED),
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    );
+    assert_eq!(replace.unwrap()["stored"], true);
+    assert!(a.has(REPLACED, Some("replaced here only")));
+    assert!(local_mark(a, REPLACED));
+    assert!(a.owned(REPLACED).is_empty());
+
+    for id in [KEY, REPLACED] {
+        values(&[b], id, None).await;
+    }
+    a.create(CONTROL, "after the mark");
+    values(&[b], CONTROL, Some("after the mark")).await;
+    let sent = names_sent(&outgoing(&rig.hub, a, b));
+    assert!(sent.contains(&CONTROL.to_owned()));
+    for id in [KEY, REPLACED] {
+        assert!(!sent.contains(&id.to_owned()), "{id} was published again");
+        assert!(b.has(id, None));
+    }
+    assert!(a.has(KEY, Some("published value")));
+    assert!(a.has(REPLACED, Some("replaced here only")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_on_a_received_copy_keeps_it_and_the_owner_deletes_its_original() {
+    const CONTROL: &str = "apikey:openrouter:keep-receiver-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-receiver").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "owner value");
+    values(&[b], KEY, Some("owner value")).await;
+    assert!(b.owned(KEY).is_empty());
+    let before = b.store.meta(KEY).unwrap();
+    let items = reviewed(b, KEY);
+    assert!(items.is_some());
+    keep_here(b, KEY, items).unwrap();
+    assert!(b.has(KEY, Some("owner value")));
+    assert_eq!(b.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(b, KEY));
+    assert_eq!(b.notes(), 1, "the owner's item needs a delete note");
+    values(&[a], KEY, None).await;
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    // A later round from the owner leaves the kept copy alone.
+    a.create(CONTROL, "after the owner deleted");
+    values(&[b], CONTROL, Some("after the owner deleted")).await;
+    assert!(b.has(KEY, Some("owner value")));
+    assert!(b.owned(KEY).is_empty());
+    assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&KEY.to_owned()));
+    // The owner acknowledged the note and no longer lists the item, so it is pruned.
+    wait_for_stores(&[b], || b.notes() == 0).await;
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_refuses_different_live_values_without_changes() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-conflict").await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "value from a");
+    b.create(KEY, "value from b");
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    wait_for_stores(&[a, b], || {
+        [a, b]
+            .iter()
+            .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
+    })
+    .await;
+    let (a_owned, b_owned) = (a.owned(KEY), b.owned(KEY));
+    let (a_value, b_value) = (a.store.meta(KEY).unwrap(), b.store.meta(KEY).unwrap());
+    let refusal = keep_here(b, KEY, reviewed(b, KEY)).unwrap_err();
+    assert_eq!(refusal.wire_code(), Some("sync_conflict_unresolved"));
+    for (vault, owned, meta) in [(a, &a_owned, &a_value), (b, &b_owned, &b_value)] {
+        assert!(!local_mark(vault, KEY));
+        assert_eq!(&vault.owned(KEY), owned);
+        assert_eq!(&vault.store.meta(KEY).unwrap(), meta);
+        assert_eq!(vault.notes(), 0);
+        assert_eq!(mark_audits(vault), 0);
+        assert_eq!(reviewed(vault, KEY).map(|items| items.len()), Some(2));
+    }
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_refuses_a_stale_or_missing_set_without_changes() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-stale").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "first value");
+    values(&[b], KEY, Some("first value")).await;
+    let stale = reviewed(b, KEY);
+    a.edit(KEY, "second value");
+    values(&[b], KEY, Some("second value")).await;
+    assert_ne!(reviewed(b, KEY), stale);
+    let owned = a.owned(KEY);
+    for (items, code) in [(stale, "not_found"), (None, "statement_outdated")] {
+        let refusal = keep_here(b, KEY, items).unwrap_err();
+        assert_eq!(refusal.wire_code(), Some(code));
+    }
+    assert!(!local_mark(b, KEY));
+    assert_eq!(b.notes(), 0);
+    assert_eq!(mark_audits(b), 0);
+    assert!(b.backing(KEY).is_some());
+    assert!(b.has(KEY, Some("second value")));
+    assert!(a.has(KEY, Some("second value")));
+    assert_eq!(a.owned(KEY), owned);
 }
 
 #[tokio::test]

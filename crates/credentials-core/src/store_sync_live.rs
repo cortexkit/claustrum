@@ -795,6 +795,40 @@ impl EncryptedStore {
         self.review_person_sync_change(conn, name, expected, |_| Ok(()))
     }
 
+    /// Whether a person's change to this name reaches other computers: the name has
+    /// live sync items and this computer's row still takes part in sync. This is the
+    /// same test that makes [`Self::check_person_sync_change_tx`] require a set.
+    pub(in crate::store) fn has_live_sync_items(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<bool> {
+        if !sync_schema_present(conn)? {
+            return Ok(false);
+        }
+        let Some(own_box) = own_box(conn)? else {
+            return Ok(false);
+        };
+        let (domain, id) = name.parts();
+        let item_name = ItemName {
+            domain: Domain::from_db(domain)?,
+            id: id.into(),
+        };
+        let retained = apply::load_retained(conn, &self.key)?;
+        let live = read_live(conn, &self.key, &own_box, &retained)?;
+        if live
+            .by_name
+            .get(&item_name)
+            .is_none_or(|candidates| candidates.is_empty())
+        {
+            return Ok(false);
+        }
+        Ok(!matches!(
+            sync_local::row_value(conn, &self.key, name)?,
+            sync_local::RowValue::Ineligible
+        ))
+    }
+
     pub(in crate::store) fn prepare_person_sync_change_tx(
         &self,
         tx: &Transaction<'_>,

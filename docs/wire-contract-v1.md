@@ -1682,6 +1682,7 @@ the single-writer lease. It is not available on trusted-desktop `operator.op`.
 
 ```json
 {"op":"admin.set_this_computer_only","v":1,"credential_id":"opaque:example","this_computer_only":true}
+{"op":"admin.set_this_computer_only","v":2,"credential_id":"apikey:example","this_computer_only":true,"items":[{"item_id":"00112233445566778899aabbccddeeff","version":1}]}
 ```
 
 The result is `{ "this_computer_only": true }` (or `false` when cleared).
@@ -1691,50 +1692,82 @@ Only otherwise syncable local API keys (including gateway keys), cookies, DSNs,
 opaque records and token keys can carry the mark. Signing keys, KEM keys, OAuth
 and other non-syncable records return `this_computer_only_not_applicable/permanent`.
 
-For a name with an owned sync item, setting the mark refuses
-`this_computer_only_synced/permanent` if this vault has a recorded publication or
-an outstanding send reservation. A reservation left after a failed send or a
-restart could mean the hub received the list but its reply was lost. If no
-publication is recorded but a send is active in this process,
-`this_computer_only_busy/transient` means to try again shortly. Otherwise the
-mark removes the unsent owned item in the same transaction, with no replace or
-delete note. These rules also apply when
-setting the mark with `ck auth put --replace`.
-
-This operation does not unpublish a key. An existing key can be marked only while
-this vault has never sent its list of synced items to the shared hub, the store
-every computer's vault reads synced items from. Once a vault may have sent its
-list, create a per-computer key with `ck auth put --this-computer-only` instead. If the local row is backed only
-by another computer, marking keeps the current value, discards the retained
-peer items for the name, and sends no replace or delete note. This does not
-change the owning computer's key or its sync with any other computer.
-
 Setting the existing value does nothing and writes no audit row. A change writes
 one HMAC audit row with op `set_this_computer_only` and target
 `this_computer_only:<credential-id>|<old 0/1>|<new 0/1>`. Clearing a set mark allows
 the key to sync to every computer and requires `operator.confirm` at Careful or
-Locked. Setting a mark narrows sync and never prompts.
+Locked. Clearing behaves the same in v1 and v2; `items` is accepted only when v2
+sets the mark, and is otherwise `invalid_params/permanent`.
+
+#### v1: mark a key that has not synced
+
+v1 does not unpublish a key. For a name with an owned sync item, setting the
+mark refuses `this_computer_only_synced/permanent` if this vault has a recorded
+publication or an outstanding send reservation. A reservation left after a
+failed send or a restart could mean the hub received the list but its reply was
+lost. If no publication is recorded but a send is active in this process,
+`this_computer_only_busy/transient` means to try again shortly. Otherwise the
+mark removes the unsent owned item in the same transaction, with no replace or
+delete note. An existing key can be marked only while this vault has never sent
+its list of synced items to the shared hub, the store every computer's vault
+reads synced items from. If the local row is backed only by another computer,
+marking keeps the current value, discards the retained peer items for the name,
+and sends no replace or delete note. This does not change the owning computer's
+key or its sync with any other computer. Setting the mark with v1 never prompts.
+These rules also apply when setting the mark with `admin.store` v2.
+
+#### v2: keep a synced key on this computer only
+
+v2 setting the mark works on any saved key at any time. It never returns
+`this_computer_only_synced` or `this_computer_only_busy`. In one transaction it
+keeps the row, its value, incarnation, record version, grants and handles, sets
+the mark with the audit row above, and does the sync bookkeeping of a synced
+delete for the name: this vault's owned items for the name are retired, live
+peer items get delete notes, and the name's backing, held rows and retained peer
+items are discarded. Every other computer then deletes its copy as it does for
+a synced delete. On a computer that holds only a received copy, the copy stays
+here and the owner's item gets a delete note, so the owner deletes its original.
+A name with no sync state is only marked, with no notes.
+
+When the name has live sync items, the request carries `items`, the reviewed set
+from the row's `sync.items`, checked as for `admin.remove`. The refusals are
+those of the [reviewed sync set table](#changing-a-synced-name):
+a set that no longer matches is `not_found/permanent`, a request without `items`
+is `statement_outdated/permanent`, and different live values are
+`sync_conflict_unresolved/permanent`. Nothing changes on a refusal. A name with
+no live sync items needs no `items`. Setting the mark on a name with live sync
+items deletes copies on other computers, so at Careful and Locked it requires
+`operator.confirm` with the summary
+`Keep <credential-id> on this computer only and delete it from your other computers`.
+If the name gains live items between the confirmation and the write, the write
+refuses `approval_stale` and changes nothing. A name with no live sync items
+never prompts. The offline CLI cannot confirm, so at Careful and Locked it
+refuses a v2 mark on a name with live items like other confirmed changes.
 
 Signed `admin.op` admits these versions for the setter and the atomic writes used
 by `ck auth put`:
 
 | `op` | `v` | Params |
 |---|---|---|
-| `admin.set_this_computer_only` | 1 | `credential_id`, `this_computer_only` (boolean), `incarnation?` |
-| `admin.store` | 1, 2 | `id`, `record`, `audit_op`, `mode`, `items?`; v2 adds `this_computer_only?` |
+| `admin.set_this_computer_only` | 1, 2 | `credential_id`, `this_computer_only` (boolean), `incarnation?`; v2 adds `items?` |
+| `admin.store` | 1, 2, 3 | `id`, `record`, `audit_op`, `mode`, `items?`; v2 adds `this_computer_only?`; v3 lets a marked replacement take `items` |
 | `admin.store_with_categories` | 1, 2 | `id`, `record`, `categories`; v2 adds `this_computer_only?` |
 | `admin.store_with_media_choice` | 2, 3 | `id`, `record`, `audit_op`, `mode`, `media`, `items?`; v3 adds `this_computer_only?` |
 | `admin.gateway_create` | 2, 3 | `id`, `record`, `audit_op`, `base_url`, `auth_header`, `auth_scheme`, `headers`, `provider_ids`; v3 adds `this_computer_only?` |
 
 On a write, `this_computer_only: true` sets the mark in the same transaction as
-the key; an omitted or false value does not change an existing mark. A marked
-replacement does not take `items`: it edits this computer's row only and uses
-the same refusal and peer-detachment rules as the setter. `put` sends the new body
-version only when `--this-computer-only` is set. Never retry a refused new
-version without the mark. Replacing a credential keeps its mark; removing the
-row removes the mark. `ck auth list` displays the mark and `--json` includes
-`this_computer_only: true` only on marked rows. App-facing listings do not carry
-the mark.
+the key; an omitted or false value does not change an existing mark. In
+`admin.store` v2 and the other bodies, a marked replacement does not take
+`items`: it edits this computer's row only and uses the v1 refusal and
+peer-detachment rules. An `admin.store` v3 replacement with
+`this_computer_only: true` follows the v2 setter: it takes the reviewed `items`,
+keeps the new value here, deletes the name from the other computers, and needs
+the same confirmation. `ck auth put` sends a newer body version only when
+`--this-computer-only` is set, and v3 only for a replacement. Never retry a
+refused new version without the mark. Replacing a credential keeps its mark;
+removing the row removes the mark. `ck auth list` displays the mark and `--json`
+includes `this_computer_only: true` only on marked rows. App-facing listings do
+not carry the mark.
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -3945,7 +3978,8 @@ an empty array or `null`. Show that the change reaches all the person's computer
 
 This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
 `admin.set_providers`, `admin.set_plan`, `admin.set_charge_basis` (v2 and v3),
-replacement modes of `admin.store` and
+`admin.set_this_computer_only` v2 when setting the mark,
+replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
 set themselves. Create-only operations (`admin.secret_put`, phone secret deposit,
@@ -3959,9 +3993,11 @@ seeded, published or re-published. Incoming items with a marked credential's nam
 are ignored: their values are neither applied nor retained, and they appear in
 neither `sync.items` nor a conflict listing. They cannot block a local change with
 `sync_conflict_unresolved`. The vault logs the ignored name once per process at
-INFO, without the value. The mark never travels in a sync item. Neither the mark
-operation nor a replacement that sets it reviews `sync.items` or sends a note
-about a peer's item.
+INFO, without the value. The mark never travels in a sync item. The v1 mark
+operation and an `admin.store` v2 replacement that sets it neither review
+`sync.items` nor send a note about a peer's item. The v2 mark operation and an
+`admin.store` v3 marked replacement review the set and delete the name from the
+other computers, as described under the mark operation.
 
 | Refusal | When |
 |---|---|

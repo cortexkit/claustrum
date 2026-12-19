@@ -1092,7 +1092,10 @@ impl EncryptedStore {
         }
         // Read + decrypt the current record to verify the CAS precondition. A
         // decrypt failure here quarantines the id (handled by `get`).
-        if matches!(review, SyncChangeReview::Person(_)) {
+        if matches!(
+            review,
+            SyncChangeReview::Person(_) | SyncChangeReview::KeepOnlyHere(_)
+        ) {
             self.store.with_read(|conn| {
                 review.check(self, conn, SyncName::Credential(credential_id))
             })??;
@@ -1170,6 +1173,10 @@ impl EncryptedStore {
             )?;
             let mut pins = FlowPinReplacement::default();
             if n > 0 {
+                let kept = match self.keep_here_if_reviewed_tx(tx, review, credential_id, &record, ctx)? {
+                    Ok(kept) => kept,
+                    Err(error) => return Ok(Err(error)),
+                };
                 pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: Some(&existing_record), next: &record, actor: ctx.actor,
@@ -1178,6 +1185,9 @@ impl EncryptedStore {
                 write_mcp_resource(tx, credential_id, &record)?;
                 write_own_client_metadata(tx, credential_id, &record)?;
                 self.sync_local_finish_tx(tx, sync)?;
+                if kept {
+                    self.discard_kept_peer_items_tx(tx, credential_id)?;
+                }
                 clear_plan_on_account_change_tx(
                     tx,
                     &audit_key,
@@ -1384,6 +1394,10 @@ impl EncryptedStore {
             )?;
             let mut pins = FlowPinReplacement::default();
             if n > 0 {
+                let kept = match self.keep_here_if_reviewed_tx(tx, review, credential_id, &sealed, ctx)? {
+                    Ok(kept) => kept,
+                    Err(error) => return Ok(Err(error)),
+                };
                 pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: existing_record.as_ref(), next: &sealed, actor: ctx.actor,
@@ -1398,6 +1412,9 @@ impl EncryptedStore {
                     }
                 }
                 self.sync_local_finish_tx(tx, sync)?;
+                if kept {
+                    self.discard_kept_peer_items_tx(tx, credential_id)?;
+                }
                 self.finish_overwrite_tx(tx, credential_id, companion, payload_hash_hex, ctx)?;
                 clear_plan_on_account_change_tx(
                     tx,

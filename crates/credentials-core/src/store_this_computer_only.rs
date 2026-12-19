@@ -115,14 +115,15 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
+    /// Check the setter's target before asking the person. Returns whether the row
+    /// already carries the mark, in which case setting it again changes nothing.
     pub fn check_this_computer_only_target(
         &self,
         id: &str,
         incarnation: Option<&str>,
-    ) -> Result<(), StoreOpError> {
+    ) -> Result<bool, StoreOpError> {
         self.store
-            .with_read(|conn| target(conn, &self.key, id, incarnation))??;
-        Ok(())
+            .with_read(|conn| target(conn, &self.key, id, incarnation))?
     }
 
     pub(super) fn mark_credential_write_tx(
@@ -214,6 +215,78 @@ impl EncryptedStore {
                 self.write_this_computer_only_tx(tx, id, false, ctx)?;
                 self.sync_local_finish_tx(tx, sync)?;
             }
+            Ok(Ok(()))
+        })
+    }
+
+    /// Set the mark on a replaced row so every other computer deletes the name while
+    /// this computer keeps it; other reviews leave the mark alone. Call after the row
+    /// write and before its `sync_local_finish_tx`: the finish then sees the row
+    /// leave sync and retires owned items and notes peer items, as a delete does.
+    /// Returns whether the mark was newly set; if so, call
+    /// `discard_kept_peer_items_tx` after the finish.
+    pub(super) fn keep_here_if_reviewed_tx(
+        &self,
+        tx: &Transaction<'_>,
+        review: SyncChangeReview<'_>,
+        id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<Result<bool, StoreOpError>> {
+        if !matches!(review, SyncChangeReview::KeepOnlyHere(_)) {
+            return Ok(Ok(false));
+        }
+        if !sync_local::credential_syncs(id, record, false) {
+            return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
+        }
+        if marked(tx, id)? {
+            return Ok(Ok(false));
+        }
+        self.write_this_computer_only_tx(tx, id, true, ctx)?;
+        Ok(Ok(true))
+    }
+
+    /// Drop the peer items retained for a newly kept name. This must follow the
+    /// finish that writes the delete notes: it clears the peer references the notes
+    /// are written from.
+    pub(super) fn discard_kept_peer_items_tx(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+    ) -> rusqlite::Result<()> {
+        sync::discard_peer_credential_tx(tx, &self.key, id)
+    }
+
+    /// Set the mark and delete the name from the person's other computers, keeping
+    /// this computer's row, value and handles. A name with live sync items needs the
+    /// reviewed set, checked as for a person's delete. Setting an existing mark
+    /// does nothing.
+    pub(crate) fn keep_on_this_computer_only_approved(
+        &self,
+        id: &str,
+        incarnation: Option<&str>,
+        items: Option<&[SyncResolveCandidate]>,
+        actor: &str,
+        approval: admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write_or_refuse(|tx| {
+            match target(tx, &self.key, id, incarnation)? {
+                Ok(false) => {}
+                Ok(true) => return Ok(Ok(())),
+                Err(error) => return Ok(Err(error)),
+            }
+            let name = SyncName::Credential(id);
+            if let Err(error) = SyncChangeReview::Person(items).prepare(self, tx, name)? {
+                return Ok(Err(error));
+            }
+            if let Err(error) = approval.check(self, tx)? {
+                return Ok(Err(error));
+            }
+            let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
+            let sync = self.sync_local_before_tx(tx, name)?;
+            self.write_this_computer_only_tx(tx, id, true, ctx)?;
+            self.sync_local_finish_tx(tx, sync)?;
+            self.discard_kept_peer_items_tx(tx, id)?;
             Ok(Ok(()))
         })
     }

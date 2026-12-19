@@ -263,10 +263,20 @@ pub(super) fn cmd_put(
             match &mut op {
                 AdminOpBody::Store {
                     v,
+                    mode,
                     this_computer_only,
                     ..
+                } => {
+                    // A marked replacement uses v3, which keeps the key here and
+                    // deletes it from the other computers; a create stays on v2.
+                    *v = if matches!(mode, StoreMode::Create) {
+                        ADMIN_OP_SCHEMA_V2
+                    } else {
+                        ADMIN_OP_SCHEMA_V3
+                    };
+                    *this_computer_only = Some(true);
                 }
-                | AdminOpBody::StoreWithCategories {
+                AdminOpBody::StoreWithCategories {
                     v,
                     this_computer_only,
                     ..
@@ -542,10 +552,11 @@ pub(super) fn cmd_this_computer_only(
     let result = commit_admin(
         global,
         AdminOpBody::SetThisComputerOnly {
-            v: ADMIN_OP_SCHEMA_V1,
+            v: ADMIN_OP_SCHEMA_V2,
             credential_id: credential_id.clone(),
             this_computer_only,
             incarnation: None,
+            items: None,
         },
     )?;
     if result["this_computer_only"].as_bool() != Some(this_computer_only) {

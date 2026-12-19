@@ -657,6 +657,14 @@ pub enum AdminOpBody {
             deserialize_with = "present_string"
         )]
         incarnation: Option<String>,
+        /// v2 only: the reviewed set when setting the mark deletes the name from the
+        /// person's other computers.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::store::present_sync_items"
+        )]
+        items: Option<Vec<crate::store::SyncResolveCandidate>>,
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
@@ -1364,12 +1372,14 @@ impl std::fmt::Debug for AdminOpBody {
                 credential_id,
                 this_computer_only,
                 incarnation,
+                items,
             } => f
                 .debug_struct("SetThisComputerOnly")
                 .field("v", v)
                 .field("credential_id", credential_id)
                 .field("this_computer_only", this_computer_only)
                 .field("incarnation", incarnation)
+                .field("items", items)
                 .finish(),
             AdminOpBody::ClearCondition { v, credential_id } => f
                 .debug_struct("ClearCondition")
@@ -1724,6 +1734,7 @@ impl AdminOpBody {
                 this_computer_only: Some(_),
                 ..
             } => ADMIN_OP_SCHEMA_V3,
+            AdminOpBody::SetThisComputerOnly { items: Some(_), .. } => ADMIN_OP_SCHEMA_V2,
             AdminOpBody::SshKeyAgentAllow { .. } | AdminOpBody::SshKeyAgentDeny { .. } => {
                 ADMIN_OP_SCHEMA_V2
             }
@@ -1858,6 +1869,15 @@ impl AdminOpBody {
             _ => None,
         };
         if newer_write_version == Some(self.schema_version()) {
+            return true;
+        }
+        // A marked replacement that deletes the name from other computers.
+        if matches!(self, Store { .. }) && self.schema_version() == ADMIN_OP_SCHEMA_V3 {
+            return true;
+        }
+        // v2 deletes the name from the person's other computers when setting the mark.
+        if matches!(self, SetThisComputerOnly { .. }) && self.schema_version() == ADMIN_OP_SCHEMA_V2
+        {
             return true;
         }
         if matches!(self, AdminOpBody::SetChargeBasis { .. }) {
@@ -2459,13 +2479,18 @@ impl AdminOpBody {
         use AdminOpBody::*;
         match self {
             Store {
+                v,
                 id,
                 mode,
                 items,
                 this_computer_only,
                 ..
+            } if (*this_computer_only != Some(true) || *v == ADMIN_OP_SCHEMA_V3)
+                && !matches!(mode, StoreMode::Create) =>
+            {
+                Some(("credential", id, items))
             }
-            | StoreWithMediaChoice {
+            StoreWithMediaChoice {
                 id,
                 mode,
                 items,
@@ -2474,6 +2499,13 @@ impl AdminOpBody {
             } if *this_computer_only != Some(true) && !matches!(mode, StoreMode::Create) => {
                 Some(("credential", id, items))
             }
+            SetThisComputerOnly {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: id,
+                this_computer_only: true,
+                items,
+                ..
+            } => Some(("credential", id, items)),
             StoreWithIdentityPolicy { id, items, .. }
             | Remove { id, items, .. }
             | SetCategory {
@@ -2505,17 +2537,32 @@ impl AdminOpBody {
         use AdminOpBody::*;
         let items = match self {
             Store {
+                v,
                 this_computer_only: Some(true),
                 items: Some(_),
                 ..
+            } if *v < ADMIN_OP_SCHEMA_V3 => {
+                return Err(StoreOpError::Encode(
+                    "invalid_params: a this-computer-only write cannot review sync items".into(),
+                ));
             }
-            | StoreWithMediaChoice {
+            StoreWithMediaChoice {
                 this_computer_only: Some(true),
                 items: Some(_),
                 ..
             } => {
                 return Err(StoreOpError::Encode(
                     "invalid_params: a this-computer-only write cannot review sync items".into(),
+                ));
+            }
+            SetThisComputerOnly {
+                v,
+                this_computer_only,
+                items: Some(_),
+                ..
+            } if *v != ADMIN_OP_SCHEMA_V2 || !*this_computer_only => {
+                return Err(StoreOpError::Encode(
+                    "invalid_params: only setting the mark with v2 reviews sync items".into(),
                 ));
             }
             Store { items, .. }
@@ -2526,6 +2573,7 @@ impl AdminOpBody {
             | SetProviders { items, .. }
             | SetPlan { items, .. }
             | SetChargeBasis { items, .. }
+            | SetThisComputerOnly { items, .. }
             | SecretDelete { items, .. } => items.as_deref(),
             _ => None,
         };
@@ -2535,6 +2583,29 @@ impl AdminOpBody {
             ));
         }
         Ok(())
+    }
+
+    /// The credential this operation keeps on this computer while deleting it from
+    /// the person's other computers: setting the mark with the v2 setter, or a v3
+    /// `admin.store` replacement that sets it. Earlier versions set the mark without
+    /// touching other computers and refuse once the key may have synced.
+    pub fn keeps_only_here(&self) -> Option<&str> {
+        match self {
+            Self::SetThisComputerOnly {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id,
+                this_computer_only: true,
+                ..
+            } => Some(credential_id),
+            Self::Store {
+                v: ADMIN_OP_SCHEMA_V3,
+                id,
+                mode,
+                this_computer_only: Some(true),
+                ..
+            } if !matches!(mode, StoreMode::Create) => Some(id),
+            _ => None,
+        }
     }
 
     fn into_secret_put(self) -> Option<SecretPut> {
@@ -2590,12 +2661,15 @@ fn apply_store(
     approval: ApprovalGuard<'_>,
     items: Option<&[crate::store::SyncResolveCandidate]>,
     this_computer_only: bool,
+    keeps_only_here: bool,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
 ) -> Result<serde_json::Value, StoreOpError> {
     crate::store::refuse_token_key_deposit(id, record.kind)?;
     crate::store::validate_deposit_credential_id(id)?;
     let mut reply = serde_json::json!({"stored": true});
-    let review = if this_computer_only {
+    let review = if keeps_only_here {
+        crate::store::SyncChangeReview::KeepOnlyHere(items)
+    } else if this_computer_only {
         crate::store::SyncChangeReview::MarkThisComputerOnly
     } else {
         crate::store::SyncChangeReview::Person(items)
@@ -2678,6 +2752,7 @@ fn apply_inner(
             ApprovalGuard::for_op(op, context)
         })
         .with_confirmed_flow_pins(confirmed_flow_pins);
+    let keeps_only_here = op.keeps_only_here().is_some();
     match op {
         AdminOpBody::ApprovalPreview { .. } => Err(StoreOpError::Encode(
             "invalid_params: approval preview is only available on the live admin route".into(),
@@ -3026,6 +3101,7 @@ fn apply_inner(
             approval,
             items.as_deref(),
             this_computer_only.unwrap_or(false),
+            false,
             deposit_identity,
         ),
         AdminOpBody::Store {
@@ -3046,6 +3122,7 @@ fn apply_inner(
             approval,
             items.as_deref(),
             this_computer_only.unwrap_or(false),
+            keeps_only_here,
             deposit_identity,
         ),
         AdminOpBody::StoreWithCategories {
@@ -3093,15 +3170,26 @@ fn apply_inner(
             credential_id,
             this_computer_only,
             incarnation,
+            items,
             ..
         } => {
-            store.set_this_computer_only_approved(
-                &credential_id,
-                incarnation.as_deref(),
-                this_computer_only,
-                actor,
-                approval,
-            )?;
+            if keeps_only_here {
+                store.keep_on_this_computer_only_approved(
+                    &credential_id,
+                    incarnation.as_deref(),
+                    items.as_deref(),
+                    actor,
+                    approval,
+                )?;
+            } else {
+                store.set_this_computer_only_approved(
+                    &credential_id,
+                    incarnation.as_deref(),
+                    this_computer_only,
+                    actor,
+                    approval,
+                )?;
+            }
             Ok(serde_json::json!({"this_computer_only": this_computer_only}))
         }
         AdminOpBody::SetIdentity { id, identity, .. } => {

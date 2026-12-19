@@ -296,8 +296,11 @@ pub(in crate::store) fn discard_peer_credential_tx(
         });
         if !discarded.is_empty() {
             for item_id in discarded {
+                // Keep the writer of an item this vault has sent a delete note for:
+                // the note is pruned only once that writer acknowledges it.
                 tx.execute(
-                    "DELETE FROM sync_item_writers WHERE item_id = ?1 AND fingerprint = ?2",
+                    "DELETE FROM sync_item_writers WHERE item_id = ?1 AND fingerprint = ?2
+                     AND NOT EXISTS (SELECT 1 FROM sync_replace_notes n WHERE n.item_id = ?1)",
                     params![item_id, peer.fingerprint],
                 )?;
             }

@@ -2890,6 +2890,10 @@ sync back on resumes updates and is a change that widens access: the daemon hand
 approval at Careful and Locked. Safety presets do not change `secrets_sync`. Use
 `ck auth status --json` or health detail to check whether the vault applied the pause.
 
+To keep one already-synced key on a single computer, run
+`ck auth this-computer-only --id <id>` on that computer: it keeps the value there
+and deletes the key from your other computers (confirm at Careful and Locked).
+
 #### Keep this computer's vault separate
 
 Edit `<config home>/cortexkit/claustrum.jsonc` to opt this computer out of automatic

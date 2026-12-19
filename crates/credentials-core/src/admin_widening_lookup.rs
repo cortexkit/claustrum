@@ -114,9 +114,32 @@ pub(super) fn effects(
             let result = module_secret_move(conn, &mut draft, from, to);
             draft.lookup(result);
         }
-        Classification::Reach(change) => reach(store, conn, &mut draft, change, live),
+        Classification::Reach(change) => {
+            reach(store, conn, &mut draft, change, live);
+            // A marked v3 replacement also deletes the key from the other computers.
+            if let Some(id) = op.keeps_only_here() {
+                let result = keep_only_here(store, conn, &mut draft, id);
+                draft.lookup(result);
+            }
+        }
     }
     draft
+}
+
+/// Deleting a key from the other computers needs the same confirmation as removing
+/// a synced key from all of them; a key with no live sync items stays local only.
+fn keep_only_here(
+    store: &EncryptedStore,
+    conn: &Connection,
+    draft: &mut Draft,
+    id: &str,
+) -> rusqlite::Result<()> {
+    if store.has_live_sync_items(conn, super::super::SyncName::Credential(id))? {
+        draft
+            .effects
+            .insert(WideningEffect::KeepOnlyHere(id.into()));
+    }
+    Ok(())
 }
 
 pub(super) fn display_names(conn: &Connection, draft: &Draft) -> BTreeMap<Principal, String> {
@@ -196,6 +219,7 @@ fn conditional(
                     .insert(item("Sync to all your computers", &[], Some(id)));
             }
         }
+        Predicate::KeepOnlyHere(id) => keep_only_here(store, conn, draft, id)?,
         Predicate::ChargeAllowance {
             id,
             incarnation,

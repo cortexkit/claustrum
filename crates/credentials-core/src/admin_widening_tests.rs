@@ -29,6 +29,48 @@ fn op(name: &str, mut fields: Value) -> AdminOpBody {
 }
 
 #[test]
+fn only_the_v2_mark_and_clearing_can_prompt_for_this_computer_only() {
+    let setter = |v: u32, value: bool| {
+        op(
+            "set_this_computer_only",
+            json!({"v": v, "credential_id": KEY, "this_computer_only": value}),
+        )
+    };
+    assert_eq!(setter(1, true).widening_class(), WideningClass::Never);
+    assert_eq!(setter(2, true).widening_class(), WideningClass::Conditional);
+    assert_eq!(
+        setter(1, false).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(
+        setter(2, false).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(setter(2, true).keeps_only_here(), Some(KEY));
+    assert_eq!(setter(1, true).keeps_only_here(), None);
+    assert_eq!(setter(2, false).keeps_only_here(), None);
+    // Only setting the mark with v2 takes a reviewed set.
+    let items = json!([{"item_id": "a".repeat(32), "version": 1}]);
+    let with_items = |v: u32, value: bool| {
+        op(
+            "set_this_computer_only",
+            json!({"v": v, "credential_id": KEY, "this_computer_only": value, "items": items}),
+        )
+    };
+    assert!(with_items(2, true).validate_sync_items().is_ok());
+    assert!(with_items(2, false).validate_sync_items().is_err());
+    assert!(!with_items(1, true).has_valid_schema_version());
+    assert!(with_items(2, true).has_valid_schema_version());
+    // A key with no live sync items keeps the mark local and needs no confirmation.
+    let (_dir, store) = rig();
+    store.create(KEY, &api_record()).unwrap();
+    assert!(store
+        .plan_admin_widening(&setter(2, true), &[])
+        .effects
+        .is_empty());
+}
+
+#[test]
 fn approval_preview_serialization_blanks_all_secret_material() {
     let payload = b"payload sentinel";
     let record = crate::VaultRecord::new_oauth(

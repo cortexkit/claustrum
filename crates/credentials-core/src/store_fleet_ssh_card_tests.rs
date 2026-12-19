@@ -291,6 +291,15 @@ fn file_with_approvals(store: &EncryptedStore, id: &str, card_id: &str) -> Value
 
 /// Apply one consent feed page holding `record`, then verify waiting local answers.
 fn feed_and_settle(store: &EncryptedStore, machine: &str, record: Value) {
+    feed(store, record);
+    store
+        .settle_fleet_card_answers(&keys(store, machine), NOW)
+        .unwrap();
+}
+
+/// Apply one consent feed page holding `record` without verifying any answer. Answer intake
+/// checks an answer's sizes and its match with the card; the signature waits for the key book.
+fn feed(store: &EncryptedStore, record: Value) {
     let since = store.access_answers_cursor().unwrap();
     store
         .apply_consent_answers_page_with_agent_cards(
@@ -301,9 +310,6 @@ fn feed_and_settle(store: &EncryptedStore, machine: &str, record: Value) {
             &[record],
             || NOW,
         )
-        .unwrap();
-    store
-        .settle_fleet_card_answers(&keys(store, machine), NOW)
         .unwrap();
 }
 
@@ -619,4 +625,105 @@ fn use_sudo(store: &EncryptedStore) -> Option<Value> {
         crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
         crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
     }
+}
+
+/// A fresh fleet vault whose only open card has been sent to Approvals as `card-1`, with
+/// the card's request id and filed statement.
+fn filed_card(tag: &str) -> (TestTempDir, EncryptedStore, String, Vec<u8>) {
+    let (root, store) = setup(tag, SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    let (id, statement) = open_card(&store);
+    file_with_approvals(&store, &id, "card-1");
+    (root, store, id, statement)
+}
+
+/// A `once` envelope for the card that is exactly `size` bytes long. The device fingerprint
+/// is padded to reach that size; intake compares it only with the envelope's own field, so
+/// the padding first matters when the key book is asked for that device.
+fn envelope_of_size(id: &str, statement: &[u8], size: usize) -> Vec<u8> {
+    let unpadded = envelope(id, statement, "once", "").len();
+    let bytes = envelope(id, statement, "once", &"f".repeat(size - unpadded));
+    assert_eq!(bytes.len(), size);
+    bytes
+}
+
+/// A feed record answering a local-only card `allow` with `envelope` and `signature` as sent.
+fn signed_record(card_id: &str, envelope: &[u8], signature: &[u8]) -> Value {
+    json!({"state":"answered","kind":"secret_use","elicitation_id":card_id,
+        "answered_choice_id":"allow",
+        "secret_use_envelope_b64url":URL_SAFE_NO_PAD.encode(envelope),
+        "secret_use_signature_b64url":URL_SAFE_NO_PAD.encode(signature)})
+}
+
+/// A `once` envelope for the card and the approver's DER signature over it, chosen so the
+/// signature is 72 bytes long: the longest DER encoding of a P-256 ECDSA signature, and the
+/// answer's signature limit. ECDSA signing here is deterministic, so the search moves the
+/// issue time until both signature integers need a leading zero byte.
+fn longest_signed_envelope(id: &str, statement: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    (0..64)
+        .find_map(|offset| {
+            let issued = (NOW + offset) as u64;
+            let bytes = ApprovalEnvelope {
+                v: "ck-secret-use-envelope/v1".into(),
+                items: vec![ApprovalItem {
+                    request_id: id.into(),
+                    statement_sha256: sha256_hex_of_bytes(statement),
+                }],
+                decision: "allow".into(),
+                duration: "once".into(),
+                grant_expires_at_ms: issued + 600_000,
+                device_fingerprint: approver_fingerprint(),
+                issued_at_ms: issued,
+            }
+            .canonical_bytes()
+            .unwrap();
+            let signature: Signature = approver().sign(&bytes);
+            let der = signature.to_der().as_bytes().to_vec();
+            (der.len() == 72).then_some((bytes, der))
+        })
+        .expect("one of 64 issue times gives a longest DER signature")
+}
+
+// The boundary tests below write their sizes out rather than reading the limit constants,
+// so a changed limit fails them instead of moving the boundary along with it.
+
+#[test]
+fn answer_envelope_accepts_16384_decoded_bytes_and_refuses_16385() {
+    // At the limit, intake keeps the answer for the key book to verify.
+    let (_root, store, id, statement) = filed_card("fleet-answer-envelope-at-limit");
+    let answer = envelope_of_size(&id, &statement, 16_384);
+    feed(&store, allow_record("card-1", &answer));
+    assert!(store.fleet_card_answers_unverified(NOW).unwrap());
+    assert_eq!(open_cards(&store), 1);
+
+    // One byte more voids the answer at intake: the card closes and nothing waits or grants.
+    let (_root, store, id, statement) = filed_card("fleet-answer-envelope-over-limit");
+    let answer = envelope_of_size(&id, &statement, 16_385);
+    feed(&store, allow_record("card-1", &answer));
+    assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+    assert_eq!(open_cards(&store), 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
+}
+
+#[test]
+fn answer_signature_accepts_72_decoded_bytes_and_refuses_73() {
+    // A signature at the limit passes intake, verifies and grants.
+    let (_root, store, id, statement) = filed_card("fleet-answer-signature-at-limit");
+    let (answer, signature) = longest_signed_envelope(&id, &statement);
+    feed(&store, signed_record("card-1", &answer, &signature));
+    assert!(store.fleet_card_answers_unverified(NOW).unwrap());
+    store
+        .settle_fleet_card_answers(&keys(&store, SSH_MACHINE), NOW)
+        .unwrap();
+    assert_eq!(once_grants(&store), 1);
+
+    // One byte more voids the answer at intake, before any signature check runs.
+    let (_root, store, id, statement) = filed_card("fleet-answer-signature-over-limit");
+    let (answer, mut signature) = longest_signed_envelope(&id, &statement);
+    signature.push(0);
+    assert_eq!(signature.len(), 73);
+    feed(&store, signed_record("card-1", &answer, &signature));
+    assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+    assert_eq!(open_cards(&store), 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
 }

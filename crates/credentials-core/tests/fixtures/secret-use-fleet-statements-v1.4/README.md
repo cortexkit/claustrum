@@ -73,6 +73,19 @@ machine id and falls back to `Unknown computer ‹33333333›`.
   `envelope_b64url` and no `signature_b64url` refuses
   `elicitation_invalid_answer`, and the operator's follow-up read shows the
   card still `pending`.
+- `local-desktop-v4-*` and `local-desktop-local-v2-*`: fleet cards that this
+  computer's vault files from `reserved:claustrum` (a v4 agent-secret statement
+  and a local v2 sudo statement with `durations: ["once"]`), answered on this
+  computer's trusted Desktop route: unscoped, non-federated, and stamped
+  `operator_app: alfonso-desktop` by the daemon. Each prefix has `list.json`
+  and `get.json` reads with `clientFeatures: ["secret-use-approval",
+  "secret-use-envelope"]`; `allow.json` and `decline.json`, choice-only answers
+  on two cards; `allow-requester-get.json` and `decline-requester-get.json`,
+  the vault's reads of each answered card; `envelope-refusal.json`, an `allow`
+  carrying `envelope_b64url`, refused `invalid_params` as an extra member; and
+  `signature-refusal.json`, an `allow` carrying `envelope_b64url` and
+  `signature_b64url`, refused `elicitation_invalid_answer` because only a
+  paired phone or Desktop can sign. Both refusals leave both cards pending.
 
 ## Changes since the `secret-use-fleet-statements-v1` tag
 
@@ -109,6 +122,23 @@ unchanged.
   `envelope_b64url` and `signature_b64url`. Without the signature the vault
   cannot verify the answer and grants nothing, so Approvals refuses it and the
   card stays pending. Add `v4-unsigned-answer.json` and `v4-unsigned-get.json`.
+- `SHA256SUMS` records the new files and this README.
+
+## Changes since the `secret-use-fleet-statements-v1.3` tag
+
+To be tagged `secret-use-fleet-statements-v1.4`. Every v1.3 JSON file is
+unchanged.
+
+- A fleet card that this computer's vault filed and that this computer's
+  trusted Desktop answers stays unsigned. The Desktop first asks the vault to
+  authorize an `allow` through the vault's operator route, then sends
+  `consent.answer` with only `elicitationId`, `choiceId` and `clientFeatures`.
+  Approvals records `answeredSurface: "operator_app"` with no `answeredDevice`
+  and no envelope, and the vault's read carries no `secret_use_answer`,
+  envelope or signature. An envelope on this route is refused
+  `invalid_params` as an extra member; a signature, with or without the
+  envelope, is refused `elicitation_invalid_answer`. Add the
+  `local-desktop-v4-*` and `local-desktop-local-v2-*` samples.
 - `SHA256SUMS` records the new files and this README.
 
 Regenerate all JSON files, or append `--check` to compare without writing:

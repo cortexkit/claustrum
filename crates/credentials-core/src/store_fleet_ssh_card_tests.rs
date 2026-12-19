@@ -26,10 +26,10 @@ const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.3";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.4";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.3` tag of its repository.
-const SUMS_SHA256: &str = "73ab27eb9194b43d7f8709dd9a369c10fa5c3a20929465cdd52ca990dbf9475f";
+/// the `secret-use-fleet-statements-v1.4` tag of its repository.
+const SUMS_SHA256: &str = "9baaf98f9990ddc21c341c24915e00df908307ca755d5c6d82c3ef83a4aba1e4";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -622,7 +622,7 @@ fn seed_secret(
                 path_prefix: text("path_prefix"),
                 location: location.map(str::to_owned),
                 origin: text("origin"),
-                rules: None,
+                rules: fields.get("rules").cloned(),
                 origins: None,
                 program: text("program"),
                 r#use: text("use"),
@@ -826,6 +826,255 @@ fn recorded_vault_worker_filing_is_the_card_the_vault_files() {
     item["request_id"] = json!(id);
     item["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(adopted));
     assert_eq!(params, recorded["params"]);
+}
+
+/// One of Approvals' `local-desktop-*` sample sets: fleet cards this computer's vault filed
+/// and this computer's trusted Desktop answered with a bare choice, through Approvals'
+/// `consent.answer`, after the vault's own operator route authorized the `allow`.
+#[derive(Clone, Copy, Debug)]
+enum LocalDesktop {
+    /// A v4 agent-secret statement for the API key `key` under extended `rules`.
+    AgentSecret,
+    /// A local v2 `sudo` statement offering only `once`.
+    Sudo,
+}
+
+impl LocalDesktop {
+    const ALL: [Self; 2] = [Self::AgentSecret, Self::Sudo];
+
+    /// The sample `local-desktop-<set>-<suffix>.json`, checked against `SHA256SUMS`.
+    fn sample(self, suffix: &str) -> Value {
+        let set = match self {
+            Self::AgentSecret => "v4",
+            Self::Sudo => "local-v2",
+        };
+        pinned_json(&format!("local-desktop-{set}-{suffix}.json"))
+    }
+
+    /// The vault's recorded `consent.get` of an answered card: `allow` reads card `el_1`
+    /// and `decline` reads card `el_2`.
+    fn vault_read(self, choice: &str) -> Value {
+        self.sample(&format!("{choice}-requester-get"))["reply"]["result"].clone()
+    }
+
+    fn call(self) -> SecretUse {
+        match self {
+            Self::AgentSecret => agent_call(asking(), api_target("/repos/a/issues")),
+            Self::Sudo => sudo_call(),
+        }
+    }
+
+    /// A fleet vault on the computer the samples name (both sets name `SSH_MACHINE`), holding
+    /// the secret at the incarnation and scope the samples' statements carry.
+    fn vault(self, tag: &str) -> (TestTempDir, EncryptedStore) {
+        let (root, store) = setup(tag, SSH_MACHINE);
+        match self {
+            Self::AgentSecret => {
+                // Extended `rules` need the multi-host feature.
+                store
+                    .set_secret_multi_host_audited(
+                        true,
+                        AuditCtx::admin(AuditOp::SecretMultiHostSet),
+                    )
+                    .unwrap();
+                seed_secret(
+                    &store,
+                    ("key", AGENT_SECRET_INCARNATION),
+                    (
+                        "agent_api_key",
+                        &json!({"rules":[{"host":"*.example.test","path_prefix":"/repos/a"}]}),
+                        Some("header:X-Api-Key"),
+                    ),
+                    agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+                        b"k".to_vec(),
+                    )),
+                )
+            }
+            Self::Sudo => seed_sudo(&store),
+        }
+        (root, store)
+    }
+
+    /// Ask the vault for the samples' use: the released reply, or `None` while it needs
+    /// approval. The head's stamp names no agent, so the vault prepares no fleet grant and
+    /// files the statement alone as a `secret_use` card, which is the card these samples
+    /// record. (A `sudo` card is filed that way whatever the stamp names.)
+    fn use_secret(self, store: &EncryptedStore) -> Option<Value> {
+        let scope = asking();
+        let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+            scope: &scope,
+            agent_id: None,
+        };
+        match store
+            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || NOW)
+            .unwrap()
+        {
+            crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
+            crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
+            crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
+        }
+    }
+
+    /// File the card the vault's recorded `read` names: ask for the use, give the card the
+    /// recorded request id, and send it to Approvals under the recorded card id. Returns the
+    /// body the vault sent, with the request id it was filed under replaced by the recorded
+    /// one, and the statement bytes the card now holds.
+    fn file(self, store: &EncryptedStore, read: &Value) -> (Value, Vec<u8>) {
+        assert_eq!(self.use_secret(store), None, "{self:?}");
+        assert_eq!(open_cards(store), 1);
+        let (filed, statement) = open_card(store);
+        let id = read["dedup_key"].as_str().unwrap();
+        let adopted = adopt_request_id(store, id);
+        let card_id = read["elicitation_id"].as_str().unwrap();
+        // The stored body keeps the random id the card was filed under, in the dedup key,
+        // the item's id and the statement; check each, then give all three the recorded id.
+        let mut body = file_with_approvals(store, id, card_id);
+        assert_eq!(body["dedup_key"], json!(filed));
+        body["dedup_key"] = json!(id);
+        let item = &mut body["secret_use"]["items"][0];
+        assert_eq!(item["request_id"], json!(filed));
+        assert_eq!(decoded(&item["statement_b64url"]), statement);
+        item["request_id"] = json!(id);
+        item["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(&adopted));
+        (body, adopted)
+    }
+}
+
+fn grants(store: &EncryptedStore) -> i64 {
+    count(store, "SELECT COUNT(*) FROM secret_grants")
+}
+
+#[test]
+fn recorded_local_desktop_cards_are_the_cards_the_vault_files() {
+    for set in LocalDesktop::ALL {
+        for choice in ["allow", "decline"] {
+            let read = set.vault_read(choice);
+            let (_root, store) = set.vault(&format!("local-desktop-{set:?}-{choice}"));
+            let (body, _) = set.file(&store, &read);
+            // Approvals' read returns the vault's filing as sent: its kind, its dedup key
+            // (the request id) and the statement bytes.
+            assert_eq!(
+                body,
+                json!({"kind":read["kind"],"dedup_key":read["dedup_key"],
+                    "secret_use":read["secret_use"]}),
+                "{set:?} {choice}"
+            );
+            assert_eq!(read["requester_label"], "reserved:claustrum");
+        }
+        // The Desktop reviewed and answered those same statement bytes.
+        let items = |choice: &str| set.vault_read(choice)["secret_use"]["items"].clone();
+        let list = set.sample("list")["reply"]["result"]["records"].clone();
+        let desktop_reads = [
+            ("allow", list[0].clone()),
+            ("decline", list[1].clone()),
+            ("allow", set.sample("get")["reply"]["result"].clone()),
+            (
+                "allow",
+                set.sample("allow")["reply"]["result"]["elicitation"].clone(),
+            ),
+            (
+                "decline",
+                set.sample("decline")["reply"]["result"]["elicitation"].clone(),
+            ),
+        ];
+        for (choice, card) in desktop_reads {
+            assert_eq!(
+                card["secretUse"]["items"],
+                items(choice),
+                "{set:?} {choice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recorded_local_desktop_allow_settles_the_operator_route_grant() {
+    for set in LocalDesktop::ALL {
+        let read = set.vault_read("allow");
+        assert_eq!(read["answered_choice_id"], "allow");
+        assert_eq!(read["answered_surface"], "operator_app");
+        for unsigned in [
+            "secret_use_answer",
+            "secret_use_envelope_b64url",
+            "secret_use_signature_b64url",
+        ] {
+            assert!(read.get(unsigned).is_none(), "{set:?} {unsigned}");
+        }
+
+        // The trusted Desktop first authorizes the `allow` through the vault's operator
+        // route: an unsigned `secret.approve` claim naming this computer, committed after
+        // the Desktop confirmed it.
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-operator-allow"));
+        let (_, statement) = set.file(&store, &read);
+        let id = read["dedup_key"].as_str().unwrap();
+        store
+            .set_secret_desktop_confirm_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            )
+            .unwrap();
+        let claim = envelope(id, &statement, "once", SSH_MACHINE);
+        let DesktopApprovalCheck::Confirm(plan) = store
+            .check_desktop_approval(
+                DesktopApprovalOp::Secret,
+                claim,
+                Some(read["elicitation_id"].as_str().unwrap().into()),
+                NOW,
+            )
+            .unwrap()
+        else {
+            panic!("the trusted Desktop answers a {set:?} card unsigned");
+        };
+        assert_eq!(
+            store.commit_desktop_approval(plan, || NOW).unwrap(),
+            json!({"results":[{"request_id":id,"outcome":"granted"}]})
+        );
+        assert_eq!(once_grants(&store), 1, "{set:?}");
+
+        // The vault then reads Approvals' record of the choice-only `allow`. It holds no
+        // envelope, so it adds nothing to the operator route's grant and takes nothing away.
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 1, "{set:?}");
+        assert_eq!(once_grants(&store), 1, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+        assert!(set.use_secret(&store).is_some(), "{set:?}");
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+
+        // Without the operator route the same recorded `allow` grants nothing: it closes the
+        // card, and the next use files a new one.
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-choice-only"));
+        set.file(&store, &read);
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        assert_ne!(open_card(&store).0, id, "{set:?}");
+    }
+}
+
+#[test]
+fn recorded_local_desktop_decline_closes_the_card_without_a_grant() {
+    for set in LocalDesktop::ALL {
+        let read = set.vault_read("decline");
+        assert_eq!(read["answered_choice_id"], "decline");
+        assert_eq!(read["answered_surface"], "operator_app");
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-decline"));
+        set.file(&store, &read);
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        // A card filed without a head's fleet grant leaves no cooldown: the next use files a
+        // new card at once.
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        assert_eq!(open_cards(&store), 1, "{set:?}");
+        assert_ne!(
+            open_card(&store).0,
+            read["dedup_key"].as_str().unwrap(),
+            "{set:?}"
+        );
+    }
 }
 
 /// A fresh fleet vault whose only open card has been sent to Approvals as `card-1`, with

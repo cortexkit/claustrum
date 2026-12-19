@@ -1,0 +1,18 @@
+{
+  "method": "consent.answer",
+  "params": {
+    "choiceId": "allow",
+    "clientFeatures": [
+      "secret-use-approval",
+      "secret-use-envelope"
+    ],
+    "elicitationId": "el_1",
+    "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI1NDY5M2I3NmZhZWEyMjhlYzMzYjkwZDA5OWEzMWQ2MjczMjFkYTM2NWVjNWU5OTgyMzhjYTg3YzM0MDYxYmYwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9"
+  },
+  "reply": {
+    "error": {
+      "code": "invalid_params",
+      "message": "secret_use answers take only an id, a choice and clientFeatures"
+    }
+  }
+}

@@ -24077,6 +24077,10 @@ mod tests {
     ///             status and a fixed reason; never any header, response body or error text
     ///   warn!     skipped declaration: module id and digest from the daemon's bind attestation, fixed reasons and indices; never entry values, grants_json or request fields
     ///   warn!     declaration persistence failure: module id and digest from the daemon's bind attestation and fixed text; never entry values, grants_json or request fields
+    ///   info!     reserved module bind attestation, once per module and outcome: module
+    ///             id, the attested claim, first-party flag and origin, whether a
+    ///             declaration was present and whether it was admitted; never the
+    ///             declaration body, its digest or any token
     ///   warn!     invalid settings references: module id, approved generation and
     ///             fixed text only; never reference values
     ///   warn!     settings reference persistence failure: module id and approved
@@ -24242,7 +24246,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 58, 0),
+            (3, 4, 1, 59, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

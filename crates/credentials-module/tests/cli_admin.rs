@@ -10978,8 +10978,17 @@ fn drive_anthropic_oauth_login(
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    while let Ok(line) = rx.try_recv() {
-        output.push_str(&line);
+    // The child has exited, but the reader thread may not have forwarded its last
+    // lines yet. Drain until the reader hangs up at end of output, not until the
+    // channel is momentarily empty, or the final "logged in" line can be lost.
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => output.push_str(&line),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("login output did not end after exit; output so far: {output}")
+            }
+        }
     }
     let stderr = stderr_thread.join().unwrap();
     let combined = output + &stderr;

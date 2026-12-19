@@ -6539,8 +6539,10 @@ sign-in the desktop can start, plus the token-key row, sorted by `id`. Several r
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 when `login.start` with that `provider` and `id` would start it, supplying `resource`
 when required. The daemon
-does not serve Google OAuth or the Cursor, Devin, Snowflake, and DigitalOcean
-sign-in drivers, so those rows are absent; `apikey:google` is listed. App
+does not serve the Cursor, Devin, Snowflake, and DigitalOcean
+sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
+`google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
+`browser` rows, and `apikey:google` is a `key` row. App
 Store Connect is the exception to the `login.start` rule and uses
 [`key.create`](#keycreate).
 
@@ -11213,17 +11215,19 @@ The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
-**Labelled API keys.** In `key` mode, `id` is the API-key row's default id
-(`apikey:<provider>`) or that id with one `:label`, which adds another key for
-the same provider, such as `apikey:openai:work` beside `apikey:openai`. The
-label follows the [`apikey.create`](#apikeycreate) naming rule: it is nonempty
-and contains no `:`, whitespace, control characters or `|`. Any other `apikey:`
-id is refused with the permanent `invalid_params` result error before provider
-I/O or storage, whatever `replace` says. This applies when signing in again by
-id too. The [labelled key samples](../crates/credentials-module/tests/fixtures/login-labelled-key-v1/README.md)
+**Labelled ids.** In every mode, `id` is the row's default id or that id with
+one `:label`, which adds another account for the same provider: `apikey:openai:work`
+beside `apikey:openai` in `key` mode, or `antigravity:google:work` beside
+`antigravity:google` in browser mode. The label follows the
+[`apikey.create`](#apikeycreate) naming rule: it is nonempty and contains no `:`,
+whitespace, control characters or `|`. Any other id is refused with the permanent
+`invalid_params` result error before provider I/O, a session or an audit row,
+whatever `replace` and `device` say. This applies when signing in again by id
+too. The [labelled key samples](../crates/credentials-module/tests/fixtures/login-labelled-key-v1/README.md)
 show a second OpenAI key started, completed and listed beside the first, the
 `exists` refusal for the same id with `replace: false`, and `invalid_params` for
-a label with a space.
+a label with a space; the [Google sign-in samples](../crates/credentials-module/tests/fixtures/login-google-v1/README.md)
+show the same for a second Antigravity account.
 
 **Signing in again by id.** `provider` may be omitted to sign in again to a
 stored login. Then `id` and `replace: true` are both required (otherwise
@@ -11234,8 +11238,9 @@ then starts exactly as if that `provider` had been sent with the same `id`,
 `device`, `account_id` and `resource`: `device: true` on an API-key row is still
 `invalid_params`, and a row that prompts for an account id still needs
 `account_id`. `copilot:github` starts its device login, `apikey:google` a key
-session, and an OAuth row its browser login. An id that matches no entry or more
-than one, or whose entry the desktop cannot sign in to (Google OAuth, Snowflake and
+session, and an OAuth row (including `oauth:google` and `antigravity:google`) its
+browser login. An id that matches no entry or more
+than one, or whose entry the desktop cannot sign in to (Snowflake and
 the other proprietary drivers), is `provider_required` (`permanent`): ask the
 person to choose the provider. With `provider` given, behavior is unchanged.
 
@@ -11252,10 +11257,36 @@ and epoch. The modes and their public fields are:
 
 `account_id` is a string required only for a key row that prompts for one; it
 is invalid elsewhere. `device: true` on a key session or on a wire that does
-not serve device login is also invalid. Google OAuth and proprietary drivers
+not serve device login is also invalid. Proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
-Google OAuth and is refused, while `apikey:google` can start in `key` mode.
+Gemini CLI's Google sign-in, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+**Gemini CLI and Antigravity sign-in.** `provider: "google"` (default id
+`oauth:google`) and `provider: "antigravity"` (default id `antigravity:google`)
+run the same Google sign-in as `ck auth login --provider google|antigravity` and
+store the same record. They start in `loopback` mode on the one redirect each
+Google client is registered for: `http://127.0.0.1:8085/oauth2callback` for
+Gemini CLI and `http://127.0.0.1:51121/callback` for Antigravity. Google shows no
+code to paste, so if that port is taken the start is refused with
+`login_port_busy`; there is no `paste` mode. The person can still paste the
+browser's full callback URL into `login.complete` while the listener waits. The
+authorization URL asks for offline access with `prompt=consent` and carries no
+PKCE challenge: Google's installed-app clients authenticate the code exchange
+with their public client secret. `device: true`, `connect_ref`, `media`,
+`resource`, `client_id`, `client_secret` and `scopes` are `invalid_params`.
+
+After the exchange, Antigravity looks up (or provisions on the free tier) the
+Google Code Assist project and stores it with the refresh token; Gemini CLI does
+not. Both read the account email from Google's userinfo when it is available and
+store it as both `account_id` and `email`. A rejected or expired code (HTTP 400
+from Google's token endpoint) ends with the terminal event
+`{event:"failed",reason:"callback_invalid"}`. Any other token endpoint failure,
+or an Antigravity project that cannot be found or provisioned, ends with
+`reason:"provider_error"`. Neither stores a credential or changes the prior one.
+The [Google sign-in samples](../crates/credentials-module/tests/fixtures/login-google-v1/README.md)
+record start, watch and complete for both providers, signing in again by id, a
+second Antigravity account under a labelled id, and the refusals.
 
 **Google Workspace sign-in.** For `provider: "google-workspace"`, provide
 `client_id` and `client_secret` as nonempty strings for your own Google Desktop
@@ -11264,7 +11295,10 @@ client. `scopes` is an optional array of additional scope strings. These three
 fields are valid only for Google Workspace and Slack, on the trusted desktop route described
 above. A different caller receives the existing `operator_carrier_required`
 route error. A partial client pair, wrong types, or these fields on another
-provider are `invalid_params` (permanent). Workspace refuses `connect_ref`,
+provider are `invalid_params` (permanent). A replacement without client fields
+on an id with no record (the account was removed) is the uniform `not_found`
+`Response` at start, as when signing in again by id; without `replace`, a new
+id with no client fields stays `invalid_params`. Workspace refuses `connect_ref`,
 `resource` and `device: true`.
 
 Google's fixed authorization and token endpoints use PKCE S256, a loopback
@@ -11291,15 +11325,21 @@ The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtur
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the authorize URL, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
 show verified and unverified identity in the connector reader's listing.
 
 **Slack sign-in.** For `provider: "slack"`, use the `client_id` and `client_secret`
 of your own internal Slack app configured for Slack MCP Server. On replacement
 (`replace: true`), omit both to reuse the sealed app client. The same field and
-trusted-route rules as Google Workspace apply. Slack uses `loopback` mode and
-refuses `connect_ref`, `resource` and `device: true`.
+trusted-route rules as Google Workspace apply, including the uniform
+`not_found` for a replacement without client fields on an id with no record.
+Slack uses `loopback` mode and refuses `connect_ref`, `resource` and
+`device: true`.
 
 The fixed Slack authorization endpoint uses PKCE S256 and requests the union of
 the optional `scopes` array and any previously granted scopes as `user_scope`.
@@ -11321,7 +11361,11 @@ The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-si
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the `user_scope` field, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything

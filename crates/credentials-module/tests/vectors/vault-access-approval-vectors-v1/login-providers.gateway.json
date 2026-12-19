@@ -91,6 +91,14 @@
         {
           "account_id": "none",
           "device_option": false,
+          "display_name": "Antigravity",
+          "id": "antigravity:google",
+          "mode": "browser",
+          "provider": "antigravity"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
           "display_name": "302.AI",
           "id": "apikey:302ai",
           "mode": "key",
@@ -2271,6 +2279,14 @@
           "id": "oauth:anthropic",
           "mode": "browser",
           "provider": "anthropic"
+        },
+        {
+          "account_id": "none",
+          "device_option": false,
+          "display_name": "Gemini",
+          "id": "oauth:google",
+          "mode": "browser",
+          "provider": "google"
         },
         {
           "account_id": "none",

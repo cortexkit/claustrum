@@ -451,6 +451,56 @@ fn declaration_warn_once(module: &str, digest: Option<&str>, reasons: &impl std:
     }
 }
 
+/// Log once, for each reserved module, every distinct way its bind attestation was
+/// judged, so an operator can tell why the module's declared grants did or did not
+/// arrive on this computer: a claim other than `own`, a caller the daemon does not
+/// count as first party, no declaration in the attestation, or a refusal after those
+/// checks. The line carries only the attestation's claim, first-party flag, origin,
+/// whether a declaration was present, and whether it was admitted; never the
+/// declaration body, its digest or any token. Like `declaration_warn_once`, the
+/// memory is keyed by the daemon-stamped module id, and each module adds at most one
+/// key per combination of a few fixed values.
+fn bind_attestation_info_once(
+    module: &str,
+    caller: Option<&subc_protocol::peer::CallerAttestation>,
+    admitted: bool,
+) {
+    use subc_protocol::peer::{CallerClaim, CallerOrigin};
+    type OutcomeKeys = Mutex<HashSet<(String, &'static str, bool, bool, bool)>>;
+    static LOGGED: OnceLock<OutcomeKeys> = OnceLock::new();
+    let claim = caller.map_or("absent", |caller| match caller.claim {
+        CallerClaim::Own => "own",
+        CallerClaim::Brokered => "brokered",
+        CallerClaim::Relay => "relay",
+        CallerClaim::Legacy => "legacy",
+        _ => "unknown",
+    });
+    let origin = caller.map_or("absent", |caller| match caller.origin {
+        CallerOrigin::Release => "release",
+        CallerOrigin::Development => "development",
+        _ => "other",
+    });
+    let first_party = caller.is_some_and(|caller| caller.first_party);
+    let declared = caller.is_some_and(|caller| caller.declaration.is_some());
+    if LOGGED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert((module.to_owned(), claim, first_party, declared, admitted))
+    {
+        let declaration = if declared { "present" } else { "absent" };
+        tracing::info!(
+            %module,
+            %claim,
+            first_party,
+            %declaration,
+            admitted,
+            %origin,
+            "bind attestation"
+        );
+    }
+}
+
 fn settings_refs_warn_once(module: &str, generation: u64) {
     type WarningKeys = Mutex<HashSet<(String, u64)>>;
     static WARNED: OnceLock<WarningKeys> = OnceLock::new();
@@ -845,19 +895,33 @@ impl AdminSurface {
         harness: &str,
         caller: Option<&subc_protocol::peer::CallerAttestation>,
     ) -> DeclaredGrantSet {
-        use crate::federation::RouteCaller;
-        use subc_protocol::peer::CallerClaim;
         let Principal::Reserved { module_id } = principal else {
             return DeclaredGrantSet::empty();
         };
-        let Some(caller) =
-            caller.filter(|caller| caller.claim == CallerClaim::Own && caller.first_party)
-        else {
-            return DeclaredGrantSet::empty();
-        };
+        let admitted = self.admit_reserved_declaration(module_id, principal, harness, caller);
+        bind_attestation_info_once(module_id, caller, admitted.is_some());
+        admitted.unwrap_or_else(DeclaredGrantSet::empty)
+    }
+
+    /// The declared grants a reserved module's bind may use, or `None` when the bind's
+    /// attestation is refused: the claim is not `own`, the caller is not first party,
+    /// the route maps to a different principal, the declaration and its digest disagree,
+    /// or the store could not record what was seen. A bind that passes every check but
+    /// carries no declaration is admitted with an empty set.
+    fn admit_reserved_declaration(
+        &self,
+        module_id: &str,
+        principal: &Principal,
+        harness: &str,
+        caller: Option<&subc_protocol::peer::CallerAttestation>,
+    ) -> Option<DeclaredGrantSet> {
+        use crate::federation::RouteCaller;
+        use subc_protocol::peer::CallerClaim;
+        let caller =
+            caller.filter(|caller| caller.claim == CallerClaim::Own && caller.first_party)?;
         if !matches!(self.map_caller(principal, harness), RouteCaller::Principal(ref mapped) if mapped.as_ref() == Some(principal))
         {
-            return DeclaredGrantSet::empty();
+            return None;
         }
         let (grants, skipped_count) =
             match (&caller.declaration, caller.declaration_digest.as_deref()) {
@@ -878,7 +942,7 @@ impl AdminSurface {
                         caller.declaration_digest.as_deref(),
                         &"partial_attestation",
                     );
-                    return DeclaredGrantSet::empty();
+                    return None;
                 }
             };
         let origin = serde_json::to_value(caller.origin).ok();
@@ -896,9 +960,9 @@ impl AdminSurface {
             .is_err()
         {
             tracing::warn!(module = %module_id, digest = ?caller.declaration_digest, "declared grant row unavailable; bind has no declared authority");
-            return DeclaredGrantSet::empty();
+            return None;
         }
-        grants
+        Some(grants)
     }
 
     pub fn connector_admission(&self, channel: u16, epoch: u32) -> ConnectorAdmission {

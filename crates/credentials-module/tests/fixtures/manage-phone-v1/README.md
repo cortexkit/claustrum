@@ -33,8 +33,12 @@ holds:
   an Antigravity sign-in under its real catalog id, so its row carries the
   same `name` and `fusiform_provider_id` (`google`) a live Antigravity row
   does, with the reported problem `provider_verification_required`; the fixture
-  vault's `apikey:dead`, which is in `needs_reauth` (`key_refused`); and the
-  sync fixture's `apikey:sync-listing` with its two same-name candidates.
+  vault's `apikey:dead`, which is in `needs_reauth` (`key_refused`);
+  `apikey:openai:manage-synced`, which sync brings from the `dddd…` computer in
+  one version, so its row has `sync` with one item and no same-name choice
+  (its `groups` is `["custom"]`, the category sync carries with it);
+  and the sync fixture's `apikey:sync-listing` with its two same-name
+  candidates.
   Every row the producer seeds has a `name` other than its id. Only the three
   rows it takes from shared fixtures, `apikey:active`, `apikey:dead` and
   `apikey:sync-listing`, match no catalog entry, so their `name` falls back
@@ -57,12 +61,15 @@ holds:
 The phone sends `items` exactly when the listing row it acts on carries a
 `sync` member, copying `sync.items` as `{item_id, version}`. The samples
 follow that rule: every plain case acts on the this-computer-only fixture key,
-whose row has no `sync`, and sends no `items`; every `success.synced` and
-`reviewed_set.*` case acts on the sync fixture's `apikey:sync-listing`, whose
-row has `sync`, and sends `items` (read from that case's own vault, so the
-versions can differ from the listing's). Only the `invalid_params.items`
-refusals break the rule, on purpose. The test checks this for every recorded
-request that names a credential.
+whose row has no `sync`, and sends no `items`; every `success.synced` case
+acts on `apikey:openai:manage-synced` and sends its listed item; every
+`reviewed_set.conflict` case acts on the sync fixture's `apikey:sync-listing`
+and sends both its listed items. Two kinds of refusal break the rule, on
+purpose: `invalid_params.items`, and `reviewed_set.stale`, which sends the
+version `apikey:sync-listing` had before sync replaced it on that case's own
+vault. The test checks every other recorded request that names a credential:
+`items` is sent exactly when the row has `sync`, and is then the row's
+`sync.items` as `{item_id, version}`, in any order.
 
 The phone is `fed-phone:11111111111111111111111111111111`. The vault's own
 `fed-computer:` id comes from the `self` key in Callosum's pairing roster. All

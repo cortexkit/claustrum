@@ -314,23 +314,32 @@ fn local_key(store: &EncryptedStore) -> String {
     local_incarnation(store, ID)
 }
 
-/// The reviewed set the phone read for the synced key.
-fn reviewed(store: &EncryptedStore) -> Value {
-    serde_json::to_value(store.sync_items_for("credential", KEY_ID).unwrap()).unwrap()
+/// Store [`SYNCED`] as sync brings it from one other computer: a single version, so
+/// its `connectors.list` row's `sync.items` is exactly the reviewed set the phone
+/// sends for it. The listing's vault and every vault a `success.synced` case runs on
+/// hold it this way.
+fn synced_key(store: &EncryptedStore) -> String {
+    apply_copy_generation(store, SYNCED, 2, 1);
+    local_incarnation(store, SYNCED)
+}
+
+/// The reviewed set the phone read for the synced key `id`.
+fn reviewed(store: &EncryptedStore, id: &str) -> Value {
+    serde_json::to_value(store.sync_items_for("credential", id).unwrap()).unwrap()
 }
 
 /// An operation that takes a reviewed set, on a key that sync shares with other
-/// computers: the set missing, stale and naming an unresolved same-name choice.
+/// computers: the set missing and as listed on [`SYNCED`], then stale and naming an
+/// unresolved same-name choice on the sync fixture's [`KEY_ID`].
 async fn record_reviewed_set(record: &mut Recorder, op: &'static str, seed: u8) {
     let synced = rig(seed);
-    apply_copy(&synced.store, 0);
-    let incarnation = record.remember(&local_incarnation(&synced.store, KEY_ID));
-    let body = row_body(op, KEY_ID, &incarnation);
+    let incarnation = record.remember(&synced_key(&synced.store));
+    let body = row_body(op, SYNCED, &incarnation);
     let given = "The key is synced and the body has no items.";
     let case = from_phone(&synced, given, op, body.clone()).await;
     record.refusal(op, "invalid_params.items", "invalid_params", case);
     let mut reviewed_body = body;
-    reviewed_body["items"] = reviewed(&synced.store);
+    reviewed_body["items"] = reviewed(&synced.store, SYNCED);
     let given = if op == REMOVE {
         "A synced key with the reviewed set the phone read; the phone confirms."
     } else {
@@ -341,7 +350,7 @@ async fn record_reviewed_set(record: &mut Recorder, op: &'static str, seed: u8) 
 
     let stale = rig(seed + 1);
     apply_copy(&stale.store, 0);
-    let items = reviewed(&stale.store);
+    let items = reviewed(&stale.store, KEY_ID);
     apply_copy_generation(&stale.store, KEY_ID, 0, 2);
     let incarnation = record.remember(&local_incarnation(&stale.store, KEY_ID));
     let mut body = row_body(op, KEY_ID, &incarnation);
@@ -356,7 +365,7 @@ async fn record_reviewed_set(record: &mut Recorder, op: &'static str, seed: u8) 
     apply_copy(&conflict.store, 1);
     let incarnation = record.remember(&local_incarnation(&conflict.store, KEY_ID));
     let mut body = row_body(op, KEY_ID, &incarnation);
-    body["items"] = reviewed(&conflict.store);
+    body["items"] = reviewed(&conflict.store, KEY_ID);
     let given = "Two computers saved different values under this name and neither is chosen yet.";
     let case = from_phone(&conflict, given, op, body).await;
     record.refusal(
@@ -556,6 +565,9 @@ const UNPRICED: &str = "apikey:anthropic:manage-unpriced";
 const CONDITION: &str = "antigravity:google:manage-condition";
 /// The id a live Antigravity sign-in is saved under, before any `:<label>`.
 const LIVE_ANTIGRAVITY: &str = "antigravity:google";
+/// A key sync shares with one other computer, in one version, which the
+/// `success.synced` cases act on.
+const SYNCED: &str = "apikey:openai:manage-synced";
 /// Rows from fixtures the manage producer shares rather than seeds: the base test
 /// vault's two keys and the sync fixture's key. Nothing names them, so their `name`
 /// falls back to the id, which readers must handle.
@@ -568,7 +580,8 @@ const TOKEN_CANARY: &str = "manage-fixture-token-canary";
 /// The store state behind the `connectors_list` sample, on the manage samples' fixture
 /// vault: the fixture key, this-computer-only, with a plan and a permission, two login
 /// copies held on other computers, a key the vault can't price, a login with a reported
-/// problem, the fixture's `needs_reauth` key, and the sync fixture's same-name choice.
+/// problem, the fixture's `needs_reauth` key, a key sync shares in one version, and the
+/// sync fixture's same-name choice.
 fn seed_inventory(rig: &Rig) {
     use credentials_core::charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines};
     use credentials_core::store::{AuthEventPrincipal, ConditionReport};
@@ -645,6 +658,7 @@ fn seed_inventory(rig: &Rig) {
     assert!(reported);
     apply_copy(&rig.store, 0);
     apply_copy(&rig.store, 1);
+    synced_key(&rig.store);
     rig.store
         .set_federation_self_member_audited(
             &this_computer(),
@@ -823,8 +837,20 @@ fn assert_inventory(result: &Value) {
         "plexus",
         "a module the catalog doesn't name is labelled by its id"
     );
-    // The key the plain cases act on is this-computer-only; the synced key is shared.
+    // The key the plain cases act on is this-computer-only; the synced keys are shared,
+    // the one the successes act on in one version with no same-name choice.
     assert!(row(ID).get("sync").is_none(), "{}", row(ID));
+    assert_eq!(
+        row(SYNCED)["sync"]["items"].as_array().unwrap().len(),
+        1,
+        "{}",
+        row(SYNCED)
+    );
+    assert!(
+        row(SYNCED).get("sync_conflict").is_none(),
+        "{}",
+        row(SYNCED)
+    );
     assert!(row(KEY_ID).get("sync").is_some(), "{}", row(KEY_ID));
     assert_eq!(
         row(KEY_ID)["sync_conflict"]["candidates"]
@@ -866,15 +892,36 @@ fn scrub(value: &mut Value, real: &[String], placeholder: &str) {
 }
 
 /// The phone sends `items` exactly when the row it acts on carries a `sync` member in
-/// `connectors.list`. Every recorded request naming a credential follows that rule,
-/// except the `invalid_params.items` refusals, which break it on purpose.
+/// `connectors.list`, and then sends that row's `sync.items` as `{item_id, version}`.
+/// Every recorded request naming a credential follows that rule, except the cases
+/// named in `BREAKS_THE_RULE`, which break it on purpose.
 fn assert_items_follow_the_listing(corpus: &Value) {
+    // `invalid_params.items` sends items for a row without `sync`, or none for a row
+    // with it. `reviewed_set.stale` sends a version that sync has since replaced on
+    // that case's own vault, so its set differs from the listing's.
+    const BREAKS_THE_RULE: [&str; 2] = ["invalid_params.items", "reviewed_set.stale"];
+    // A reviewed set as sorted `(item_id, version)` pairs, so order doesn't matter.
+    fn pairs(items: &Value) -> Vec<(String, u64)> {
+        let mut pairs: Vec<_> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = item["item_id"].as_str().unwrap().to_owned();
+                (id, item["version"].as_u64().unwrap())
+            })
+            .collect();
+        pairs.sort();
+        pairs
+    }
     let rows = corpus["connectors_list"]["reply"]["body"]["result"]["rows"]
         .as_array()
         .unwrap();
-    let synced = |id: &str| {
+    let listed = |id: &str| {
         rows.iter()
-            .any(|row| row["id"] == id && row.get("sync").is_some())
+            .find(|row| row["id"] == id)
+            .and_then(|row| row.get("sync"))
+            .map(|sync| pairs(&sync["items"]))
     };
     let mut checked = 0;
     for (op, sections) in corpus["ops"].as_object().unwrap() {
@@ -885,15 +932,32 @@ fn assert_items_follow_the_listing(corpus: &Value) {
                 let Some(id) = named.and_then(Value::as_str) else {
                     continue;
                 };
-                if name == "invalid_params.items" {
+                if BREAKS_THE_RULE.contains(&name.as_str()) {
                     continue;
                 }
+                let sent = params.get("items");
                 assert_eq!(
-                    params.get("items").is_some(),
-                    synced(id),
+                    sent.is_some(),
+                    listed(id).is_some(),
                     "{op} {section} {name}: items must be sent exactly when the listing \
                      row for {id} has sync"
                 );
+                if let Some(sent) = sent {
+                    for item in sent.as_array().unwrap() {
+                        assert_eq!(
+                            item.as_object().unwrap().len(),
+                            2,
+                            "{op} {section} {name}: each item is only item_id and version: \
+                             {item}"
+                        );
+                    }
+                    assert_eq!(
+                        Some(pairs(sent)),
+                        listed(id),
+                        "{op} {section} {name}: items must be the listing row's sync.items \
+                         for {id}"
+                    );
+                }
                 checked += 1;
             }
         }

@@ -181,6 +181,43 @@
             },
             {
               "added_at_ms": 1704067200000,
+              "charge_basis": "metered_api",
+              "charge_basis_source": "method",
+              "fusiform_provider_id": "openai",
+              "groups": [
+                "custom"
+              ],
+              "id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-synced",
+              "name": "OpenAI",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000002000,
+                    "in_use": true,
+                    "item_id": "55555555555555555555555555555555",
+                    "owner": "dddddddddddddddddddddddddddddddd",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
               "groups": [],
               "id": "apikey:sync-listing",
               "incarnation": "<incarnation>",
@@ -1460,7 +1497,7 @@
           "request": {
             "method": "manage.remove",
             "params": {
-              "id": "apikey:sync-listing",
+              "id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>"
             }
           }
@@ -1762,7 +1799,7 @@
             "operation": "manage.remove",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Delete apikey:sync-listing from all your computers. This can't be undone."
+            "summary": "Delete OpenAI (manage-synced) from all your computers. This can't be undone."
           },
           "given": "A synced key with the reviewed set the phone read; the phone confirms.",
           "reply": {
@@ -1777,11 +1814,11 @@
           "request": {
             "method": "manage.remove",
             "params": {
-              "id": "apikey:sync-listing",
+              "id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>",
               "items": [
                 {
-                  "item_id": "11111111111111111111111111111111",
+                  "item_id": "55555555555555555555555555555555",
                   "version": 1
                 }
               ]
@@ -2187,7 +2224,7 @@
             "method": "manage.set_charge_basis",
             "params": {
               "charge_basis": "subscription_included",
-              "credential_id": "apikey:sync-listing",
+              "credential_id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>"
             }
           }
@@ -2599,11 +2636,11 @@
             "method": "manage.set_charge_basis",
             "params": {
               "charge_basis": "subscription_included",
-              "credential_id": "apikey:sync-listing",
+              "credential_id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>",
               "items": [
                 {
-                  "item_id": "11111111111111111111111111111111",
+                  "item_id": "55555555555555555555555555555555",
                   "version": 1
                 }
               ]
@@ -2651,7 +2688,7 @@
           "request": {
             "method": "manage.set_plan",
             "params": {
-              "credential_id": "apikey:sync-listing",
+              "credential_id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>",
               "plan_tier": "pro"
             }
@@ -2933,11 +2970,11 @@
           "request": {
             "method": "manage.set_plan",
             "params": {
-              "credential_id": "apikey:sync-listing",
+              "credential_id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>",
               "items": [
                 {
-                  "item_id": "11111111111111111111111111111111",
+                  "item_id": "55555555555555555555555555555555",
                   "version": 1
                 }
               ],

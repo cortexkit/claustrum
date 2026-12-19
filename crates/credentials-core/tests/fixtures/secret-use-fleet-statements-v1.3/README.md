@@ -69,6 +69,10 @@ machine id and falls back to `Unknown computer ‹33333333›`.
 - `vault-filing-refusals.json`: a forwarded-mode statement from the vault's
   route refuses `elicitation_requester_refused`, and a `dedup_key` from AFT
   refuses `elicitation_invalid_request`.
+- `v4-unsigned-answer.json` and `v4-unsigned-get.json`: a v4 `allow` with
+  `envelope_b64url` and no `signature_b64url` refuses
+  `elicitation_invalid_answer`, and the operator's follow-up read shows the
+  card still `pending`.
 
 ## Changes since the `secret-use-fleet-statements-v1` tag
 
@@ -94,6 +98,17 @@ unchanged.
 - The issuing vault files fleet `secret_use` cards from `reserved:claustrum`,
   with an optional `dedup_key` and a subject naming the statement's agent. Add
   the `vault-worker-*` samples and `vault-filing-refusals.json`.
+- `SHA256SUMS` records the new files and this README.
+
+## Changes since the `secret-use-fleet-statements-v1.2` tag
+
+To be tagged `secret-use-fleet-statements-v1.3`. Every v1.2 JSON file is
+unchanged.
+
+- An `allow` whose envelope covers a fleet statement requires both
+  `envelope_b64url` and `signature_b64url`. Without the signature the vault
+  cannot verify the answer and grants nothing, so Approvals refuses it and the
+  card stays pending. Add `v4-unsigned-answer.json` and `v4-unsigned-get.json`.
 - `SHA256SUMS` records the new files and this README.
 
 Regenerate all JSON files, or append `--check` to compare without writing:

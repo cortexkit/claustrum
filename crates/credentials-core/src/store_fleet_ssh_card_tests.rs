@@ -26,10 +26,10 @@ const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.2";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.3";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.2` tag of its repository.
-const SUMS_SHA256: &str = "f0a93755c12d98c2c342c6d760ae3c45d65dc54319cd709d00a666e23e75ae88";
+/// the `secret-use-fleet-statements-v1.3` tag of its repository.
+const SUMS_SHA256: &str = "73ab27eb9194b43d7f8709dd9a369c10fa5c3a20929465cdd52ca990dbf9475f";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(

@@ -144,7 +144,11 @@ fn list_with(store: &EncryptedStore, page: FleetPageInputs<'_>) -> Value {
 }
 
 fn case(label: &str, login: bool, used: bool, agent: bool, page: FleetPageInputs<'_>) -> Value {
-    let (_root, store, sender) = setup("secret-list-flow-vector");
+    // Two tests record these cases at once, and each rig's folder name must be unique in
+    // this process, so number every call.
+    static CASE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = CASE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (_root, store, sender) = setup(&format!("secret-list-flow-vector-{seq}"));
     let (name, scope, material) = if login {
         (
             "login",

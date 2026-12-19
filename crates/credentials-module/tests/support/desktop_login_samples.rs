@@ -14,6 +14,9 @@ mod vault_safety_samples;
 #[path = "connect_media_samples.rs"]
 mod connect_media_samples;
 
+#[path = "labelled_key_samples.rs"]
+mod labelled_key_samples;
+
 #[path = "desktop_mcp_signin_samples.rs"]
 mod mcp_signin_samples;
 

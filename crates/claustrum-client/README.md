@@ -19,12 +19,12 @@ fall back to `plan_tier_observed_at_ms`.
 
 ```toml
 [dependencies]
-cortexkit-claustrum-client = "0.23.0"
+cortexkit-claustrum-client = "0.23.1"
 ```
 
 The default `transport` and `consumer` features provide the resolver, live watch,
 and SDK consumer adapter. For decoders only, use `cortexkit-claustrum-client = { version =
-"0.23.0", default-features = false }` for the public `decode_*_reply` functions,
+"0.23.1", default-features = false }` for the public `decode_*_reply` functions,
 the route-open and established-route error decoders, record/error types,
 `WatchNotice`, and `WatchTracker` without
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;
@@ -74,6 +74,13 @@ route to `claustrum`, presenting the reserved consumer
 identity and launch nonce obtained through `subc_os`. Scoped calls require a
 supervised process with that nonce and the corresponding vault grants; the
 client does not acquire grants or enroll a consumer.
+
+Read the nonce once at startup, before the first vault call: call
+`subc_os::launch_nonce()` before HELLO. The daemon hands it over only for a short
+time after launch (through a pipe on Windows), and `subc_os` caches the first
+result for the life of the process, including a failed read. A process that
+leaves the first read to its first vault call can miss the handover, and every
+later call then fails with `AuthRequired` until the process restarts.
 
 `resolve` reads a credential through a capability handle. `get_scoped` and
 `status_scoped` address a credential by its vault ID under the route's

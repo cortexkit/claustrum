@@ -11107,6 +11107,18 @@ The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
+**Labelled API keys.** In `key` mode, `id` is the API-key row's default id
+(`apikey:<provider>`) or that id with one `:label`, which adds another key for
+the same provider, such as `apikey:openai:work` beside `apikey:openai`. The
+label follows the [`apikey.create`](#apikeycreate) naming rule: it is nonempty
+and contains no `:`, whitespace, control characters or `|`. Any other `apikey:`
+id is refused with the permanent `invalid_params` result error before provider
+I/O or storage, whatever `replace` says. This applies when signing in again by
+id too. The [labelled key samples](../crates/credentials-module/tests/fixtures/login-labelled-key-v1/README.md)
+show a second OpenAI key started, completed and listed beside the first, the
+`exists` refusal for the same id with `replace: false`, and `invalid_params` for
+a label with a space.
+
 **Signing in again by id.** `provider` may be omitted to sign in again to a
 stored login. Then `id` and `replace: true` are both required (otherwise
 `invalid_params`), and the record must exist in this vault (otherwise the uniform

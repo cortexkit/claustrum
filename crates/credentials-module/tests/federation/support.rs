@@ -1464,6 +1464,20 @@ async fn serve_one(
             method: method.clone(),
         };
         let params = body.get("params").cloned().unwrap_or(Value::Null);
+        // Choose the reply before recording the request. A test that waits for a
+        // request in the ledger and then scripts a new answer for the same method
+        // (say, a watch reopen that should stall) must not change the answer to the
+        // request it just saw: that request was already answered with the old script.
+        let reply = {
+            let state = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .replies
+                .get(&(target, method.clone()))
+                .cloned()
+                .or_else(|| callosum_lookup_reply(&state, &method))
+        };
         push(
             &ledger,
             Ledger::Request {
@@ -1477,16 +1491,6 @@ async fn serve_one(
             let stray = error_frame(u64::MAX, &code, "uncorrelated refusal");
             let _ = write_frame(&mut *writer.lock().await, &stray).await;
         }
-        let reply = {
-            let state = state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state
-                .replies
-                .get(&(target, method.clone()))
-                .cloned()
-                .or_else(|| callosum_lookup_reply(&state, &method))
-        };
         let Some(reply) = reply else {
             push(
                 &ledger,

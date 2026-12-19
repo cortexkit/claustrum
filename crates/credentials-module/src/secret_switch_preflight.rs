@@ -6,8 +6,8 @@
 //! checks run in a fixed order and the first one that fails names its refusal:
 //!
 //! 1. the secret-home role (an unusable role refuses before anything else);
-//! 2. on a vault that does not hold the legacy permissions, the holder's `secret.home`
-//!    reply must report `mode: "fleet"`;
+//! 2. on a vault that does not hold the legacy permissions, the holder must report
+//!    `fleet` in the key entry sync status last verified for it;
 //! 3. the bot permission switch has run on this vault;
 //! 4. this vault's applied `secrets_sync` is true (never `login_sharing`);
 //! 5. this vault's Approvals declares every capability the fleet cards need;
@@ -22,9 +22,11 @@
 //! Gathering and checking only read: a refused run withdraws nothing, files nothing,
 //! runs no store step and changes neither the mode nor the `secret.home` reply.
 //!
-//! The report also lists each other paired vault's mode as its `secret.home` reply
-//! shows it. A vault has no federation operation for reading a peer's `secret.home`,
-//! so the caller supplies those replies; one that is missing reads as unknown.
+//! The report also lists each other paired vault's mode. A vault cannot read another
+//! vault's `secret.home`, so the mode is the one each paired vault states in its signed
+//! sync key entry, as sync status recorded it when the entry verified. A vault with no
+//! single bound stream, an entry that states no mode, or a sync status older than
+//! [`MAX_SOURCE_AGE_MS`] reads as unknown.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,6 +40,7 @@ use credentials_core::{
         fleet_records::SecretCatchUpStatus, EncryptedStore, SecretHomeRole, SecretSwitchLocalState,
         SyncStatus,
     },
+    sync_seal::SecretsMode,
 };
 use serde_json::{json, Value};
 
@@ -62,10 +65,10 @@ pub(crate) const REQUIRED_APPROVALS_CAPABILITIES: [&str; 5] = [
 
 /// The installed app readers the vault cannot observe. The command lists each one and
 /// the operator confirms it by its id; a missing confirmation refuses the run.
-pub(crate) const READERS: [(&str, &str); 7] = [
+pub const READERS: [(&str, &str); 7] = [
     (
-        "cingulate-grant-0.3.0",
-        "Approvals and the apps read cingulate-grant 0.3.0 records",
+        "cingulate-grant-0.4.0",
+        "Approvals and the apps read cingulate-grant 0.4.0 records",
     ),
     (
         "secret-vocabulary-v1",
@@ -124,21 +127,18 @@ pub(crate) struct Readiness<'a> {
     pub(crate) sync: Option<Observed<SyncStatus>>,
     /// The sync writer's latest per-stream view of what is left to publish.
     pub(crate) outgoing: &'a OutgoingObservations,
-    /// Each other paired vault's `secret.home` reply by member id; `None` when it
-    /// could not be read.
-    pub(crate) homes: BTreeMap<String, Option<Observed<Value>>>,
     /// The reader ids the operator confirmed.
     pub(crate) confirmed_readers: BTreeSet<String>,
 }
 
-/// How another paired vault reports itself in its `secret.home` reply.
+/// How another paired vault reports itself in its verified sync key entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PeerModeState {
-    /// The reply carries `mode: "fleet"`.
+    /// The entry states `secrets_mode: "fleet"`.
     Fleet,
-    /// Today's reply, which has no `mode`.
+    /// The entry states `secrets_mode: "forwarded"`.
     Forwarded,
-    /// No current reply, or one this build cannot read.
+    /// No current verified entry, or one that states no mode.
     Unknown,
 }
 
@@ -165,7 +165,7 @@ pub(crate) enum Refusal {
     /// be read.
     StoreError,
     RemoteSetupIncomplete,
-    /// The holder, `home_member`, has not reported `mode: "fleet"`.
+    /// The holder, `home_member`, has not reported `fleet`.
     HomeNotSwitched {
         home_member: String,
     },
@@ -236,22 +236,43 @@ impl Readiness<'_> {
         observed_at_ms <= self.now_ms && self.now_ms - observed_at_ms <= MAX_SOURCE_AGE_MS
     }
 
-    fn home_mode(&self, member_id: &str) -> PeerModeState {
-        self.fresh(self.homes.get(member_id).and_then(Option::as_ref))
-            .map_or(PeerModeState::Unknown, reported_mode)
+    /// The mode the key entry of paired vault `member_id` states, as a current sync
+    /// status recorded it.
+    fn peer_mode(&self, member_id: &str) -> PeerModeState {
+        let Some(fingerprint) =
+            member_id.strip_prefix(credentials_core::federation::MEMBER_ID_PREFIX)
+        else {
+            return PeerModeState::Unknown;
+        };
+        match self
+            .fresh(self.sync.as_ref())
+            .and_then(|sync| sync.peer_secrets_modes().remove(fingerprint).flatten())
+        {
+            Some(SecretsMode::Fleet) => PeerModeState::Fleet,
+            Some(SecretsMode::Forwarded) => PeerModeState::Forwarded,
+            None => PeerModeState::Unknown,
+        }
     }
 
     /// One entry per other paired vault: the computers Connected Devices last listed,
-    /// whatever its age, plus every vault whose reply the caller supplied.
+    /// whatever its age, plus every vault sync status lists as bound.
     fn peer_modes(&self) -> Vec<PeerMode> {
-        let mut members: BTreeSet<String> = self.homes.keys().cloned().collect();
+        let mut members = BTreeSet::new();
         if let Some(devices) = &self.devices {
             members.extend(devices.value.computers.keys().map(|fp| member_id(fp)));
+        }
+        if let Some(sync) = &self.sync {
+            members.extend(
+                sync.value
+                    .peer_secrets_modes()
+                    .keys()
+                    .map(|fp| member_id(fp)),
+            );
         }
         members
             .into_iter()
             .map(|member_id| PeerMode {
-                mode: self.home_mode(&member_id),
+                mode: self.peer_mode(&member_id),
                 member_id,
             })
             .collect()
@@ -267,7 +288,7 @@ impl Readiness<'_> {
             SecretHomeRole::StoreError => return Err(Refusal::StoreError),
         };
         if let Some(home_member) = home_member {
-            if self.home_mode(home_member) != PeerModeState::Fleet {
+            if self.peer_mode(home_member) != PeerModeState::Fleet {
                 return Err(Refusal::HomeNotSwitched {
                     home_member: home_member.clone(),
                 });
@@ -383,16 +404,6 @@ pub(crate) fn check(readiness: &Readiness<'_>) -> Preflight {
     }
 }
 
-/// The mode a `secret.home` reply reports.
-pub(crate) fn reported_mode(reply: &Value) -> PeerModeState {
-    match reply.get("mode") {
-        Some(mode) if mode == "fleet" => PeerModeState::Fleet,
-        Some(_) => PeerModeState::Unknown,
-        None if reply.get("home").is_some_and(Value::is_boolean) => PeerModeState::Forwarded,
-        None => PeerModeState::Unknown,
-    }
-}
-
 fn member_id(fingerprint: &str) -> String {
     format!(
         "{}{fingerprint}",
@@ -449,7 +460,6 @@ pub(crate) struct Inputs<'a> {
     pub(crate) store: Arc<EncryptedStore>,
     pub(crate) outbound: Option<&'a OutboundClient>,
     pub(crate) outgoing: &'a OutgoingObservations,
-    pub(crate) homes: BTreeMap<String, Option<Observed<Value>>>,
     pub(crate) confirmed_readers: BTreeSet<String>,
     /// The time each outbound read may take.
     pub(crate) budget: Duration,
@@ -504,7 +514,6 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
             observed_at_ms: read_at,
         }),
         outgoing: inputs.outgoing,
-        homes: inputs.homes,
         confirmed_readers: inputs.confirmed_readers,
     }
 }

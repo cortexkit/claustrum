@@ -22,14 +22,6 @@ fn member(fingerprint: &str) -> String {
     format!("fed-computer:{fingerprint}")
 }
 
-fn fleet_home() -> Value {
-    json!({"home":true,"home_member_id":null,"mode":"fleet"})
-}
-
-fn forwarded_home() -> Value {
-    json!({"home":false,"home_member_id":member(PEER)})
-}
-
 fn local(role: SecretHomeRole) -> SecretSwitchLocalState {
     SecretSwitchLocalState {
         catch_up: SecretCatchUpStatus::Forwarded,
@@ -47,6 +39,14 @@ fn live_peer(fingerprint: &str) -> SyncPeerStatus {
         last_delivered: Some("4".into()),
         retained_for_you_floor: Some("4".into()),
         ..SyncPeerStatus::default()
+    }
+}
+
+/// A live stream whose verified key entry states `mode`.
+fn stating(fingerprint: &str, mode: Option<SecretsMode>) -> SyncPeerStatus {
+    SyncPeerStatus {
+        secrets_mode: mode,
+        ..live_peer(fingerprint)
     }
 }
 
@@ -81,7 +81,6 @@ fn passing(outgoing: &OutgoingObservations) -> Readiness<'_> {
         }),
         sync: now(sync_status(vec![live_peer(PEER)])),
         outgoing,
-        homes: BTreeMap::from([(member(PEER), now(forwarded_home()))]),
         confirmed_readers: READERS.iter().map(|(id, _)| id.to_string()).collect(),
     }
 }
@@ -117,7 +116,7 @@ fn every_check_passing_is_ready_and_the_holder_is_single_or_home() {
     readiness.local = Some(local(SecretHomeRole::Remote {
         home_member: member(PEER),
     }));
-    readiness.homes.insert(member(PEER), now(fleet_home()));
+    readiness.sync = now(sync_status(vec![stating(PEER, Some(SecretsMode::Fleet))]));
     assert!(matches!(
         check(&readiness),
         Preflight::Ready { holder: false, .. }
@@ -140,7 +139,6 @@ fn a_switched_vault_reports_complete_with_its_catch_up_before_any_other_check() 
             devices: None,
             sync: None,
             outgoing: &outgoing,
-            homes: BTreeMap::new(),
             confirmed_readers: BTreeSet::new(),
         };
         assert_eq!(
@@ -168,7 +166,6 @@ fn an_unusable_role_or_state_refuses_before_every_other_check() {
         devices: None,
         sync: None,
         outgoing: &outgoing,
-        homes: BTreeMap::new(),
         confirmed_readers: BTreeSet::new(),
     };
     assert_eq!(refusal(&readiness), Refusal::RemoteSetupIncomplete);
@@ -181,7 +178,7 @@ fn an_unusable_role_or_state_refuses_before_every_other_check() {
 }
 
 #[test]
-fn a_non_holder_waits_for_the_holders_fleet_secret_home() {
+fn a_non_holder_waits_for_the_holder_to_state_fleet_in_its_verified_key_entry() {
     let outgoing = OutgoingObservations::default();
     let mut readiness = passing(&outgoing);
     let local = readiness.local.as_mut().unwrap();
@@ -193,19 +190,32 @@ fn a_non_holder_waits_for_the_holders_fleet_secret_home() {
     let not_switched = Refusal::HomeNotSwitched {
         home_member: member(PEER),
     };
-    for reply in [
+    let fleet = || stating(PEER, Some(SecretsMode::Fleet));
+    let mut unbound = fleet();
+    unbound.bound = Some(false);
+    let mut second_stream = fleet();
+    second_stream.stream_key = "other".into();
+    for sync in [
+        // No mode stated, or `forwarded`.
+        now(sync_status(vec![stating(PEER, None)])),
+        now(sync_status(vec![stating(
+            PEER,
+            Some(SecretsMode::Forwarded),
+        )])),
+        // `fleet`, but not from the one bound stream.
+        now(sync_status(vec![unbound])),
+        now(sync_status(vec![fleet(), second_stream])),
+        // `fleet` for another computer only.
+        now(sync_status(vec![stating(OTHER, Some(SecretsMode::Fleet))])),
+        // `fleet` in a sync status too old to trust, or none at all.
+        at(sync_status(vec![fleet()]), NOW - MAX_SOURCE_AGE_MS - 1),
         None,
-        now(forwarded_home()),
-        now(json!({"home":true,"home_member_id":null,"mode":"forwarded"})),
-        at(fleet_home(), NOW - MAX_SOURCE_AGE_MS - 1),
     ] {
-        readiness.homes.insert(member(PEER), reply);
+        readiness.sync = sync;
         assert_eq!(refusal(&readiness), not_switched);
         assert_eq!(refusal(&readiness).code(), "home_not_switched");
     }
-    readiness.homes.remove(&member(PEER));
-    assert_eq!(refusal(&readiness), not_switched);
-    readiness.homes.insert(member(PEER), now(fleet_home()));
+    readiness.sync = now(sync_status(vec![fleet()]));
     assert_eq!(refusal(&readiness), Refusal::BotSwitchNotRun);
 }
 
@@ -397,19 +407,15 @@ fn readiness_source_age_accepts_300000_ms_and_refuses_300001() {
     readiness.local.as_mut().unwrap().role = SecretHomeRole::Remote {
         home_member: member(PEER),
     };
-    readiness
-        .homes
-        .insert(member(PEER), at(fleet_home(), oldest));
+    readiness.sync.as_mut().unwrap().value.peers[0].secrets_mode = Some(SecretsMode::Fleet);
     assert!(matches!(check(&readiness), Preflight::Ready { .. }));
 
+    // The holder's mode is as old as the sync status it was read from.
     let stale = oldest - 1;
-    readiness
-        .homes
-        .insert(member(PEER), at(fleet_home(), stale));
+    readiness.sync.as_mut().unwrap().observed_at_ms = stale;
     assert_eq!(refusal(&readiness).code(), "home_not_switched");
-    readiness
-        .homes
-        .insert(member(PEER), at(fleet_home(), oldest));
+    readiness.sync.as_mut().unwrap().observed_at_ms = oldest;
+    readiness.local.as_mut().unwrap().role = SecretHomeRole::Single;
     readiness
         .approvals_capabilities
         .as_mut()
@@ -435,7 +441,7 @@ fn readiness_source_age_accepts_300000_ms_and_refuses_300001() {
 }
 
 #[test]
-fn preflight_reports_each_other_vaults_mode_from_its_secret_home_reply() {
+fn preflight_reports_each_other_vaults_mode_from_its_verified_key_entry() {
     let outgoing = OutgoingObservations::default();
     let mut readiness = passing(&outgoing);
     let third = "55555555555555555555555555555555";
@@ -446,39 +452,44 @@ fn preflight_reports_each_other_vaults_mode_from_its_secret_home_reply() {
         .value
         .computers
         .extend([(OTHER.to_owned(), true), (third.to_owned(), true)]);
-    readiness.homes = BTreeMap::from([
-        (member(PEER), now(fleet_home())),
-        (member(OTHER), now(forwarded_home())),
-        (member(third), at(fleet_home(), NOW - MAX_SOURCE_AGE_MS - 1)),
-    ]);
+    // A vault sync status lists but Connected Devices does not is reported too.
+    let fourth = "66666666666666666666666666666666";
+    readiness.sync = now(sync_status(vec![
+        stating(PEER, Some(SecretsMode::Fleet)),
+        stating(OTHER, Some(SecretsMode::Forwarded)),
+        stating(third, None),
+        stating(fourth, Some(SecretsMode::Fleet)),
+    ]));
     // A refused run reports the modes too.
     readiness.local.as_mut().unwrap().bot_switch_run = Some(false);
-    let Preflight::Refused { peers, .. } = check(&readiness) else {
-        panic!("expected a refusal");
+    let modes = |readiness: &Readiness<'_>| {
+        let Preflight::Refused { peers, .. } = check(readiness) else {
+            panic!("expected a refusal");
+        };
+        peers
+            .iter()
+            .map(|peer| (peer.member_id.clone(), peer.mode.as_str()))
+            .collect::<Vec<_>>()
     };
-    let modes: Vec<_> = peers
-        .iter()
-        .map(|peer| (peer.member_id.as_str(), peer.mode.as_str()))
-        .collect();
     assert_eq!(
-        modes,
+        modes(&readiness),
         [
-            (member(PEER).as_str(), "fleet"),
-            (member(OTHER).as_str(), "forwarded"),
-            (member(third).as_str(), "unknown"),
+            (member(PEER), "fleet"),
+            (member(OTHER), "forwarded"),
+            (member(third), "unknown"),
+            (member(fourth), "fleet"),
         ]
     );
+    // A sync status too old to trust lists the same vaults, every one unknown.
+    readiness.sync.as_mut().unwrap().observed_at_ms = NOW - MAX_SOURCE_AGE_MS - 1;
     assert_eq!(
-        reported_mode(&json!({"mode":"fleet"})),
-        PeerModeState::Fleet
-    );
-    assert_eq!(
-        reported_mode(&json!({"error":{"code":"x"}})),
-        PeerModeState::Unknown
-    );
-    assert_eq!(
-        reported_mode(&json!({"home":true,"mode":"later"})),
-        PeerModeState::Unknown
+        modes(&readiness),
+        [
+            (member(PEER), "unknown"),
+            (member(OTHER), "unknown"),
+            (member(third), "unknown"),
+            (member(fourth), "unknown"),
+        ]
     );
 }
 
@@ -574,7 +585,6 @@ async fn preflight_without_writes(
         store: Arc::clone(store),
         outbound: None,
         outgoing,
-        homes: BTreeMap::new(),
         confirmed_readers: READERS.iter().map(|(id, _)| id.to_string()).collect(),
         budget: Duration::from_millis(50),
     })

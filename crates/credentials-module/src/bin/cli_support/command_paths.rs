@@ -41,8 +41,10 @@ pub fn children(path: &str) -> &'static [&'static str] {
             "local-programs",
             "dev-desktop-approvals",
             "desktop-confirm",
+            "switch",
         ],
         "secret home" => &["show", "set", "unset"],
+        "secret switch" => &["dry-run", "status", "start"],
         "manifest one-tap"
         | "secret phone-gate"
         | "secret multi-host"

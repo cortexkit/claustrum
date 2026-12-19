@@ -66,7 +66,9 @@ pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
 pub(crate) use secret_removal::{
     remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
 };
-pub use secret_switch::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS};
+pub use secret_switch::{
+    SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
+};
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);

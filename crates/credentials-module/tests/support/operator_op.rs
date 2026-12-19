@@ -104,6 +104,23 @@ impl Rig {
         root: TestTempDir,
         adapters: Vec<Arc<dyn RefreshAdapter>>,
     ) -> Self {
+        Self::from_store_on(store, db_path, root, adapters, None)
+    }
+
+    /// A rig whose admin surface knows this computer's fleet machine id, as the daemon's
+    /// does once its fleet record guard is set up.
+    pub(super) fn on_machine(machine: &str) -> Self {
+        let (_, store, db_path, root) = tests::tmp_surface_with_store(SEED);
+        Self::from_store_on(store, db_path, root, vec![], Some(machine))
+    }
+
+    fn from_store_on(
+        store: Arc<EncryptedStore>,
+        db_path: PathBuf,
+        root: TestTempDir,
+        adapters: Vec<Arc<dyn RefreshAdapter>>,
+        machine: Option<&str>,
+    ) -> Self {
         let engine = Arc::new(RefreshEngine::new(
             Arc::clone(&store),
             adapters,
@@ -111,12 +128,15 @@ impl Rig {
         ));
         let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
         let vault_id = credentials_core::vault_id_for(db_path.parent().unwrap()).unwrap();
-        let admin = Arc::new(admin_surface::AdminSurface::new(
-            Arc::clone(&engine),
-            AdminMacKey::derive(&key),
-            vault_id,
-            key.key_id(),
-        ));
+        let admin = Arc::new(
+            admin_surface::AdminSurface::new(
+                Arc::clone(&engine),
+                AdminMacKey::derive(&key),
+                vault_id,
+                key.key_id(),
+            )
+            .with_fleet_revokes(machine, &Arc::default()),
+        );
         let surface = Arc::new(ReadSurface::new(
             Arc::clone(&engine),
             FetchLimiter::new(Caps::default()),

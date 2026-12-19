@@ -177,6 +177,20 @@ impl EncryptedStore {
         .map_err(StoreOpError::from)
     }
 
+    /// Run `f` in a transaction that is never committed: whatever it reads is one
+    /// snapshot, and nothing it could write is kept.
+    pub(crate) fn with_fleet_record_read<T>(
+        &self,
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                f(&FleetRecordTransaction::for_read(&read, self))
+            })
+            .map_err(Into::into)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn fleet_last_caught_up(&self, fleet_id: &str) -> Result<Option<u64>, StoreOpError> {
         self.store

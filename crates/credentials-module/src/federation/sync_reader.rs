@@ -82,20 +82,22 @@ fn verify<T: DeserializeOwned>(
     serde_json::from_str(&signed.body).ok()
 }
 
+/// Sign this vault's key entry, stating its secrets mode.
 pub(super) fn sign_key(
     box_id: &str,
     public: &PublicKey,
+    mode: SecretsMode,
     pem: &str,
 ) -> Result<Vec<u8>, StoreOpError> {
     sign(
-        &KeyEntry::new(box_id.into(), box_id.into(), public),
+        &KeyEntry::new(box_id.into(), box_id.into(), public).stating(mode),
         sync_seal::key_entry_signing_input,
         pem,
     )
 }
 
 /// Sign an arbitrary key entry body, so a test can present an entry that this
-/// build never writes, such as one that states a secrets mode.
+/// build never writes, such as one that states no secrets mode or an unknown one.
 #[cfg(test)]
 pub(super) fn sign_key_body(body: &serde_json::Value, pem: &str) -> Vec<u8> {
     sign(body, sync_seal::key_entry_signing_input, pem).unwrap()
@@ -357,11 +359,13 @@ mod tests {
 
         let absent = verify_body(&peer, None).unwrap();
         assert_eq!(absent.secrets_mode, None);
-        // The entry this build publishes states no mode and still verifies.
-        let own = sign_key(BOX, &peer.public, &peer.pem).unwrap();
-        let own = VerifiedPeer::verify(&peer.binding, &entry(own)).unwrap();
-        assert_eq!(own.secrets_mode, None);
-        assert!(own == absent);
+        // The entry this build publishes states its own mode, and verifies as that mode.
+        for mode in [SecretsMode::Forwarded, SecretsMode::Fleet] {
+            let own = sign_key(BOX, &peer.public, mode, &peer.pem).unwrap();
+            let own = VerifiedPeer::verify(&peer.binding, &entry(own)).unwrap();
+            assert_eq!(own.secrets_mode, Some(mode));
+            assert_eq!(own.public, absent.public);
+        }
     }
 
     #[test]

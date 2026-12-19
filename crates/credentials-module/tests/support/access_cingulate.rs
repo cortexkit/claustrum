@@ -25,6 +25,8 @@ use tokio::sync::Barrier;
 mod card_answers;
 #[path = "access_cingulate_fleet_ssh.rs"]
 mod fleet_ssh;
+#[path = "access_cingulate_secret_switch.rs"]
+mod secret_switch;
 #[path = "access_cingulate_switch_card.rs"]
 mod switch_card;
 
@@ -50,7 +52,16 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let rig = Arc::new(Rig::new(vec![]));
+        Self::with_rig(Rig::new(vec![])).await
+    }
+
+    /// A fixture whose admin surface knows this computer's fleet machine id.
+    async fn on_machine(machine: &str) -> Self {
+        Self::with_rig(Rig::on_machine(machine)).await
+    }
+
+    async fn with_rig(rig: Rig) -> Self {
+        let rig = Arc::new(rig);
         let root = support::temp_root("access-cingulate");
         let stand = SharedCallosumStandIn::start(&root).await;
         let fixture = Self {

@@ -1,0 +1,527 @@
+//! `ck auth secret switch dry-run|status|start`: move this vault's secret permissions
+//! from forwarding to device-signed fleet records, through the master-key admin path.
+//!
+//! `dry-run` and `start` need the running vault: its readiness checks read Approvals,
+//! Connected Devices, Agents and Projects and the sync writer's state. `status` reads
+//! only the store, so it also works under the offline lease. `start` cannot be undone,
+//! so it shows the dry run's plan and asks first; without a terminal it needs `--yes`.
+use std::io::{IsTerminal, Write as _};
+
+use claustrum_module_probe::secret_switch_preflight::READERS;
+use credentials_core::admin_ops::{
+    AdminOpBody, SecretSwitchArgs, SecretSwitchStatusArgs, ADMIN_OP_SCHEMA_V2,
+};
+use serde_json::Value;
+
+use crate::{commit_admin, CliError, GlobalArgs};
+
+const CONFIRM_READER: &str = "--confirm-reader";
+
+/// The flags each `secret switch` verb takes, as (value flags, switches), for the
+/// argument scanner; `None` for any other path.
+pub(crate) fn flag_spec(path: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match path {
+        "secret switch dry-run" => (&[CONFIRM_READER], &["--json"]),
+        "secret switch start" => (&[CONFIRM_READER], &["--json", "--yes"]),
+        "secret switch status" => (&[], &["--json"]),
+        _ => return None,
+    })
+}
+
+/// Refuse a missing or unknown verb, a flag the verb does not take, a repeated switch,
+/// or a reader id the vault does not list. `args` follows `switch`.
+pub(crate) fn guard_args(args: &[String]) -> Result<(), CliError> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Err(CliError::Usage(help_text("secret switch")));
+    };
+    let path = format!("secret switch {verb}");
+    let Some((values, switches)) = flag_spec(&path) else {
+        return Err(CliError::Usage(help_text("secret switch")));
+    };
+    let usage = |message: String| CliError::Usage(format!("{message}\n\n{}", help_text(&path)));
+    let mut seen = Vec::new();
+    let mut tokens = rest.iter();
+    while let Some(token) = tokens.next() {
+        if values.contains(&token.as_str()) {
+            let Some(id) = tokens.next() else {
+                return Err(usage(format!("{token} requires a value")));
+            };
+            if !READERS.iter().any(|(known, _)| known == id) {
+                return Err(usage(format!(
+                    "{token} takes one of: {}",
+                    READERS.map(|(id, _)| id).join(", ")
+                )));
+            }
+        } else if switches.contains(&token.as_str()) && !seen.contains(&token) {
+            seen.push(token);
+        } else {
+            return Err(usage(format!(
+                "unexpected or repeated argument '{}' for '{path}'",
+                token.escape_debug()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+    guard_args(args)?;
+    let (verb, rest) = args.split_first().expect("guarded");
+    let json = rest.iter().any(|arg| arg == "--json");
+    let readers: Vec<String> = rest
+        .windows(2)
+        .filter(|pair| pair[0] == CONFIRM_READER)
+        .map(|pair| pair[1].clone())
+        .collect();
+    match verb.as_str() {
+        "status" => {
+            let status = commit_admin(
+                global,
+                AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs {
+                    v: ADMIN_OP_SCHEMA_V2,
+                }),
+            )?;
+            print_report(&status, json, render_status);
+            Ok(())
+        }
+        "dry-run" => {
+            let report = dry_run(global, readers)?;
+            print_report(&report, json, render_plan);
+            ready(&report)
+        }
+        _ => {
+            let yes = rest.iter().any(|arg| arg == "--yes");
+            let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            if !yes && !interactive {
+                return Err(CliError::Usage(
+                    "non-terminal start requires --yes; read ck auth secret switch dry-run first"
+                        .into(),
+                ));
+            }
+            let plan = dry_run(global, readers.clone())?;
+            eprint!("{}", render_plan(&plan));
+            ready(&plan)?;
+            if !yes && !confirm()? {
+                return Err(CliError::Usage("switch cancelled; nothing changed".into()));
+            }
+            let reply = commit_admin(
+                global,
+                AdminOpBody::SecretSwitchStart(SecretSwitchArgs {
+                    v: ADMIN_OP_SCHEMA_V2,
+                    confirmed_readers: readers,
+                }),
+            )
+            .map_err(explain_refusal)?;
+            print_report(&reply, json, render_started);
+            Ok(())
+        }
+    }
+}
+
+fn dry_run(global: &GlobalArgs, readers: Vec<String>) -> Result<Value, CliError> {
+    commit_admin(
+        global,
+        AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
+            v: ADMIN_OP_SCHEMA_V2,
+            confirmed_readers: readers,
+        }),
+    )
+}
+
+fn ready(report: &Value) -> Result<(), CliError> {
+    match report["ready"].as_bool() {
+        Some(true) => Ok(()),
+        Some(false) => Err(CliError::SecretSwitchNotReady),
+        None => Err(CliError::Io(
+            "secret switch dry-run returned no readiness result".into(),
+        )),
+    }
+}
+
+fn print_report(report: &Value, json: bool, render: fn(&Value) -> String) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(report).expect("JSON admin result")
+        );
+    } else {
+        print!("{}", render(report));
+    }
+}
+
+fn confirm() -> Result<bool, CliError> {
+    eprint!("Switch this vault's secret permissions to fleet? This cannot be undone. [y/N] ");
+    std::io::stderr()
+        .flush()
+        .map_err(|error| CliError::Io(error.to_string()))?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| CliError::Io(error.to_string()))?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or("-")
+}
+
+/// What failed and what the operator does about it, for a refusal `code` with the
+/// members the report or the route names.
+fn explain(code: &str, detail: &Value) -> String {
+    let named = |key: &str| {
+        detail[key]
+            .as_str()
+            .unwrap_or("a paired computer")
+            .to_owned()
+    };
+    let line: String = match code {
+        "readers_unconfirmed" => {
+            let mut lines = String::from(
+                "Confirm each installed reader below is in place, then pass its id:\n",
+            );
+            for id in detail["readers"].as_array().into_iter().flatten() {
+                let id = text(id);
+                let sentence = READERS
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map_or("an installed reader", |(_, sentence)| sentence);
+                lines.push_str(&format!("  {id}: {sentence}\n    {CONFIRM_READER} {id}\n"));
+            }
+            return lines;
+        }
+        "store_error" => "This vault's state could not be read.".into(),
+        "remote_setup_incomplete" => "This vault's secret home setup is incomplete.".into(),
+        "home_not_switched" => format!(
+            "The vault holding the secrets, {}, has not reported fleet yet. Switch it\nfirst.",
+            named("home_member")
+        ),
+        "bot_switch_not_run" => {
+            "Switch bot permissions first: ck auth policy migrate start.".into()
+        }
+        "secrets_sync_disabled" => "Secrets sync is off on this vault.".into(),
+        "approvals_capability_missing" => format!(
+            "Approvals does not declare {}. Update Approvals.",
+            text(&detail["capability"])
+        ),
+        "fleet_delivery_not_ready" => format!(
+            "Connected Devices does not report fleet records for {}.",
+            named("computer")
+        ),
+        "sync_not_live" => format!(
+            "Sync with {} is not current. Wait for it, then run again.",
+            named("computer")
+        ),
+        "already_switched" => "This vault has already switched.".into(),
+        "batch_too_large" => format!(
+            "{} permissions map, more than one card holds.",
+            detail["mappable"]
+        ),
+        "no_current_fleet" => "This vault has no current fleet to address records in.".into(),
+        "inventory_changed" => "The permissions changed during the switch. Run it again.".into(),
+        "agent_heads_unavailable" => {
+            "Agents and Projects could not list the live Fonsos. Try again.".into()
+        }
+        "machine_id_unavailable" => "This computer has no fleet machine id yet.".into(),
+        _ => format!("Refused: {code}."),
+    };
+    line + "\n"
+}
+
+/// Explain a refused start in the same words as a dry run, keeping the error and its
+/// exit code. The refusal arrives as `code/class` with optional `key=value` details.
+fn explain_refusal(error: CliError) -> CliError {
+    let CliError::RouteRefused(message) = &error else {
+        return error;
+    };
+    let (head, detail) = message.split_once(": ").unwrap_or((message, ""));
+    let Some((code, _)) = head.split_once('/') else {
+        return error;
+    };
+    let mut fields = serde_json::Map::new();
+    for (key, value) in detail
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once('='))
+    {
+        let value = match key {
+            "readers" => Value::from(value.split(',').collect::<Vec<_>>()),
+            "remedy_member" => {
+                for key in ["home_member", "computer"] {
+                    fields.insert(key.into(), value.into());
+                }
+                continue;
+            }
+            _ => value.into(),
+        };
+        fields.insert(key.into(), value);
+    }
+    let hint = explain(code, &Value::Object(fields));
+    error.with_hint(hint.trim_end().to_owned())
+}
+
+fn render_plan(report: &Value) -> String {
+    let mut out = String::new();
+    let ready = report["ready"] == true;
+    out.push_str(&format!("ready: {}\n", if ready { "yes" } else { "no" }));
+    if report["switched"] == true {
+        out.push_str(&format!(
+            "switched: yes, catch-up {}\n",
+            text(&report["catch_up"])
+        ));
+    }
+    if let Some(code) = report["refusal"]["code"].as_str() {
+        out.push_str(&format!("refused: {code}\n"));
+        out.push_str(&explain(code, &report["refusal"]));
+    }
+    if let Some(holder) = report["holder"].as_bool() {
+        out.push_str(&format!(
+            "holds the secrets: {}\n",
+            if holder { "yes" } else { "no" }
+        ));
+    }
+    out.push_str(&render_peers(&report["peers"]));
+    out.push_str("readers:\n");
+    for reader in report["readers"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {} {}: {}\n",
+            if reader["confirmed"] == true {
+                "[x]"
+            } else {
+                "[ ]"
+            },
+            text(&reader["id"]),
+            text(&reader["sentence"])
+        ));
+    }
+    out.push_str(&render_inventory(report));
+    out
+}
+
+fn render_peers(peers: &Value) -> String {
+    let mut out = String::from("paired vaults:\n");
+    for peer in peers.as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {}: {}\n",
+            text(&peer["member_id"]),
+            text(&peer["mode"])
+        ));
+    }
+    out
+}
+
+fn render_inventory(report: &Value) -> String {
+    let mut out = String::new();
+    if let Some(role) = report["role"].as_str() {
+        out.push_str(&format!("role: {role}\n"));
+    }
+    if let Some(permissions) = report["permissions"].as_array() {
+        out.push_str("permissions:\n");
+        for row in permissions {
+            let outcome = if row["mapped"] == true {
+                match row["display_name"].as_str() {
+                    Some(name) => format!("re-approve for {name}"),
+                    None => "re-approve".into(),
+                }
+            } else {
+                format!("retire, unmappable ({})", text(&row["reason"]))
+            };
+            out.push_str(&format!(
+                "  {} {}: {outcome}\n",
+                text(&row["grant_id"]),
+                text(&row["table"])
+            ));
+        }
+    }
+    let card = &report["card"];
+    if let Some(kind) = card["kind"].as_str() {
+        out.push_str(&format!(
+            "card: {kind}, {} records, due by {} ms\n",
+            card["records"], card["deadline_ms"]
+        ));
+    }
+    out
+}
+
+fn render_started(report: &Value) -> String {
+    let retired = &report["retired"];
+    let count = |key: &str| retired[key].as_array().map_or(0, Vec::len);
+    let mut out = String::from("switched: this vault's secret permissions are now fleet\n");
+    out.push_str(&format!(
+        "retired grants: {} secret, {} flow secret, {} saved key\n",
+        count("secret_grants"),
+        count("secret_flow_grants"),
+        count("flow_entry_grants")
+    ));
+    out.push_str(&format!(
+        "consumed requests: {}\n",
+        report["consumed_requests"].as_array().map_or(0, Vec::len)
+    ));
+    out.push_str(&render_inventory(report));
+    out.push_str("Approvals files the re-approval card; answer it to restore the\n");
+    out.push_str("permissions it lists. Check with ck auth secret switch status.\n");
+    out
+}
+
+fn render_status(status: &Value) -> String {
+    let mut out = format!(
+        "mode: {}\ncatch-up: {}\n",
+        text(&status["mode"]),
+        text(&status["catch_up"])
+    );
+    let card = &status["card"];
+    if card.is_null() {
+        out.push_str("card: none\n");
+    } else {
+        out.push_str(&format!(
+            "card: {}, {}, id {}, due by {} ms\n",
+            if card["batch"] == true {
+                "batch"
+            } else {
+                "single"
+            },
+            text(&card["state"]),
+            text(&card["card_id"]),
+            card["deadline_ms"]
+        ));
+    }
+    out.push_str(&render_peers(&status["peers"]));
+    out
+}
+
+/// The help page for `path`: `secret switch` or one of its verbs.
+pub(crate) fn help_text(path: &str) -> String {
+    let readers = "Readers to confirm:\n".to_owned()
+        + &READERS
+            .iter()
+            .map(|(id, _)| format!("  {id}\n"))
+            .collect::<String>();
+    match path {
+        "secret switch dry-run" => format!(
+            "ck auth secret switch dry-run [--confirm-reader <id>]... [--json]\n\
+             \n\
+             \x20 --confirm-reader <id>  confirm an installed reader (repeatable)\n\
+             \x20 --json                 print the report as one JSON object\n\
+             \n\
+             NOTES\n\
+             Run the readiness checks and show what start would do: each\n\
+             permission it re-approves or retires and the card it leaves.\n\
+             Writes nothing. Needs the running vault and the master key.\n\
+             Exit 0 if start would run, or 1 if not.\n\
+             {readers}"
+        ),
+        "secret switch start" => format!(
+            "ck auth secret switch start [--confirm-reader <id>]... [--yes] [--json]\n\
+             \n\
+             \x20 --confirm-reader <id>  confirm an installed reader (repeatable)\n\
+             \x20 --yes                  do not ask; for scripts, after dry-run\n\
+             \x20 --json                 print the result as one JSON object\n\
+             \n\
+             NOTES\n\
+             Start cannot be undone. It shows the dry-run plan and asks first;\n\
+             without a terminal it refuses unless --yes is given. --yes skips\n\
+             only the question: every check still runs. On success the old\n\
+             permissions are retired and Approvals files one card to re-approve\n\
+             them. Needs the running vault and the master key.\n\
+             {readers}"
+        ),
+        "secret switch status" => "ck auth secret switch status [--json]\n\
+             \n\
+             \x20 --json  print the status as one JSON object\n\
+             \n\
+             NOTES\n\
+             Show this vault's mode and catch-up state, its re-approval card,\n\
+             and each paired vault's mode from its verified sync key entry.\n\
+             Works online or under the offline lease; needs the master key."
+            .into(),
+        _ => "ck auth secret switch <dry-run|status|start>\n\
+             \n\
+             \x20 dry-run  check readiness and show the plan; writes nothing\n\
+             \x20 start    switch this vault to fleet secret permissions\n\
+             \x20 status   show this vault's and each paired vault's mode\n\
+             \n\
+             NOTES\n\
+             Switch bot permissions first (ck auth policy migrate start). Switch\n\
+             the vault that holds the secrets first; switch each other computer\n\
+             once that vault reports fleet. Run ck auth help secret switch <verb>\n\
+             for that verb's page."
+            .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hint(message: &str) -> String {
+        match explain_refusal(CliError::RouteRefused(message.into())) {
+            CliError::WithHint { error, hint } => {
+                assert!(matches!(*error, CliError::RouteRefused(ref m) if m == message));
+                hint
+            }
+            other => panic!("expected a hint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_start_names_each_missing_reader_with_its_sentence_and_flag() {
+        let hint = hint(
+            "readers_unconfirmed/permanent: readers=cingulate-grant-0.4.0,secret-vocabulary-v1",
+        );
+        for (id, sentence) in &READERS[..2] {
+            assert!(hint.contains(&format!("  {id}: {sentence}\n")), "{hint}");
+            assert!(hint.contains(&format!("--confirm-reader {id}")), "{hint}");
+        }
+        for (id, _) in &READERS[2..] {
+            assert!(!hint.contains(id), "{hint}");
+        }
+    }
+
+    #[test]
+    fn a_refused_start_names_the_check_that_failed() {
+        let home = "fed-computer:22222222222222222222222222222222";
+        assert!(hint(&format!(
+            "home_not_switched/permanent: remedy_member={home}"
+        ))
+        .contains(home));
+        assert!(
+            hint("approvals_capability_missing/permanent: capability=grant-card-batch/v1")
+                .contains("grant-card-batch/v1")
+        );
+        assert!(hint("bot_switch_not_run/permanent").contains("policy migrate start"));
+        // Anything else is left as the route said it.
+        assert!(matches!(
+            explain_refusal(CliError::Io("x".into())),
+            CliError::Io(_)
+        ));
+    }
+
+    #[test]
+    fn a_dry_run_report_renders_the_refusal_readers_and_card() {
+        let report = serde_json::json!({
+            "ready": false, "switched": false, "catch_up": null, "holder": true,
+            "refusal": {"code": "readers_unconfirmed", "readers": ["phone-secret-home-mode"]},
+            "peers": [{"member_id": "fed-computer:11", "mode": "unknown"}],
+            "readers": [{"id": "phone-secret-home-mode", "sentence": "s", "confirmed": false}],
+            "role": "single",
+            "permissions": [
+                {"grant_id": "g1", "table": "secret_grants", "mapped": true, "display_name": "Head"},
+                {"grant_id": "g2", "table": "secret_grants", "mapped": false, "reason": "no_head"}
+            ],
+            "card": {"kind": "single", "records": 1, "deadline_ms": 5, "rows": ["g1"]},
+        });
+        let text = render_plan(&report);
+        for expected in [
+            "ready: no\n",
+            "refused: readers_unconfirmed\n",
+            "--confirm-reader phone-secret-home-mode\n",
+            "  fed-computer:11: unknown\n",
+            "  g1 secret_grants: re-approve for Head\n",
+            "  g2 secret_grants: retire, unmappable (no_head)\n",
+            "card: single, 1 records, due by 5 ms\n",
+        ] {
+            assert!(text.contains(expected), "{expected:?} in\n{text}");
+        }
+    }
+}

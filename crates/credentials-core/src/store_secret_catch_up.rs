@@ -1,6 +1,8 @@
 use rusqlite::params;
+use serde_json::{json, Value};
 
 use super::{sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+use crate::sync_seal::SecretsMode;
 
 /// Shared state for the switch command, its reruns, and the Secrets page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,7 +16,63 @@ pub enum SecretCatchUpStatus {
     Complete,
 }
 
+impl SecretCatchUpStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Forwarded => "forwarded",
+            Self::Pending => "pending",
+            Self::Complete => "complete",
+        }
+    }
+}
+
 impl EncryptedStore {
+    /// This vault's secret permission mode: `Forwarded` until its switch commits, then
+    /// `Fleet` for good.
+    pub fn secrets_mode(&self) -> Result<SecretsMode, StoreOpError> {
+        Ok(match self.secret_catch_up_status()? {
+            SecretCatchUpStatus::Forwarded => SecretsMode::Forwarded,
+            SecretCatchUpStatus::Pending | SecretCatchUpStatus::Complete => SecretsMode::Fleet,
+        })
+    }
+
+    /// The `admin.secret_switch_status` reply: this vault's mode and catch-up state, the
+    /// re-approval card of its committed switch, and each paired vault's mode as its last
+    /// verified key entry states it in sync status. Reads only this vault's store.
+    pub(crate) fn secret_switch_status_admin(&self) -> Result<Value, StoreOpError> {
+        let catch_up = self.secret_catch_up_status()?;
+        let card = self
+            .secret_switch_card_status()
+            .map_err(|_| StoreOpError::Store("secret switch card unreadable".into()))?;
+        let peers: Vec<Value> = self
+            .sync_status()?
+            .peer_secrets_modes()
+            .into_iter()
+            .map(|(fingerprint, mode)| {
+                json!({
+                    "member_id": format!("{}{fingerprint}", crate::federation::MEMBER_ID_PREFIX),
+                    "mode": mode.map_or("unknown", SecretsMode::as_str),
+                })
+            })
+            .collect();
+        let mode = match catch_up {
+            SecretCatchUpStatus::Forwarded => SecretsMode::Forwarded,
+            SecretCatchUpStatus::Pending | SecretCatchUpStatus::Complete => SecretsMode::Fleet,
+        };
+        Ok(json!({
+            "mode": mode.as_str(),
+            "catch_up": catch_up.as_str(),
+            "card": card.map(|card| json!({
+                "run_id": card.run_id,
+                "state": card.state,
+                "card_id": card.card_id,
+                "deadline_ms": card.deadline_ms,
+                "batch": card.batch,
+            })),
+            "peers": peers,
+        }))
+    }
+
     /// Read the catch-up state for the switch command, including after a restart.
     pub fn secret_catch_up_status(&self) -> Result<SecretCatchUpStatus, StoreOpError> {
         self.store

@@ -292,6 +292,27 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     );
                 }
             }
+            "secret switch dry-run" | "secret switch status" | "secret switch start" => {
+                // All three take --json. Status reads the store offline with the master
+                // key; dry-run and start need the running vault (and start a terminal or
+                // --yes), so offline they refuse on that, never on the flag.
+                let vault = Home::new();
+                let globals = ["--data-dir", "vault", "--key-path", "master.key"];
+                let boot = vault.run(AUTH, &[globals.as_slice(), &["bootstrap"]].concat());
+                assert!(boot.status.success(), "bootstrap test vault: {boot:?}");
+                let output = vault.run(AUTH, &[globals.as_slice(), &args].concat());
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+                if output.status.success() {
+                    assert_eq!(path, "secret switch status", "{output:?}");
+                    let json = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+                        .unwrap_or_else(|_| panic!("{path} --json printed no JSON: {output:?}"));
+                    assert_eq!(json["mode"], "forwarded", "{path}: {json}");
+                }
+            }
             "login" => {
                 // --json selects the sign-in's JSON reply. Without a terminal, login
                 // still needs --provider, so it refuses on that, never on the flag.

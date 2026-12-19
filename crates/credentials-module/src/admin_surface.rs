@@ -55,6 +55,8 @@ use crate::operator_admission::{OperatorBind, RouteEpochMap};
 
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
+#[path = "secret_switch_admin.rs"]
+mod secret_switch_admin;
 
 /// Challenge TTL. Long enough for a CLI to resolve the keychain key and MAC the op;
 /// short enough that a captured nonce is stale quickly (an attacker also needs the
@@ -97,6 +99,10 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
         only_grant_id: Option<&str>,
         deadline: Option<tokio::time::Instant>,
     ) -> Vec<MigrationWithdrawalStatus>;
+
+    /// Start the Approvals card pass now, so a card a commit just left pending is filed
+    /// without waiting for the next request to wake the pass.
+    fn wake_card_pass(&self);
 }
 
 /// The outcome the surface hands back to the wire layer. `Refused` carries a
@@ -1587,6 +1593,12 @@ impl AdminSurface {
                 }
             };
             return AdminDispatch::Daemon(match op {
+                AdminOpBody::SecretSwitchDryRun(args) => {
+                    self.secret_switch_dry_run(args.confirmed_readers).await
+                }
+                AdminOpBody::SecretSwitchStart(args) => {
+                    self.secret_switch_start(args.confirmed_readers).await
+                }
                 AdminOpBody::AgentPolicyMigrateStart(_) => self.start_policy_migration().await,
                 AdminOpBody::AgentPolicyMigrateCancel(_) => self.cancel_policy_migration().await,
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {

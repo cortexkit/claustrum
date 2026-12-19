@@ -59,6 +59,43 @@ impl SecretSwitchPreparation {
     }
 }
 
+/// What a switch run would prepare, from [`FleetRecordGuard::plan_secret_switch`]: the same
+/// inventory, mapping and card as a preparation now, with nothing written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretSwitchPlan {
+    pub role: SwitchRole,
+    /// Every qualifying grant in inventory order; mapped entries are the card's rows.
+    pub entries: Vec<SwitchInventoryEntry>,
+    pub card: SwitchCard,
+}
+
+/// The inventory a run is built from, read and mapped in the caller's transaction.
+struct SwitchDraft {
+    role: SwitchRole,
+    fleet: String,
+    inventory: Vec<(SwitchItem, Option<BuiltSecretPermission>)>,
+    card: SwitchCard,
+}
+
+/// The card for the built records: none, one ordinary card, or one batch card, due by the
+/// earliest record deadline.
+fn switch_card<'a>(built: impl Iterator<Item = &'a BuiltSecretPermission>) -> SwitchCard {
+    let (records, deadline_ms) = built.fold((0, None::<i64>), |(count, earliest), record| {
+        let deadline = earliest.map_or(record.deliver_until_ms, |earliest| {
+            earliest.min(record.deliver_until_ms)
+        });
+        (count + 1, Some(deadline))
+    });
+    match (records, deadline_ms) {
+        (1, Some(deadline_ms)) => SwitchCard::Single { deadline_ms },
+        (records, Some(deadline_ms)) => SwitchCard::Batch {
+            records,
+            deadline_ms,
+        },
+        (_, None) => SwitchCard::None,
+    }
+}
+
 /// The consent request for the run's records: none, an ordinary grant card or a batch grant
 /// card. There is no `expires_in_ms`: Approvals expires the card at the earliest record
 /// `deliver_until_ms`, and a lifetime computed on this clock could land past that deadline on
@@ -162,6 +199,81 @@ impl FleetRecordGuard {
         self.build_secret_permission(fleet, now, Vec::new(), input)
     }
 
+    /// Read the mode, role, current fleet and inventory, and map and build every record a
+    /// run would prepare, refusing as preparation does. Reads only.
+    fn draft_secret_switch(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        now: i64,
+        heads: &[VerifiedHead],
+    ) -> rusqlite::Result<Result<SwitchDraft, SecretSwitchRefusal>> {
+        if tx.permission_mode_is_fleet()? {
+            return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
+        }
+        let role = match tx.secret_switch_role() {
+            Ok(role) => role,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let fleet = tx.current_fleet()?;
+        let inventory = self.switch_inventory(tx, &fleet, heads, now)?;
+        let card = switch_card(inventory.iter().filter_map(|(_, built)| built.as_ref()));
+        let mappable = match card {
+            SwitchCard::None => 0,
+            SwitchCard::Single { .. } => 1,
+            SwitchCard::Batch { records, .. } => records,
+        };
+        if mappable > MAX_SWITCH_CARD_RECORDS {
+            return Ok(Err(SecretSwitchRefusal::BatchTooLarge { mappable }));
+        }
+        if mappable > 0 && fleet.is_empty() {
+            return Ok(Err(SecretSwitchRefusal::NoCurrentFleet));
+        }
+        Ok(Ok(SwitchDraft {
+            role,
+            fleet,
+            inventory,
+            card,
+        }))
+    }
+
+    /// What `prepare_secret_switch` would prepare now, for the command's dry run: the same
+    /// checks, inventory, mapping and card, in a transaction that is never committed, so
+    /// nothing is prepared, recorded or discarded.
+    pub fn plan_secret_switch(
+        &self,
+        store: &EncryptedStore,
+        now: i64,
+        heads: &[VerifiedHead],
+    ) -> Result<Result<SecretSwitchPlan, SecretSwitchRefusal>, StoreOpError> {
+        store.with_fleet_record_read(|tx| {
+            Ok(self
+                .draft_secret_switch(tx, now, heads)?
+                .map(|draft| SecretSwitchPlan {
+                    role: draft.role,
+                    entries: draft
+                        .inventory
+                        .into_iter()
+                        .map(|(item, _)| item.entry)
+                        .collect(),
+                    card: draft.card,
+                }))
+        })
+    }
+
+    /// Discard every uncommitted switch run and its prepared records, in a transaction of
+    /// its own. A command whose commit refused for a reason that leaves the run open calls
+    /// this so a refused switch leaves nothing prepared. Returns the discarded run ids.
+    pub fn discard_open_secret_switch_runs(
+        &self,
+        store: &EncryptedStore,
+        now: u64,
+    ) -> Result<Vec<String>, StoreOpError> {
+        store.with_fleet_record_transaction_at(
+            || now,
+            |tx, now| tx.reset_open_secret_switch_runs(now),
+        )
+    }
+
     /// Start a switch run: inventory, map, prepare and record the baseline in one
     /// transaction, and keep the card body to file after the commit. Any earlier uncommitted
     /// run is discarded first, so a rerun prepares fresh records. A refusal writes nothing.
@@ -179,25 +291,15 @@ impl FleetRecordGuard {
         store.with_fleet_record_transaction_at(
             || now_unsigned,
             |tx, _| {
-                if tx.permission_mode_is_fleet()? {
-                    return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
-                }
-                let role = match tx.secret_switch_role() {
-                    Ok(role) => role,
+                let SwitchDraft {
+                    role,
+                    fleet,
+                    inventory,
+                    card,
+                } = match self.draft_secret_switch(tx, now, heads)? {
+                    Ok(draft) => draft,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                let fleet = tx.current_fleet()?;
-                let inventory = self.switch_inventory(tx, &fleet, heads, now)?;
-                let mappable = inventory
-                    .iter()
-                    .filter(|(_, built)| built.is_some())
-                    .count();
-                if mappable > MAX_SWITCH_CARD_RECORDS {
-                    return Ok(Err(SecretSwitchRefusal::BatchTooLarge { mappable }));
-                }
-                if mappable > 0 && fleet.is_empty() {
-                    return Ok(Err(SecretSwitchRefusal::NoCurrentFleet));
-                }
                 tx.reset_open_secret_switch_runs(now_unsigned)?;
                 let run_id = super::fixed_ids::record_id()
                     .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
@@ -218,15 +320,6 @@ impl FleetRecordGuard {
                     }
                     entries.push(item.entry);
                 }
-                let deadline_ms = built_records.iter().map(|r| r.deliver_until_ms).min();
-                let card = match (built_records.len(), deadline_ms) {
-                    (1, Some(deadline_ms)) => SwitchCard::Single { deadline_ms },
-                    (records, Some(deadline_ms)) => SwitchCard::Batch {
-                        records,
-                        deadline_ms,
-                    },
-                    (_, None) => SwitchCard::None,
-                };
                 let baseline = SwitchBaseline {
                     role,
                     fleet_id: fleet,

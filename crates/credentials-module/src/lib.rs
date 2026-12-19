@@ -47,6 +47,10 @@ pub mod secret_use;
 #[cfg(not(test))]
 #[path = "admin_surface.rs"]
 pub mod admin_surface;
+// The secrets switch's readiness checks, for the admin surface above and for the CLI's
+// list of installed readers. Its unit tests run in the daemon binary's test build.
+#[cfg(not(test))]
+pub mod secret_switch_preflight;
 
 /// Expose only mapped member IDs to the external Callosum test harness.
 #[cfg(feature = "test-support")]

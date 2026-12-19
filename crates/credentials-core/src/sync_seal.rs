@@ -57,12 +57,22 @@ impl PublicKey {
 }
 
 /// How a vault's secret permissions are decided, as it tells its sync peers in
-/// its signed key entry. A peer reads it only to report it; it grants nothing.
+/// its signed key entry. A peer records it in sync status; nothing reads it there
+/// except the secrets switch's readiness check, and it grants nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SecretsMode {
     Forwarded,
     Fleet,
+}
+
+impl SecretsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Forwarded => "forwarded",
+            Self::Fleet => "fleet",
+        }
+    }
 }
 
 /// Body of a key entry, before it is signed with the fleet record key.
@@ -77,8 +87,10 @@ pub struct KeyEntry {
     pub x25519_public_b64: String,
     /// Optional. Absent means the writer did not say. A present member must be
     /// one of the known modes: an unknown string or a JSON `null` fails to
-    /// decode, so the entry does not verify. This build never writes it, which
-    /// keeps its own key entry byte-identical to builds that predate it.
+    /// decode, so the entry does not verify. This build writes its own stored
+    /// mode (`forwarded` until its secrets switch commits, `fleet` after), so its
+    /// key entry changes once, when the switch commits; [`KeyEntry::new`] leaves
+    /// it out, as builds that predate the member did.
     #[serde(
         default,
         deserialize_with = "present_secrets_mode",
@@ -105,6 +117,12 @@ impl KeyEntry {
             x25519_public_b64: STANDARD.encode(public.x25519),
             secrets_mode: None,
         }
+    }
+
+    /// The same entry, stating `mode`.
+    pub fn stating(mut self, mode: SecretsMode) -> Self {
+        self.secrets_mode = Some(mode);
+        self
     }
 
     /// Decode the public halves and check their id. The caller must separately
@@ -486,8 +504,8 @@ mod tests {
 
         let box_id = "22222222222222222222222222222222";
         let mut entry = KeyEntry::new(box_id.into(), box_id.into(), &public);
-        // The pinned digest below covers these bytes, so writing `secrets_mode`
-        // from this build would move it.
+        // An entry that states no mode, as builds that predate `secrets_mode` write it.
+        // The pinned digest below covers these bytes.
         let key_entry_body = serde_json::to_string(&entry).unwrap();
         assert!(!key_entry_body.contains("secrets_mode"));
         assert_eq!(entry.public_key().unwrap(), public);
@@ -553,6 +571,50 @@ mod tests {
             "ExMTExMTExMTExMTExMTExMTExMTExMT7nr5UgmsH2A5vCniKFfVtt920slk4T9JUPdpYr82g84="
         );
         assert_eq!(STANDARD.encode(list_sig.as_ref()), "1Lp47V/6C4u+yPOh3R8SFDqdmJqejZhSjZkHkbuuZv2zyI0WXJjxvIddMM/fwtvfUNK41/zRrPUhElOiXAUDDA==");
+    }
+
+    #[test]
+    fn key_entry_bytes_for_each_stated_mode_are_pinned() {
+        let mut seed = [0x42; ML_KEM_SEED_LEN];
+        seed[32..].fill(0x84);
+        let public = PrivateKey::from_seed(&[0x11; 32], &seed)
+            .unwrap()
+            .public_key()
+            .unwrap();
+        let box_id = "22222222222222222222222222222222";
+        let plain =
+            serde_json::to_string(&KeyEntry::new(box_id.into(), box_id.into(), &public)).unwrap();
+        for (mode, digest) in [
+            (
+                SecretsMode::Forwarded,
+                "541bb8b60e3861c9034ba086b65d32c2f2214d48fd4133ed6dcb785d364e6626",
+            ),
+            (
+                SecretsMode::Fleet,
+                "8c35f6f0554e6d005db9954ac493a2b4e344d71a94ab3479535ad572feeb4c3b",
+            ),
+        ] {
+            let body = serde_json::to_string(
+                &KeyEntry::new(box_id.into(), box_id.into(), &public).stating(mode),
+            )
+            .unwrap();
+            // The mode is the last member, after the bytes an entry without one has.
+            assert_eq!(
+                body,
+                format!(
+                    "{},\"secrets_mode\":\"{}\"}}",
+                    plain.strip_suffix('}').unwrap(),
+                    mode.as_str()
+                )
+            );
+            assert_eq!(
+                format!("{:x}", Sha256::digest(body.as_bytes())),
+                digest,
+                "{mode:?}"
+            );
+            let decoded: KeyEntry = serde_json::from_str(&body).unwrap();
+            assert_eq!(decoded.secrets_mode, Some(mode));
+        }
     }
 
     #[test]

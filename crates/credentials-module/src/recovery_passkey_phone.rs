@@ -128,6 +128,10 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         crate::access_cingulate::withdraw_migration_cards(store, outbound, only_grant_id, deadline)
             .await
     }
+
+    fn wake_card_pass(&self) {
+        self.wake().notify_one();
+    }
 }
 
 async fn request_phone_file(

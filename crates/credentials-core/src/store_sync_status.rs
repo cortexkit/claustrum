@@ -66,6 +66,22 @@ pub struct SyncHeldRow {
 }
 
 impl SyncStatus {
+    /// The mode each paired vault's last verified key entry states, by device
+    /// fingerprint, for every fingerprint the binding view lists. A fingerprint
+    /// whose bound stream is not exactly one, or whose entry stated no mode, maps
+    /// to `None`: unknown, which the secrets switch's readiness check treats as
+    /// not switched.
+    pub fn peer_secrets_modes(&self) -> BTreeMap<String, Option<SecretsMode>> {
+        let mut modes = BTreeMap::new();
+        for peer in self.peers.iter().filter(|peer| peer.bound == Some(true)) {
+            modes
+                .entry(peer.fingerprint.clone())
+                .and_modify(|mode| *mode = None)
+                .or_insert(peer.secrets_mode);
+        }
+        modes
+    }
+
     /// Open a consistent snapshot without acquiring the writer lease or seeding sync state.
     pub fn read(path: &Path, key: &MasterKey) -> Result<Self, StoreOpError> {
         let conn = crate::usable::open_store_read_only(path)

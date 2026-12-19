@@ -370,6 +370,10 @@ impl RoundPace {
 #[derive(Default)]
 struct Progress {
     key_entry: Vec<u8>,
+    /// The sync key id and fleet record key `key_entry` was signed for. A new key
+    /// starts every peer over; an entry for the same keys that states something new,
+    /// such as the secrets mode after this vault's switch, is only published again.
+    key_material: Option<(String, [u8; 32])>,
     /// Whether this connection has already written `key_entry` to the hub. Each write
     /// makes a new revision that comes back to this vault as a watch event, so writing it
     /// every round would start the next round at once, forever.
@@ -621,6 +625,7 @@ impl Worker {
         let own_box = self.hub.box_id().to_owned();
         store_work(move || {
             let public = store.ensure_sync_key()?;
+            let mode = store.secrets_mode()?;
             let Some(signer) = keys
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -629,7 +634,7 @@ impl Worker {
                 return Ok(None);
             };
             Ok(Some(Identity {
-                key_entry: sign_key(&own_box, &public, pem(&signer.record)?)?,
+                key_entry: sign_key(&own_box, &public, mode, pem(&signer.record)?)?,
                 fleet_key: sync_restore::own_fleet_key(&signer)?,
                 signer,
                 hybrid_id: public.key_id(),
@@ -701,8 +706,14 @@ impl Worker {
         .await
         .map_err(|_| SyncError::Other)?;
         if self.progress.key_entry != identity.key_entry {
+            let material = (identity.hybrid_id.clone(), identity.fleet_key);
+            if self.progress.key_material.as_ref() == Some(&material) {
+                self.progress.key_published = false;
+            } else {
+                self.progress.reconnected();
+                self.progress.key_material = Some(material);
+            }
             self.progress.key_entry.clone_from(&identity.key_entry);
-            self.progress.reconnected();
         }
         if !enabled {
             self.progress.key_published = false;
@@ -1202,6 +1213,7 @@ mod tests {
         hub_counters::HubGeneration,
         record::{CredentialKind, VaultRecord},
         signing::public_key_ed25519,
+        sync_seal::SecretsMode,
         test_support::TestTempDir,
         MasterKey,
     };
@@ -1378,7 +1390,7 @@ mod tests {
                     },
                     &HubEntry {
                         key: format!("{box_id}.key"),
-                        value: sign_key(box_id, &vault.ensure_sync_key().unwrap(), signer).unwrap(),
+                        value: sign_key(box_id, &vault.ensure_sync_key().unwrap(), SecretsMode::Forwarded, signer).unwrap(),
                         revision: 1,
                         operation: HubOperation::Put,
                     },
@@ -1396,7 +1408,7 @@ mod tests {
             put(
                 &remote,
                 &format!("{B}.key"),
-                &sign_key(B, &b_peer.public, &b_pem).unwrap(),
+                &sign_key(B, &b_peer.public, SecretsMode::Forwarded, &b_pem).unwrap(),
             )
             .await
             .unwrap();
@@ -1615,7 +1627,7 @@ mod tests {
         put(
             &fixture.remote,
             &format!("{B}.key"),
-            &sign_key(B, &fixture.b_peer.public, &new_signer).unwrap(),
+            &sign_key(B, &fixture.b_peer.public, SecretsMode::Forwarded, &new_signer).unwrap(),
         )
         .await
         .unwrap();
@@ -1802,16 +1814,22 @@ mod tests {
             .unwrap();
         fixture.worker.reconcile().await.unwrap();
         assert_eq!(status().0, json!("fleet"));
-        // The entry this build publishes states no mode, which reads as unknown.
+        // An entry that states no mode reads as unknown.
+        put(&fixture.remote, &format!("{B}.key"), &publish(None))
+            .await
+            .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(status().0, serde_json::Value::Null);
+        // The entry this build publishes states its own mode.
         put(
             &fixture.remote,
             &format!("{B}.key"),
-            &sign_key(B, &b_public, &b_pem).unwrap(),
+            &sign_key(B, &b_public, SecretsMode::Forwarded, &b_pem).unwrap(),
         )
         .await
         .unwrap();
         fixture.worker.reconcile().await.unwrap();
-        assert_eq!(status().0, serde_json::Value::Null);
+        assert_eq!(status().0, json!("forwarded"));
     }
 
     #[test]
@@ -1846,7 +1864,7 @@ mod tests {
             },
             &HubEntry {
                 key: format!("{A}.key"),
-                value: sign_key(A, &a_public, &a_signer).unwrap(),
+                value: sign_key(A, &a_public, SecretsMode::Forwarded, &a_signer).unwrap(),
                 revision: 1,
                 operation: HubOperation::Put,
             },
@@ -1869,7 +1887,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        put(&remote, &b_key, &sign_key(B, &b_public, &a_signer).unwrap())
+        put(&remote, &b_key, &sign_key(B, &b_public, SecretsMode::Forwarded, &a_signer).unwrap())
             .await
             .unwrap();
         put(&remote, &incoming, &payload(HubGeneration::FIRST))
@@ -1895,7 +1913,7 @@ mod tests {
         assert!(stand_in.entry(SYNC_BUCKET, OUTGOING).unwrap().is_none());
         assert_eq!(floor(), "0");
 
-        put(&remote, &b_key, &sign_key(B, &b_public, &b_signer).unwrap())
+        put(&remote, &b_key, &sign_key(B, &b_public, SecretsMode::Forwarded, &b_signer).unwrap())
             .await
             .unwrap();
         let sql = rusqlite::Connection::open(dir.join("a.db/store.db")).unwrap();
@@ -2142,6 +2160,11 @@ mod tests {
             task: tokio::task::JoinHandle<()>,
             own_key: String,
             peer_key: String,
+            /// Vault A's store, which the running worker publishes from.
+            store: Arc<EncryptedStore>,
+            /// Vault B's store, and the signer A's key entry verifies under.
+            b: Arc<EncryptedStore>,
+            a_pem: String,
             _views: (
                 watch::Sender<Option<HubBindings>>,
                 watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
@@ -2159,8 +2182,11 @@ mod tests {
                     stand_in,
                     bindings,
                     pairings,
+                    b,
+                    a_pem,
                     ..
                 } = Lifecycle::new(dir).await;
+                let store = Arc::clone(&worker.store);
                 let client = stand_in.client(A);
                 let counts = Arc::<Mutex<Counts>>::default();
                 worker.hub = Arc::new(Counting {
@@ -2178,6 +2204,9 @@ mod tests {
                     task,
                     own_key: format!("{A}.key"),
                     peer_key: format!("{B}.key"),
+                    store,
+                    b,
+                    a_pem,
                     _views: (bindings, pairings),
                 }
             }
@@ -2348,6 +2377,85 @@ mod tests {
             assert!(rig.reads(&rig.peer_key) > peer_reads);
             assert_eq!(rig.key_publications(), 1);
             assert_eq!(rig.writes(&rig.own_key), 1);
+            rig.stop().await;
+        }
+
+        /// Vault B's view of vault A as its listed, verified peer, and one sync round of
+        /// B's own worker against the same hub; returns the mode B recorded for A.
+        async fn peer_recorded_mode(rig: &Rig) -> Option<SecretsMode> {
+            let listed = roster(true, "pair");
+            let a_fleet = fleet_stream_key(&fleet_public(&rig.a_pem));
+            let view = HubBindings::join(
+                B,
+                &listed,
+                &json!({"peers":[{
+                    "fingerprint":FP,"class":"computer","pairing_id":"pair","machine_id":A,
+                    "key_record":{"keys":{"fleet_record_ed25519":{"pub":a_fleet}}}
+                }]}),
+            )
+            .unwrap();
+            let (_bindings, bound) = watch::channel(Some(view));
+            let (_pairings, paired) = watch::channel(Some(listed));
+            let mut worker = Worker {
+                store: Arc::clone(&rig.b),
+                hub: Arc::new(rig.stand_in.client(B)),
+                views: Views {
+                    bindings: bound,
+                    pairings: paired,
+                },
+                keys: Arc::default(),
+                progress: Progress::default(),
+                outgoing: Arc::default(),
+            };
+            worker.reconcile().await.unwrap();
+            rig.b
+                .sync_status()
+                .unwrap()
+                .peer_secrets_modes()
+                .remove(FP)
+                .flatten()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_switch_commit_publishes_the_key_entry_once_more_and_the_peer_records_fleet() {
+            let dir = TestTempDir::new("hub-sync-secrets-mode-key");
+            let rig = Rig::start(&dir, false).await;
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), 1);
+            assert_eq!(rig.key_publications(), 1);
+            assert_eq!(
+                peer_recorded_mode(&rig).await,
+                Some(SecretsMode::Forwarded)
+            );
+            rig.settle().await;
+            let lists = rig.writes(OUTGOING);
+            let own_writes = rig.writes(&rig.own_key);
+
+            // Commit this vault's switch: an empty inventory prepares nothing, so the
+            // commit only writes the mode.
+            let guard = credentials_core::fleet_record_guard::FleetRecordGuard::new(A.into());
+            let now = chrono::Utc::now().timestamp_millis();
+            let run = guard
+                .prepare_secret_switch(&rig.store, now, &[])
+                .unwrap()
+                .unwrap();
+            guard
+                .commit_secret_switch(&rig.store, &run.run_id, now.try_into().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(rig.store.secrets_mode().unwrap(), SecretsMode::Fleet);
+
+            // The commit's store write wakes the worker, which publishes the changed
+            // entry once on the same connection, and its echo starts nothing more.
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), own_writes + 1);
+            assert_eq!(rig.key_publications(), 2);
+            rig.settle().await;
+            assert_eq!(rig.writes(&rig.own_key), own_writes + 1);
+            assert_eq!(rig.key_publications(), 2);
+            // The same keys sign the new entry, so no peer is started over.
+            assert_eq!(rig.writes(OUTGOING), lists);
+            assert_eq!(peer_recorded_mode(&rig).await, Some(SecretsMode::Fleet));
             rig.stop().await;
         }
     }
@@ -2688,7 +2796,7 @@ mod permission_retry_tests {
 mod round_pace_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use credentials_core::test_support::TestTempDir;
+    use credentials_core::{sync_seal::SecretsMode, test_support::TestTempDir};
     use tokio::{sync::mpsc, time::Instant};
     use tracing::instrument::WithSubscriber;
 
@@ -2884,7 +2992,7 @@ mod round_pace_tests {
             vault(&dir, "b1", &b_pem).ensure_sync_key().unwrap(),
             vault(&dir, "b2", &b_pem).ensure_sync_key().unwrap(),
         ]
-        .map(|public| sign_key(B, &public, &b_pem).unwrap());
+        .map(|public| sign_key(B, &public, SecretsMode::Forwarded, &b_pem).unwrap());
         let stand_in = StandIn::new();
         put(&stand_in.client(B), &format!("{B}.key"), &keys[0])
             .await

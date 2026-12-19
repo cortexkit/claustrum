@@ -3533,13 +3533,16 @@ not publish lists to or read lists from a peer whose sync key has not verified
 seals anew on a verified recipient key change.
 
 `secrets_mode` is optional and states how the writer decides its secret
-permissions: the string `"forwarded"` or `"fleet"`. No vault emits it yet;
-readers accept it so a later writer can add it without breaking them. Absent
-means unknown. Any other value, including `null`, is a malformed member, so the
-entry does not verify and the peer is `key_unverified`. Like every body member
-it is inside the signed bytes. The reader keeps the verified value only to
-report it as the peer's `secrets_mode` in `ck auth sync status --json`
-(`"forwarded"`, `"fleet"` or `null`); it grants and gates nothing.
+permissions: the string `"forwarded"` or `"fleet"`. Every vault now emits its
+own stored mode, as the last member: `"forwarded"` until its secrets switch
+commits and `"fleet"` after, so its entry changes once, at the commit, and the
+sync writer publishes it again then. Absent means unknown. Any other value,
+including `null`, is a malformed member, so the entry does not verify and the
+peer is `key_unverified`. Like every body member it is inside the signed
+bytes. The reader keeps the verified value to report it as the peer's
+`secrets_mode` in `ck auth sync status --json` (`"forwarded"`, `"fleet"` or
+`null`). It grants nothing; only the secrets switch's readiness check reads it,
+to wait for the vault holding the secrets to report `"fleet"`.
 
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
@@ -8586,6 +8589,98 @@ the batch.
 
 See the [tagged bot-grants switch producer set](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
 for dry-run reports, migration status, filing, and signed delivery results.
+
+#### Secrets switch admin operations
+
+`ck auth secret switch dry-run`, `status` and `start` correspond to
+`admin.secret_switch_dry_run`, `admin.secret_switch_status` and
+`admin.secret_switch_start`. They move this vault's secret permissions from
+forwarding (`forwarded`) to device-signed fleet records (`fleet`). These are
+not consumer route methods. All require master-key admission (Gate 2); none
+widens access, so none asks for a separate approval.
+
+| Operation (`v: 2`) | Parameters besides `v` | Result |
+|---|---|---|
+| `admin.secret_switch_dry_run` | `confirmed_readers` (array of reader ids, required, may be empty) | Dry-run report; no writes |
+| `admin.secret_switch_status` | None | `{mode, catch_up, card, peers}` |
+| `admin.secret_switch_start` | `confirmed_readers` | `{switched, run_id, role, permissions, card, retired, consumed_requests, card_filing}` |
+
+The bodies are closed: an unknown member, a missing `confirmed_readers` or a
+non-array value fails to decode. A reader id the vault does not list refuses
+`invalid_params/permanent` before any check runs. The listed readers, which the
+vault cannot observe and the operator confirms, are `cingulate-grant-0.4.0`,
+`secret-vocabulary-v1`, `automations-flow-install-grants`,
+`phone-consent-key-signing`, `desktop-consent-key-signing`,
+`phone-secret-home-mode` and `desktop-secret-home-mode`.
+
+`dry_run` and `start` need the running vault: offline they refuse
+`federation_requires_daemon`. Both first run the readiness checks, in this
+order; the first one that fails names the refusal:
+
+| Code | Detail in the dry run | Condition |
+|---|---|---|
+| `store_error` | | This vault's state, secret-home role or bot permission mode cannot be read |
+| `remote_setup_incomplete` | | The secret-home setting names another vault but this vault's self id is unset |
+| `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
+| `bot_switch_not_run` | | The bot permission switch has not run on this vault |
+| `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
+| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1` or `secret-use-statement-fleet/v1` (the first missing one is named) |
+| `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read, or does not report `fleet_records: true` for this computer or a paired one |
+| `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
+| `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
+
+Then both read the live agent heads from Agents and Projects
+(`agent.fleet_identity`) and inventory this vault's legacy grants with the
+same mapping. Their own refusals:
+
+| Code | Class | Condition |
+|---|---|---|
+| `already_switched` | permanent | The mode is already `fleet` |
+| `machine_id_unavailable` | permanent | This computer has no fleet machine id |
+| `agent_heads_unavailable` | transient | Agents and Projects cannot list the live heads |
+| `batch_too_large` | permanent | More than 32 permissions map (`mappable=<n>`) |
+| `no_current_fleet` | permanent | Permissions map but there is no current fleet |
+| `inventory_changed` | permanent | Between preparation and commit a grant, role, fleet or prepared record changed (`grant_ids=<ids>` or `role_changed`) |
+
+The dry run never refuses a check: it returns `ready`, `switched`,
+`catch_up` (`null` unless switched), `holder` (true on the vault holding
+the secrets, `null` when the checks did not pass), `refusal` (`null` or
+`{code, ...detail}`, the first refusal a start would answer with),
+`peers` (`[{member_id, mode}]` with `mode` `fleet`, `forwarded` or
+`unknown`), `readers` (`[{id, sentence, confirmed}]`), `role` (`single`,
+`home` or `remote`), `permissions` and `card`. `permissions` lists each
+qualifying grant as `{table, grant_id, holder, subject, destination, methods,
+mapped}` plus `display_name` when mapped or `reason` when not; `card` is
+`{kind, records, deadline_ms, rows}` with `kind` `none`, `single` or `batch`
+and `rows` the mapped grant ids. Both are `null` when the inventory could not
+be read. It reads the inventory in a transaction it never commits, so it
+prepares, records and discards nothing.
+
+`start` answers a refusal with the route's `admin_refused` Error and a
+`<code>/<class>` message. The readiness refusals are `permanent`, with
+`remedy_member=<id>` for `home_not_switched`, `fleet_delivery_not_ready` and
+`sync_not_live` when a computer is named, `capability=<id>` for
+`approvals_capability_missing` and `readers=<id>,...` for
+`readers_unconfirmed`. A refused start leaves no switch run open and nothing
+prepared. On success one transaction has written mode `fleet`, retired every
+legacy grant row except connection items (`retired` lists the ids per table)
+and consumed every request filed while forwarding (`consumed_requests`). The
+re-approval card is filed afterwards by the Approvals pass
+(`card_filing: "approvals_feed"`), which `start` wakes but does not wait for.
+A second `start` refuses `already_switched`.
+
+`status` reads only the store and also runs offline under the lease. `mode` is
+`forwarded` or `fleet`; `catch_up` is `forwarded`, `pending` or `complete`;
+`card` is `null` or `{run_id, state, card_id, deadline_ms, batch}` for the
+latest committed run's card, with `state` one of `unfiled`, `attempted`,
+`filed`, `answered`, `declined`, `expired` or `failed`; `peers` lists every
+vault the sync binding view lists, with the mode its last verified key entry
+states, or `unknown`.
+
+Each vault states its mode in its own signed sync key entry, as
+`secrets_mode: "forwarded"` before its switch commits and `"fleet"` after. The
+sync writer publishes the changed entry once, on the same connection, when the
+switch commits.
 
 In policy mode, only the operator's `ck auth github bindings` ceremony can remove or move a
 repository or change a Fonso's App identity. It uses the same master-key admin

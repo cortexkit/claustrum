@@ -8485,6 +8485,50 @@ mod tests {
         (reply.header.ty, reply.body)
     }
 
+    /// Every request on every route is served inside `dispatch_request`'s future, so
+    /// that future and its poll frame must not carry the state of a large handler
+    /// inline. When a handler's future is tens of kilobytes (the phone's `manage.*`
+    /// changes are), it is boxed where it is built and the dispatcher holds a pointer.
+    /// Carried inline, the phone change doubled the stack an ordinary scoped read
+    /// needs, to about the 2 MiB a test thread gets, and overflowed it on Windows.
+    #[tokio::test]
+    async fn the_route_dispatcher_future_holds_no_large_handler_inline() {
+        // The dispatcher's future measured 10,808 bytes in a debug build with every
+        // large handler boxed, and 26,056 bytes with the phone's change handler
+        // inline. 16 KiB sits between the two with room for small arms.
+        let budget_bytes = 16 * 1024;
+        let (surface, admin, _store) = scoped_rig(91);
+        let (writer, _responses) = mpsc::channel(1);
+        let frame = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            5,
+            1,
+            1,
+            serde_json::to_vec(&json!({ "method": "connectors.list", "params": {} }))
+                .expect("encode request"),
+        )
+        .expect("build request");
+        let routes = Arc::new(RouteEpochs::default());
+        let dispatch = dispatch_request(
+            RouteRequest::decode(frame),
+            &writer,
+            &surface,
+            &admin,
+            admin.route_caller(5),
+            None,
+            SecretCarrier::NotRequired,
+            &routes,
+        );
+        let size = std::mem::size_of_val(&dispatch);
+        assert!(
+            size <= budget_bytes,
+            "dispatch_request's future is {size} bytes; box the large handler future \
+             (build it in a plain fn that returns Pin<Box<dyn Future>>)"
+        );
+    }
+
     async fn routed_json(
         surface: &Arc<ReadSurface>,
         admin: &Arc<admin_surface::AdminSurface>,

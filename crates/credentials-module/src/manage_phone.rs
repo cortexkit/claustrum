@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::pin::Pin;
 
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::admin_widening::WideningEffects;
@@ -134,19 +135,27 @@ pub(crate) const MAX_MANAGE_SUMMARY_CHARS: usize = 200;
 
 /// Serve one `manage.*` request on a phone route. `None` means the route was rebound
 /// while the change waited, so nothing was applied and nothing is sent.
-pub(crate) async fn serve(
-    admin: &AdminSurface,
-    phone: &PhoneCaller,
+///
+/// The change's future is tens of kilobytes (it holds the admin dispatch and the
+/// phone confirmation), so it is built and boxed here, in a plain function, and the
+/// caller awaits only a pointer. Built inline, it would sit in the route dispatcher's
+/// future and stack frame, which every request on every route goes through, and the
+/// deepest of those paths would overflow a test thread's stack on Windows.
+pub(crate) fn serve<'a>(
+    admin: &'a AdminSurface,
+    phone: &'a PhoneCaller,
     header: EnvelopeHeader,
-    request: &crate::ReadRequest,
-    epochs: &RouteEpochMap,
-) -> Option<Value> {
-    let route = Route {
-        channel: header.channel,
-        epoch: header.epoch,
-        epochs,
-    };
-    serve_on(admin, phone, &route, &request.method, &request.params).await
+    request: &'a crate::ReadRequest,
+    epochs: &'a RouteEpochMap,
+) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+    Box::pin(async move {
+        let route = Route {
+            channel: header.channel,
+            epoch: header.epoch,
+            epochs,
+        };
+        serve_on(admin, phone, &route, &request.method, &request.params).await
+    })
 }
 
 pub(crate) struct Route<'a> {

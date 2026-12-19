@@ -223,6 +223,10 @@ pub(super) struct RoundPeer {
 #[derive(Default)]
 struct Progress {
     key_entry: Vec<u8>,
+    /// Whether this connection has already written `key_entry` to the hub. Each write
+    /// makes a new revision that comes back to this vault as a watch event, so writing it
+    /// every round would start the next round at once, forever.
+    key_published: bool,
     advertised: BTreeMap<StreamId, (VerifiedPeer, bool)>,
     seen: BTreeMap<StreamId, (VerifiedPeer, u64)>,
     trusted: BTreeSet<StreamId>,
@@ -232,6 +236,7 @@ struct Progress {
 
 impl Progress {
     fn reconnected(&mut self) {
+        self.key_published = false;
         self.advertised.clear();
         self.seen.clear();
         self.trusted.clear();
@@ -332,6 +337,8 @@ async fn connected(state: &mut Option<watch::Receiver<ConnectionState>>) -> bool
 impl Worker {
     async fn run(mut self) {
         let prefix = format!(".{}", self.hub.box_id());
+        // This vault's own key entry changes only by its own write, which needs no round.
+        let own_key = format!("{}.key", self.hub.box_id());
         let mut writes = self.store.subscribe_writes();
         let mut connections = self.hub.connection_changes();
         let mut state = self.hub.connection_state();
@@ -415,7 +422,7 @@ impl Worker {
                     },
                     event = bucket.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
-                            if !permission_retry && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; }
+                            if !permission_retry && entry.key != own_key && (entry.key.ends_with(".key") || entry.key.ends_with(&prefix)) { dirty = true; }
                             Wake::Again
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == SYNC_BUCKET => {
@@ -530,7 +537,9 @@ impl Worker {
             self.progress.key_entry.clone_from(&identity.key_entry);
             self.progress.reconnected();
         }
-        if enabled {
+        if !enabled {
+            self.progress.key_published = false;
+        } else if !self.progress.key_published {
             put(
                 self.hub.as_ref(),
                 &format!("{}.key", self.hub.box_id()),
@@ -538,6 +547,7 @@ impl Worker {
             )
             .await
             .map_err(SyncError::from)?;
+            self.progress.key_published = true;
         }
         let mut peers = Vec::new();
         let mut recipients = Vec::new();

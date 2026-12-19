@@ -37,8 +37,9 @@ use serde_json::{json, Value};
 use subc_protocol::Principal;
 
 use crate::support::{
-    poll_once, poll_until_ready, resolved_after_advance, wait_for_signal, wall_ms, Held, HomeStore,
-    Reply, Responder, TwoVaults, VaultFixture, FAKE_ADAPTERS, TARGET_MODULE,
+    answer_on_test_runtime, poll_once, poll_until_ready, resolved_after_advance, wait_for_signal,
+    wall_ms, Held, HomeStore, Reply, Responder, TwoVaults, VaultFixture, FAKE_ADAPTERS,
+    TARGET_MODULE,
 };
 
 const PAIRED_DEVICES_READ: &str = "callosum.paired_devices_read";
@@ -278,20 +279,28 @@ pub(super) fn peer_keys_reply(member: &str, public_hex: &str) -> Value {
 }
 
 /// Hand `method` calls on the stand-in to `receiver`'s home as the attested `caller`.
+/// The home answers on the calling test's runtime (see [`answer_on_test_runtime`]).
 fn route_to_home(vaults: &TwoVaults, method: &'static str, receiver: &Vault, caller: &str) {
     let admin = Arc::clone(&receiver.admin);
     let caller = caller.to_string();
+    let test_runtime = tokio::runtime::Handle::current();
     vaults.callosum.answer(
         TARGET_MODULE,
         method,
         Reply::Handler(Responder(Arc::new(move |params: Value| {
             let admin = Arc::clone(&admin);
             let caller = caller.clone();
+            let test_runtime = test_runtime.clone();
             Box::pin(async move {
-                match admin.home().serve(&caller, method, &params).await {
-                    HomeAnswer::Reply(body) => Reply::Ok(body),
-                    HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
-                }
+                answer_on_test_runtime(&test_runtime, async move {
+                    match admin.home().serve(&caller, method, &params).await {
+                        HomeAnswer::Reply(body) => Reply::Ok(body),
+                        HomeAnswer::InvalidParams(_) => {
+                            Reply::RouteRefusal("invalid_params".into())
+                        }
+                    }
+                })
+                .await
             })
         }))),
     );

@@ -45,8 +45,8 @@ use credentials_core::store::{
 use serde_json::{json, Value};
 
 use crate::support::{
-    poll_once, resolved_after_advance, resolved_before_deadline, wait_for_signal, wall_ms, Held,
-    HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
+    answer_on_test_runtime, poll_once, resolved_after_advance, resolved_before_deadline,
+    wait_for_signal, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
 };
 
 const PAIRING: &str = "pair-1";
@@ -181,12 +181,8 @@ fn seal(home_pem: &str, b_public: &[u8], plaintext: &Value, aad: &str) -> Value 
 
 /// The stand-in handler for one federation op: the next scripted step, or A's answer.
 ///
-/// A's answer is computed on `test_runtime`, the test's own paused runtime, not on the
-/// stand-in's real-time runtime that calls this handler. The home bounds each op with
-/// a 1.5 s budget on Tokio's clock; on the stand-in's runtime that budget is real time,
-/// so a loaded machine could spend it while A was still refreshing and A answered
-/// `home_unavailable`. On the paused runtime the budget moves only when a test advances
-/// time, as B's own budget does.
+/// A's answer is computed on `test_runtime`, the test's own paused runtime (see
+/// [`answer_on_test_runtime`]), so the home's budget is virtual time like B's.
 fn responder(
     method: &'static str,
     home: Arc<HomeVault>,
@@ -211,17 +207,15 @@ fn responder(
             let aad = params["aad"].as_str().unwrap_or_default().to_string();
             match next.step {
                 Step::Forward => {
-                    let serve = test_runtime
-                        .spawn(async move { home.serve(&member, method, &params).await });
-                    match serve.await {
-                        Ok(HomeAnswer::Reply(body)) => Reply::Ok(body),
-                        Ok(HomeAnswer::InvalidParams(_)) => {
-                            Reply::RouteRefusal("invalid_params".into())
+                    answer_on_test_runtime(&test_runtime, async move {
+                        match home.serve(&member, method, &params).await {
+                            HomeAnswer::Reply(body) => Reply::Ok(body),
+                            HomeAnswer::InvalidParams(_) => {
+                                Reply::RouteRefusal("invalid_params".into())
+                            }
                         }
-                        // The test's runtime shut down (the test ended) before A
-                        // answered: leave the request unanswered.
-                        Err(_) => Reply::Stall,
-                    }
+                    })
+                    .await
                 }
                 Step::Token {
                     version,

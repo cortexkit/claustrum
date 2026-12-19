@@ -541,6 +541,29 @@ pub type ResponderFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Re
 #[derive(Clone)]
 pub struct Responder(pub Arc<dyn Fn(Value) -> ResponderFuture + Send + Sync>);
 
+/// Compute a [`Responder`]'s reply on `test_runtime`, the runtime of the test that
+/// installed the handler, and wait for it from the stand-in.
+///
+/// The stand-in calls handlers on its own real-time runtime. A home bounds each op
+/// with a 1.5 s budget on Tokio's clock, so a home answering there spends that budget
+/// in wall time, and a loaded machine can run it out mid-op and get
+/// `home_unavailable`. Run on the test's runtime, the home's budget follows the test's
+/// clock: on a paused runtime it moves only when the test advances time, like the
+/// requester's own budget.
+///
+/// Capture `test_runtime` with `tokio::runtime::Handle::current()` where the test
+/// installs the handler, not inside the handler, which runs on the stand-in.
+///
+/// If `answer` panics, or the test's runtime shuts down (the test ended) before it
+/// finishes, the request is left unanswered ([`Reply::Stall`]), as a handler that
+/// never answers leaves it.
+pub async fn answer_on_test_runtime(
+    test_runtime: &tokio::runtime::Handle,
+    answer: impl std::future::Future<Output = Reply> + Send + 'static,
+) -> Reply {
+    test_runtime.spawn(answer).await.unwrap_or(Reply::Stall)
+}
+
 #[derive(Clone)]
 pub struct HomeWatchRelay {
     home: Arc<claustrum_module_probe::federation::HomeVault>,

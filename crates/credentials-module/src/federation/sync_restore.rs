@@ -15,11 +15,13 @@ use super::{
     hub_manifest_reporter::{pem, store_work, SigningKey},
     ingress::decode_public_key_hex,
     sync_reader::{outgoing_generation, VerifiedPeer},
-    sync_writer::{Identity, RoundPeer, SyncError, Views, SYNC_BUCKET},
+    sync_writer::{Identity, RoundPeer, RunAgain, SyncError, Views, SYNC_BUCKET},
 };
 
 pub(super) enum Check {
-    Retry,
+    /// The decision must wait for another round; the reason names what moved or
+    /// why the store declined.
+    Retry(RunAgain),
     Current,
     Abandoned,
     Blocked,
@@ -54,18 +56,24 @@ pub(super) async fn check(
             .and_then(|entry| VerifiedPeer::verify(&round.binding, entry))
             .as_ref()
             != Some(peer)
-            || hub
-                .entry(SYNC_BUCKET, &format!("{}.{own_box}", peer.box_id))
-                .await
-                .map_err(SyncError::from)?
-                != round.incoming
-            || hub
-                .entry(SYNC_BUCKET, &format!("{own_box}.{}", peer.box_id))
-                .await
-                .map_err(SyncError::from)?
-                != round.outgoing
         {
-            return Ok(Check::Retry);
+            return Ok(Check::Retry(RunAgain::RestorePeerKeyMoved));
+        }
+        if hub
+            .entry(SYNC_BUCKET, &format!("{}.{own_box}", peer.box_id))
+            .await
+            .map_err(SyncError::from)?
+            != round.incoming
+        {
+            return Ok(Check::Retry(RunAgain::RestoreIncomingMoved));
+        }
+        if hub
+            .entry(SYNC_BUCKET, &format!("{own_box}.{}", peer.box_id))
+            .await
+            .map_err(SyncError::from)?
+            != round.outgoing
+        {
+            return Ok(Check::Retry(RunAgain::RestoreOutgoingMoved));
         }
     }
 
@@ -74,7 +82,7 @@ pub(super) async fn check(
     let (hybrid_id, fleet_key) = (identity.hybrid_id.clone(), identity.fleet_key);
     let result = store_work(move || {
         if !views.current() || !matches!(connections.has_changed(), Ok(false)) {
-            return Ok(SyncRestoreOutcome::Retry);
+            return Ok((SyncRestoreOutcome::Retry, true));
         }
         let feedback = rounds
             .iter()
@@ -109,22 +117,35 @@ pub(super) async fn check(
         // writer is held, and kept until the decision commits.
         let mut hold = views.hold();
         let mut _connection = None;
-        store.check_sync_restore(&own_box, recovery.as_deref(), &observations, || {
-            let current = hold.check();
-            _connection = Some(connections.borrow());
-            current && matches!(connections.has_changed(), Ok(false))
-        })
+        // Whether the store found a view or the connection moved, to tell that retry
+        // apart from the store's own reasons in the pacing log.
+        let mut moved = false;
+        let outcome =
+            store.check_sync_restore(&own_box, recovery.as_deref(), &observations, || {
+                let current = hold.check();
+                _connection = Some(connections.borrow());
+                let still = current && matches!(connections.has_changed(), Ok(false));
+                moved = !still;
+                still
+            })?;
+        Ok((outcome, moved))
     })
     .await
     .map_err(|_| SyncError::Other)?;
     Ok(match result {
-        SyncRestoreOutcome::Current => Check::Current,
-        SyncRestoreOutcome::Retry
-        | SyncRestoreOutcome::Restore(SyncAbandonOutcome::SupersededRecovery) => Check::Retry,
-        SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. }) => Check::Abandoned,
-        SyncRestoreOutcome::Paused
-        | SyncRestoreOutcome::Restore(
-            SyncAbandonOutcome::PresyncRestore | SyncAbandonOutcome::BlockedUnreadable,
+        (SyncRestoreOutcome::Current, _) => Check::Current,
+        (SyncRestoreOutcome::Retry, true) => Check::Retry(RunAgain::RestoreViewsOrConnectionMoved),
+        (SyncRestoreOutcome::Retry, false) => Check::Retry(RunAgain::RestoreStoreRetry),
+        (SyncRestoreOutcome::Restore(SyncAbandonOutcome::SupersededRecovery), _) => {
+            Check::Retry(RunAgain::RestoreSuperseded)
+        }
+        (SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. }), _) => Check::Abandoned,
+        (
+            SyncRestoreOutcome::Paused
+            | SyncRestoreOutcome::Restore(
+                SyncAbandonOutcome::PresyncRestore | SyncAbandonOutcome::BlockedUnreadable,
+            ),
+            _,
         ) => Check::Blocked,
     })
 }

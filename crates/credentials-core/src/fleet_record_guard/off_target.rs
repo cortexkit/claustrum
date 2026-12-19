@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cingulate_grant::{Decision, SubjectKind};
+use cingulate_grant::{Decision, Holder, SubjectKind};
 use cortexkit_fleet_records::{self as records, Cancel, Computers, Kind, Record, Refusal, Signer};
 
 use super::{
@@ -151,6 +151,8 @@ pub struct InertSecretCopy {
     pub fleet_id: String,
     pub target_computer_id: String,
     pub key: RecordKey,
+    /// The signed end time of the grant, when it has one.
+    pub expires_at_ms: Option<i64>,
     /// True when no row remains unremoved.
     pub removed: bool,
     pub rows: Vec<InertSecretCopyRow>,
@@ -161,6 +163,10 @@ pub struct InertSecretCopyRow {
     pub row_key: String,
     pub subject_kind: SubjectKind,
     pub subject_id: String,
+    /// The holder exactly as the signed payload names it.
+    pub holder: Holder,
+    /// The HTTP methods an API key's flow grant allows, as signed.
+    pub methods: Option<Vec<String>>,
     pub removed: bool,
 }
 
@@ -259,6 +265,8 @@ pub(crate) fn list_inert_secret_copies(
                         row_key,
                         subject_kind: row.subject().kind,
                         subject_id: row.subject().id.clone(),
+                        holder: row.holder().clone(),
+                        methods: row.methods().map(<[String]>::to_vec),
                     }
                 })
                 .collect();
@@ -266,6 +274,7 @@ pub(crate) fn list_inert_secret_copies(
                 fleet_id: fleet.into(),
                 target_computer_id: copy.target_computer_id,
                 key: copy.key,
+                expires_at_ms: payload.expires_at_ms(),
                 removed: rows.iter().all(|row| row.removed),
                 rows,
             })

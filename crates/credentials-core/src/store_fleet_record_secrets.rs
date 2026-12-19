@@ -115,6 +115,17 @@ pub(crate) struct AcceptedSecretUse {
     pub first_released: bool,
 }
 
+/// What the Secrets page shows about one accepted row's use here, whether or not it can
+/// serve: the reviewed binding, its last served call and whether its destination drifted.
+pub(crate) struct ListedSecretUse {
+    pub binding_name: String,
+    pub pin: SecretPin,
+    pub destination: SecretDestination,
+    pub methods: Option<Vec<String>>,
+    pub last_use_ms: Option<i64>,
+    pub destination_changed: bool,
+}
+
 pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite::Result<bool> {
     if !secret_permission_schema_present(conn)? {
         return Ok(false);
@@ -594,6 +605,37 @@ impl FleetRecordTransaction<'_, '_> {
             return Err(rusqlite::Error::InvalidQuery);
         }
         Ok(())
+    }
+
+    /// The use row of an accepted grant row for the Secrets page, including one held
+    /// because its destination changed.
+    pub(crate) fn listed_secret_use(
+        &self,
+        id: &str,
+        row: &str,
+    ) -> rusqlite::Result<Option<ListedSecretUse>> {
+        self.tx
+            .query_row(
+                "SELECT binding_name, credential_id, incarnation, entry_fingerprint, entry_replaced,
+                        destination, methods, last_use_ms, destination_changed
+                 FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+                params![id, row],
+                |r| {
+                    Ok(ListedSecretUse {
+                        binding_name: r.get(0)?,
+                        pin: SecretPin::read(r, 1)?,
+                        destination: decode_destination(r, 5)?,
+                        methods: if r.get::<_, Option<String>>(6)?.is_some() {
+                            Some(decode(r, 6)?)
+                        } else {
+                            None
+                        },
+                        last_use_ms: r.get(7)?,
+                        destination_changed: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     /// Decline, settle locally, or withdraw a request generation without deleting its history.

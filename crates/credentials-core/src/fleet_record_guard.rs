@@ -31,6 +31,7 @@ mod off_target;
 mod record_sign;
 mod secret_agent_holder;
 mod secret_delivery;
+mod secret_listing;
 pub(crate) mod secret_permission;
 mod secret_preparation;
 mod secret_release;
@@ -56,6 +57,10 @@ pub use secret_permission::{
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
 pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
+pub(crate) use secret_listing::{
+    listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
+    OwnSecretGrant,
+};
 pub(crate) use secret_removal::{remove_flow_install_grants, remove_secret_grant, SecretRemoval};
 pub use secret_switch::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS};
 

@@ -1882,6 +1882,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "installation_repositories_tests.rs",
         "plan_warnings.rs",
         "long_lived_plan.rs",
+        "health_check.rs",
         "health_summary.rs",
         "plugin_reads.rs",
         "org_learner.rs",

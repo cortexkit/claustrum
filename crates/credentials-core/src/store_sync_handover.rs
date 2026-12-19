@@ -338,7 +338,9 @@ mod tests {
             box_id: PEER,
             key: &public,
         };
-        store.record_verified_sync_target(&target, || true).unwrap();
+        store
+            .record_verified_sync_target(&target, None, || true)
+            .unwrap();
         let snapshot = || {
             store
                 .prepare_sync_write(&target, OWN, &public.key_id(), true, false)
@@ -359,7 +361,9 @@ mod tests {
             .unwrap()
             .unwrap();
         store.finish_sync_removal_end(&former, Some(end)).unwrap();
-        store.record_verified_sync_target(&target, || true).unwrap();
+        store
+            .record_verified_sync_target(&target, None, || true)
+            .unwrap();
         let first = snapshot();
         assert!(first.is_empty_abandon());
         assert_eq!(Some(first.generation()), end.checked_next());

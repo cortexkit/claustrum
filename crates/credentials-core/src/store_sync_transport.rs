@@ -1,7 +1,10 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, handover, live, *};
-use crate::{hub_counters::HubGeneration, sync_seal::PublicKey};
+use super::{apply, handover, live, status, *};
+use crate::{
+    hub_counters::HubGeneration,
+    sync_seal::{PublicKey, SecretsMode},
+};
 use apply::{Domain, Item, ItemName, ItemSource, List, Note, Plaintext};
 use rusqlite::{params, Connection};
 use std::sync::{
@@ -233,12 +236,15 @@ impl EncryptedStore {
 
     /// Only a current verified key can replace the last target, including when
     /// the same stream moves or reappears. A move preserves its counters.
+    /// `secrets_mode` is what the verified key entry states; it is recorded for
+    /// sync status only.
     ///
     /// `still_current` runs once the write fence is held and before anything is
     /// written; returning false records nothing. It must not access the store.
     pub fn record_verified_sync_target(
         &self,
         target: &SyncWriteTarget<'_>,
+        secrets_mode: Option<SecretsMode>,
         still_current: impl FnOnce() -> bool,
     ) -> Result<(), StoreOpError> {
         let public = [
@@ -269,6 +275,12 @@ impl EncryptedStore {
                  WHERE fingerprint = ?1 AND stream_key <> ?2 AND removal_ended = 0",
                 params![target.fingerprint, target.stream_key],
             )?;
+            status::record_verified_secrets_mode_tx(
+                tx,
+                target.fingerprint,
+                target.stream_key,
+                secrets_mode,
+            )?;
             Ok(())
         })?)
     }
@@ -289,6 +301,12 @@ impl EncryptedStore {
             match condition {
                 SyncTransportCondition::ListRejected => {
                     apply::set_condition(tx, fingerprint, stream_key, condition.reason())
+                }
+                SyncTransportCondition::KeyUnverified => {
+                    // A key entry that no longer verifies says nothing about
+                    // the peer's secrets mode, so status reports it unknown.
+                    status::forget_secrets_mode_tx(tx, fingerprint, stream_key)?;
+                    set_active_once(tx, fingerprint, stream_key, condition.reason())
                 }
                 _ => set_active_once(tx, fingerprint, stream_key, condition.reason()),
             }
@@ -642,7 +660,7 @@ mod tests {
             .unwrap();
         let public = store.ensure_sync_key().unwrap();
         store
-            .record_verified_sync_target(&target(&public), || true)
+            .record_verified_sync_target(&target(&public), None, || true)
             .unwrap();
         (root, store, public)
     }
@@ -906,5 +924,68 @@ mod tests {
             .store
             .with_conn(|conn| crate::store::this_computer_only::marked(conn, LOCAL_MARK_ID))
             .unwrap());
+    }
+
+    #[test]
+    fn sync_status_reports_a_verified_secrets_mode_only_while_it_is_current() {
+        let (root, store, public) = setup("sync-secrets-mode-status");
+        let mode = |stream: &str| {
+            let report = SyncStatus::read(&root.join("store.db"), &store.key).unwrap();
+            let json = serde_json::to_value(&report).unwrap();
+            json["peers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["fingerprint"] == PEER && p["stream_key"] == stream)
+                .map(|p| p["secrets_mode"].clone())
+        };
+        let record = |key: &SyncWriteTarget<'_>, mode, current: bool| {
+            store
+                .record_verified_sync_target(key, mode, || current)
+                .unwrap();
+        };
+        assert_eq!(mode(STREAM), Some(Value::Null));
+
+        record(&target(&public), Some(SecretsMode::Fleet), true);
+        assert_eq!(mode(STREAM), Some("fleet".into()));
+        // A superseded view records nothing.
+        record(&target(&public), Some(SecretsMode::Forwarded), false);
+        assert_eq!(mode(STREAM), Some("fleet".into()));
+        record(&target(&public), Some(SecretsMode::Forwarded), true);
+        assert_eq!(mode(STREAM), Some("forwarded".into()));
+        record(&target(&public), None, true);
+        assert_eq!(mode(STREAM), Some(Value::Null));
+
+        record(&target(&public), Some(SecretsMode::Fleet), true);
+        store
+            .record_sync_transport_condition(
+                PEER,
+                STREAM,
+                SyncTransportCondition::KeyUnverified,
+                || true,
+            )
+            .unwrap();
+        assert_eq!(mode(STREAM), Some(Value::Null));
+
+        record(&target(&public), Some(SecretsMode::Fleet), true);
+        store
+            .record_sync_status_bindings(vec![(PEER.into(), STREAM.into(), PEER.into())], || true)
+            .unwrap();
+        assert_eq!(mode(STREAM), Some("fleet".into()));
+        store
+            .record_sync_status_bindings(Vec::new(), || true)
+            .unwrap();
+        assert_eq!(mode(STREAM), Some(Value::Null));
+
+        // A new stream for the same peer replaces the old stream's mode.
+        record(&target(&public), Some(SecretsMode::Fleet), true);
+        let moved = "5555555555555555555555555555555555555555555555555555555555555555";
+        let next = SyncWriteTarget {
+            stream_key: moved,
+            ..target(&public)
+        };
+        record(&next, Some(SecretsMode::Forwarded), true);
+        assert_eq!(mode(STREAM), Some(Value::Null));
+        assert_eq!(mode(moved), Some("forwarded".into()));
     }
 }

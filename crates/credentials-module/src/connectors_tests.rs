@@ -1487,7 +1487,10 @@ mod connectors_contract {
                 }
             }
         }
-        let attestation = |claim: CallerClaim, first_party: bool, declared: bool| {
+        // `digest` is None for an attestation without a declaration. An empty digest
+        // beside a declaration is a partial attestation, which admission refuses even
+        // for an own, first-party caller.
+        let attestation = |claim: CallerClaim, first_party: bool, digest: Option<&str>| {
             let caller = CallerAttestation::new(
                 "attestation-log-test",
                 1,
@@ -1498,19 +1501,21 @@ mod connectors_contract {
                 "approved",
             )
             .unwrap();
-            let caller = if declared {
-                caller.with_declaration(
+            let caller = match digest {
+                Some(digest) => caller.with_declaration(
                     json!({"v":1,"grants":[{"category":"llm-provider","operation":"read"}]})
                         .as_object()
                         .unwrap()
                         .clone(),
-                    "digest-canary",
-                )
-            } else {
-                caller
+                    digest,
+                ),
+                None => caller,
             };
             serde_json::to_value(caller).unwrap()
         };
+        const PRESENT: Option<&str> = Some("digest-canary");
+        const PARTIAL: Option<&str> = Some("");
+        const ABSENT: Option<&str> = None;
         let (surface, admin, _store, _db, _root) = rig(234);
         let lines = InfoLines(Arc::default());
         let _subscriber = tracing::subscriber::set_default(lines.clone());
@@ -1530,51 +1535,40 @@ mod connectors_contract {
                  admitted={admitted} origin=development"
             )
         };
+        use CallerClaim::{Brokered, Own};
         // Each new outcome is logged on its first bind and never again, even when an
-        // earlier outcome comes back after a different one.
-        for (module, claim, first_party, declared, expected) in [
-            (
-                "attested-a",
-                CallerClaim::Own,
-                false,
-                true,
-                Some(line("attested-a", "own", false, "present", false)),
-            ),
-            ("attested-a", CallerClaim::Own, false, true, None),
-            (
-                "attested-a",
-                CallerClaim::Own,
-                true,
-                true,
-                Some(line("attested-a", "own", true, "present", true)),
-            ),
-            ("attested-a", CallerClaim::Own, true, true, None),
-            ("attested-a", CallerClaim::Own, false, true, None),
-            (
-                "attested-a",
-                CallerClaim::Brokered,
-                true,
-                false,
-                Some(line("attested-a", "brokered", true, "absent", false)),
-            ),
-            ("attested-a", CallerClaim::Brokered, true, false, None),
+        // earlier outcome comes back after a different one. The first five binds each
+        // differ from an earlier one in exactly one logged field, so leaving any of
+        // claim, first_party, declaration or admitted out of the once-key would
+        // silence one of them.
+        for (module, claim, first_party, digest, expected) in [
+            // The base outcome.
+            ("attested-a", Own, false, PRESENT, Some(line("attested-a", "own", false, "present", false))),
+            // Differs from the base only in first_party.
+            ("attested-a", Own, true, PARTIAL, Some(line("attested-a", "own", true, "present", false))),
+            // Differs from the one above only in admitted.
+            ("attested-a", Own, true, PRESENT, Some(line("attested-a", "own", true, "present", true))),
+            // Differs from the base only in claim.
+            ("attested-a", Brokered, false, PRESENT, Some(line("attested-a", "brokered", false, "present", false))),
+            // Differs from the base only in declaration.
+            ("attested-a", Own, false, ABSENT, Some(line("attested-a", "own", false, "absent", false))),
+            // Repeats, in a different order, log nothing.
+            ("attested-a", Own, true, PRESENT, None),
+            ("attested-a", Own, false, PRESENT, None),
+            ("attested-a", Brokered, false, PRESENT, None),
+            ("attested-a", Own, true, PARTIAL, None),
+            ("attested-a", Own, false, ABSENT, None),
             // The same outcome for another module is that module's first.
-            (
-                "attested-b",
-                CallerClaim::Own,
-                false,
-                true,
-                Some(line("attested-b", "own", false, "present", false)),
-            ),
+            ("attested-b", Own, false, PRESENT, Some(line("attested-b", "own", false, "present", false))),
         ] {
-            let admitted = claim == CallerClaim::Own && first_party && declared;
+            let admitted = claim == Own && first_party && digest == PRESENT;
             declared_bind(
                 &surface,
                 &admin,
                 77,
                 Some(reserved(module)),
                 "self",
-                Some(attestation(claim, first_party, declared)),
+                Some(attestation(claim, first_party, digest)),
             )
             .await;
             let logged = take();

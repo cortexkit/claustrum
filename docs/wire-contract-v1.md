@@ -5307,6 +5307,12 @@ statements in one signed `secret.approve` envelope. A refusal in a multi-item
 envelope uses the entry's error code in the item's result and does not stop
 approval of other valid items.
 
+These two statements carry no `mode` member, even from a vault that has switched to
+fleet permissions, so a device cannot tell from them which key signs them. A device that
+picks its signing key from the statement (`mode: "fleet"` for its consent key, no mode
+for its forwarded approval key) must not sign them. A future fleet form will be a new
+statement version that carries `mode`, shipped with samples to every reader first.
+
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
 the pin and conflicts again in the write transaction. It refuses

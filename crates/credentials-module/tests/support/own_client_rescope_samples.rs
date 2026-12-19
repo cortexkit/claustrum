@@ -477,10 +477,7 @@ async fn record_provider(spec: ProviderSpec, cases: &mut serde_json::Map<String,
     let fresh: Vec<&str> = fresh.iter().map(String::as_str).collect();
     // The new scopes alone are within the limit; only the union exceeds it.
     assert!(spec.union(&[], &fresh).split(spec.separator).count() <= 64);
-    assert_eq!(
-        spec.union(&added, &fresh).split(spec.separator).count(),
-        65
-    );
+    assert_eq!(spec.union(&added, &fresh).split(spec.separator).count(), 65);
     let refusals = [
         (
             "scope_not_allowed_malformed",
@@ -564,7 +561,10 @@ async fn record_port_busy(spec: &ProviderSpec) -> Value {
     .await;
     drop(held);
     assert_eq!(connector_row(&rig, spec.id).await, before);
-    assert_eq!(http.requests().len(), 2 - usize::from(spec.provider == "slack"));
+    assert_eq!(
+        http.requests().len(),
+        2 - usize::from(spec.provider == "slack")
+    );
     case
 }
 

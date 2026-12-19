@@ -731,7 +731,7 @@
             "operation": "manage.reactivate",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Turn OpenAI (manage-fixture) back on on Work MacBook."
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
           },
           "given": "The person declines the confirmation on the phone.",
           "reply": {
@@ -761,7 +761,7 @@
             "operation": "manage.reactivate",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Turn OpenAI (manage-fixture) back on on Work MacBook."
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
           },
           "given": "The confirmation times out.",
           "reply": {
@@ -984,7 +984,7 @@
             "operation": "manage.reactivate",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Turn OpenAI (manage-fixture) back on on Work MacBook."
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
           },
           "given": "The confirmation service refuses the vault's request as not permitted.",
           "reply": {
@@ -1036,7 +1036,7 @@
             "operation": "manage.reactivate",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Turn OpenAI (manage-fixture) back on on Work MacBook."
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
           },
           "given": "A key held on this computer; the phone confirms.",
           "reply": {

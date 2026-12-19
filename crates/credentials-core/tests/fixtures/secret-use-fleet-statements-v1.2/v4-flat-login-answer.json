@@ -1,0 +1,89 @@
+{
+  "method": "consent.answer",
+  "params": {
+    "choiceId": "allow",
+    "clientFeatures": [
+      "secret-use-approval",
+      "secret-use-envelope"
+    ],
+    "elicitationId": "el_1",
+    "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIzNTliMmY2ZDA0MmYzYzc5MjZmZjhhNzliZTM0MTZkOWJkN2IwNmYzYzAzNGVkYjMzMmI2YzlmZWFkM2Y5OTM3In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+    "signature_b64url": "MEUCIAKlrR8uQW4JMppLkVfkRTEDxKurozvTGBMNaTNGeYvLAiEAhU0sBji-IRsT9OIPwwOlz3-YhBa5Dy80lGmHIKAz6xo"
+  },
+  "reply": {
+    "result": {
+      "alreadyAnswered": false,
+      "elicitation": {
+        "answeredAtMs": 1700000000000,
+        "answeredChoiceId": "allow",
+        "answeredDevice": "11111111111111111111111111111111",
+        "createdAtMs": 1700000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1700000600000,
+        "facts": [],
+        "kind": "secret_use",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the vault's requested access.",
+        "requesterLabel": "reserved:aft",
+        "requesterName": "Agent Foundational Toolkit",
+        "scope": {},
+        "secretUse": {
+          "computer": {
+            "clash": false,
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Study computer",
+            "name_source": "paired",
+            "short_id": "22222222"
+          },
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6InNpdGVfbG9naW4iLCJuYW1lIjoia2V5In0sInVzZSI6eyJvcmlnaW4iOiJodHRwczovL2xvZ2luLmV4YW1wbGUudGVzdCJ9LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjQifQ"
+            }
+          ]
+        },
+        "secretUseAnswer": {
+          "decision": "allow",
+          "duration": "once",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIzNTliMmY2ZDA0MmYzYzc5MjZmZjhhNzliZTM0MTZkOWJkN2IwNmYzYzAzNGVkYjMzMmI2YzlmZWFkM2Y5OTM3In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "envelope_sha256": "a202c24624d6e553cdca767f9d15909af52e8000af9518eb8f5e9d83d62c4725",
+          "items": [
+            {
+              "decision": "allow",
+              "request_id": "01HF7YAT000000000000000001"
+            }
+          ],
+          "signature_b64url": "MEUCIAKlrR8uQW4JMppLkVfkRTEDxKurozvTGBMNaTNGeYvLAiEAhU0sBji-IRsT9OIPwwOlz3-YhBa5Dy80lGmHIKAz6xo"
+        },
+        "state": "answered",
+        "subject": {
+          "agentId": "agent-A",
+          "headAgentId": "agent-A",
+          "label": "agent-A"
+        },
+        "target": {
+          "kind": "secret_use",
+          "label": "Vault access"
+        },
+        "title": "Secret use approval",
+        "urgency": "normal"
+      },
+      "ok": true
+    }
+  }
+}

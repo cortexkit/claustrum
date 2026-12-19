@@ -1091,7 +1091,7 @@ empty by not rerunning reclassify, or clear it again afterward. With
 [`media_keys_for_new_keys: "ask"`](#vault-safety-settings), the ordinary refill leaves
 out `media-provider`. `reclassify --force` overrides that rule in bulk: it can restore
 `media-provider` without asking about each key. With `terminal_widening: "approve"`, a
-forced run that adds reach still needs the computer's check. A transition writes one
+forced run that adds reach still needs you to verify it's you. A transition writes one
 `set_category` audit row; a no-op is silent.
 
 ### Provider ids and subscription tier
@@ -1187,9 +1187,9 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | Setting | Default | Stricter value |
 |---|---|---|
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
-| `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs the computer's check. |
+| `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
-The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait for your approval" at Careful and Locked.
+The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait until you verify it's you" at Careful and Locked.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
 each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
@@ -1233,11 +1233,11 @@ entries advertised with media defaults, not to browser or device logins.
 
 #### Approve changes that widen access
 
-At `"approve"`, `ck auth` prints `waiting for this computer's check: <summary>`
+At `"approve"`, `ck auth` prints `waiting for you to verify it's you: <summary>`
 when its preview says the vault will ask. The preview is advisory; the vault
 checks again at commit and refuses effects that the operator did not confirm.
-The confirmation is the computer's check on the machine where the command runs,
-not an approval card on the phone.
+The confirmation is Verify it's you (Touch ID, Windows Hello or a password) on
+the machine where the command runs, not an approval card on the phone.
 
 | When an admin operation widens | Operations |
 |---|---|
@@ -1283,7 +1283,7 @@ during the exchange: the vault holds the only copy of the key.
 **With the vault stopped:** a widening change at `"approve"` exits 9 and prints:
 
 ```text
-refused: approval_requires_vault: this change gives something new access and needs this computer's check; start the vault module and run the command again
+refused: approval_requires_vault: this change gives something new access and needs you to verify it's you; start the vault module and run the command again
 ```
 
 Narrowing changes still work offline if the command otherwise supports offline
@@ -1530,8 +1530,9 @@ The Alfonso desktop can also approve a plugin's enrollment, or give a module or 
 enrolled plugin more access, without the master key. The desktop asks the vault
 (`operator.request`); the vault checks everything the change would check, stores a
 pending request and files one approval card in Cingulate. The person approves it
-in an Alfonso app, which signs the card's statement (Face ID, Touch ID, Windows
-Hello or the password), and the vault applies the change in one transaction. The
+in an Alfonso app, which signs the card's statement after you verify it's you
+(Face ID, Touch ID, Windows Hello or the password), and the vault applies the
+change in one transaction. The
 card shows the computer, the plugin's names and display name, and every grant the
 change writes. The wire details are in
 [the wire contract](wire-contract-v1.md#20a-desktop-access-approvals-operatorrequest-operatorrequest_status-accessapprove).
@@ -2236,7 +2237,7 @@ password manager, keep a password-protected export with the password stored sepa
 or make a passkey file through Alfonso on your desktop or paired phone.
 
 Use the Alfonso desktop app to create or replace a recovery key while the
-vault is running and this computer's check is available. Approve the prompt
+vault is running and Verify it's you is available on this computer. Approve the prompt
 once, then save a passkey file, a password-protected file, or the 24 words.
 Keep the copy and its id when the app confirms that the key was kept. If the
 confirm reply is lost or the app reports an unfinished change, keep both the
@@ -2251,7 +2252,7 @@ The commands first try the offline writer lease. If the vault holds it, they
 use its authenticated admin connection (`--subc`, or connection-file discovery
 with the default data directory). With an explicit `--data-dir` and no
 `--subc`, a running vault cannot be reached this way and the command exits 3.
-Online, create and export each ask for this computer's check once. If it is
+Online, create and export each ask you to verify it's you once. If that is
 unavailable, exit 8 tells you to stop the vault and run the command again.
 With the vault stopped, neither command asks for that check. `--replace`
 allows replacing a kept key, including an unreadable one. If there is no kept
@@ -2494,7 +2495,7 @@ whether one backup entry covers a path, but whether any backup tool reaches it.
 
 Classified recovery refusals print `refused: <code>` to stderr. General exit
 statuses still apply, including 3 for a held writer lease without an online
-path and 4 for a rejected `--key-path`. An online computer's check that is
+path and 4 for a rejected `--key-path`. An online Verify it's you step that is
 declined exits 7; an unavailable check exits 8 and gives the reason and the
 stopped-vault fallback.
 
@@ -2525,7 +2526,7 @@ stopped-vault fallback.
 | 32 | `backup_vault_exists` | The destination already exists. If it holds `store.db`, use plain `ck auth recover --data-dir <dir>`; otherwise move it aside. A destination without a parent or file name is also refused. |
 | 33 | `backup_engram_unavailable` | The CortexKit daemon cannot be reached, Engram is not running, or a catalog check or backup query did not yield a usable reply. |
 | 34 | `backup_account_file_invalid` | The account token file is invalid or Engram rejected the token. Use `ck account human-token --output <file>` to mint a fresh 15-minute token. |
-| 35 | `backup_declined` | The computer's approval check was declined or was not answered. |
+| 35 | `backup_declined` | Verify it's you was declined or did not complete. The detail line reads `Not recovered. You declined Verify it's you.` or `Not recovered. Verifying it's you didn't complete.` |
 | 36 | `backup_outcome_unknown` | Engram did not return a usable reply after a rekey or real restore request was sent. It is safe to rerun the same command. |
 | 37 | `backup_computer_ambiguous` | More than one computer has a recoverable vault. Choose one of the listed computer IDs with `--computer`. |
 | 38 | `backup_vault_not_found` | No eligible computer has a restorable backup containing both the vault store and recovery entries. |
@@ -3067,7 +3068,7 @@ shows `account` in REACHES. Revoke with `ck auth revoke-grant` and the same tupl
 
 On the vault's own computer, the signed CortexKit desktop app can answer a vault
 card without a phone signature. The vault builds the prompt from the stored card;
-the daemon asks for Touch ID or the computer's password. The vault applies the
+the daemon asks you to verify it's you (Touch ID or the computer's password). The vault applies the
 answer only after confirmation and only if the card is still valid. A decline or
 unavailable prompt leaves the card unchanged and answerable. Only the secrets
 home can approve. The vault must have its own federation member id.

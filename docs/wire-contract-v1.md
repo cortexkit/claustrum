@@ -5409,11 +5409,14 @@ statements in one signed `secret.approve` envelope. A refusal in a multi-item
 envelope uses the entry's error code in the item's result and does not stop
 approval of other valid items.
 
-These two statements carry no `mode` member, even from a vault that has switched to
-fleet permissions, so a device cannot tell from them which key signs them. A device that
-picks its signing key from the statement (`mode: "fleet"` for its consent key, no mode
-for its forwarded approval key) must not sign them. A future fleet form will be a new
-statement version that carries `mode`, shipped with samples to every reader first.
+These two statements carry no `mode` member. A device picks its signing key from the
+vault's mode, which `secret.home` reports, never from the statement. On a vault that
+has not switched, the vault verifies the envelope against the device's registered
+approval key. On a vault in `fleet` mode, it verifies against the device's Connected
+Devices consent key from the fleet key book. A fleet vault files only `connect`
+statements: a saved key comes back as a signed grant row, and a credential statement
+filed before the switch is refused as superseded. See the
+[phone fleet connection samples](../crates/credentials-module/tests/fixtures/phone-fleet-connect-v1/README.md).
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
@@ -10638,7 +10641,7 @@ change before the store-worker hand-off prevents a write. After the hand-off
 the mutation can commit, but no reply is delivered to the new epoch.
 
 On this route, `admin.remove` permanently removes a stored sign-in only after
-the computer's check (such as Touch ID, Windows Hello, or a password). Missing
+Verify it's you (Touch ID, Windows Hello or a password). Missing
 or protected ids keep their normal refusals without prompting. For an existing,
 removable id, the vault asks the daemon on the request's channel and epoch with
 `kind: "operation"` and `operation: "admin.remove"`. It shows:

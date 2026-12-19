@@ -343,10 +343,10 @@ pub(crate) mod flow {
         };
         match CliError::route_approval_refusal(message) {
             Some(CliError::Approval(ApprovalRefusal::Declined)) => {
-                Some("this computer's check was declined")
+                Some("Not recovered. You declined Verify it's you.")
             }
             Some(CliError::Approval(ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_))) => {
-                Some("this computer's check wasn't answered")
+                Some("Not recovered. Verifying it's you didn't complete.")
             }
             _ => None,
         }

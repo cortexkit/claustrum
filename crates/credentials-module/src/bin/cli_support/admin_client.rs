@@ -280,7 +280,7 @@ async fn commit_prepared(
         )
         .await;
         if let Some(summary) = preview_summary(&outcome) {
-            eprintln!("waiting for this computer's check: {summary}");
+            eprintln!("waiting for you to verify it's you: {summary}");
         }
     }
     commit_route(

@@ -571,7 +571,7 @@ impl std::fmt::Display for CliError {
             CliError::Approval(ApprovalRefusal::Stale) => f.write_str("refused: approval_stale"),
             CliError::Approval(ApprovalRefusal::RequiresVault) => f.write_str(
                 "refused: approval_requires_vault: this change gives something new access and needs \
-                 this computer's check; start the vault module and run the command again",
+                 you to verify it's you; start the vault module and run the command again",
             ),
         }
     }
@@ -2022,8 +2022,8 @@ fn help_verb(verb: &str) -> String {
                If the id's service contains -gw-, no defaults are inherited and\n\
                --provider-id is a usage error; use ck auth set-providers instead.\n\
                Use ck auth login to add a provider key, with a check where available.\n\
-               When replacing a key used by automations, confirm on the computer to\n\
-               keep them working. Without that check, they need fresh approval.\n\
+               When replacing a key used by automations, verify it's you on this computer\n\
+               to keep them working. Without that check, they need fresh approval.\n\
                Replacing a synced key changes it on all your computers. Resolve different\n\
                 live values first. The CLI reads the latest set without an extra flag.\n\
                 --this-computer-only marks the key in the same write. On a synced\n\

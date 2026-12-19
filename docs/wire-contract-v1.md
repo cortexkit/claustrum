@@ -6447,8 +6447,10 @@ sign-in the desktop can start, plus the token-key row, sorted by `id`. Several r
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 when `login.start` with that `provider` and `id` would start it, supplying `resource`
 when required. The daemon
-does not serve Google OAuth or the Cursor, Devin, Snowflake, and DigitalOcean
-sign-in drivers, so those rows are absent; `apikey:google` is listed. App
+does not serve the Cursor, Devin, Snowflake, and DigitalOcean
+sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
+`google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
+`browser` rows, and `apikey:google` is a `key` row. App
 Store Connect is the exception to the `login.start` rule and uses
 [`key.create`](#keycreate).
 
@@ -11114,8 +11116,9 @@ then starts exactly as if that `provider` had been sent with the same `id`,
 `device`, `account_id` and `resource`: `device: true` on an API-key row is still
 `invalid_params`, and a row that prompts for an account id still needs
 `account_id`. `copilot:github` starts its device login, `apikey:google` a key
-session, and an OAuth row its browser login. An id that matches no entry or more
-than one, or whose entry the desktop cannot sign in to (Google OAuth, Snowflake and
+session, and an OAuth row (including `oauth:google` and `antigravity:google`) its
+browser login. An id that matches no entry or more
+than one, or whose entry the desktop cannot sign in to (Snowflake and
 the other proprietary drivers), is `provider_required` (`permanent`): ask the
 person to choose the provider. With `provider` given, behavior is unchanged.
 
@@ -11132,10 +11135,36 @@ and epoch. The modes and their public fields are:
 
 `account_id` is a string required only for a key row that prompts for one; it
 is invalid elsewhere. `device: true` on a key session or on a wire that does
-not serve device login is also invalid. Google OAuth and proprietary drivers
+not serve device login is also invalid. Proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
-Google OAuth and is refused, while `apikey:google` can start in `key` mode.
+Gemini CLI's Google sign-in, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+**Gemini CLI and Antigravity sign-in.** `provider: "google"` (default id
+`oauth:google`) and `provider: "antigravity"` (default id `antigravity:google`)
+run the same Google sign-in as `ck auth login --provider google|antigravity` and
+store the same record. They start in `loopback` mode on the one redirect each
+Google client is registered for: `http://127.0.0.1:8085/oauth2callback` for
+Gemini CLI and `http://127.0.0.1:51121/callback` for Antigravity. Google shows no
+code to paste, so if that port is taken the start is refused with
+`login_port_busy`; there is no `paste` mode. The person can still paste the
+browser's full callback URL into `login.complete` while the listener waits. The
+authorization URL asks for offline access with `prompt=consent` and carries no
+PKCE challenge: Google's installed-app clients authenticate the code exchange
+with their public client secret. `device: true`, `connect_ref`, `media`,
+`resource`, `client_id`, `client_secret` and `scopes` are `invalid_params`.
+
+After the exchange, Antigravity looks up (or provisions on the free tier) the
+Google Code Assist project and stores it with the refresh token; Gemini CLI does
+not. Both read the account email from Google's userinfo when it is available and
+store it as both `account_id` and `email`. A rejected or expired code (HTTP 400
+from Google's token endpoint) ends with the terminal event
+`{event:"failed",reason:"callback_invalid"}`. Any other token endpoint failure,
+or an Antigravity project that cannot be found or provisioned, ends with
+`reason:"provider_error"`. Neither stores a credential or changes the prior one.
+The [Google sign-in samples](../crates/credentials-module/tests/fixtures/login-google-v1/README.md)
+record start, watch and complete for both providers, signing in again by id, and
+the refusals.
 
 **Google Workspace sign-in.** For `provider: "google-workspace"`, provide
 `client_id` and `client_secret` as nonempty strings for your own Google Desktop

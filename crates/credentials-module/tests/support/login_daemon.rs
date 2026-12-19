@@ -1964,6 +1964,8 @@ async fn login_start_by_id_derives_the_provider_of_an_existing_record() {
                 "account_id":"0123456789abcdef0123456789abcdef"}),
             "key",
         ),
+        // Gemini CLI signs in again through the browser like any other OAuth row.
+        (json!({"id":"oauth:google", "replace":true}), "loopback"),
     ] {
         let started = call(&rig, "login.start", params.clone()).await;
         assert_eq!(started["mode"], mode, "{params}");
@@ -1983,10 +1985,6 @@ async fn login_start_by_id_derives_the_provider_of_an_existing_record() {
         (
             json!({"id":"apikey:cloudflare-workers-ai", "replace":true}),
             "invalid_params",
-        ),
-        (
-            json!({"id":"oauth:google", "replace":true}),
-            "provider_required",
         ),
         (
             json!({"id":"oauth:snowflake", "replace":true}),

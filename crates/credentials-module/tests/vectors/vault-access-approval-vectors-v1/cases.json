@@ -1745,6 +1745,14 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Antigravity",
+              "id": "antigravity:google",
+              "mode": "browser",
+              "provider": "antigravity"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "302.AI",
               "id": "apikey:302ai",
               "mode": "key",
@@ -3929,6 +3937,14 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Gemini",
+              "id": "oauth:google",
+              "mode": "browser",
+              "provider": "google"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "Google Workspace",
               "id": "oauth:google-workspace",
               "mode": "browser",
@@ -4007,7 +4023,7 @@
       "method": "login.start",
       "name": "login_start_by_id_provider_required",
       "params": {
-        "id": "oauth:google",
+        "id": "oauth:fixture-unlisted",
         "replace": true
       },
       "route": "alfonso-desktop"

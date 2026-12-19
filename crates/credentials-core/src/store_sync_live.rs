@@ -863,14 +863,24 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
+    /// The live versions a delete statement for this synced secret must name.
+    /// `Ok(None)` means the name is not synced. `Ok(Some(Err(..)))` means its live
+    /// versions hold different values: the signed answer would be refused, so no
+    /// statement is issued until the person chooses a version.
     pub(in crate::store) fn secret_sync_items_from_snapshot(
         &self,
         conn: &Connection,
         name: &str,
-    ) -> rusqlite::Result<Option<Vec<SyncResolveCandidate>>> {
+    ) -> rusqlite::Result<Option<Result<Vec<SyncResolveCandidate>, StoreOpError>>> {
         Ok(inventory_from_snapshot(conn, &self.key, Domain::Secret)?
             .remove(name)
-            .map(|row| row.live.reviewed_items()))
+            .map(|row| {
+                if row.blocks_person_change {
+                    Err(StoreOpError::SyncConflictUnresolved { count: 1 })
+                } else {
+                    Ok(row.live.reviewed_items())
+                }
+            }))
     }
 
     pub(super) fn sync_materialize_tx(

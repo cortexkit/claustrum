@@ -80,11 +80,11 @@ pub const READERS: [(&str, &str); 7] = [
     ),
     (
         "phone-consent-key-signing",
-        "the phone signs local statements with its consent key",
+        "the phone signs fleet use and local-program statements with its Connected Devices key",
     ),
     (
         "desktop-consent-key-signing",
-        "Desktop signs local statements with its consent key",
+        "Desktop signs paired computers' fleet use and local-program statements with its Connected Devices key",
     ),
     (
         "phone-secret-home-mode",

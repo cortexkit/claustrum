@@ -5055,7 +5055,11 @@ Two steps, told apart by their key sets. Step 1 is `{name}`; it answers
 `{status: "approval_required", request_id, statement_b64url, expires_at_ms}` for a delete
 statement. A name with no row answers the uniform `not_found`; an unset self member id
 answers `secret_setup_incomplete`. A repeat while a live delete request exists for that
-incarnation and the same sync set returns the same request.
+incarnation and the same sync set returns the same request. A synced name whose live
+versions hold different values answers
+`{error:{code:"sync_conflict_unresolved",class:"permanent"}}` and no statement is
+issued or stored: the person chooses a version first. This holds on every route that
+asks for the statement, the phone's and the trusted desktop's alike.
 
 The trusted desktop route may request this same statement without pairing or phone keys.
 Step 1 does not delete the secret and is available even when development approvals are off.
@@ -5078,7 +5082,9 @@ deletion committed.
 
 For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
-the exact reviewed `items` and `all_computers: true`. The v1 statement continues unchanged
+the exact reviewed `items` and `all_computers: true`. A name whose versions all hold
+the same value gets a statement naming every version, and its signed answer can be
+`granted`. The v1 statement continues unchanged
 for unsynced names. A v1 commit for a now-synced name is refused, even if it was
 signed before sync. The checks run in this order: the route's admission (stamp,
 phone or paired-desktop registration, production-build mark), the envelope
@@ -5090,7 +5096,9 @@ message: the app must be updated and the person reviews the name again. If any
 valid delete has a v2 set that is no longer current, or its secret is gone, the
 entire commit replies `{error:{code:"not_found",class:"permanent"}}`. The first
 refused item in the batch's order decides which of these codes is sent. If a
-matching set has different values, the code is `sync_conflict_unresolved`. No
+matching set has different values, the code is `sync_conflict_unresolved`; step 1
+issues no statement over different values, so this answers a statement issued before
+the values diverged, or by an earlier vault build. No
 item of the batch is deleted and no observation or replay entry is written.
 A v1 commit for a name that is still unsynced deletes it as before.
 Sync replacement or removal retains earlier delete requests until they expire,
@@ -5844,7 +5852,7 @@ the message is fixed text and never echoes the request.
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
 | `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current |
 | `statement_outdated` | `permanent` | result error | an admitted delete commit carries a v1 statement, which has no reviewed set, for a name that exists and is synced; nothing changed; the message is fixed text |
-| `sync_conflict_unresolved` | `permanent` | result error | The reviewed delete set matches but includes different live values; resolve before deleting. |
+| `sync_conflict_unresolved` | `permanent` | result error | A delete statement request for a synced name whose live versions hold different values; or a delete commit whose reviewed set matches but includes different live values. Resolve before deleting. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |

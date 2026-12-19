@@ -30,6 +30,27 @@ so every real incarnation is recorded as `<incarnation>`.
 `00000000000000000000000000000000` is an incarnation no row has. No secret
 value, key payload or token appears in any request, reply or summary.
 
+A summary names things the way the Sign-ins & keys page does and never shows
+a member id, a `cg_` id or a wire value such as `subscription_included`. A row
+is its `connectors.list` `name` with its `label` in brackets (the fixture key
+`apikey:openai:manage-fixture` is "OpenAI (manage-fixture)"), or its id when
+nothing else names it (the sync fixture's `apikey:sync-listing`). Computers are
+named from Connected Devices' `callosum.computers_read`. The samples are
+recorded with this reply, which names this computer "Work MacBook" and the
+`aaaa…` computer "Home iMac", and has no name for the `bbbb…` one:
+
+```json
+{"self":{"machine_id":"machine-self","fingerprint":"<this computer>","name":"Work MacBook"},
+ "computers":[{"machine_id":"machine-a","fingerprint":"aaaa…","name":"Home iMac"},
+              {"machine_id":"machine-b","fingerprint":"bbbb…"}]}
+```
+
+Without a name, this computer reads "the computer it was sent to" and any
+other computer "another computer". A change applies "on all your computers"
+when sync carries it or when the login's copies on other computers follow
+this computer's row; otherwise it applies on this computer. Times read
+`14 Nov 2023, 22:13 UTC`.
+
 Refusal names are the refusal code, with a suffix where one code has several
 causes:
 
@@ -66,12 +87,14 @@ only at Careful and Locked when the change sets `subscription_included`, adds
 or raises an allowance, or changes its unit: `success` is recorded at Open with
 no confirmation, and `success.confirmed` and the confirmation refusals at
 Careful. A `success.synced` case acts on a key that sync shares; the
-`manage.remove` one asks the phone with a summary saying the value is removed
-from every computer. The fixture key has no reported
+`manage.remove` one asks the phone with a summary saying the key is deleted
+from all your computers. The fixture key has no reported
 problem, so `manage.clear_condition` replies `"cleared": false`.
 
 The test compares the samples to fresh handler output and checks the
-`SHA256SUMS` pin. Regenerate both files from the handlers, not by hand:
+`SHA256SUMS` pin. A second test scans every recorded summary for member ids,
+`cg_` ids, charge-basis wire values and the id of a row that has a name.
+Regenerate both files from the handlers, not by hand:
 
 ```sh
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \

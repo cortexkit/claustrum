@@ -4515,13 +4515,31 @@ the counterpart's planned access changes. The change applies only on `"confirmed
 and only while the phone route is still live; a route rebound during the prompt gets
 no change and no reply. No `manage.*` name is in the manifest's `confirm_operations`.
 
-The summary says the change in plain words and never carries a value. A synced row's
-summary says it applies on all your computers, and a delete says it removes the value
-from every computer; any other row names this computer by its `fed-computer:` id and
-says the change applies there only. A same-name choice lists each version with the
-computer that saved it and when. A summary is at most 2,048 UTF-8 bytes
-(`MAX_MANAGE_SUMMARY_BYTES`); past the bound, whole version entries are dropped from
-the end and the summary ends with "and N more.".
+The summary says the change in plain words and never carries a value or a raw id
+(`fed-computer:`, `cg_`, a credential id when the row has a name, or a wire value
+such as `subscription_included`). A row is named as `connectors.list` names it,
+`name (label)`. Computers are named from Connected Devices' `callosum.computers_read`
+(params `{}`), read within `PHONE_OP_DEADLINE` only when a summary is built; a
+refusal, no answer or a computer without a `name` leaves it unnamed. A change says
+"on all your computers" when sync carries it (a synced key's removal, plan or cost
+setting) or when other computers' copies of the login follow this row (signing out,
+turning on again, clearing a problem or removing a login); otherwise it names this
+computer. For example:
+
+| op | summary |
+|---|---|
+| `logout` | `Sign out of OpenAI (work) on Work MacBook.` |
+| `reactivate` | `Turn on Claude (personal) again on all your computers.` |
+| `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
+| `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
+| `set_plan` | `Set the plan for OpenAI (work) to Pro on all your computers.` |
+| `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
+| `revoke_grant` | `Remove a permission on Work MacBook: plexus can use OpenAI (work).` |
+| `sync_resolve` | `Keep one version of OpenAI (work) on all your computers and replace the others. Keep: saved on Home iMac on 18 Dec 2026, 22:13 UTC. Replace: saved on another computer on 18 Dec 2026, 21:40 UTC.` |
+
+A summary is at most 2,048 UTF-8 bytes (`MAX_MANAGE_SUMMARY_BYTES`); past the bound,
+whole replaced-version entries are dropped from the end and the summary ends with
+"and N more.".
 
 ### Phone operations: closed key sets and golden examples
 

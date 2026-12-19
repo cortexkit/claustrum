@@ -20,19 +20,25 @@
 //!
 //! There is no forward to another vault: a copy's change is made on its home.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::admin_widening::WideningEffects;
 use credentials_core::agent_secret::SecretError;
-use credentials_core::federation::ApproverClass;
-use credentials_core::store::{ManageTarget, StoreOpError, SyncResolve, SyncResolveCandidate};
+use credentials_core::charge_basis::ChargeBasis;
+use credentials_core::federation::{ApproverClass, MEMBER_ID_PREFIX};
+use credentials_core::store::{
+    GrantOperation, ManageTarget, ReadGrant, SelectorKind, StoreOpError, SyncResolve,
+    SyncResolveCandidate,
+};
 use serde_json::{json, Map, Value};
 use subc_protocol::manifest::{ManagementOperation, ManagementOperationKind};
 use subc_protocol::session::{OperatorConfirmKind, OperatorConfirmRequest};
 use subc_protocol::EnvelopeHeader;
 
 use crate::admin_surface::{AdminAdmission, AdminApplyError, AdminDispatch, AdminSurface};
+use crate::connectors::RowWords;
 use crate::federation::{self, ingress::PhoneCaller, Lookup};
 use crate::operator_admission::{
     apply_refusal, decode_op, refusal, store_refusal, while_live, RouteEpochMap,
@@ -164,20 +170,31 @@ pub(crate) async fn serve_on(
     let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
     let outbound = admin.home().outbound();
     let roster = federation::callosum_lookup(outbound, "callosum.paired_devices_read", deadline);
-    serve_with_roster(admin, phone, route, (method, params), (roster, deadline)).await
+    // Not sent until a summary needs it, so a change that never prompts asks nothing.
+    let names = read_computer_names(outbound, deadline);
+    serve_with_roster(
+        admin,
+        phone,
+        route,
+        (method, params),
+        (roster, deadline),
+        names,
+    )
+    .await
 }
 
-/// [`serve_on`] with the pairing roster read supplied by the caller, so tests can
-/// script Callosum's answer.
+/// [`serve_on`] with the pairing roster read and the computer names supplied by the
+/// caller, so tests can script Callosum's and Connected Devices' answers.
 pub(crate) async fn serve_with_roster(
     admin: &AdminSurface,
     phone: &PhoneCaller,
     route: &Route<'_>,
     (method, params): (&str, &Value),
     roster: (impl Future<Output = RosterReply>, tokio::time::Instant),
+    names: impl Future<Output = ComputerNames>,
 ) -> Option<Value> {
     match admit(admin, phone, method, params, roster).await {
-        Ok((change, roster)) => change.run(admin, phone, route, &roster).await,
+        Ok((change, roster)) => change.run(admin, phone, route, &roster, names).await,
         Err(refused) => Some(refused),
     }
 }
@@ -394,6 +411,7 @@ impl Change {
         phone: &PhoneCaller,
         route: &Route<'_>,
         roster: &Roster,
+        names: impl Future<Output = ComputerNames>,
     ) -> Option<Value> {
         let store = std::sync::Arc::clone(admin.manage_store());
         let actor = format!("operator_device:{}", phone.device().route_id());
@@ -401,15 +419,32 @@ impl Change {
             ChangeKind::Grant(ref id) => {
                 let check = {
                     let (store, id) = (std::sync::Arc::clone(&store), id.clone());
-                    tokio::task::spawn_blocking(move || store.credential_permission_visible(&id))
-                        .await
+                    tokio::task::spawn_blocking(move || {
+                        let Some((grant, holder)) = store.credential_permission(&id)? else {
+                            return Ok(None);
+                        };
+                        let subject = match grant.selector_kind {
+                            SelectorKind::Exact => {
+                                crate::connectors::row_words(&store, &grant.selector, None)?
+                            }
+                            _ => None,
+                        };
+                        Ok::<_, StoreOpError>(Some((grant, holder, subject)))
+                    })
+                    .await
                 };
-                match check {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => return Some(not_found()),
+                let (grant, holder, subject) = match check {
+                    Ok(Ok(Some(found))) => found,
+                    Ok(Ok(None)) => return Some(not_found()),
                     _ => return Some(SecretError::StoreError.body()),
-                }
-                let summary = grant_summary(id, roster);
+                };
+                let names = names.await;
+                let summary = grant_summary(
+                    &grant,
+                    holder.as_deref(),
+                    subject.as_ref(),
+                    names.this_computer(roster),
+                );
                 if let Err(refused) = confirm(admin, route, self.method, summary).await {
                     return refused;
                 }
@@ -440,11 +475,12 @@ impl Change {
                         Ok::<_, StoreOpError>((
                             store.sync_conflict_for(&domain, &name)?,
                             store.sync_box_owners()?,
+                            crate::connectors::row_words(&store, &name, None)?,
                         ))
                     })
                     .await
                 };
-                let (conflict, owners) = match lookup {
+                let (conflict, owners, words) = match lookup {
                     Ok(Ok(found)) => found,
                     Ok(Err(error)) => return Some(store_refusal(&error)),
                     Err(_) => return Some(SecretError::StoreError.body()),
@@ -466,20 +502,26 @@ impl Change {
                     let stale = StoreOpError::Encode("not_found: no live sync candidate".into());
                     return Some(store_refusal(&stale));
                 }
+                let names = names.await;
                 let versions: Vec<Version> = conflict
                     .candidates
                     .iter()
                     .map(|c| Version {
                         computer: match owners.get(&c.owner) {
-                            Some(None) => roster.this_computer(),
-                            Some(Some(fingerprint)) => format!("fed-computer:{fingerprint}"),
-                            None => "another computer".to_owned(),
+                            Some(None) => names
+                                .this_computer(roster)
+                                .map_or_else(|| SENT_TO.to_owned(), str::to_owned),
+                            Some(Some(fingerprint)) => names
+                                .name(&format!("{MEMBER_ID_PREFIX}{fingerprint}"))
+                                .unwrap_or(ANOTHER_COMPUTER)
+                                .to_owned(),
+                            None => ANOTHER_COMPUTER.to_owned(),
                         },
                         saved_at_ms: c.created_at_ms,
                         kept: c.item_id == *keep,
                     })
                     .collect();
-                let summary = resolve_summary(name, &versions);
+                let summary = resolve_summary(&row_text(words.as_ref(), name), &versions);
                 if let Err(refused) = confirm(admin, route, self.method, summary).await {
                     return refused;
                 }
@@ -488,7 +530,7 @@ impl Change {
                 };
                 apply(admin, route, op, &actor, WideningEffects::new(), None).await
             }
-            ChangeKind::Row { .. } => self.run_row(admin, route, roster, &actor).await,
+            ChangeKind::Row { .. } => self.run_row(admin, route, roster, &actor, names).await,
         }
     }
 
@@ -498,6 +540,7 @@ impl Change {
         route: &Route<'_>,
         roster: &Roster,
         actor: &str,
+        names: impl Future<Output = ComputerNames>,
     ) -> Option<Value> {
         let always_prompts = self.always_prompts();
         let method = self.method;
@@ -566,12 +609,27 @@ impl Change {
         let effects = plan.map(|plan| plan.effects).unwrap_or_default();
         // Step 11: one prompt, which also covers the widening effects.
         if always_prompts || !effects.is_empty() {
-            let scope = if synced {
-                Scope::Everywhere
-            } else {
-                Scope::Here(roster.this_computer())
+            let described = {
+                let store = std::sync::Arc::clone(admin.manage_store());
+                let (id, tier) = (id.clone(), plan_tier(&op).map(str::to_owned));
+                tokio::task::spawn_blocking(move || {
+                    Ok::<_, StoreOpError>((
+                        store.credential_is_shared_login(&id)?,
+                        crate::connectors::row_words(&store, &id, tier.as_deref())?,
+                    ))
+                })
+                .await
             };
-            let summary = row_summary(&op, &id, &scope);
+            let (shared_login, words) = match described {
+                Ok(Ok(described)) => described,
+                Ok(Err(error)) => return Some(store_refusal(&error)),
+                Err(_) => return Some(SecretError::StoreError.body()),
+            };
+            let reach = match reach(method, synced, shared_login) {
+                Some(reach) => reach,
+                None => Reach::Here(names.await.this_computer(roster).map(str::to_owned)),
+            };
+            let summary = row_summary(&op, &row_text(words.as_ref(), &id), words.as_ref(), &reach);
             if let Err(refused) = confirm(admin, route, method, summary).await {
                 return refused;
             }
@@ -640,130 +698,321 @@ async fn confirm(
     answer.map_err(|refused| Some(refused.body()))
 }
 
-/// The pairing roster read at admission, kept to name this computer in summaries.
+/// The pairing roster read at admission, kept to find this computer's member id.
 pub(crate) struct Roster(pub(crate) Option<Value>);
 
 impl Roster {
-    /// This computer's `fed-computer:` id from the roster's `self` member, the way
-    /// the phone knows it, or a plain description when the roster has none.
-    fn this_computer(&self) -> String {
+    /// This computer's `fed-computer:` id from the roster's `self` member.
+    fn this_member(&self) -> Option<String> {
         match self.0.as_ref().map(federation::ingress::decode_self_member) {
-            Some(Lookup::Found(member)) => member,
-            _ => "this computer".to_owned(),
+            Some(Lookup::Found(member)) => Some(member),
+            _ => None,
         }
     }
 }
 
-enum Scope {
-    Everywhere,
-    Here(String),
+const COMPUTERS_READ: &str = "callosum.computers_read";
+/// How a summary names this computer when Connected Devices has no name for it.
+const SENT_TO: &str = "the computer it was sent to";
+/// How a summary names another computer that has no name.
+const ANOTHER_COMPUTER: &str = "another computer";
+
+/// Computers' display names by member id, as Connected Devices knows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ComputerNames {
+    /// The name in the reply's `self` entry, which is this computer.
+    own: Option<String>,
+    by_member: BTreeMap<String, String>,
 }
 
-/// A label the system prompt can show: the id when it is short and free of
-/// invisible or control characters, otherwise a description.
-fn label(id: &str) -> String {
-    if !id.is_empty() && id.trim() == id && crate::operator_admission::valid_remove_summary(id) {
-        id.to_owned()
-    } else {
-        "a saved sign-in or key".to_owned()
+impl ComputerNames {
+    /// The name of the computer whose member id is `member`.
+    pub(crate) fn name(&self, member: &str) -> Option<&str> {
+        self.by_member.get(member).map(String::as_str)
+    }
+
+    /// This computer's name: found by the member id the pairing roster gives it,
+    /// else the reply's `self` entry.
+    fn this_computer(&self, roster: &Roster) -> Option<&str> {
+        roster
+            .this_member()
+            .and_then(|member| self.name(&member))
+            .or(self.own.as_deref())
     }
 }
 
-fn row_summary(op: &AdminOpBody, id: &str, scope: &Scope) -> String {
-    let label = label(id);
-    let place = match scope {
-        Scope::Everywhere => "on all your computers".to_owned(),
-        Scope::Here(computer) => format!("on {computer} only"),
+/// Every computer's name from Connected Devices' `callosum.computers_read`, read
+/// before `deadline`. A refusal (`fed_not_ready` before Connected Devices has its
+/// identity) or no answer leaves every computer unnamed.
+pub(crate) async fn read_computer_names(
+    outbound: Option<&federation::OutboundClient>,
+    deadline: tokio::time::Instant,
+) -> ComputerNames {
+    match federation::callosum_lookup(outbound, COMPUTERS_READ, deadline).await {
+        Ok(reply) => decode_computer_names(&reply),
+        Err(_) => ComputerNames::default(),
+    }
+}
+
+/// Decode a `callosum.computers_read` reply,
+/// `{"self":{"machine_id","fingerprint","name"?},"computers":[{"machine_id","fingerprint","name"?}]}`.
+/// `fingerprint` is the 32 lowercase hex of the computer's `fed-computer:` member
+/// id. An entry whose `name` is missing, not a string or not safe to show names
+/// nothing, as does an entry without a usable fingerprint (except that the `self`
+/// entry still names this computer). A refusal names nothing.
+pub(crate) fn decode_computer_names(reply: &Value) -> ComputerNames {
+    let mut names = ComputerNames::default();
+    if reply.get("error").is_some() {
+        return names;
+    }
+    let own = reply.get("self").into_iter().map(|entry| (entry, true));
+    let others = reply
+        .get("computers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| (entry, false));
+    for (entry, is_self) in own.chain(others) {
+        let Some(name) = entry.get("name").and_then(Value::as_str).and_then(shown) else {
+            continue;
+        };
+        if is_self {
+            names.own = Some(name.to_owned());
+        }
+        let fingerprint = entry
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .filter(|hex| {
+                hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if let Some(fingerprint) = fingerprint {
+            names
+                .by_member
+                .insert(format!("{MEMBER_ID_PREFIX}{fingerprint}"), name.to_owned());
+        }
+    }
+    names
+}
+
+/// `text` when the phone's system prompt can show it: not empty, not padded, at
+/// most 200 characters and free of invisible or control characters.
+fn shown(text: &str) -> Option<&str> {
+    (!text.is_empty()
+        && text.trim() == text
+        && crate::operator_admission::valid_remove_summary(text))
+    .then_some(text)
+}
+
+fn on_computer(name: Option<&str>) -> String {
+    format!("on {}", name.unwrap_or(SENT_TO))
+}
+
+/// A row the way `connectors.list` names it, `name (label)`, or its id when nothing
+/// else names it.
+fn row_text(words: Option<&RowWords>, id: &str) -> String {
+    let text = match words {
+        Some(words) if words.named(id) => match &words.label {
+            Some(label) => format!("{} ({label})", words.name),
+            None => words.name.clone(),
+        },
+        _ => id.to_owned(),
+    };
+    shown(&text).map_or_else(|| "a saved sign-in or key".to_owned(), str::to_owned)
+}
+
+/// Where a row change applies.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// Every computer, through sync.
+    Sync,
+    /// Every computer that holds a copy of the login, which follows this row.
+    Copies,
+    /// This computer only, by its name when Connected Devices has one.
+    Here(Option<String>),
+}
+
+/// Whether a row change reaches the row on every computer that holds it. `None`
+/// means this computer only. A login never syncs, so at most one of `synced` (the
+/// key is a synced name) and `shared_login` (paired computers hold copies of the
+/// login through the home watch) is true.
+fn reach(method: &str, synced: bool, shared_login: bool) -> Option<Reach> {
+    match method {
+        // The home watch publishes only active or needs-reauth logins, so a signed-out
+        // login's copies are removed; a synced key's item carries no state.
+        LOGOUT => shared_login.then_some(Reach::Copies),
+        // An active login is back in the home watch, which gives each copy its state.
+        REACTIVATE => shared_login.then_some(Reach::Copies),
+        // The home watch carries the login's condition, which each copy stores.
+        CLEAR_CONDITION => shared_login.then_some(Reach::Copies),
+        // Sync deletes a synced key everywhere; a removed login leaves the home watch,
+        // which removes its copies.
+        REMOVE if synced => Some(Reach::Sync),
+        REMOVE => shared_login.then_some(Reach::Copies),
+        // A synced key's item carries its plan; a login copy keeps its own plan row.
+        SET_PLAN => synced.then_some(Reach::Sync),
+        // A synced key's item carries its cost setting and allowance.
+        SET_CHARGE_BASIS => synced.then_some(Reach::Sync),
+        _ => None,
+    }
+}
+
+fn plan_tier(op: &AdminOpBody) -> Option<&str> {
+    match op {
+        AdminOpBody::SetPlan { plan_tier, .. } => plan_tier.as_deref(),
+        _ => None,
+    }
+}
+
+fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Reach) -> String {
+    let place = match reach {
+        Reach::Sync | Reach::Copies => "on all your computers".to_owned(),
+        Reach::Here(computer) => on_computer(computer.as_deref()),
     };
     match op {
-        AdminOpBody::Logout { .. } => format!("Sign out of {label} {place}."),
-        AdminOpBody::Reactivate { .. } => format!("Turn {label} back on {place}."),
+        AdminOpBody::Logout { .. } => format!("Sign out of {row} {place}."),
+        AdminOpBody::Reactivate { .. } => format!("Turn on {row} again {place}."),
         AdminOpBody::ClearCondition { .. } => {
-            format!("Clear the problem reported for {label} {place}.")
+            format!("Clear the problem reported for {row} {place}.")
         }
-        AdminOpBody::Remove { .. } => match scope {
-            Scope::Everywhere => format!(
-                "Delete {label}. This removes the value from every computer and can't be undone."
-            ),
-            Scope::Here(computer) => {
-                format!("Delete {label} from {computer} only. This can't be undone.")
-            }
-        },
+        AdminOpBody::Remove { .. } if *reach == Reach::Sync => {
+            format!("Delete {row} from all your computers. This can't be undone.")
+        }
+        AdminOpBody::Remove { .. } => format!("Delete {row} {place}. This can't be undone."),
+        AdminOpBody::SetPlan {
+            plan_tier: Some(tier),
+            ..
+        } => {
+            let plan = words
+                .and_then(|words| words.plan_name)
+                .or_else(|| shown(tier))
+                .unwrap_or("the chosen plan");
+            format!("Set the plan for {row} to {plan} {place}.")
+        }
+        AdminOpBody::SetPlan { .. } => format!("Clear the plan for {row} {place}."),
         AdminOpBody::SetChargeBasis {
-            charge_basis,
+            charge_basis: Some(basis),
             allowance,
             ..
         } => {
-            let basis = charge_basis
-                .as_ref()
-                .map_or("the catalog's charge basis", |basis| basis.as_str());
+            let basis = match basis {
+                ChargeBasis::SubscriptionIncluded => "covered by your plan",
+                ChargeBasis::MeteredApi => "paid per use",
+            };
             let allowance = allowance
                 .as_ref()
                 .and_then(|allowance| {
                     Some(format!(
-                        " with an allowance of {} {}",
-                        allowance.get("amount")?.as_str()?,
-                        allowance.get("unit")?.as_str()?
+                        " with {} {} free each month",
+                        shown(allowance.get("amount")?.as_str()?)?,
+                        shown(allowance.get("unit")?.as_str()?)?
                     ))
                 })
                 .unwrap_or_default();
-            format!("Charge {label} as {basis}{allowance} {place}.")
+            format!("Count {row} as {basis}{allowance} {place}.")
         }
-        _ => format!("Change {label} {place}."),
+        AdminOpBody::SetChargeBasis { .. } => {
+            format!("Clear the cost setting for {row} {place}.")
+        }
+        _ => format!("Change {row} {place}."),
     }
 }
 
-fn grant_summary(id: &str, roster: &Roster) -> String {
-    format!(
-        "Remove access permission {} on {}.",
-        label(id),
-        roster.this_computer()
-    )
+/// "Remove a permission on <computer>: <holder> can <action> <subject>." The holder
+/// is an enrolled consumer's display name, else its principal id; the vault has no
+/// display names for modules.
+fn grant_summary(
+    grant: &ReadGrant,
+    holder: Option<&str>,
+    subject: Option<&RowWords>,
+    this_computer: Option<&str>,
+) -> String {
+    // A permission is a row of this vault's own grants, which sync never carries.
+    let place = on_computer(this_computer);
+    let holder = holder
+        .and_then(shown)
+        .or_else(|| shown(&grant.principal_id))
+        .unwrap_or("an app");
+    let subject = match grant.selector_kind {
+        SelectorKind::Exact => row_text(subject, &grant.selector),
+        SelectorKind::Category => {
+            format!(
+                "every key in {}",
+                shown(&grant.selector).unwrap_or("a group")
+            )
+        }
+        SelectorKind::Audience => shown(&grant.selector).unwrap_or("an audience").to_owned(),
+    };
+    let action = match grant.operation {
+        GrantOperation::Read => "use",
+        GrantOperation::List => "see",
+        GrantOperation::Sign => "sign with",
+        GrantOperation::Open => "open messages for",
+        GrantOperation::Seal => "seal messages for",
+        GrantOperation::Deposit => "save",
+        GrantOperation::AccountToken => "get account tokens for",
+        GrantOperation::PolicyToken => "get policy-limited GitHub tokens for",
+        GrantOperation::InstallationToken => "get repository tokens for",
+        GrantOperation::AccountIdentity => {
+            return format!(
+                "Remove a permission {place}: {holder} can see the CortexKit account this \
+                 computer is signed into."
+            )
+        }
+    };
+    format!("Remove a permission {place}: {holder} can {action} {subject}.")
 }
 
-/// One version of a synced name, as the same-name choice shows it: who saved it
-/// and when, never its value.
+/// One version of a synced name, as the same-name choice shows it: the computer
+/// that saved it and when, never its value.
 pub(crate) struct Version {
+    /// The computer's name, or how the summary describes a computer with none.
     pub(crate) computer: String,
     pub(crate) saved_at_ms: i64,
     pub(crate) kept: bool,
 }
 
-/// Name each version until the summary would pass [`MAX_MANAGE_SUMMARY_BYTES`], then drop
-/// whole entries from the end until it ends with "and N more" and fits.
-pub(crate) fn resolve_summary(name: &str, versions: &[Version]) -> String {
+/// A time as the phone shows it, for example `18 Dec 2026, 22:13 UTC`.
+fn shown_time(at_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at_ms).map_or_else(
+        || "an unknown time".to_owned(),
+        |at| at.format("%-d %b %Y, %H:%M UTC").to_string(),
+    )
+}
+
+/// Name the kept version, then each replaced one until the summary would pass
+/// [`MAX_MANAGE_SUMMARY_BYTES`]; past it, drop whole replaced entries from the end
+/// until the summary ends with "and N more" and fits.
+pub(crate) fn resolve_summary(row: &str, versions: &[Version]) -> String {
+    let entry = |version: &Version| {
+        format!(
+            "saved on {} on {}",
+            version.computer,
+            shown_time(version.saved_at_ms)
+        )
+    };
+    let kept: Vec<String> = versions.iter().filter(|v| v.kept).map(entry).collect();
+    // Sync replaces the other versions on every computer that shares the name.
     let head = format!(
-        "Keep one version of {} on all your computers and replace the others. Versions:",
-        label(name)
+        "Keep one version of {row} on all your computers and replace the others. Keep: {}.",
+        kept.join("; ")
     );
-    let entries: Vec<String> = versions
-        .iter()
-        .map(|version| {
-            let when = chrono::DateTime::from_timestamp_millis(version.saved_at_ms).map_or_else(
-                || "an unknown time".to_owned(),
-                |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
-            );
-            let kept = if version.kept { " (keep)" } else { "" };
-            format!(" {} saved {when}{kept};", label(&version.computer))
-        })
-        .collect();
-    let whole = format!("{head}{}", entries.concat());
+    let replaced: Vec<String> = versions.iter().filter(|v| !v.kept).map(entry).collect();
+    let whole = format!("{head} Replace: {}.", replaced.join("; "));
     if whole.len() <= MAX_MANAGE_SUMMARY_BYTES {
         return whole;
     }
-    for listed in (0..entries.len()).rev() {
+    for listed in (1..replaced.len()).rev() {
         let summary = format!(
-            "{head}{} and {} more.",
-            entries[..listed].concat(),
-            entries.len() - listed
+            "{head} Replace: {}; and {} more.",
+            replaced[..listed].join("; "),
+            replaced.len() - listed
         );
         if summary.len() <= MAX_MANAGE_SUMMARY_BYTES {
             return summary;
         }
     }
-    format!("{head} {} versions.", entries.len())
+    format!("{head} Replace: {} other versions.", replaced.len())
 }
-
 #[cfg(test)]
 #[path = "manage_phone_tests.rs"]
 mod tests;

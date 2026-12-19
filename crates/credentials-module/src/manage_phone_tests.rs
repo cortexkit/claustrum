@@ -28,7 +28,11 @@ mod samples;
 const PHONE: &str = "11111111111111111111111111111111";
 const CHANNEL: u16 = 9;
 const EPOCH: u32 = 3;
-const ID: &str = "apikey:manage-fixture";
+const ID: &str = "apikey:openai:manage-fixture";
+/// How the summaries name [`ID`]: the catalog's name and the id's label.
+const ROW: &str = "OpenAI (manage-fixture)";
+/// This computer's name in [`computers`].
+const THIS_NAME: &str = "Work MacBook";
 const KEY_CANARY: &[u8] = b"manage-fixture-key-canary";
 const COPY: &str = "oauth:anthropic:manage-copy";
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
@@ -117,10 +121,39 @@ fn this_computer() -> String {
     federation::ingress::member_id_for_static_key(&SELF_KEY)
 }
 
+/// A `callosum.computers_read` reply in Connected Devices' shape. It names this
+/// computer and the sync fixture's `aaaa…` computer, and has no name for the
+/// `bbbb…` one.
+fn computers() -> Value {
+    let own = this_computer();
+    json!({
+        "self":{
+            "machine_id":"machine-self",
+            "fingerprint":own.strip_prefix(MEMBER_ID_PREFIX).unwrap(),
+            "name":THIS_NAME,
+        },
+        "computers":[
+            {"machine_id":"machine-a","fingerprint":"a".repeat(32),"name":"Home iMac"},
+            {"machine_id":"machine-b","fingerprint":"b".repeat(32)},
+        ],
+    })
+}
+
 async fn call_as(
     rig: &Rig,
     phone: &PhoneCaller,
     roster: RosterReply,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    let names = decode_computer_names(&computers());
+    call_named(rig, (phone, roster), names, method, params).await
+}
+
+async fn call_named(
+    rig: &Rig,
+    (phone, roster): (&PhoneCaller, RosterReply),
+    names: ComputerNames,
     method: &str,
     params: Value,
 ) -> Option<Value> {
@@ -131,7 +164,8 @@ async fn call_as(
     };
     let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
     let roster = (std::future::ready(roster), deadline);
-    serve_with_roster(&rig.admin, phone, &route, (method, &params), roster).await
+    let names = std::future::ready(names);
+    serve_with_roster(&rig.admin, phone, &route, (method, &params), roster, names).await
 }
 
 async fn call(rig: &Rig, method: &str, params: Value) -> Value {
@@ -377,7 +411,8 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
         epochs: &rig.epochs,
     };
     let late = (std::future::pending(), tokio::time::Instant::now());
-    let reply = serve_with_roster(&rig.admin, &phone(), &route, (LOGOUT, &good), late).await;
+    let names = std::future::ready(ComputerNames::default());
+    let reply = serve_with_roster(&rig.admin, &phone(), &route, (LOGOUT, &good), late, names).await;
     assert_eq!(code(&reply.unwrap()), "pairing_unavailable");
 
     rig.store.record_secrets_sync(false).unwrap();
@@ -665,7 +700,10 @@ async fn items_are_required_exactly_for_a_synced_name() {
     .await;
     assert_eq!(reply, json!({"removed":true,"handles_deleted":0}));
     let summary = requests(&rig)[0]["summary"].as_str().unwrap().to_owned();
-    assert!(summary.contains("every computer"), "{summary}");
+    assert_eq!(
+        summary,
+        format!("Delete {KEY_ID} from all your computers. This can't be undone.")
+    );
 }
 
 /// The row named by a confirmed change is replaced, turned into a copy or removed
@@ -829,32 +867,301 @@ async fn revoke_grant_revoked_during_the_prompt_is_not_found() {
     );
 }
 
+/// A row held only on this computer is deleted there, named the way Connected
+/// Devices names it, or by the fallback when it has no name.
 #[tokio::test]
 async fn removing_a_this_computer_only_row_names_only_this_computer() {
     let rig = rig(112);
     let (body, _) = prepare(&rig.store, REMOVE);
+    let declined = Ok(refused(
+        error_codes::OPERATOR_DECLINED,
+        json!({"reason":"person"}),
+    ));
+    set_reply(&rig, declined);
+    let unnamed = ComputerNames::default();
+    call_named(
+        &rig,
+        (&phone(), Ok(roster())),
+        unnamed,
+        REMOVE,
+        body.clone(),
+    )
+    .await;
+    set_reply(&rig, Ok(confirmed()));
     call(&rig, REMOVE, body).await;
+    let summaries: Vec<String> = requests(&rig)
+        .iter()
+        .map(|request| request["summary"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            format!("Delete {ROW} on the computer it was sent to. This can't be undone."),
+            format!("Delete {ROW} on {THIS_NAME}. This can't be undone."),
+        ]
+    );
+}
+
+/// Each row operation on a key held only here names this computer, by name and
+/// without one, and never says "only".
+#[tokio::test]
+async fn row_summaries_name_the_row_and_this_computer() {
+    let cases = [
+        (LOGOUT, format!("Sign out of {ROW} on {THIS_NAME}.")),
+        (REACTIVATE, format!("Turn on {ROW} again on {THIS_NAME}.")),
+        (
+            CLEAR_CONDITION,
+            format!("Clear the problem reported for {ROW} on {THIS_NAME}."),
+        ),
+    ];
+    for (index, (method, expected)) in cases.into_iter().enumerate() {
+        let rig = rig(114 + index as u8);
+        let (body, _) = prepare(&rig.store, method);
+        call(&rig, method, body.clone()).await;
+        let unnamed = ComputerNames::default();
+        let (phone, roster) = (phone(), Ok(roster()));
+        call_named(&rig, (&phone, roster), unnamed, method, body).await;
+        let sent = requests(&rig);
+        assert_eq!(sent[0]["summary"], expected, "{method}");
+        let fallback = expected.replace(THIS_NAME, "the computer it was sent to");
+        assert_eq!(sent[1]["summary"], fallback, "{method}");
+    }
+}
+
+/// A charge-basis change says the cost setting in words, with its allowance.
+#[tokio::test]
+async fn a_charge_basis_summary_says_the_cost_setting_in_words() {
+    let rig = rig(118);
+    Level::Careful.apply(&rig.store);
+    let incarnation = key(&rig.store);
+    let included = json!({
+        "credential_id":ID,"incarnation":incarnation,"charge_basis":"subscription_included",
+    });
+    call(&rig, SET_CHARGE_BASIS, included).await;
+    let metered = json!({
+        "credential_id":ID,"incarnation":incarnation,"charge_basis":"metered_api",
+        "allowance":{"amount":"10","unit":"usd"},
+    });
+    call(&rig, SET_CHARGE_BASIS, metered).await;
+    let summaries: Vec<Value> = requests(&rig)
+        .iter()
+        .map(|request| request["summary"].clone())
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            json!(format!(
+                "Count {ROW} as covered by your plan on {THIS_NAME}."
+            )),
+            json!(format!(
+                "Count {ROW} as paid per use with 10 usd free each month on {THIS_NAME}."
+            )),
+        ]
+    );
+}
+
+/// Signing out a login that paired computers hold as copies reaches every copy.
+#[tokio::test]
+async fn signing_out_a_shared_login_applies_on_all_your_computers() {
+    const LOGIN: &str = "oauth:anthropic:manage-login";
+    let rig = rig_with(
+        119,
+        Some(Ok(refused(
+            error_codes::OPERATOR_DECLINED,
+            json!({"reason":"person"}),
+        ))),
+        |_, _| None,
+    );
+    let oauth = credentials_core::OAuthCredential {
+        access_token: "inert-access".to_string().into(),
+        refresh_token: "inert-refresh".to_string().into(),
+        expires_at_ms: Some(4_102_444_800_000),
+        token_url: String::new(),
+        client_id: None,
+        client_secret: None,
+        scopes: Vec::new(),
+    };
+    let record = VaultRecord::new_oauth("login", "anthropic", oauth, b"inert-access".to_vec());
+    rig.store.create(LOGIN, &record).unwrap();
+    assert!(rig.store.credential_is_shared_login(LOGIN).unwrap());
+    assert!(!rig.store.credential_is_shared_login(ID).unwrap());
+    let incarnation = rig.store.credential_incarnation(LOGIN).unwrap();
+    call(&rig, LOGOUT, json!({"id":LOGIN,"incarnation":incarnation})).await;
     let summary = requests(&rig)[0]["summary"].as_str().unwrap().to_owned();
     assert!(
-        summary.contains(&format!("from {} only", this_computer())),
+        summary.starts_with("Sign out of ") && summary.ends_with(" on all your computers."),
         "{summary}"
     );
-    assert!(!summary.contains("all your computers"), "{summary}");
-    assert!(!summary.contains("every computer"), "{summary}");
+    assert!(!summary.contains(LOGIN), "{summary}");
+}
+
+/// Where each row change applies: through sync, through a login's copies, or on
+/// this computer only.
+#[test]
+fn each_row_operation_reaches_what_its_mechanism_reaches() {
+    for method in [LOGOUT, REACTIVATE, CLEAR_CONDITION] {
+        assert_eq!(reach(method, false, true), Some(Reach::Copies), "{method}");
+        assert_eq!(reach(method, true, false), None, "{method}");
+        assert_eq!(reach(method, false, false), None, "{method}");
+    }
+    assert_eq!(reach(REMOVE, true, false), Some(Reach::Sync));
+    assert_eq!(reach(REMOVE, false, true), Some(Reach::Copies));
+    assert_eq!(reach(REMOVE, false, false), None);
+    for method in [SET_PLAN, SET_CHARGE_BASIS] {
+        assert_eq!(reach(method, true, false), Some(Reach::Sync), "{method}");
+        assert_eq!(reach(method, false, true), None, "{method}");
+    }
+    let plan = |tier: Option<&str>| AdminOpBody::SetPlan {
+        v: 2,
+        credential_id: ID.into(),
+        plan_tier: tier.map(str::to_owned),
+        since_ms: None,
+        items: None,
+    };
+    let words = RowWords {
+        name: "OpenAI".into(),
+        label: None,
+        plan_name: Some("Pro"),
+    };
+    assert_eq!(
+        row_summary(&plan(Some("pro_200")), "OpenAI", Some(&words), &Reach::Sync),
+        "Set the plan for OpenAI to Pro on all your computers."
+    );
+    assert_eq!(
+        row_summary(&plan(Some("pro_200")), "OpenAI", None, &Reach::Here(None)),
+        "Set the plan for OpenAI to pro_200 on the computer it was sent to."
+    );
+    assert_eq!(
+        row_summary(
+            &plan(None),
+            "OpenAI",
+            None,
+            &Reach::Here(Some("Den".into()))
+        ),
+        "Clear the plan for OpenAI on Den."
+    );
+}
+
+/// A removed permission names its holder, what it allowed and what it covered.
+#[tokio::test]
+async fn a_revoke_grant_summary_names_the_holder_the_action_and_the_subject() {
+    let rig = rig(120);
+    let _ = key(&rig.store);
+    let body = json!({"grant_id":grant(&rig.store)});
+    call(&rig, REVOKE_GRANT, body).await;
+    assert_eq!(
+        requests(&rig)[0]["summary"],
+        format!("Remove a permission on {THIS_NAME}: plexus can use {ROW}.")
+    );
+
+    let grant = |kind: &str, selector_kind, selector: &str, operation| ReadGrant {
+        principal_kind: kind.into(),
+        principal_id: "openai-auth-pi".into(),
+        selector_kind,
+        selector: selector.into(),
+        operation,
+        created_at_ms: 0,
+    };
+    let category = grant(
+        "enrolled",
+        SelectorKind::Category,
+        "llm-provider",
+        GrantOperation::List,
+    );
+    assert_eq!(
+        grant_summary(&category, Some("ChatGPT for Pi"), None, None),
+        "Remove a permission on the computer it was sent to: ChatGPT for Pi can see every \
+         key in llm-provider."
+    );
+    let audience = grant(
+        "enrolled",
+        SelectorKind::Audience,
+        "engram",
+        GrantOperation::AccountToken,
+    );
+    assert_eq!(
+        grant_summary(&audience, None, None, Some("Den")),
+        "Remove a permission on Den: openai-auth-pi can get account tokens for engram."
+    );
+    let exact = grant("reserved", SelectorKind::Exact, ID, GrantOperation::Seal);
+    assert_eq!(
+        grant_summary(&exact, None, None, Some("Den")),
+        format!("Remove a permission on Den: openai-auth-pi can seal messages for {ID}.")
+    );
+}
+
+/// Connected Devices' reply is read tolerantly: entries without a usable name or
+/// fingerprint name nothing, and a refusal names nothing at all.
+#[test]
+fn computer_names_decode_tolerantly() {
+    let names = decode_computer_names(&json!({
+        "self":{"machine_id":"m0","fingerprint":"0".repeat(32),"name":"Work MacBook"},
+        "computers":[
+            {"machine_id":"m1","fingerprint":"1".repeat(32),"name":"Home iMac"},
+            {"machine_id":"m2","fingerprint":"2".repeat(32)},
+            {"machine_id":"m3","fingerprint":"3".repeat(32),"name":7},
+            {"machine_id":"m4","fingerprint":"4".repeat(32),"name":"Den\u{202e}"},
+            {"machine_id":"m5","fingerprint":"NOT-HEX","name":"Loft"},
+            {"machine_id":"m6","name":"Attic"},
+            "not an object",
+        ],
+        "extra":true,
+    }));
+    let member = |digit: &str| format!("{MEMBER_ID_PREFIX}{}", digit.repeat(32));
+    assert_eq!(names.name(&member("0")), Some("Work MacBook"));
+    assert_eq!(names.name(&member("1")), Some("Home iMac"));
+    for digit in ["2", "3", "4", "5"] {
+        assert_eq!(names.name(&member(digit)), None, "{digit}");
+    }
+    assert_eq!(names.this_computer(&Roster(None)), Some("Work MacBook"));
+    assert_eq!(
+        names.this_computer(&Roster(Some(roster()))),
+        Some("Work MacBook"),
+        "the roster's member id is not in the reply, so the self entry names it"
+    );
+    let named = decode_computer_names(&computers());
+    assert_eq!(
+        named.this_computer(&Roster(Some(roster()))),
+        Some(THIS_NAME)
+    );
+    let refused = json!({"error":{"code":"fed_not_ready","class":"transient"}});
+    assert_eq!(decode_computer_names(&refused), ComputerNames::default());
+    assert_eq!(decode_computer_names(&json!([])), ComputerNames::default());
+}
+
+#[test]
+fn times_read_as_day_month_year_and_utc_minutes() {
+    assert_eq!(shown_time(1_797_631_980_000), "18 Dec 2026, 22:13 UTC");
+    assert_eq!(
+        shown_time(1_797_631_980_000 - 22 * 3_600_000),
+        "18 Dec 2026, 00:13 UTC"
+    );
 }
 
 fn versions(count: usize) -> Vec<Version> {
     (0..count)
         .map(|index| Version {
-            computer: format!("fed-computer:{index:032x}"),
+            computer: format!("Computer {index}"),
             saved_at_ms: 1_700_000_000_000 + index as i64,
             kept: index == 0,
         })
         .collect()
 }
 
+#[test]
+fn a_sync_resolve_summary_names_the_kept_and_replaced_versions() {
+    let mut versions = versions(2);
+    versions[1].computer = ANOTHER_COMPUTER.into();
+    assert_eq!(
+        resolve_summary("OpenAI (work)", &versions),
+        "Keep one version of OpenAI (work) on all your computers and replace the others. \
+         Keep: saved on Computer 0 on 14 Nov 2023, 22:13 UTC. Replace: saved on another \
+         computer on 14 Nov 2023, 22:13 UTC."
+    );
+}
+
 /// At the 256-candidate maximum the summary keeps whole entries, ends with
-/// "and N more", and the listed entries plus N are every candidate.
+/// "and N more", and the kept entry, the listed entries and N are every candidate.
 #[test]
 fn a_full_sync_resolve_summary_stays_within_the_bound() {
     let summary = resolve_summary("credential:apikey:many", &versions(256));
@@ -863,9 +1170,9 @@ fn a_full_sync_resolve_summary_stays_within_the_bound() {
         "{}",
         summary.len()
     );
-    let (listed, rest) = summary.rsplit_once(" and ").unwrap();
+    let (listed, rest) = summary.rsplit_once("; and ").unwrap();
     let more: usize = rest.strip_suffix(" more.").unwrap().parse().unwrap();
-    assert_eq!(listed.matches(" saved ").count() + more, 256);
+    assert_eq!(listed.matches("saved on ").count() + more, 256);
     assert!(more > 0);
 }
 

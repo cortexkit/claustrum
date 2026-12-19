@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use credentials_core::{
-    catalog::{connector_metadata, CatalogKeyKind, PROVIDER_CATALOG},
+    catalog::{connector_metadata, CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG},
     fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
     record::{RecordIdentity, RecordState},
-    store::{Condition, EncryptedStore},
+    store::{Condition, EncryptedStore, StoreOpError},
     ListAuthMethod,
 };
 use serde_json::{json, Value};
@@ -226,6 +226,134 @@ fn model_catalog_name(provider_ids: &[String]) -> Option<&'static str> {
     })
 }
 
+/// The catalog's token-key entry for a `token_key` row.
+fn token_key_provider(id: &str, kind: &str) -> Option<&'static TokenKeyProvider> {
+    (kind == "token_key")
+        .then(|| {
+            PROVIDER_CATALOG
+                .inventory_provider(id, None, CatalogKeyKind::TokenKey)
+                .token_key
+        })
+        .flatten()
+}
+
+/// A row's `name`: the catalog's name for it, else the Model Catalog name of one
+/// of its providers, else its id, cut to [`MAX_CONNECTOR_NAME_CHARS`]. Also the
+/// catalog's category for a login.
+pub(crate) fn row_name(
+    id: &str,
+    kind: &str,
+    token_key: Option<&TokenKeyProvider>,
+    provider_ids: &[String],
+) -> (String, Option<&'static str>) {
+    let (name, catalog_category) = if kind == "token_key" {
+        (token_key.map(|provider| provider.display_name), None)
+    } else {
+        connector_metadata(id)
+    };
+    let name = name
+        .map(catalog_connector_name)
+        .or_else(|| model_catalog_name(provider_ids))
+        .unwrap_or(id);
+    (
+        name.chars().take(MAX_CONNECTOR_NAME_CHARS).collect(),
+        catalog_category,
+    )
+}
+
+/// A row's `label`: the part of its id after the second `:`, when there is one.
+fn row_label(id: &str) -> Option<&str> {
+    id.splitn(3, ':').nth(2).filter(|label| !label.is_empty())
+}
+
+/// The display name of a plan tier on a row, as its `plan.name` shows it.
+fn tier_name(
+    kind: &str,
+    provider: &InventoryProviderProjection,
+    provider_ids: &[String],
+    tier: &str,
+) -> Option<&'static str> {
+    match (kind != "token_key").then_some(provider) {
+        Some(InventoryProviderProjection::Provider { catalog, .. }) if catalog.catalogued => {
+            provider
+                .fusiform_provider_id()
+                .and_then(|id| plan_name(id, tier))
+        }
+        _ => provider_ids.iter().find_map(|id| plan_name(id, tier)),
+    }
+}
+
+/// How `connectors.list` names one row, for text a person reads about that row
+/// somewhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowWords {
+    /// The row's `name`. It is the id itself when nothing else names the row.
+    pub(crate) name: String,
+    pub(crate) label: Option<String>,
+    /// The display name of the plan tier asked about, when the row's catalog has one.
+    pub(crate) plan_name: Option<&'static str>,
+}
+
+impl RowWords {
+    /// Whether the row has a name other than its id.
+    pub(crate) fn named(&self, id: &str) -> bool {
+        self.name
+            != id
+                .chars()
+                .take(MAX_CONNECTOR_NAME_CHARS)
+                .collect::<String>()
+    }
+}
+
+/// The `name`, `label` and, for `tier`, the plan name the `connectors.list` row for
+/// `id` shows. `None` when the list has no row for `id`.
+pub(crate) fn row_words(
+    store: &EncryptedStore,
+    id: &str,
+    tier: Option<&str>,
+) -> Result<Option<RowWords>, StoreOpError> {
+    let inventory = store.connector_inventory()?;
+    let local = inventory.local.iter().map(|entry| {
+        let record = &entry.record;
+        (
+            record.id.as_str(),
+            record.kind,
+            record.incarnation.as_str(),
+            record.provider_ids.as_slice(),
+        )
+    });
+    let remote = inventory.remote.iter().map(|entry| {
+        let record = &entry.record.record;
+        (
+            record.credential_id.as_str(),
+            "account",
+            record.incarnation.as_str(),
+            entry.record.provider_ids.as_slice(),
+        )
+    });
+    let Some((id, kind, incarnation, provider_ids)) =
+        local.chain(remote).find(|(row, ..)| *row == id)
+    else {
+        return Ok(None);
+    };
+    let (name, _) = row_name(id, kind, token_key_provider(id, kind), provider_ids);
+    let plan_name = tier.and_then(|tier| {
+        let provider = project_inventory_provider(
+            id,
+            incarnation,
+            None,
+            &inventory.providers,
+            &inventory.gateways,
+        );
+        tier_name(kind, &provider, provider_ids, tier)
+    });
+    Ok(Some(RowWords {
+        name,
+        label: row_label(id).map(str::to_owned),
+        plan_name,
+    }))
+}
+
 fn row(
     ConnectorIdentity {
         id,
@@ -238,22 +366,8 @@ fn row(
     permissions: Vec<String>,
     extra_setup: Option<Value>,
 ) -> Value {
-    let token_key = (kind == "token_key")
-        .then(|| {
-            PROVIDER_CATALOG
-                .inventory_provider(id, None, CatalogKeyKind::TokenKey)
-                .token_key
-        })
-        .flatten();
-    let (name, catalog_category) = if kind == "token_key" {
-        (token_key.map(|provider| provider.display_name), None)
-    } else {
-        connector_metadata(id)
-    };
-    let name = name
-        .map(catalog_connector_name)
-        .or_else(|| model_catalog_name(provider_ids))
-        .unwrap_or(id);
+    let token_key = token_key_provider(id, kind);
+    let (name, catalog_category) = row_name(id, kind, token_key, provider_ids);
     let key_kind = matches!(kind, "api_key" | "token_key");
     let status = match state {
         "active" => "ok",
@@ -274,11 +388,11 @@ fn row(
     setup.extend(extra_setup);
     let mut value = json!({
         "id":id, "kind":kind, "incarnation":incarnation,
-        "name":name.chars().take(MAX_CONNECTOR_NAME_CHARS).collect::<String>(),
+        "name":name,
         "status":{"state":status}, "permissions":permissions,
         "setup":setup,
     });
-    if let Some(label) = id.splitn(3, ':').nth(2).filter(|label| !label.is_empty()) {
+    if let Some(label) = row_label(id) {
         value["label"] = json!(label);
     }
     if let Some(provider) = token_key {
@@ -351,18 +465,12 @@ pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option
         if let (Some(_), Some(id)) = (display_provider, fusiform_id) {
             row["fusiform_provider_id"] = json!(id);
         }
-        if let Some(tier) = row["plan"]["tier"].as_str() {
-            let name = match display_provider {
-                Some(InventoryProviderProjection::Provider { catalog, .. })
-                    if catalog.catalogued =>
-                {
-                    fusiform_id.and_then(|id| plan_name(id, tier))
-                }
-                _ => provider_ids.iter().find_map(|id| plan_name(id, tier)),
-            };
-            if let Some(name) = name {
-                row["plan"]["name"] = json!(name);
-            }
+        let plan_name = row["plan"]["tier"].as_str().and_then(|tier| {
+            let kind = row["kind"].as_str().unwrap_or_default();
+            tier_name(kind, &provider, provider_ids, tier)
+        });
+        if let Some(name) = plan_name {
+            row["plan"]["name"] = json!(name);
         }
         if let (true, Some(InventoryProviderProjection::Gateway(gateway))) =
             (local, display_provider)

@@ -108,6 +108,35 @@ impl EncryptedStore {
         Ok(self.sync_items_for("credential", id)?.is_some())
     }
 
+    /// Whether `id` is a login that other computers hold as copies following this
+    /// row: a refreshable record other than the vault transfer key, the rows the
+    /// home watch publishes to paired computers. A copy reads its state and
+    /// condition from that watch, and is removed when the row leaves it.
+    pub fn credential_is_shared_login(&self, id: &str) -> Result<bool, StoreOpError> {
+        if crate::federation::is_vault_transfer_id(id) {
+            return Ok(false);
+        }
+        Ok(self.store.with_read(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                    [id],
+                    |row| Ok((get_sql_uint::<u64>(row, 0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?;
+            Ok(row.is_some_and(|(record_version, sealed)| {
+                let binding = RecordBinding {
+                    credential_id: id,
+                    record_version,
+                };
+                envelope::open(&self.key, &sealed, &binding)
+                    .ok()
+                    .and_then(|plain| VaultRecord::decode(&plain).ok())
+                    .is_some_and(|record| record.is_refreshable())
+            }))
+        })?)
+    }
+
     /// Which computer each sync box belongs to, for describing who saved a version.
     /// This computer's own box maps to `None`; a peer's box maps to its fingerprint.
     pub fn sync_box_owners(&self) -> Result<BTreeMap<String, Option<String>>, StoreOpError> {

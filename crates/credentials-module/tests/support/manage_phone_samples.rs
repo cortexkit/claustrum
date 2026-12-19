@@ -554,3 +554,52 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
         ("cases.json", bytes.as_bytes()),
     ]);
 }
+
+/// Every recorded summary names things the way a person sees them: no member id,
+/// permission id or charge-basis wire value, and a row's id only when nothing else
+/// names the row.
+#[test]
+fn recorded_summaries_carry_no_raw_ids() {
+    fn summaries(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(members) => {
+                if let Some(summary) = members
+                    .get("confirm")
+                    .and_then(|confirm| confirm["summary"].as_str())
+                {
+                    found.push(summary.to_owned());
+                }
+                members.values().for_each(|member| summaries(member, found));
+            }
+            Value::Array(items) => items.iter().for_each(|item| summaries(item, found)),
+            _ => {}
+        }
+    }
+    let corpus: Value =
+        serde_json::from_str(include_str!("../fixtures/manage-phone-v1/cases.json")).unwrap();
+    let mut found = Vec::new();
+    summaries(&corpus, &mut found);
+    assert!(found.len() >= 8, "{}", found.len());
+    for summary in &found {
+        for raw in [
+            "fed-computer:",
+            "cg_",
+            "subscription_included",
+            "metered_api",
+        ] {
+            assert!(!summary.contains(raw), "{raw} in {summary}");
+        }
+        for word in summary.split_whitespace() {
+            let id = word.trim_matches(|c: char| matches!(c, '(' | ')' | '.' | ',' | ';' | ':'));
+            let kind = if id.starts_with("apikey:") {
+                "api_key"
+            } else if id.starts_with("oauth:") {
+                "account"
+            } else {
+                continue;
+            };
+            let (name, _) = crate::connectors::row_name(id, kind, None, &[]);
+            assert_eq!(name, id, "{id} has the name {name} in {summary}");
+        }
+    }
+}

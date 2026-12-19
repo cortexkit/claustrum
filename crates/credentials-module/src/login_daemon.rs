@@ -1485,6 +1485,12 @@ async fn start(
                 _ => None,
             };
             let (reply, deadline, path) = if let Some(input) = own_client_input {
+                // A replacement that omits the client asks to reuse the sealed one. With
+                // no record there is nothing to sign in to again (the account was removed),
+                // so answer like signing in again by id rather than asking for a client.
+                if target.replace && existing.is_none() && input.client.is_none() {
+                    return Err(Refusal::NotFound);
+                }
                 let previous = existing
                     .as_ref()
                     .map(|meta| meta.own_client.as_ref().ok_or(Refusal::IdInUse))

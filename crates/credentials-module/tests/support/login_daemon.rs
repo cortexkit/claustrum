@@ -40,6 +40,9 @@ mod slack_signin_samples;
 #[path = "own_client_start_samples.rs"]
 mod own_client_start_samples;
 
+#[path = "own_client_rescope_samples.rs"]
+mod own_client_rescope_samples;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 

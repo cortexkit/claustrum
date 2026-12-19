@@ -11156,7 +11156,10 @@ client. `scopes` is an optional array of additional scope strings. These three
 fields are valid only for Google Workspace and Slack, on the trusted desktop route described
 above. A different caller receives the existing `operator_carrier_required`
 route error. A partial client pair, wrong types, or these fields on another
-provider are `invalid_params` (permanent). Workspace refuses `connect_ref`,
+provider are `invalid_params` (permanent). A replacement without client fields
+on an id with no record (the account was removed) is the uniform `not_found`
+`Response` at start, as when signing in again by id; without `replace`, a new
+id with no client fields stays `invalid_params`. Workspace refuses `connect_ref`,
 `resource` and `device: true`.
 
 Google's fixed authorization and token endpoints use PKCE S256, a loopback
@@ -11183,15 +11186,21 @@ The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtur
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the authorize URL, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
 show verified and unverified identity in the connector reader's listing.
 
 **Slack sign-in.** For `provider: "slack"`, use the `client_id` and `client_secret`
 of your own internal Slack app configured for Slack MCP Server. On replacement
 (`replace: true`), omit both to reuse the sealed app client. The same field and
-trusted-route rules as Google Workspace apply. Slack uses `loopback` mode and
-refuses `connect_ref`, `resource` and `device: true`.
+trusted-route rules as Google Workspace apply, including the uniform
+`not_found` for a replacement without client fields on an id with no record.
+Slack uses `loopback` mode and refuses `connect_ref`, `resource` and
+`device: true`.
 
 The fixed Slack authorization endpoint uses PKCE S256 and requests the union of
 the optional `scopes` array and any previously granted scopes as `user_scope`.
@@ -11213,7 +11222,11 @@ The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-si
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the `user_scope` field, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything

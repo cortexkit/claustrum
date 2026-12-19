@@ -91,6 +91,157 @@
       "frame": "Response"
     }
   },
+  "antigravity_second_account": {
+    "connectors_list": {
+      "body": {
+        "result": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "ai_models",
+              "fusiform_provider_id": "google",
+              "groups": [
+                "antigravity-native",
+                "llm-provider"
+              ],
+              "id": "antigravity:google",
+              "identity": "fixture-person@example.com",
+              "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "kind": "account",
+              "name": "Antigravity",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1755000000000,
+              "category": "ai_models",
+              "fusiform_provider_id": "google",
+              "groups": [
+                "antigravity-native",
+                "llm-provider"
+              ],
+              "id": "antigravity:google:work",
+              "identity": "fixture-work@example.com",
+              "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "kind": "account",
+              "label": "work",
+              "name": "Antigravity",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "d5bfd14280ac7007f0189efe36c2c5b109497400d80838228fa9911843e61e49",
+          "watch": true
+        }
+      },
+      "frame": "Response"
+    },
+    "labelled_sign_in": {
+      "params": {
+        "id": "antigravity:google:work",
+        "provider": "antigravity",
+        "replace": false
+      },
+      "wire": {
+        "complete": {
+          "body": {
+            "result": {}
+          },
+          "frame": "Response"
+        },
+        "start": {
+          "body": {
+            "result": {
+              "mode": "loopback",
+              "session": "01010101010101010101010101010101",
+              "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcallback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+            }
+          },
+          "frame": "Response"
+        },
+        "watch": [
+          {
+            "body": {
+              "event": "waiting"
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": {
+              "event": "done",
+              "id": "antigravity:google:work",
+              "identity": {
+                "account_id": "fixture-work@example.com",
+                "email": "fixture-work@example.com"
+              },
+              "notes": []
+            },
+            "frame": "StreamData"
+          },
+          {
+            "body": null,
+            "frame": "StreamEnd"
+          }
+        ]
+      }
+    },
+    "start_exists": {
+      "params": {
+        "id": "antigravity:google:work",
+        "provider": "antigravity",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "exists",
+              "message": "A credential already exists for this id."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "start_invalid_label": {
+      "params": {
+        "id": "antigravity:google:two words",
+        "provider": "antigravity",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
   "gemini": {
     "first_sign_in": {
       "complete": {

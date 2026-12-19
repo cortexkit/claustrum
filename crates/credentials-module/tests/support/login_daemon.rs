@@ -2014,8 +2014,27 @@ async fn login_start_by_id_derives_the_provider_of_an_existing_record() {
     assert_eq!(rig.routes.3.registry().active, 0);
 }
 
+/// Resolves a `login.start` for `provider` and `id` without starting anything.
+fn resolve_start(provider: &str, id: &str) -> Result<(Target, Selection), Refusal> {
+    StartParams {
+        provider: Some(provider.to_owned()),
+        id: Some(id.to_owned()),
+        resource: None,
+        replace: Some(false),
+        items: None,
+        connect_ref: None,
+        media: None,
+        device: None,
+        account_id: None,
+        client_id: None,
+        client_secret: None,
+        scopes: None,
+    }
+    .resolve("test", &LoginSessions::default())
+}
+
 #[tokio::test]
-async fn key_login_start_refuses_a_label_that_key_create_would_refuse() {
+async fn login_start_in_every_mode_refuses_a_label_that_key_create_would_refuse() {
     // Every catalog key row's own default id must still start a key session.
     for row in credentials_core::catalog::PROVIDER_CATALOG.api_keys {
         let name = row.default_id.strip_prefix("apikey:").unwrap();
@@ -2025,6 +2044,33 @@ async fn key_login_start_refuses_a_label_that_key_create_would_refuse() {
             row.default_id
         );
     }
+    // Every browser or device row that starts with its default id also starts with a
+    // labelled id, and refuses a label with a space, as key rows do.
+    let mut checked = 0;
+    for row in LOGIN_PROVIDERS {
+        if resolve_start(row.key, row.default_id).is_err() {
+            // Rows that need a server address, or that `login.start` does not serve.
+            continue;
+        }
+        checked += 1;
+        let work = format!("{}:work", row.default_id);
+        assert!(resolve_start(row.key, &work).is_ok(), "{work}");
+        for label in [
+            "two words",
+            "tab\there",
+            "bell\u{7}",
+            "pipe|label",
+            "a:b",
+            "",
+        ] {
+            let id = format!("{}:{label}", row.default_id);
+            assert!(
+                matches!(resolve_start(row.key, &id), Err(Refusal::InvalidParams)),
+                "{id}"
+            );
+        }
+    }
+    assert!(checked > 10, "only {checked} login rows resolved");
     let rig = rig(TestHooks {
         transport: Some(Arc::new(NoOutbound)),
         ..TestHooks::default()
@@ -2044,22 +2090,35 @@ async fn key_login_start_refuses_a_label_that_key_create_would_refuse() {
         }
         assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
     }
+    // The same labels are refused for browser and device sign-ins.
+    for (provider, id, device) in [
+        ("anthropic", "oauth:anthropic:two words", false),
+        ("antigravity", "antigravity:google:two words", false),
+        ("google", "oauth:google:pipe|label", false),
+        ("xai", "oauth:xai:tab\there", true),
+        ("github-copilot", "copilot:github:bell\u{7}", false),
+    ] {
+        for replace in [false, true] {
+            let params = json!({"provider":provider, "id":id, "replace":replace, "device":device});
+            let reply = call(&rig, "login.start", params).await;
+            error(&reply, "invalid_params", "permanent");
+        }
+        assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
+    }
     assert_no_session(&rig);
     assert_eq!(rig.store.read_audit(None).unwrap(), audit);
     // A record stored under such an id by another path cannot be signed in to
     // again by id either.
     create_record(&rig, "apikey:openai:two words");
+    create_record(&rig, "oauth:anthropic:two words");
     let audit = rig.store.read_audit(None).unwrap();
-    error(
-        &call(
-            &rig,
-            "login.start",
-            json!({"id":"apikey:openai:two words", "replace":true}),
-        )
-        .await,
-        "invalid_params",
-        "permanent",
-    );
+    for id in ["apikey:openai:two words", "oauth:anthropic:two words"] {
+        error(
+            &call(&rig, "login.start", json!({"id":id, "replace":true})).await,
+            "invalid_params",
+            "permanent",
+        );
+    }
     assert_no_session(&rig);
     assert_eq!(rig.store.read_audit(None).unwrap(), audit);
     let started = call(

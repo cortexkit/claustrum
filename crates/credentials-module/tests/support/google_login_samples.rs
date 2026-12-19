@@ -14,6 +14,11 @@ const CODE: &str = "fixture-google-authorization-code";
 const ACCESS: &str = "fixture-google-access-token";
 const REFRESH: &str = "fixture-google-refresh-token";
 const EMAIL: &str = "fixture-person@example.com";
+const WORK_EMAIL: &str = "fixture-work@example.com";
+const WORK_ID: &str = "antigravity:google:work";
+const INCARNATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ADDED_AT_MS: i64 = 1_755_000_000_000;
+const README: &[u8] = include_bytes!("../fixtures/login-google-v1/README.md");
 const USER_PROJECT: &str = "fixture-user-project";
 const MANAGED_PROJECT: &str = "fixture-managed-project";
 const PINNED_STATE: &str = "00000000000000000000000000000000";
@@ -37,6 +42,13 @@ fn userinfo() -> Result<HttpResponse, RefreshError> {
     reply(
         200,
         json!({"id":"100000000000000000001", "email":EMAIL, "verified_email":true}),
+    )
+}
+
+fn work_userinfo() -> Result<HttpResponse, RefreshError> {
+    reply(
+        200,
+        json!({"id":"100000000000000000002", "email":WORK_EMAIL, "verified_email":true}),
     )
 }
 
@@ -180,7 +192,7 @@ fn assert_exchange(http: &FixtureTransport, index: usize, provider: GoogleLoginP
 /// The stored record matches what `ck auth login --provider google|antigravity`
 /// stores: the Google token URL and public client, the adapter that refreshes it,
 /// and the email as both account id and display email.
-fn assert_record(rig: &Rig, id: &str, provider: GoogleLoginProvider, refresh: &str) {
+fn assert_record(rig: &Rig, id: &str, provider: GoogleLoginProvider, refresh: &str, email: &str) {
     let stored = rig.store.get(id).unwrap();
     assert_eq!(stored.kind, CredentialKind::Oauth);
     assert_eq!(stored.source, "login");
@@ -200,8 +212,8 @@ fn assert_record(rig: &Rig, id: &str, provider: GoogleLoginProvider, refresh: &s
     );
     assert!(oauth.client_secret.is_none());
     assert_eq!(oauth.scopes, google_login::SCOPES);
-    assert_eq!(stored.identity.account_id.as_deref(), Some(EMAIL));
-    assert_eq!(stored.identity.email.as_deref(), Some(EMAIL));
+    assert_eq!(stored.identity.account_id.as_deref(), Some(email));
+    assert_eq!(stored.identity.email.as_deref(), Some(email));
 }
 
 fn google_rig(http: Arc<FixtureTransport>, hooks: TestHooks) -> Rig {
@@ -246,7 +258,7 @@ async fn antigravity_flow() -> Value {
     assert_eq!(done["event"], "done", "{done}");
     assert_eq!(done["id"], id);
     let packed = format!("{REFRESH}|{USER_PROJECT}|{MANAGED_PROJECT}");
-    assert_record(&rig, id, antigravity, &packed);
+    assert_record(&rig, id, antigravity, &packed, EMAIL);
     assert_exchange(&http, 0, antigravity);
     let requests = http.requests();
     assert_eq!(requests[1].url, google_login::LOAD_CODE_ASSIST_URL);
@@ -273,7 +285,7 @@ async fn antigravity_flow() -> Value {
     .await;
     assert_eq!(done["event"], "done", "{done}");
     assert_exchange(&http, 3, antigravity);
-    assert_record(&rig, id, antigravity, &packed);
+    assert_record(&rig, id, antigravity, &packed, EMAIL);
     assert!(rig.store.meta(id).unwrap().record_version > version);
     assert_eq!(http.requests().len(), 6);
     json!({"first_sign_in":first, "start_exists":sample(&exists), "sign_in_again_by_id":again})
@@ -294,8 +306,101 @@ async fn gemini_flow() -> Value {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].url, google_login::USERINFO_URL);
     // Gemini CLI keeps the bare Google refresh token: no project is packed into it.
-    assert_record(&rig, id, gemini, REFRESH);
+    assert_record(&rig, id, gemini, REFRESH, EMAIL);
     json!({"first_sign_in":first})
+}
+
+/// A second Antigravity account under a labelled id, on a vault that already holds
+/// the default one; then the same labelled id again, and a label with a space. The
+/// two refusals make no provider call and leave no session or audit row.
+async fn second_account_flow() -> Value {
+    let antigravity = GoogleLoginProvider::Antigravity;
+    let default = antigravity.default_id();
+    let http = Arc::new(FixtureTransport::new(vec![
+        // The default account: exchange, Code Assist project, email.
+        tokens(),
+        project(),
+        userinfo(),
+        // The labelled account: the same calls, a different Google account.
+        tokens(),
+        project(),
+        work_userinfo(),
+    ]));
+    let rig = google_rig(http.clone(), TestHooks::default());
+    bind_desktop(&rig).await;
+    // The test vault starts with two unrelated seed records; drop them so the
+    // listing holds only the two Antigravity accounts.
+    for seed in ["apikey:active", "apikey:dead"] {
+        rig.store
+            .remove_audited(seed, AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+    }
+    let (_, done) = sign_in(
+        &rig,
+        params("antigravity", false),
+        antigravity,
+        code_query,
+        false,
+    )
+    .await;
+    assert_eq!(done["id"], default, "{done}");
+
+    let start = json!({"provider":"antigravity", "id":WORK_ID, "replace":false});
+    let (labelled, done) = sign_in(&rig, start.clone(), antigravity, code_query, false).await;
+    assert_eq!(done["event"], "done", "{done}");
+    assert_eq!(done["id"], WORK_ID);
+    assert_exchange(&http, 3, antigravity);
+    let packed = format!("{REFRESH}|{USER_PROJECT}|{MANAGED_PROJECT}");
+    assert_record(&rig, WORK_ID, antigravity, &packed, WORK_EMAIL);
+    // Adding the second account leaves the first one as it was.
+    assert_record(&rig, default, antigravity, &packed, EMAIL);
+    let default_meta = rig.store.meta(default).unwrap();
+    let labelled_meta = rig.store.meta(WORK_ID).unwrap();
+    assert_eq!(labelled_meta.provider_ids, default_meta.provider_ids);
+    assert_eq!(labelled_meta.categories, default_meta.categories);
+
+    // Pin the per-record random and time fields so the listing is reproducible.
+    for id in [default, WORK_ID] {
+        rig.store
+            .force_credential_incarnation_for_test(id, INCARNATION);
+        rig.db()
+            .execute(
+                "UPDATE credentials SET created_at_ms = ?1 WHERE credential_id = ?2",
+                rusqlite::params![ADDED_AT_MS, id],
+            )
+            .unwrap();
+    }
+    let listing = sample(&raw_reply(&rig, "connectors.list", json!({})).await);
+    let rows = listing["body"]["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{listing}");
+    for (row, id) in rows.iter().zip([default, WORK_ID]) {
+        assert_eq!(row["id"], id);
+    }
+    assert_eq!(rows[1]["label"], "work");
+
+    let audit = rig.store.read_audit(None).unwrap();
+    let sessions = rig.routes.3.registry().entries.len();
+    let exists = sample(&raw_reply(&rig, "login.start", start.clone()).await);
+    error(&exists["body"]["result"], "exists", "permanent");
+    let invalid_start =
+        json!({"provider":"antigravity", "id":"antigravity:google:two words", "replace":false});
+    let invalid = sample(&raw_reply(&rig, "login.start", invalid_start.clone()).await);
+    error(&invalid["body"]["result"], "invalid_params", "permanent");
+    assert!(matches!(
+        rig.store.meta("antigravity:google:two words"),
+        Err(StoreOpError::NotFound)
+    ));
+    assert_eq!(http.requests().len(), 6);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    // The two finished sign-ins stay listed until they expire; the refusals add none.
+    let registry = rig.routes.3.registry();
+    assert_eq!((registry.active, registry.entries.len()), (0, sessions));
+    json!({
+        "labelled_sign_in": {"params":start, "wire":labelled},
+        "connectors_list": listing,
+        "start_exists": {"params":start, "reply":exists},
+        "start_invalid_label": {"params":invalid_start, "reply":invalid},
+    })
 }
 
 /// Every refusal leaves the vault without a record and its audit unchanged.
@@ -427,12 +532,17 @@ async fn gemini_desktop_sign_in_stores_the_cli_record_without_project_discovery(
 }
 
 #[tokio::test]
+async fn antigravity_desktop_sign_in_adds_a_second_account_under_a_labelled_id() {
+    second_account_flow().await;
+}
+
+#[tokio::test]
 async fn google_desktop_sign_in_refusals_store_nothing() {
     refusal_flow().await;
 }
 
-/// Writes or checks `tests/fixtures/login-google-v1/desktop.json`, recorded from the
-/// real handlers with synthetic values.
+/// Writes or checks `tests/fixtures/login-google-v1/desktop.json` and its
+/// `SHA256SUMS`, recorded from the real handlers with synthetic values.
 #[tokio::test]
 async fn google_desktop_wire_samples() {
     let rig = google_rig(
@@ -453,6 +563,7 @@ async fn google_desktop_wire_samples() {
     let cases = json!({
         "login_providers_rows": rows,
         "antigravity": antigravity_flow().await,
+        "antigravity_second_account": second_account_flow().await,
         "gemini": gemini_flow().await,
         "refusals": refusal_flow().await,
     });
@@ -466,12 +577,8 @@ async fn google_desktop_wire_samples() {
     ] {
         assert!(!bytes.contains(forbidden));
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/login-google-v1/desktop.json");
-    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    } else {
-        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
-    }
+    super::desktop_samples::pin_samples(
+        "login-google-v1",
+        &[("README.md", README), ("desktop.json", bytes.as_bytes())],
+    );
 }

@@ -392,9 +392,9 @@ impl StartParams {
             key.filter(|_| wire.is_none() && google_id.is_none() || id.starts_with("apikey:"))
         {
             // An `apikey:` id must also pass the naming rule that `key.create` and the
-            // CLI key prompt apply, so a desktop-supplied label cannot store an id
-            // (with whitespace, control characters or `|`) that those paths refuse.
-            if !login_id_is_valid(row.default_id, &id)
+            // CLI key prompt apply, so a desktop-supplied id cannot be stored when
+            // those paths would refuse it.
+            if !login_shared::labelled_login_id_is_valid(row.default_id, &id)
                 || id
                     .strip_prefix("apikey:")
                     .is_some_and(|name| login_shared::api_key_id(name).is_err())
@@ -409,7 +409,9 @@ impl StartParams {
                 return Err(Refusal::InvalidParams);
             }
             let default = default.ok_or(Refusal::ProviderUnknown)?;
-            if !login_id_is_valid(default, &id)
+            // Browser and device ids take the same label rule as key ids, checked here
+            // before any provider call, session or audit row.
+            if !login_shared::labelled_login_id_is_valid(default, &id)
                 || self.account_id.is_some()
                 || (own_client.is_some() && device)
                 || (resource.is_some()

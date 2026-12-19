@@ -19,8 +19,8 @@ use credentials_core::oauth_login::{
     access_token_expiry_ms, account_id_for_adapter, build_authorize_url,
     build_authorize_url_google, decode_jwt_claims, exchange_authorization_code,
     exchange_authorization_code_form, exchange_authorization_code_google,
-    extract_chatgpt_account_id, login_id_is_valid, parse_callback, states_equal, Callback,
-    LoginError, LoginTokens, Pkce,
+    extract_chatgpt_account_id, parse_callback, states_equal, Callback, LoginError, LoginTokens,
+    Pkce,
 };
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::refresh_adapters::{
@@ -32,16 +32,35 @@ use credentials_core::store::{
 };
 use credentials_core::DeviceAuthorization;
 
+/// The label a person adds after a provider's default id to keep a second account
+/// apart (`apikey:openai:work`, `antigravity:google:work`). It must be non-empty and
+/// hold no `:`, whitespace, control character or `|`: `:` would read as another id
+/// segment, whitespace and control characters cannot be typed back reliably, and `|`
+/// separates the fields of the audit target that names a grant.
+pub(crate) fn login_label_is_valid(label: &str) -> bool {
+    !label.is_empty()
+        && !label.contains([':', '|'])
+        && !label.contains(char::is_whitespace)
+        && !label.contains(char::is_control)
+}
+
+/// Whether `id` is the provider's `default_id` or that id followed by `:` and one
+/// label that passes [`login_label_is_valid`]. Every `login.start` mode checks its
+/// id with this rule, so no mode stores a label another mode would refuse.
+pub(crate) fn labelled_login_id_is_valid(default_id: &str, id: &str) -> bool {
+    id == default_id
+        || id
+            .strip_prefix(default_id)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(login_label_is_valid)
+}
+
 pub(crate) fn api_key_id(name: &str) -> Result<String, String> {
     let provider = name.split(':').next().unwrap_or_default();
-    let label = name.split_once(':').map(|(_, label)| label);
     let id = format!("apikey:{name}");
     credentials_core::catalog::validate_mcp_remote_key_id(&id)?;
     if !valid_api_key_service_name(provider)
-        || label.is_some_and(|label| {
-            label.contains(char::is_whitespace) || label.contains(char::is_control)
-        })
-        || !login_id_is_valid(&format!("apikey:{provider}"), &id)
+        || !labelled_login_id_is_valid(&format!("apikey:{provider}"), &id)
     {
         return Err(
             "use a provider name and optionally one non-empty :label, without spaces".into(),

@@ -537,7 +537,9 @@ async fn permissions_secret_fleet_samples_are_pinned() {
         (
             &local[1],
             "local_ssh_sign",
-            format!("sign SSH logins to alice@127.0.0.1, port 22, with key {SSH_FINGERPRINT}, once"),
+            format!(
+                "sign SSH logins to alice@127.0.0.1, port 22, with key {SSH_FINGERPRINT}, once"
+            ),
             "ssh-card",
         ),
     ] {

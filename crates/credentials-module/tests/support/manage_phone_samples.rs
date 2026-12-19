@@ -104,8 +104,10 @@ async fn from_phone(rig: &Rig, given: &str, method: &str, params: Value) -> Valu
     exchange(rig, (&phone(), Ok(roster())), given, method, params).await
 }
 
-/// Steps 2 to 5, each refused before the body is read, with `body` a request the
-/// phone would otherwise be served.
+/// The refusals the handler gives before it reads the body (steps 2 to 5 in
+/// `manage_phone.rs`): a caller that is not a phone, the pairing roster unread or
+/// missing the phone, a build mark other than production, and sync not ready. `body`
+/// is a request the phone would otherwise be served.
 async fn record_admission(record: &mut Recorder, rig: &Rig, op: &str, body: &Value) {
     let paired = phone();
     let app = PhoneCaller {

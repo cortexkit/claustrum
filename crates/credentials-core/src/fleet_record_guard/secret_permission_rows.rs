@@ -36,7 +36,11 @@ pub(crate) fn fleet_secret_permission_rows(
     let live = live_own_grants(tx, &fleet, now)?;
     let mut primaries = BTreeMap::<&str, (&AcceptedGrant, &GrantRow)>::new();
     for (grant, row_keys) in &live {
-        for row in grant.rows.iter().filter(|row| row_keys.contains(&row.row_key)) {
+        for row in grant
+            .rows
+            .iter()
+            .filter(|row| row_keys.contains(&row.row_key))
+        {
             let primary = primaries
                 .entry(row.row_key.as_str())
                 .or_insert((grant, row));
@@ -113,7 +117,10 @@ fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
     Some(match scope {
         SecretScope::ApiKey {
             host, path_prefix, ..
-        } => format!("use {name} on {host}{}", path_prefix.as_deref().unwrap_or("")),
+        } => format!(
+            "use {name} on {host}{}",
+            path_prefix.as_deref().unwrap_or("")
+        ),
         SecretScope::ApiKeyRules { rules, .. } => {
             let targets = rules
                 .iter()

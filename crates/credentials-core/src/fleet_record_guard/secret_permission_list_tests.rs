@@ -56,12 +56,7 @@ async fn apply_agent(
         )
         .unwrap();
     let record = Record::decode(&built.record_bytes).unwrap();
-    let bytes = signed(
-        &record,
-        Some(&built.payload_bytes),
-        &device(signer),
-        signer,
-    );
+    let bytes = signed(&record, Some(&built.payload_bytes), &device(signer), signer);
     pending_answer(store, request_id, &bytes);
     assert_eq!(
         deliver(
@@ -199,7 +194,10 @@ async fn a_flow_grant_lists_under_its_flow_version_with_its_methods_and_revokes_
     );
     assert_eq!(listed(&store, None), json!([]));
     assert!(serving_rows(&guard, &store).is_empty());
-    assert_eq!(local_intents(&store), [(grant.id, None, "unbuilt".to_owned())]);
+    assert_eq!(
+        local_intents(&store),
+        [(grant.id, None, "unbuilt".to_owned())]
+    );
 }
 
 #[tokio::test]
@@ -240,7 +238,10 @@ async fn another_computers_inert_copy_is_neither_listed_nor_removed_by_its_row_i
         json!({"outcome":"revoked"})
     );
     // Only the own grant was removed; the copy has no removal queued and stays whole.
-    assert_eq!(local_intents(&store), [(own.id, None, "unbuilt".to_owned())]);
+    assert_eq!(
+        local_intents(&store),
+        [(own.id, None, "unbuilt".to_owned())]
+    );
     assert!(off_target_intents(&store).is_empty());
     assert!(!store.fleet_secret_inert_listing().unwrap().copies[0].removed);
 }
@@ -287,7 +288,8 @@ async fn local_once_and_session_grants_keep_todays_row_shape_after_the_switch() 
             "card_ref": "card-1",
         })
     };
-    let expected = json!([
+    let expected =
+        json!([
         local(SUDO, "agent", "local_sudo", "run sudo as root on this computer, once"),
         local(
             SSH,

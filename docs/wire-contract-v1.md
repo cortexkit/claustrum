@@ -4206,6 +4206,54 @@ pins the provider rows for both an applied grant and its replacement.
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 See also the [group rendering samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
 
+##### Secret subjects
+
+After a vault switches to fleet permissions, `permissions.list` also lists this
+computer's accepted fleet secret grants as `fleet:` rows. A grant is listed while
+it still allows use here: it is not replaced or expired, and no verified
+cancellation or local removal has taken it out. Inert copies this vault keeps of
+grants for other computers are never listed. Before the switch, and on a store
+without the secret permission tables, no secret `fleet:` row is listed, and
+`permissions.list` and `permissions.revoke` reply exactly as before. Local `once`
+and `session` grants, which the vault settles itself, keep their secret-grant row
+shape, including the `local_sudo` and `local_ssh_sign` scopes. A fleet secret
+grant is never a local-program grant: preparation refuses a local-program scope
+and delivery refuses a record that signs one.
+
+There is one row per `row_key`. When several live grants carry the same row key,
+the latest accepted grant is primary, and the greatest `grant_id` breaks ties.
+Every field is decoded from the primary's stored record, never from the row key:
+
+| Field | Value |
+|---|---|
+| `module` | `claustrum` |
+| `id` | `fleet:` followed by the `row_key`. A head-only grant and a with-workers grant for the same secret have different row keys, so they are two rows with two ids |
+| `holder`, `agent_id` | An agent-held row has `{kind: "agent", agent_id, workers}`. `workers` is always present: `false` covers only that head, `true` also covers its workers. The top-level `agent_id` is that head, so `permissions.list {agent_id}` returns both coverages. A flow row has today's flow holder `{kind: "flow", flow_id, flow_version, flow_install_id}` and no `agent_id`. Like other flow rows, it is absent from every `permissions.list {agent_id}` reply |
+| `subject_label` | The secret's name, or for an automation's saved key the key id |
+| `scope` | `api_key` or `site_login`, as on today's secret rows |
+| `scope_label` | Today's secret-row label for the signed destination: `use <name> on <host><path>` (rules joined with `, `) or `fill <name> on <origin>` (origins joined with `, `). A saved key reads `use <key id> on <host><path>` |
+| `methods` | Present on a flow's API-key row that signs a method list |
+| `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
+| `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary, as on bot rows |
+
+```json
+{"id":"fleet:agent+workers:agent_example_a|secret:search-key|*","holder":{"kind":"agent","agent_id":"agent_example_a","workers":true},"agent_id":"agent_example_a","module":"claustrum","subject_label":"search-key","scope":"api_key","scope_label":"use search-key on api.search.test/v1","granted_at_ms":1700000001000,"fleet":{"grant_id":"00000000000000000000000000000020","record_digest":"c56f48ae128b7b4d0a2bc3fc54b3794bb91b96b6540346d097e2dd1f09303bd2","row_key":"agent+workers:agent_example_a|secret:search-key|*","computers":["0000000000000000000000000000000a"]}}
+```
+
+Bot rows and secret rows share the `fleet:` id space and are listed together,
+sorted by id. `permissions.revoke {id: "fleet:<row_key>"}` on a secret row takes
+the vault's signed secret removal, the same path as removing the grant by its id.
+In one transaction, every live secret grant of this computer that carries that
+row key stops serving here, and one whole-grant revoke for each is queued for
+Connected Devices to sign. A fleet secret grant always has exactly one row, so
+this removes exactly the listed coverage; a sibling row, such as the
+with-workers row of the same secret, stays in effect. The reply uses today's
+outcomes: `revoked`, then `not_found` while the row is absent. A row id that only
+an inert copy carries returns `not_found`. Any other `fleet:` id is revoked as a
+bot row, unchanged.
+
+Producer samples: [`crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/`](../crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/), regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned`.
+
 #### Revoking a fleet row on this computer
 
 After `operator.confirm`, Cingulate's `this_computer` path sends the provider

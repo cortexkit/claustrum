@@ -799,6 +799,10 @@ async fn removal_and_delete_reader_samples_from_real_handlers() {
         let reply = &removal["steps"].as_array().unwrap().last().unwrap()["reply"];
         assert_eq!(reply, &json!({"outcome":"revoked"}), "{removal}");
     }
+    // The switched vault lists its remaining fleet grant as a `fleet:` row, and the
+    // `permissions.revoke` call names that row.
+    let revoked_row = calls[2]["steps"][1]["params"]["id"].as_str().unwrap();
+    assert!(revoked_row.starts_with("fleet:"), "{}", calls[2]);
     assert_eq!(
         secret_names(&t.f),
         ["review-key"],

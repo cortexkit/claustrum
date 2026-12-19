@@ -101,8 +101,9 @@ Each grant removal and secret delete call
 | `admin.secret_delete` | `ck auth secret delete`'s signed admin op, v2 |
 
 Before the switch a removal deletes the local row. After it a removal of a fleet grant
-answers `revoked` and queues a signed revoke, and `permissions.list` lists no fleet
-secret grant, so `permissions.revoke` names the grant's record id.
+answers `revoked` and queues a signed revoke. After the switch `permissions.list` lists
+the remaining fleet secret grant as a `fleet:` row, and `permissions.revoke` names that
+row's id (see `../permissions-secret-fleet-v1/`).
 
 ## switch-cards.json
 

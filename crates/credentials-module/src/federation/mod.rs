@@ -47,6 +47,7 @@ pub mod manifest_watch;
 pub mod manifest_watch_ingress;
 pub mod outbound;
 pub mod remote_read;
+pub mod secret_grant_states;
 pub mod sharing;
 sync_worker_modules! {
     mod sync_handover;

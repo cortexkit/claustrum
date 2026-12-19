@@ -1,0 +1,1056 @@
+{
+  "catch_up_incomplete": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": false
+          },
+          "mode": "fleet",
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": false
+          },
+          "mode": "fleet",
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "copy_live": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "94ce3f14a3cb369ac8389ab898f44026fe4c59e6b81f37d3121dddeb94b23907",
+                      "state": "live"
+                    }
+                  ],
+                  "name": "deploy-key",
+                  "sync": {
+                    "items": []
+                  }
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "94ce3f14a3cb369ac8389ab898f44026fe4c59e6b81f37d3121dddeb94b23907",
+                      "state": "live"
+                    }
+                  ],
+                  "name": "deploy-key",
+                  "sync": {
+                    "items": []
+                  }
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "copy_removed": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1",
+                      "state": "removed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1",
+                      "state": "removed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "copy_removed_revoke": {
+    "phone": {
+      "reply": {
+        "result": {
+          "outcome": "revoked"
+        }
+      },
+      "request": {
+        "method": "secret.revoke_grant",
+        "params": {
+          "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    }
+  },
+  "copy_secret_missing_here": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "b15661264457e2da61be9d90fa86e9607f8196905a17cded610187963ca06a29",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            },
+            {
+              "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "354b730a3b4e66b6c677887e1a79f74061fe94a851a6532cc2560989f789cf21",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "studio-only-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "b15661264457e2da61be9d90fa86e9607f8196905a17cded610187963ca06a29",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            },
+            {
+              "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "354b730a3b4e66b6c677887e1a79f74061fe94a851a6532cc2560989f789cf21",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "studio-only-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "copy_unconfirmed": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "f47f86d520769728ac018205cef05f1f40a096dcd9c58aaf8165db79e1145e92",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "f47f86d520769728ac018205cef05f1f40a096dcd9c58aaf8165db79e1145e92",
+                      "state": "unconfirmed"
+                    }
+                  ],
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "fleet_own_grants": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "secrets": [
+            {
+              "fleet_grants": [
+                {
+                  "duration": "permanent",
+                  "grant_id": "01010101010101010101010101010101",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "record_digest": "0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90",
+                  "state": "live"
+                },
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD0000000000000000ONCE",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "curl",
+                    "target": "https://api.example.test",
+                    "use": "header"
+                  },
+                  "state": "live"
+                },
+                {
+                  "duration": "session",
+                  "expires_at_ms": 1766003600000,
+                  "grant_id": "01JFWD0000000000000000SESS",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "last_use_ms": 1765999970000,
+                  "state": "live"
+                },
+                {
+                  "duration": "permanent",
+                  "grant_id": "02020202020202020202020202020202",
+                  "holder": {
+                    "agent_id": "agent_lead",
+                    "kind": "agent",
+                    "workers": true
+                  },
+                  "record_digest": "21e029c6a0975ff996068d39207e40013668b02fbc348b0899286efba0d5e8ca",
+                  "state": "live"
+                },
+                {
+                  "duration": "hour",
+                  "expires_at_ms": 1766001800000,
+                  "grant_id": "03030303030303030303030303030303",
+                  "holder": {
+                    "agent_id": "agent_quick",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "record_digest": "41b1916c4ae634f2e84707adbabf5c4f1774799948f48d6ef3159b9ef80a6747",
+                  "state": "live"
+                },
+                {
+                  "duration": "version",
+                  "grant_id": "04040404040404040404040404040404",
+                  "holder": {
+                    "flow_id": "nightly-deploy",
+                    "install_id": "install-1",
+                    "kind": "flow",
+                    "version": 3
+                  },
+                  "last_use_ms": 1765999880000,
+                  "methods": [
+                    "GET",
+                    "POST"
+                  ],
+                  "record_digest": "0065253dae6feef779612ac2488fc2de7f494d4ba2b3433f7b01dc1dd57123e6",
+                  "state": "live"
+                }
+              ],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ],
+          "ssh_keys": [
+            {
+              "credential_id": "signing:deploy-ssh",
+              "fingerprint": "SHA256:sample-fingerprint",
+              "fleet_grants": [
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD00000000000000000SSH",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "ssh",
+                    "target": "git@git.example.test",
+                    "use": "sign"
+                  },
+                  "state": "live"
+                }
+              ],
+              "grants": [],
+              "incarnation": "fedcba9876543210fedcba9876543210"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "secrets": [
+            {
+              "fleet_grants": [
+                {
+                  "duration": "permanent",
+                  "grant_id": "01010101010101010101010101010101",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "record_digest": "0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90",
+                  "state": "live"
+                },
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD0000000000000000ONCE",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "curl",
+                    "target": "https://api.example.test",
+                    "use": "header"
+                  },
+                  "state": "live"
+                },
+                {
+                  "duration": "session",
+                  "expires_at_ms": 1766003600000,
+                  "grant_id": "01JFWD0000000000000000SESS",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "last_use_ms": 1765999970000,
+                  "state": "live"
+                },
+                {
+                  "duration": "permanent",
+                  "grant_id": "02020202020202020202020202020202",
+                  "holder": {
+                    "agent_id": "agent_lead",
+                    "kind": "agent",
+                    "workers": true
+                  },
+                  "record_digest": "21e029c6a0975ff996068d39207e40013668b02fbc348b0899286efba0d5e8ca",
+                  "state": "live"
+                },
+                {
+                  "duration": "hour",
+                  "expires_at_ms": 1766001800000,
+                  "grant_id": "03030303030303030303030303030303",
+                  "holder": {
+                    "agent_id": "agent_quick",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "record_digest": "41b1916c4ae634f2e84707adbabf5c4f1774799948f48d6ef3159b9ef80a6747",
+                  "state": "live"
+                },
+                {
+                  "duration": "version",
+                  "grant_id": "04040404040404040404040404040404",
+                  "holder": {
+                    "flow_id": "nightly-deploy",
+                    "install_id": "install-1",
+                    "kind": "flow",
+                    "version": 3
+                  },
+                  "last_use_ms": 1765999880000,
+                  "methods": [
+                    "GET",
+                    "POST"
+                  ],
+                  "record_digest": "0065253dae6feef779612ac2488fc2de7f494d4ba2b3433f7b01dc1dd57123e6",
+                  "state": "live"
+                }
+              ],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ],
+          "ssh_keys": [
+            {
+              "credential_id": "signing:deploy-ssh",
+              "fingerprint": "SHA256:sample-fingerprint",
+              "fleet_grants": [
+                {
+                  "duration": "once",
+                  "expires_at_ms": 1766000300000,
+                  "grant_id": "01JFWD00000000000000000SSH",
+                  "holder": {
+                    "agent_id": "agent_head",
+                    "kind": "agent",
+                    "workers": false
+                  },
+                  "local_use": {
+                    "program": "ssh",
+                    "target": "git@git.example.test",
+                    "use": "sign"
+                  },
+                  "state": "live"
+                }
+              ],
+              "grants": [],
+              "incarnation": "fedcba9876543210fedcba9876543210"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "forwarded": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "flow_grants": [],
+              "grants": [
+                {
+                  "agent_id": "agent_build",
+                  "coverage": "scope",
+                  "duration": "permanent",
+                  "grant_id": "01JFWD0000000000000000GRNT",
+                  "scope": {
+                    "kind": "head",
+                    "owner": "reserved:prefrontal",
+                    "ref": "scope"
+                  }
+                }
+              ],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "flow_grants": [],
+              "grants": [
+                {
+                  "agent_id": "agent_build",
+                  "coverage": "scope",
+                  "duration": "permanent",
+                  "grant_id": "01JFWD0000000000000000GRNT",
+                  "scope": {
+                    "kind": "head",
+                    "owner": "reserved:prefrontal",
+                    "ref": "scope"
+                  }
+                }
+              ],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  },
+  "grant_states": {
+    "member": {
+      "caller": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+      "reply": {
+        "result": {
+          "states": [
+            {
+              "grant_id": "01010101010101010101010101010101",
+              "local": true,
+              "record_digest": "0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90",
+              "state": "live"
+            },
+            {
+              "grant_id": "04040404040404040404040404040404",
+              "local": true,
+              "record_digest": "0065253dae6feef779612ac2488fc2de7f494d4ba2b3433f7b01dc1dd57123e6",
+              "state": "live"
+            },
+            {
+              "grant_id": "63636363636363636363636363636363",
+              "record_digest": "abababababababababababababababababababababababababababababababab",
+              "state": "absent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "federation.secret_grant_states",
+        "params": {
+          "records": [
+            {
+              "grant_id": "01010101010101010101010101010101",
+              "record_digest": "0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90"
+            },
+            {
+              "grant_id": "04040404040404040404040404040404",
+              "record_digest": "0065253dae6feef779612ac2488fc2de7f494d4ba2b3433f7b01dc1dd57123e6"
+            },
+            {
+              "grant_id": "63636363636363636363636363636363",
+              "record_digest": "abababababababababababababababababababababababababababababababab"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "two_digests": {
+    "desktop": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "973b71144a0d216a7aad357ec7844b17d23610ec53f584dc1214d2b122864a62",
+                      "state": "unconfirmed"
+                    },
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "ce1d1e657ff9c86bb8dce31b1ad32021e73b653e9edffe098a9cd2e2b8a2888d",
+                      "state": "held"
+                    }
+                  ],
+                  "local": true,
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    },
+    "phone": {
+      "reply": {
+        "result": {
+          "catch_up": {
+            "complete": true
+          },
+          "mode": "fleet",
+          "other_computers": [
+            {
+              "computer": "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb",
+              "secrets": [
+                {
+                  "fleet_grants": [
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "973b71144a0d216a7aad357ec7844b17d23610ec53f584dc1214d2b122864a62",
+                      "state": "unconfirmed"
+                    },
+                    {
+                      "duration": "permanent",
+                      "grant_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+                      "holder": {
+                        "agent_id": "agent_build",
+                        "kind": "agent",
+                        "workers": false
+                      },
+                      "record_digest": "ce1d1e657ff9c86bb8dce31b1ad32021e73b653e9edffe098a9cd2e2b8a2888d",
+                      "state": "held"
+                    }
+                  ],
+                  "local": true,
+                  "name": "deploy-key"
+                }
+              ]
+            }
+          ],
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "flow_grants": [],
+              "grants": [],
+              "host": "api.example.test",
+              "incarnation": "0123456789abcdef0123456789abcdef",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "deploy-key",
+              "path_prefix": "/v1",
+              "state": "active"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      }
+    }
+  }
+}

@@ -102,6 +102,9 @@ mod secret_phone;
 mod secret_switch_preflight;
 mod secret_use;
 #[cfg(test)]
+#[path = "../tests/fixtures/secrets_page_fleet_producer.rs"]
+mod secrets_page_fleet_samples;
+#[cfg(test)]
 #[path = "../tests/fixtures/bot-grants-switch-v1/check.rs"]
 mod switch_samples;
 #[cfg(test)]
@@ -399,6 +402,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     (
         "federation.secret_revoke_flow_grants",
         "Stop a paired computer's task",
+    ),
+    (
+        "federation.secret_grant_states",
+        "Report permission states to a computer",
     ),
 ];
 
@@ -2895,12 +2902,9 @@ async fn dispatch_request(
                             | connect_describe::OP
                     )
             }) {
-                let answer = secret_phone::serve_trusted_desktop(
-                    Arc::clone(surface.store()),
-                    &request.method,
-                    &request.params,
-                )
-                .await;
+                let answer = admin
+                    .serve_trusted_desktop_secrets(&request.method, &request.params)
+                    .await;
                 return send_phone_answer(writer, header, answer).await;
             }
             if let Some(request) = method.filter(|_| trusted_desktop_secrets) {
@@ -4368,6 +4372,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_SECRET_SSH_SIGN,
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
+                federation::ingress::OP_SECRET_GRANT_STATES,
                 federation::ingress::OP_MANIFEST_LATEST,
                 federation::ingress::OP_MANIFEST_WATCH,
             ],
@@ -4877,6 +4882,13 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 name: federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS.to_string(),
                 description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
+            },
+            // A query that writes nothing: it reports which of this computer's permissions
+            // serve, for records a paired computer already holds copies of.
+            ManagementOperation {
+                name: federation::ingress::OP_SECRET_GRANT_STATES.to_string(),
+                description: Some("Tell a paired computer which of its copied permissions serve on this computer.".to_string()),
+                kind: ManagementOperationKind::Query,
             },
         ],
         config_schema: json!({ "type": "object" }),
@@ -5633,6 +5645,10 @@ mod tests {
                 "federation.secret_revoke_flow_grants",
                 "Stop a paired computer's task",
             ),
+            (
+                "federation.secret_grant_states",
+                "Report permission states to a computer",
+            ),
         ]
         .into_iter()
         .map(|(name, title)| (name.to_owned(), title.to_owned()))
@@ -5758,6 +5774,10 @@ mod tests {
             (
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
                 ManagementOperationKind::Mutate,
+            ),
+            (
+                "federation.secret_grant_states",
+                ManagementOperationKind::Query,
             ),
             ("federation.manifest_latest", ManagementOperationKind::Query),
             ("federation.manifest_watch", ManagementOperationKind::Query),

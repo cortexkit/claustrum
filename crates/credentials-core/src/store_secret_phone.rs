@@ -438,6 +438,16 @@ impl EncryptedStore {
     /// needs a phone observation, but both must check the home in the writer.
     /// After the switch to fleet permissions every vault serves both, whatever its home.
     pub fn secret_desktop_list(&self, clock: impl FnOnce() -> i64) -> Result<Value, SecretError> {
+        self.secret_desktop_list_with(FleetPageInputs::default(), clock)
+    }
+
+    /// [`Self::secret_desktop_list`] with what the fleet-mode page needs from the daemon:
+    /// this computer's machine id and the targets' latest grant-state reports.
+    pub fn secret_desktop_list_with(
+        &self,
+        page: FleetPageInputs<'_>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
             if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
                 if let Some(refusal) =
@@ -446,7 +456,7 @@ impl EncryptedStore {
                     return Ok(refusal);
                 }
             }
-            let mut reply = self.secret_list_tx(tx, clock())?;
+            let mut reply = self.secret_list_tx(tx, clock(), page)?;
             let mut inventory =
                 sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
             for row in reply["secrets"]
@@ -483,8 +493,16 @@ impl EncryptedStore {
         .map_err(|_| SecretError::StoreError)?
     }
 
-    fn secret_list_tx(&self, tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<Value> {
+    fn secret_list_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        now: i64,
+        page: FleetPageInputs<'_>,
+    ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
+        if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+            return fleet_listing::fleet_list(self, tx, page, now);
+        }
         list(tx)
     }
 
@@ -562,6 +580,30 @@ impl EncryptedStore {
         pairing: Option<&ApproverPairing>,
         observed_at_ms: i64,
         op: &PhoneOperation,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.secret_approver_operation_with_page(
+            device,
+            pairing,
+            observed_at_ms,
+            op,
+            FleetPageInputs::default(),
+            before_deadline,
+            clock,
+        )
+    }
+
+    /// [`Self::secret_approver_operation`] with the daemon's inputs for a fleet-mode
+    /// `secret.list`; every other operation ignores `page`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn secret_approver_operation_with_page(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        op: &PhoneOperation,
+        page: FleetPageInputs<'_>,
         before_deadline: impl FnOnce() -> bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
@@ -690,7 +732,7 @@ impl EncryptedStore {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
-                PhoneOperation::List => self.secret_list_tx(tx, op_now).map(Ok),
+                PhoneOperation::List => self.secret_list_tx(tx, op_now, page).map(Ok),
                 PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
@@ -1108,9 +1150,11 @@ fn listed_agent_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(grant)
 }
 
-fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
+/// Every stored secret with the members both listing modes share (name, kind, incarnation,
+/// state and its scope fields), ordered by name.
+fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
-    let mut secrets = stmt.query_map([], |r| {
+    let secrets = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
         if let Some(raw) = r.get::<_,Option<String>>(8)? {
             let kind: String = r.get(1)?;
@@ -1128,6 +1172,11 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
         }
         Ok(value)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(secrets)
+}
+
+fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
+    let mut secrets = secret_rows(tx)?;
     let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     for secret in &mut secrets {
@@ -1192,6 +1241,10 @@ fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 #[path = "store_secret_phone_tests.rs"]
 mod tests;
+
+#[path = "store_secret_fleet_listing.rs"]
+mod fleet_listing;
+pub use fleet_listing::FleetPageInputs;
 
 #[cfg(test)]
 #[path = "store_secret_fleet_page_tests.rs"]

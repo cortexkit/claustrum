@@ -31,6 +31,7 @@ mod off_target;
 mod record_sign;
 mod secret_agent_holder;
 mod secret_delivery;
+mod secret_listing;
 pub(crate) mod secret_permission;
 mod secret_preparation;
 mod secret_release;
@@ -51,6 +52,10 @@ pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_agent_holder::VerifiedAgentStamp;
+pub(crate) use secret_listing::{
+    listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
+    OwnSecretGrant,
+};
 pub use secret_permission::{
     AgentPermissionDuration, BuiltSecretPermission, CredentialPermissionDestination,
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,

@@ -24,6 +24,8 @@ mod local_revokes;
 mod off_target;
 #[path = "store_secret_catch_up.rs"]
 mod secret_catch_up;
+#[path = "store_secret_grant_states.rs"]
+mod secret_grant_states;
 #[path = "store_secret_head_stamps.rs"]
 mod secret_head_stamps;
 #[path = "store_secret_switch.rs"]
@@ -39,6 +41,10 @@ pub use keys::{
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 pub use off_target::InertSecretListing;
 pub use secret_catch_up::SecretCatchUpStatus;
+pub use secret_grant_states::{
+    CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState, GRANT_STATE_FRESH_MS,
+    MAX_GRANT_STATE_RECORDS,
+};
 pub use secret_switch::{
     card::{SecretSwitchCardAttempt, SecretSwitchCardStatus},
     commit::SecretSwitchDataStep,
@@ -389,7 +395,7 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_execute(
         &self,
         sql: &str,

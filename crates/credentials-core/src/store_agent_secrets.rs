@@ -19,8 +19,8 @@ pub use connect_describe::CatalogConnections;
 pub(super) use phone::{local_programs_enabled, mapping_gates_from_conn};
 pub use phone::{
     secret_basic_auth_status_read_only, secret_local_programs_status_read_only,
-    secret_multi_host_status_read_only, secret_phone_gate_status_read_only, PhoneDeposit,
-    PhoneOperation,
+    secret_multi_host_status_read_only, secret_phone_gate_status_read_only, FleetPageInputs,
+    PhoneDeposit, PhoneOperation,
 };
 pub(super) use phone::{DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING};
 #[path = "store_secret_approval.rs"]

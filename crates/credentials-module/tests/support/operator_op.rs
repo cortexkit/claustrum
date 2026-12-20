@@ -58,7 +58,7 @@ fn historical_status_projection(result: &mut Value) {
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 const ID: &str = "apikey:operator-fixture";
-const SEED: u8 = 89;
+pub(super) const SEED: u8 = 89;
 const DESKTOP: &str = "alfonso-desktop";
 
 pub(super) struct Rig {

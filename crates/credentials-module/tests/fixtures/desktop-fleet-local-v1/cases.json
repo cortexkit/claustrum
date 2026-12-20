@@ -1,0 +1,791 @@
+{
+  "cases": [
+    {
+      "call": {
+        "reply": {
+          "result": {
+            "desktop_approval": {
+              "device_fingerprint": "0000000000000000000000000000000a",
+              "mode": "confirm"
+            },
+            "home": true,
+            "home_member_id": null,
+            "mode": "fleet"
+          }
+        },
+        "request": {
+          "method": "secret.home",
+          "params": {}
+        }
+      },
+      "case": "home-desktop-fleet"
+    },
+    {
+      "card": {
+        "filing": {
+          "caller": "reserved:claustrum",
+          "method": "consent.request",
+          "params": {
+            "dedup_key": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "grant": {
+              "alternatives": [
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjoxNzY2MDAzNjAwMDAwLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEwMDAwIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjAwMzYwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZDE1ZGQ2ZTE3YzE3MjNiOThjMzZhMDc1YWFhNDNmNGUwODUzYmE2ODUwYmYxOGZkYWY5ODhlOTU5ZWFhNmQzOCJ9"
+                },
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEwMDAxIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjA4NjQwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTAwMDEiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiOTQ1MzA1YTc0NWNmYzg1ZDJjN2M5MjQ3OTUxOWVkNDhlNzI0MmQ4OGU1ZTRiYjQwYWY2NmRhNDViMjg0ZjY3YyJ9"
+                }
+              ],
+              "local_choices": [
+                "once",
+                "session"
+              ],
+              "local_statement_b64url": "eyJhZ2VudF9pZCI6InJldmlldy1hZ2VudCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsInNlc3Npb24iXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDEiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6ImQzNWMwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmV2aWV3LWtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjQifQ"
+            },
+            "kind": "grant"
+          },
+          "target": "cingulate"
+        },
+        "use": {
+          "reply": {
+            "status": "approval_required"
+          },
+          "request": {
+            "method": "secret.use",
+            "params": {
+              "coverage": "scope",
+              "name": "review-key",
+              "stamp": {
+                "attributes": {
+                  "agent_id": "review-agent"
+                },
+                "kind": "head",
+                "owner": {
+                  "kind": "reserved",
+                  "module_id": "prefrontal"
+                },
+                "owner_authorized": false,
+                "ref": "H",
+                "scope_epoch": 1
+              },
+              "target": {
+                "host": "x.test",
+                "path": "/repos/a",
+                "scheme": "https"
+              }
+            }
+          }
+        }
+      },
+      "case": "head-card-filed"
+    },
+    {
+      "approval": {
+        "confirmation": {
+          "reply": {
+            "body": {
+              "code": "operator_declined",
+              "detail": {
+                "reason": "person"
+              },
+              "message": "test refusal"
+            },
+            "frame_type": "Error"
+          },
+          "request": {
+            "op": "operator.confirm",
+            "route_channel": 7,
+            "route_epoch": 1,
+            "summary": "Allow review-agent to use the secret review-key once."
+          }
+        },
+        "reply": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "approval_declined",
+              "reason": "person"
+            }
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMDc3MmQ3NWUzNGZhNTZlNzM5NjkxZWFiZjFmZWIwMjUwYjNmMmY0ODk1ODZjODlkNjlmY2QzY2UwYjcyY2ZkZiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": true,
+            "card_id": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "settled_card_id": null
+          },
+          "grant_count": 0,
+          "grants": []
+        }
+      },
+      "case": "declined"
+    },
+    {
+      "approval": {
+        "confirmation": {
+          "reply": {
+            "body": {
+              "op": "operator.confirm",
+              "outcome": "confirmed"
+            },
+            "frame_type": "Response"
+          },
+          "request": {
+            "op": "operator.confirm",
+            "route_channel": 7,
+            "route_epoch": 1,
+            "summary": "Allow review-agent to use the secret review-key once."
+          }
+        },
+        "reply": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01KCPWTZ000000000000000001"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMDc3MmQ3NWUzNGZhNTZlNzM5NjkxZWFiZjFmZWIwMjUwYjNmMmY0ODk1ODZjODlkNjlmY2QzY2UwYjcyY2ZkZiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "settled_card_id": null
+          },
+          "grant_count": 1,
+          "grants": [
+            {
+              "card_ref": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "H",
+              "secret_name": "review-key",
+              "session_epoch": null
+            }
+          ]
+        }
+      },
+      "case": "once-granted",
+      "next_use": {
+        "reply": {
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "status": "released"
+        },
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "coverage": "scope",
+            "name": "review-key",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "host": "x.test",
+              "path": "/repos/a",
+              "scheme": "https"
+            }
+          }
+        }
+      }
+    },
+    {
+      "answer": {
+        "feed": {
+          "outcome": {
+            "grants_added": 0,
+            "pending_answer_count": 0,
+            "stored_cursor": 1
+          },
+          "reply": {
+            "cursor": 1,
+            "records": [
+              {
+                "answered_choice_id": "session",
+                "elicitation_id": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+                "secret_use_envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiZDhjNmIwYzcwNDRmYWJiYmZlNmMzMDUyOWZkZWEyNjJmMzVhNjZiYjQ1NGNkMzIzNTM1M2YxZGQzYjVhNDkzMSIsImR1cmF0aW9uIjoic2Vzc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3NjYwODY0MDAwMDAsImlzc3VlZF9hdF9tcyI6MTc2NjAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUtDUFdUWjAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIwNzcyZDc1ZTM0ZmE1NmU3Mzk2OTFlYWJmMWZlYjAyNTBiM2YyZjQ4OTU4NmM4OWQ2OWZjZDNjZTBiNzJjZmRmIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+                "secret_use_signature_b64url": "MEUCIQD-FQWSj8A9Ayzw2S97BOEKUmetfEbgryj192-HYHSFgwIgQKd9h1jlUlUS4qtyMGPhlk-p8Y1Pt9r-n41Wqav4mL4",
+                "state": "answered"
+              }
+            ]
+          },
+          "request": {
+            "method": "consent.answers",
+            "params": {
+              "since": 0
+            }
+          },
+          "target": "cingulate"
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021",
+            "settled_card_id": "f06aab509394244164e469d8d788fbd0c6fd6b0e09257a21786f5bcb53e38021"
+          },
+          "grant_count": 0,
+          "grants": []
+        },
+        "withdrawals": []
+      },
+      "case": "late-approvals-answer"
+    },
+    {
+      "approval": {
+        "confirmation": {
+          "reply": {
+            "body": {
+              "op": "operator.confirm",
+              "outcome": "confirmed"
+            },
+            "frame_type": "Response"
+          },
+          "request": {
+            "op": "operator.confirm",
+            "route_channel": 7,
+            "route_epoch": 1,
+            "summary": "Allow review-agent to use the secret review-key once."
+          }
+        },
+        "reply": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01KCPWTZ000000000000000002"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDIiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMDFiMWNkNzI2NGMyNGQ2YmE2ODliMmIxMGJmNGRhZWE2NzQxODFjNzY2MzM2MjBiNWE4MDgwMzczYjdiMThmMiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+            "settled_card_id": null
+          },
+          "grant_count": 1,
+          "grants": [
+            {
+              "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HC",
+              "secret_name": "review-key",
+              "session_epoch": null
+            }
+          ]
+        }
+      },
+      "card": {
+        "filing": {
+          "caller": "reserved:claustrum",
+          "method": "consent.request",
+          "params": {
+            "dedup_key": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+            "grant": {
+              "alternatives": [
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjoxNzY2MDAzNjAwMDAwLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIwMDAwIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjAwMzYwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjFlMjhhODI2ZGVhMmM2ZmVlY2UzYTI5ODAxNGMxNDg2ZWVkOGQ0OGM5YjIzYzM5OGRmMjY3ZjgxY2RkYWMzMiJ9"
+                },
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIwMDAxIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjA4NjQwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjAwMDEiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiNTYwOGM4NDgwY2UwYzgxNWMwN2NiM2VhMDVhNmE5NTU4ZDgxZmI3Njc2MDdiZWQwZWY3NTM0YTE1OWI4ZjJlZCJ9"
+                }
+              ],
+              "local_choices": [
+                "once",
+                "session"
+              ],
+              "local_statement_b64url": "eyJhZ2VudF9pZCI6InJldmlldy1hZ2VudCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsInNlc3Npb24iXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDIiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwiLCJyZWYiOiJIQyJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiJkMzVjMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJldmlldy1rZXkifSwidXNlIjp7Imhvc3QiOiJ4LnRlc3QiLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3Y0In0"
+            },
+            "kind": "grant"
+          },
+          "target": "cingulate"
+        },
+        "use": {
+          "reply": {
+            "status": "approval_required"
+          },
+          "request": {
+            "method": "secret.use",
+            "params": {
+              "coverage": "scope",
+              "name": "review-key",
+              "stamp": {
+                "attributes": {
+                  "agent_id": "review-agent"
+                },
+                "kind": "head",
+                "owner": {
+                  "kind": "reserved",
+                  "module_id": "prefrontal"
+                },
+                "owner_authorized": false,
+                "ref": "HC",
+                "scope_epoch": 1
+              },
+              "target": {
+                "host": "x.test",
+                "path": "/repos/a",
+                "scheme": "https"
+              }
+            }
+          }
+        }
+      },
+      "case": "closed-without-answer",
+      "next_pass": {
+        "feed": {
+          "reply": {
+            "cursor": 1,
+            "records": []
+          },
+          "request": {
+            "method": "consent.answers",
+            "params": {
+              "since": 1
+            }
+          },
+          "target": "cingulate"
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": null,
+            "settled_card_id": null
+          },
+          "grant_count": 1,
+          "grants": [
+            {
+              "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HC",
+              "secret_name": "review-key",
+              "session_epoch": null
+            }
+          ]
+        },
+        "withdrawal": {
+          "method": "consent.withdraw",
+          "params": {
+            "elicitation_id": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20"
+          },
+          "target": "cingulate"
+        }
+      }
+    },
+    {
+      "approval": {
+        "confirmation": {
+          "reply": {
+            "body": {
+              "op": "operator.confirm",
+              "outcome": "confirmed"
+            },
+            "frame_type": "Response"
+          },
+          "request": {
+            "op": "operator.confirm",
+            "route_channel": 7,
+            "route_epoch": 1,
+            "summary": "Allow review-agent to use the secret review-key for a day."
+          }
+        },
+        "reply": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01KCPWTZ000000000000000003"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6InNlc3Npb24iLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDg2NDAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDMiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMDRhNTAzN2U0NDkyNzgxOGIwZGFkNmE3ZWQxYTA3M2M3YjFlMWFkMmJjMTAxZDM4YjJiMmE3MTM2YjgyM2Q4MSJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+            "settled_card_id": null
+          },
+          "grant_count": 2,
+          "grants": [
+            {
+              "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HC",
+              "secret_name": "review-key",
+              "session_epoch": null
+            },
+            {
+              "card_ref": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+              "coverage": "scope",
+              "duration": "session",
+              "expires_at_ms": 1766086400000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HS",
+              "secret_name": "review-key",
+              "session_epoch": 1
+            }
+          ]
+        }
+      },
+      "card": {
+        "filing": {
+          "caller": "reserved:claustrum",
+          "method": "consent.request",
+          "params": {
+            "dedup_key": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+            "grant": {
+              "alternatives": [
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjoxNzY2MDAzNjAwMDAwLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMwMDAwIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjAwMzYwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiNzM4MGRkZjVhZjBkMjhhYWRiYWFhYmZhMTBhMDU0MDI3YmQ4MDNjMWUwOGUwZWE4NjgzN2MzOTUxMjZkM2EyMCJ9"
+                },
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMwMDAxIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjA4NjQwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzAwMDEiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiNjkxMDBkYTQyNjVhNmJiYWJkZDJkMjY0NTA2ZDVjYWIyYzI4ZWZiZjZiZDFlZjhlNDQ1ZWM5MTA4YTVmOWM5NCJ9"
+                }
+              ],
+              "local_choices": [
+                "once",
+                "session"
+              ],
+              "local_statement_b64url": "eyJhZ2VudF9pZCI6InJldmlldy1hZ2VudCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsInNlc3Npb24iXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDMiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwiLCJyZWYiOiJIUyJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiJkMzVjMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJldmlldy1rZXkifSwidXNlIjp7Imhvc3QiOiJ4LnRlc3QiLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3Y0In0"
+            },
+            "kind": "grant"
+          },
+          "target": "cingulate"
+        },
+        "use": {
+          "reply": {
+            "status": "approval_required"
+          },
+          "request": {
+            "method": "secret.use",
+            "params": {
+              "coverage": "scope",
+              "name": "review-key",
+              "stamp": {
+                "attributes": {
+                  "agent_id": "review-agent"
+                },
+                "kind": "head",
+                "owner": {
+                  "kind": "reserved",
+                  "module_id": "prefrontal"
+                },
+                "owner_authorized": false,
+                "ref": "HS",
+                "scope_epoch": 1
+              },
+              "target": {
+                "host": "x.test",
+                "path": "/repos/a",
+                "scheme": "https"
+              }
+            }
+          }
+        }
+      },
+      "case": "session-granted"
+    },
+    {
+      "approval": {
+        "reply": {
+          "result": {
+            "results": [
+              {
+                "code": "mode_unsupported",
+                "outcome": "refused",
+                "request_id": "01KCPWTZ000000000000000004"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "73a9edfa1db5e22f24f66cbcaa7002e7fd283e1a2950527cef0ff119b2b46fe6",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6ImhvdXIiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDAzNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDQiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZGJjOTJjYzNmM2Y1NWJiZDk0MDJjY2E4YTNiOTFiN2Y0ZTFjZThjNDVjNTlhZWRmNzNmOWEwM2U1MWQ1NWZiZCJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": true,
+            "card_id": "73a9edfa1db5e22f24f66cbcaa7002e7fd283e1a2950527cef0ff119b2b46fe6",
+            "settled_card_id": null
+          },
+          "grant_count": 2,
+          "grants": [
+            {
+              "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HC",
+              "secret_name": "review-key",
+              "session_epoch": null
+            },
+            {
+              "card_ref": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+              "coverage": "scope",
+              "duration": "session",
+              "expires_at_ms": 1766086400000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HS",
+              "secret_name": "review-key",
+              "session_epoch": 1
+            }
+          ]
+        }
+      },
+      "card": {
+        "filing": {
+          "caller": "reserved:claustrum",
+          "method": "consent.request",
+          "params": {
+            "dedup_key": "73a9edfa1db5e22f24f66cbcaa7002e7fd283e1a2950527cef0ff119b2b46fe6",
+            "grant": {
+              "alternatives": [
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjoxNzY2MDAzNjAwMDAwLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQwMDAwIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjAwMzYwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDAwMDAiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiOTUyYTA5NGNhZWNlNTVmN2VjZmIyYjhhNWQ0MDVjMDNkMTRhNWE1NDM4YTdmNzdkOTQyOTViYzY0OGNjZjc2OCJ9"
+                },
+                {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQwMDAxIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiYWdlbnRfaWQiOiJyZXZpZXctYWdlbnQiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcyJ9fSwiaWQiOiJyZXZpZXcta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTc2NjA4NjQwMDAwMCwiZmxlZXRfaWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwZiIsImlkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDAwMDEiLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZTRkNTVhZmZlZGE5M2MyNTc3M2Y4MTkzNjQzZGRkNmE1ZWQ1ZGZhYjY2NTIwMTRkZDIwZThhY2I4ZDRlNTQ1MCJ9"
+                }
+              ],
+              "local_choices": [
+                "once",
+                "session"
+              ],
+              "local_statement_b64url": "eyJhZ2VudF9pZCI6InJldmlldy1hZ2VudCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsInNlc3Npb24iXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDQiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwiLCJyZWYiOiJISCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiJkMzVjMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJldmlldy1rZXkifSwidXNlIjp7Imhvc3QiOiJ4LnRlc3QiLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3Y0In0"
+            },
+            "kind": "grant"
+          },
+          "target": "cingulate"
+        },
+        "use": {
+          "reply": {
+            "status": "approval_required"
+          },
+          "request": {
+            "method": "secret.use",
+            "params": {
+              "coverage": "scope",
+              "name": "review-key",
+              "stamp": {
+                "attributes": {
+                  "agent_id": "review-agent"
+                },
+                "kind": "head",
+                "owner": {
+                  "kind": "reserved",
+                  "module_id": "prefrontal"
+                },
+                "owner_authorized": false,
+                "ref": "HH",
+                "scope_epoch": 1
+              },
+              "target": {
+                "host": "x.test",
+                "path": "/repos/a",
+                "scheme": "https"
+              }
+            }
+          }
+        }
+      },
+      "case": "hour-refused"
+    },
+    {
+      "approval": {
+        "confirmation": {
+          "reply": {
+            "body": {
+              "op": "operator.confirm",
+              "outcome": "confirmed"
+            },
+            "frame_type": "Response"
+          },
+          "request": {
+            "op": "operator.confirm",
+            "route_channel": 7,
+            "route_epoch": 1,
+            "summary": "Allow review-agent to use the secret review-key once."
+          }
+        },
+        "reply": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01KCPWTZ000000000000000005"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "secret.approve",
+          "params": {
+            "card_ref": "01KCPWTZ000000000000000005",
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3NjYwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDUiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOGM1NzhkNTQwYTNhMjQ1NWFhMzk2YWJjNjkxMGM1ZDVhZjNjNTkzYTRhMWQ0YTYyMzE4ZjNlMjE3NTUwNDhjZSJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+          }
+        },
+        "vault_after": {
+          "card": {
+            "active": false,
+            "card_id": "01KCPWTZ000000000000000005",
+            "settled_card_id": null
+          },
+          "grant_count": 3,
+          "grants": [
+            {
+              "card_ref": "3499ee0b70982bff4d5326ff94fb6c7862a112ff59902aea5fe3e0060dc47c20",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HC",
+              "secret_name": "review-key",
+              "session_epoch": null
+            },
+            {
+              "card_ref": "d3522b0f93ab87d61d43510d337ee0fdec42a6f9a821497231326c5eced82322",
+              "coverage": "scope",
+              "duration": "session",
+              "expires_at_ms": 1766086400000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "HS",
+              "secret_name": "review-key",
+              "session_epoch": 1
+            },
+            {
+              "card_ref": "01KCPWTZ000000000000000005",
+              "coverage": "scope",
+              "duration": "once",
+              "expires_at_ms": 1766000600000,
+              "granted_at_ms": 1766000000000,
+              "scope_ref": "W",
+              "secret_name": "review-key",
+              "session_epoch": null
+            }
+          ]
+        }
+      },
+      "card": {
+        "filing": {
+          "caller": "reserved:claustrum",
+          "method": "consent.request",
+          "params": {
+            "dedup_key": "01KCPWTZ000000000000000005",
+            "kind": "secret_use",
+            "secret_use": {
+              "items": [
+                {
+                  "request_id": "01KCPWTZ000000000000000005",
+                  "statement_b64url": "eyJhZ2VudF9pZCI6InJldmlldy1hZ2VudCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsInNlc3Npb24iXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzY2MDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFLQ1BXVFowMDAwMDAwMDAwMDAwMDAwMDUiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6IndvcmtlciIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbCIsInJlZiI6IlcifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiZDM1YzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJyZXZpZXcta2V5In0sInVzZSI6eyJob3N0IjoieC50ZXN0IiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+                }
+              ]
+            }
+          },
+          "target": "cingulate"
+        },
+        "use": {
+          "reply": {
+            "status": "approval_required"
+          },
+          "request": {
+            "method": "secret.use",
+            "params": {
+              "coverage": "scope",
+              "name": "review-key",
+              "stamp": {
+                "attributes": {
+                  "on_behalf_of_agent": "review-agent"
+                },
+                "kind": "worker",
+                "owner": {
+                  "kind": "reserved",
+                  "module_id": "prefrontal"
+                },
+                "owner_authorized": false,
+                "parent": {
+                  "owner": {
+                    "kind": "reserved",
+                    "module_id": "prefrontal"
+                  },
+                  "ref": "H",
+                  "scope_epoch": 1
+                },
+                "parent_state": "linked",
+                "ref": "W",
+                "scope_epoch": 1
+              },
+              "target": {
+                "host": "x.test",
+                "path": "/repos/a",
+                "scheme": "https"
+              }
+            }
+          }
+        }
+      },
+      "case": "worker-card"
+    }
+  ]
+}

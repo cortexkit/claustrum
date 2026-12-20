@@ -4,6 +4,9 @@ use subc_protocol::{
     Principal,
 };
 
+#[path = "desktop_fleet_local_samples.rs"]
+mod desktop_samples;
+
 fn worker(scope: &str, epoch: u64) -> ScopeStamp {
     let owner = Principal::Reserved {
         module_id: "prefrontal".into(),

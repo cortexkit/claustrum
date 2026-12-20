@@ -93,21 +93,14 @@ fn statement(body: &Value) -> Vec<u8> {
     )
 }
 
-/// Sign `duration` for the card's own request, naming `fingerprint` as the approving device.
-fn envelope(
-    body: &Value,
-    duration: &str,
-    issued: i64,
-    fingerprint: &str,
-    key: &SigningKey,
-) -> (Vec<u8>, Vec<u8>) {
+fn unsigned_envelope(body: &Value, duration: &str, issued: i64, fingerprint: &str) -> Vec<u8> {
     let statement = statement(body);
     let request_id = serde_json::from_slice::<Value>(&statement).unwrap()["request_id"]
         .as_str()
         .unwrap()
         .to_owned();
     let issued = u64::try_from(issued).unwrap();
-    let bytes = ApprovalEnvelope {
+    ApprovalEnvelope {
         v: "ck-secret-use-envelope/v1".into(),
         items: vec![ApprovalItem {
             request_id,
@@ -116,16 +109,28 @@ fn envelope(
         decision: "allow".into(),
         duration: duration.into(),
         grant_expires_at_ms: issued
-            + if duration == "once" {
-                600_000
-            } else {
-                86_400_000
+            + match duration {
+                "once" => 600_000,
+                "session" => 86_400_000,
+                "hour" => 3_600_000,
+                _ => panic!("unsupported fixture duration: {duration}"),
             },
         device_fingerprint: fingerprint.into(),
         issued_at_ms: issued,
     }
     .canonical_bytes()
-    .unwrap();
+    .unwrap()
+}
+
+/// Sign `duration` for the card's own request, naming `fingerprint` as the approving device.
+fn envelope(
+    body: &Value,
+    duration: &str,
+    issued: i64,
+    fingerprint: &str,
+    key: &SigningKey,
+) -> (Vec<u8>, Vec<u8>) {
+    let bytes = unsigned_envelope(body, duration, issued, fingerprint);
     let signature: Signature = key.sign(&bytes);
     (bytes, signature.to_der().as_bytes().to_vec())
 }

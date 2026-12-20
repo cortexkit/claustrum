@@ -365,10 +365,9 @@ mod tests {
     #[test]
     fn public_check_prefers_hybrid_tls_with_x25519_fallback() {
         let _transport = ReqwestTransport::new().expect("build the vault's HTTP transport");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth();
-        let groups = &config.crypto_provider().kx_groups;
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("the vault HTTP transport installs a TLS provider");
+        let groups = &provider.kx_groups;
         assert_eq!(
             groups.first().map(|group| group.name()),
             Some(rustls::NamedGroup::X25519MLKEM768),

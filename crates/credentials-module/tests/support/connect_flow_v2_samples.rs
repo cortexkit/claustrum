@@ -9,10 +9,10 @@ use credentials_core::{fleet_record_guard::with_fixed_ids, CredentialKind, Vault
 use rusqlite::OptionalExtension;
 use subc_protocol::FrameType;
 
-#[path = "permissions_entry_row_samples.rs"]
-mod permissions_entry_row_samples;
 #[path = "flow_install_status_samples.rs"]
 mod flow_install_status_samples;
+#[path = "permissions_entry_row_samples.rs"]
+mod permissions_entry_row_samples;
 
 const SET: &str = "connect-flow-v2";
 const NOW: i64 = 1_800_000_000_000;

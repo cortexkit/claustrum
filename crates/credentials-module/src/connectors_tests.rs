@@ -1309,6 +1309,7 @@ mod connectors_contract {
                 | "federation.manifest_watch"
                 | "secret.request_flow_approval"
                 | "secret.revoke_flow_grants"
+                | "secret.flow_install_status"
                 | "permissions.list"
                 | "permissions.revoke"
                 | "connectors.list"

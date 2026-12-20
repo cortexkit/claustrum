@@ -463,13 +463,12 @@ fn admit_agent_stamp(
     store: &EncryptedStore,
     params: &Value,
 ) -> Result<Option<ScopeStamp>, UseAnswer> {
-    // Let each endpoint handle malformed stamps and flow stamps as before.
+    // Leave missing or malformed stamps to the endpoint parsers.
     let stamp = params
         .get("stamp")
         .and_then(|v| decode_stamp(v.clone()).ok());
     if let Some(stamp) = &stamp {
-        if stamp.attributes.flow_id.is_none()
-            && stamp_agent(stamp).is_none()
+        if stamp_agent(stamp).is_none()
             && store
                 .secret_permissions_fleet()
                 .map_err(|_| UseAnswer::Reply(SecretError::StoreError.body()))?

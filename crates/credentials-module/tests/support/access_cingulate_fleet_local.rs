@@ -139,6 +139,30 @@ async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> 
 }
 
 #[tokio::test]
+async fn fleet_secret_use_refuses_agentless_aft_flow_stamp_before_diagnostics() {
+    use credentials_core::agent_secret::SecretError;
+
+    let mut t = Answers::new().await;
+    let mut params = review_key_params(fleet_agent_card_head("H", 1), "scope");
+    params["stamp"]["attributes"] = json!({
+        "flow_id":"daily-fetch", "flow_version":7, "flow_install_id":"install-A",
+        "flow_code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    });
+    let events =
+        "SELECT count(*) FROM auth_events WHERE kind='secret_use_refusal' AND principal_id='aft'";
+    let before = t.count(events);
+    let filings = t.filings();
+    assert_eq!(
+        fleet_use_reply(&t.f, &params, t.now),
+        SecretError::NotFound.body()
+    );
+    assert_eq!(t.count(events), before, "refused before scope mapping");
+    assert_no_fleet_use_rows(&t.f.rig.db());
+    t.pass().await;
+    assert_eq!(t.filings(), filings);
+}
+
+#[tokio::test]
 async fn session_grant_serves_only_its_request_scope_and_epoch() {
     let mut t = Answers::new().await;
     let old = fleet_agent_card_head("H", 1);

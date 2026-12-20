@@ -1854,6 +1854,10 @@ impl EncryptedStore {
                     MemberGrantOperation::RemoteRead,
                     MemberGrantSelector::Category("llm-provider".into()),
                 ),
+                (
+                    MemberGrantOperation::RemoteRead,
+                    MemberGrantSelector::Category("connector".into()),
+                ),
                 (MemberGrantOperation::SecretUse, MemberGrantSelector::None),
             ] {
                 wanted.push(MemberGrant {

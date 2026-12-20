@@ -148,7 +148,11 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
             supported: match op {
                 AdminOpBody::AgentPolicyDerive { .. } => "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release",
                 AdminOpBody::SetChargeBasis { .. } => "SetChargeBasis accepts v2 and v3",
-                AdminOpBody::Store { .. } | AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
+                AdminOpBody::Store { .. } => "admin.store accepts v1 to v3; this_computer_only requires v2 or v3",
+                AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
+                AdminOpBody::SetThisComputerOnly { .. } => "SetThisComputerOnly accepts v1 and v2; items require v2",
+                AdminOpBody::SecretPut { .. } => "admin.secret_put accepts v2 and v3; this_computer_only requires v3",
+                AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only accepts v1",
                 AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
             },
@@ -258,7 +262,10 @@ type AdminBinds = Mutex<HashMap<u16, BindState>>;
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
     Direct(DirectApproval),
-    OperatorChargeBasis(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
+    /// A desktop `operator.op` prepared as `admin.op` prepares a master-key-signed
+    /// request: any confirmation it needed was given, and the approval is rechecked
+    /// when it applies.
+    OperatorConfirmed(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
 }
 
 pub(crate) enum AdminPreparationFailure {
@@ -441,6 +448,56 @@ fn declaration_warn_once(module: &str, digest: Option<&str>, reasons: &impl std:
         .insert((module.to_owned(), digest.map(str::to_owned)))
     {
         tracing::warn!(module, digest, ?reasons, "declaration entries skipped");
+    }
+}
+
+/// Log once, for each reserved module, every distinct way its bind attestation was
+/// judged, so an operator can tell why the module's declared grants did or did not
+/// arrive on this computer: a claim other than `own`, a caller the daemon does not
+/// count as first party, no declaration in the attestation, or a refusal after those
+/// checks. The line carries only the attestation's claim, first-party flag, origin,
+/// whether a declaration was present, and whether it was admitted; never the
+/// declaration body, its digest or any token. Like `declaration_warn_once`, the
+/// memory is keyed by the daemon-stamped module id, and each module adds at most one
+/// key per combination of a few fixed values.
+fn bind_attestation_info_once(
+    module: &str,
+    caller: Option<&subc_protocol::peer::CallerAttestation>,
+    admitted: bool,
+) {
+    use subc_protocol::peer::{CallerClaim, CallerOrigin};
+    type OutcomeKeys = Mutex<HashSet<(String, &'static str, bool, bool, bool)>>;
+    static LOGGED: OnceLock<OutcomeKeys> = OnceLock::new();
+    let claim = caller.map_or("absent", |caller| match caller.claim {
+        CallerClaim::Own => "own",
+        CallerClaim::Brokered => "brokered",
+        CallerClaim::Relay => "relay",
+        CallerClaim::Legacy => "legacy",
+        _ => "unknown",
+    });
+    let origin = caller.map_or("absent", |caller| match caller.origin {
+        CallerOrigin::Release => "release",
+        CallerOrigin::Development => "development",
+        _ => "other",
+    });
+    let first_party = caller.is_some_and(|caller| caller.first_party);
+    let declared = caller.is_some_and(|caller| caller.declaration.is_some());
+    if LOGGED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert((module.to_owned(), claim, first_party, declared, admitted))
+    {
+        let declaration = if declared { "present" } else { "absent" };
+        tracing::info!(
+            %module,
+            %claim,
+            first_party,
+            %declaration,
+            admitted,
+            %origin,
+            "bind attestation"
+        );
     }
 }
 
@@ -838,19 +895,33 @@ impl AdminSurface {
         harness: &str,
         caller: Option<&subc_protocol::peer::CallerAttestation>,
     ) -> DeclaredGrantSet {
-        use crate::federation::RouteCaller;
-        use subc_protocol::peer::CallerClaim;
         let Principal::Reserved { module_id } = principal else {
             return DeclaredGrantSet::empty();
         };
-        let Some(caller) =
-            caller.filter(|caller| caller.claim == CallerClaim::Own && caller.first_party)
-        else {
-            return DeclaredGrantSet::empty();
-        };
+        let admitted = self.admit_reserved_declaration(module_id, principal, harness, caller);
+        bind_attestation_info_once(module_id, caller, admitted.is_some());
+        admitted.unwrap_or_else(DeclaredGrantSet::empty)
+    }
+
+    /// The declared grants a reserved module's bind may use, or `None` when the bind's
+    /// attestation is refused: the claim is not `own`, the caller is not first party,
+    /// the route maps to a different principal, the declaration and its digest disagree,
+    /// or the store could not record what was seen. A bind that passes every check but
+    /// carries no declaration is admitted with an empty set.
+    fn admit_reserved_declaration(
+        &self,
+        module_id: &str,
+        principal: &Principal,
+        harness: &str,
+        caller: Option<&subc_protocol::peer::CallerAttestation>,
+    ) -> Option<DeclaredGrantSet> {
+        use crate::federation::RouteCaller;
+        use subc_protocol::peer::CallerClaim;
+        let caller =
+            caller.filter(|caller| caller.claim == CallerClaim::Own && caller.first_party)?;
         if !matches!(self.map_caller(principal, harness), RouteCaller::Principal(ref mapped) if mapped.as_ref() == Some(principal))
         {
-            return DeclaredGrantSet::empty();
+            return None;
         }
         let (grants, skipped_count) =
             match (&caller.declaration, caller.declaration_digest.as_deref()) {
@@ -871,7 +942,7 @@ impl AdminSurface {
                         caller.declaration_digest.as_deref(),
                         &"partial_attestation",
                     );
-                    return DeclaredGrantSet::empty();
+                    return None;
                 }
             };
         let origin = serde_json::to_value(caller.origin).ok();
@@ -889,9 +960,9 @@ impl AdminSurface {
             .is_err()
         {
             tracing::warn!(module = %module_id, digest = ?caller.declaration_digest, "declared grant row unavailable; bind has no declared authority");
-            return DeclaredGrantSet::empty();
+            return None;
         }
-        grants
+        Some(grants)
     }
 
     pub fn connector_admission(&self, channel: u16, epoch: u32) -> ConnectorAdmission {
@@ -1354,7 +1425,9 @@ impl AdminSurface {
         }
         let typed_not_found = matches!(
             op,
-            AdminOpBody::SetChargeBasis { .. } | AdminOpBody::SetThisComputerOnly { .. }
+            AdminOpBody::SetChargeBasis { .. }
+                | AdminOpBody::SetThisComputerOnly { .. }
+                | AdminOpBody::SecretSetThisComputerOnly { .. }
         );
         let (op, approval) = match self.prepare_admin(op, channel, epoch).await {
             Ok(value) => value,
@@ -1395,10 +1468,31 @@ impl AdminSurface {
             if let AdminOpBody::SetThisComputerOnly {
                 credential_id,
                 incarnation,
+                items,
                 ..
             } = &op
             {
-                store.check_this_computer_only_target(credential_id, incarnation.as_deref())?;
+                let marked =
+                    store.check_this_computer_only_target(credential_id, incarnation.as_deref())?;
+                // A stale or missing reviewed set refuses before the person is asked.
+                // Setting an existing mark is a no-op and reviews nothing.
+                if op.keeps_only_here().is_some() && !marked {
+                    store.check_credential_sync_change(credential_id, items.as_deref())?;
+                }
+            }
+            if let AdminOpBody::SecretSetThisComputerOnly {
+                name,
+                incarnation,
+                items,
+                ..
+            } = &op
+            {
+                let marked =
+                    store.check_secret_this_computer_only_target(name, incarnation.as_deref())?;
+                // As for a saved key: refuse a stale or missing set before asking.
+                if op.keeps_secret_only_here().is_some() && !marked {
+                    store.check_secret_sync_change(name, items.as_deref())?;
+                }
             }
             if let AdminOpBody::SetChargeBasis {
                 credential_id,
@@ -1490,7 +1584,7 @@ impl AdminSurface {
     ) -> AdminDispatch {
         let ControlFlow::Continue(op) = RecoveryAdminOp::split(op) else {
             return AdminDispatch::Daemon(match admission {
-                AdminAdmission::Exempt(_) | AdminAdmission::OperatorChargeBasis(..) => {
+                AdminAdmission::Exempt(_) | AdminAdmission::OperatorConfirmed(..) => {
                     refused("operator_op_not_allowed", "permanent", None)
                 }
                 AdminAdmission::Direct(_) => approval_unavailable("unsupported_platform"),
@@ -1584,7 +1678,7 @@ impl AdminSurface {
                     }
                 }
                 AdminAdmission::Exempt(_) => (op, None, None),
-                AdminAdmission::OperatorChargeBasis(..) => {
+                AdminAdmission::OperatorConfirmed(..) => {
                     return AdminDispatch::Daemon(refused(
                         "operator_op_not_allowed",
                         "permanent",
@@ -1727,7 +1821,7 @@ impl AdminSurface {
                 }
             }
             AdminAdmission::Exempt(None) => spawn(None, None),
-            AdminAdmission::OperatorChargeBasis(
+            AdminAdmission::OperatorConfirmed(
                 DirectApproval {
                     effects, flow_pins, ..
                 },
@@ -4453,6 +4547,7 @@ mod tests {
             "secret_multi_host_set",
             "secret_basic_auth_set",
             "secret_put",
+            "secret_set_this_computer_only",
             "secret_delete",
             "secret_revoke_grant",
             "secret_home_set",
@@ -4478,6 +4573,11 @@ mod tests {
             if op == "set_charge_basis" {
                 body["v"] = json!(4);
             }
+            // admin.store v3 is a marked replacement; v4 is the first unknown version.
+            // admin.secret_put v3 is a marked create.
+            if matches!(op, "store" | "secret_put") {
+                body["v"] = json!(4);
+            }
             if matches!(op, "set_category" | "set_providers") {
                 body["mode"] = json!("set");
             }
@@ -4496,8 +4596,16 @@ mod tests {
             };
             let expected = if op == "set_charge_basis" {
                 "unsupported admin op schema version/variant pairing 4 (SetChargeBasis accepts v2 and v3)"
-            } else if matches!(op, "store" | "store_with_categories") {
+            } else if op == "store" {
+                "unsupported admin op schema version/variant pairing 4 (admin.store accepts v1 to v3; this_computer_only requires v2 or v3)"
+            } else if op == "store_with_categories" {
                 "unsupported admin op schema version/variant pairing 3 (credential write accepts v1 and v2; this_computer_only requires v2)"
+            } else if op == "set_this_computer_only" {
+                "unsupported admin op schema version/variant pairing 3 (SetThisComputerOnly accepts v1 and v2; items require v2)"
+            } else if op == "secret_put" {
+                "unsupported admin op schema version/variant pairing 4 (admin.secret_put accepts v2 and v3; this_computer_only requires v3)"
+            } else if op == "secret_set_this_computer_only" {
+                "unsupported admin op schema version/variant pairing 3 (admin.secret_set_this_computer_only accepts v1)"
             } else {
                 "unsupported admin op schema version/variant pairing 3 (module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3)"
             };

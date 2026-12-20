@@ -22,7 +22,7 @@ mod rotation;
 mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
-pub(super) use apply::discard_peer_credential_tx;
+pub(super) use apply::discard_peer_name_tx;
 pub(super) use apply::Domain as ConflictDomain;
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
@@ -53,6 +53,10 @@ pub(crate) enum SyncChangeReview<'a> {
     Person(Option<&'a [SyncResolveCandidate]>),
     /// The replacement first detaches this name from sync without editing any peer item.
     MarkThisComputerOnly,
+    /// The replacement sets the this-computer-only mark and keeps this computer's row,
+    /// while every other computer deletes its copy. It reviews the same set as a
+    /// person's delete of the name.
+    KeepOnlyHere(Option<&'a [SyncResolveCandidate]>),
 }
 
 impl SyncChangeReview<'_> {
@@ -64,7 +68,9 @@ impl SyncChangeReview<'_> {
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
             Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
-            Self::Person(expected) => store.check_person_sync_change_tx(conn, name, expected),
+            Self::Person(expected) | Self::KeepOnlyHere(expected) => {
+                store.check_person_sync_change_tx(conn, name, expected)
+            }
         }
     }
 
@@ -76,7 +82,9 @@ impl SyncChangeReview<'_> {
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
             Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
-            Self::Person(expected) => store.prepare_person_sync_change_tx(tx, name, expected),
+            Self::Person(expected) | Self::KeepOnlyHere(expected) => {
+                store.prepare_person_sync_change_tx(tx, name, expected)
+            }
         }
     }
 }

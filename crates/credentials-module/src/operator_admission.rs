@@ -144,28 +144,29 @@ pub async fn execute_operator_op(
             return Some(reply);
         }
     }
-    if matches!(op, AdminOpBody::SetChargeBasis { .. }) {
+    if matches!(
+        op,
+        AdminOpBody::SetChargeBasis { .. }
+            | AdminOpBody::SetThisComputerOnly { .. }
+            | AdminOpBody::SecretSetThisComputerOnly { .. }
+    ) {
         if let Err(error) = validate_op(&op) {
             return Some(apply_refusal(&error));
         }
+        let charge_basis = matches!(op, AdminOpBody::SetChargeBasis { .. });
         let (op, approval) = match admin.prepare_admin(op, header.channel, header.epoch).await {
             Ok(value) => value,
             Err(AdminPreparationFailure::Store(error)) => return Some(store_refusal(&error)),
             Err(AdminPreparationFailure::Confirmation(error)) => {
                 bind.while_live(epochs, || ())?;
-                return Some(match error {
-                    AdminConfirmRefusal::Declined(_) => refusal("approval_declined", "permanent"),
-                    AdminConfirmRefusal::Unavailable(_) => {
-                        refusal("approval_unavailable", "transient")
-                    }
-                });
+                return Some(confirmation_refusal(&error, charge_basis));
             }
         };
         return dispatch_admitted(
             admin,
             bind,
             op,
-            AdminAdmission::OperatorChargeBasis(approval, bind, epochs),
+            AdminAdmission::OperatorConfirmed(approval, bind, epochs),
         )
         .await;
     }
@@ -211,6 +212,23 @@ fn apply_refusal(error: &AdminApplyError) -> Value {
     }
 }
 
+/// The person declined, or could not be asked about, a change that needs confirmation.
+/// The charge basis wording predates the other operations and is kept as published.
+fn confirmation_refusal(error: &AdminConfirmRefusal, charge_basis: bool) -> Value {
+    let (code, class) = match error {
+        AdminConfirmRefusal::Declined(_) => ("approval_declined", "permanent"),
+        AdminConfirmRefusal::Unavailable(_) => ("approval_unavailable", "transient"),
+    };
+    if charge_basis {
+        return refusal(code, class);
+    }
+    let message = match error {
+        AdminConfirmRefusal::Declined(_) => "The operator declined this change.",
+        AdminConfirmRefusal::Unavailable(_) => "The vault could not confirm this change.",
+    };
+    json!({"error": {"code": code, "class": class, "message": message}})
+}
+
 #[cfg(test)]
 fn remove_summary(id: &str) -> String {
     remove_summary_for_scope(id, false)
@@ -254,6 +272,12 @@ pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
 }
 
 fn allowed_op(op: &AdminOpBody) -> bool {
+    use credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2;
+    // Only v2 of the key setter is offered: v1 cannot keep a synced key here, and a
+    // later version must be reviewed for this route before it is admitted.
+    if let AdminOpBody::SetThisComputerOnly { v, .. } = op {
+        return *v == ADMIN_OP_SCHEMA_V2;
+    }
     // The admin CLI revokes exact/category grants with V2. The legacy prefix-grant
     // revoke is not an allowed desktop operation.
     matches!(
@@ -270,6 +294,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::EnrollDeny { .. }
             | AdminOpBody::EnrollRevoke { .. }
             | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
     )
 }

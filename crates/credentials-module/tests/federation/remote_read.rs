@@ -10,8 +10,10 @@
 //! one vault and opened by the other.
 //!
 //! The requester runtime starts paused, and socket and gate waits stay runnable
-//! until their signal arrives. Only deadline tests advance Tokio time; ordinary
-//! success paths must not spend their reply budget waiting for a loaded scheduler.
+//! until their signal arrives. A's answers run on that same paused runtime, so the
+//! home's budget and B's are both virtual time. Only deadline tests advance Tokio
+//! time; ordinary success paths must not spend their reply budget waiting for a
+//! loaded scheduler.
 //!
 //! Setup uses the store APIs directly; these tests do not exercise the admin verbs
 //! that will call them (`transfer init`, `member grant` and `remote add`).
@@ -43,8 +45,8 @@ use credentials_core::store::{
 use serde_json::{json, Value};
 
 use crate::support::{
-    poll_once, resolved_after_advance, resolved_before_deadline, wait_for_signal, wall_ms, Held,
-    HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
+    answer_on_test_runtime, poll_once, resolved_after_advance, resolved_before_deadline,
+    wait_for_signal, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
 };
 
 const PAIRING: &str = "pair-1";
@@ -178,6 +180,9 @@ fn seal(home_pem: &str, b_public: &[u8], plaintext: &Value, aad: &str) -> Value 
 }
 
 /// The stand-in handler for one federation op: the next scripted step, or A's answer.
+///
+/// A's answer is computed on `test_runtime`, the test's own paused runtime (see
+/// [`answer_on_test_runtime`]), so the home's budget is virtual time like B's.
 fn responder(
     method: &'static str,
     home: Arc<HomeVault>,
@@ -185,6 +190,7 @@ fn responder(
     script: Script,
     home_pem: String,
     b_public: Vec<u8>,
+    test_runtime: tokio::runtime::Handle,
 ) -> Responder {
     Responder(Arc::new(move |params: Value| {
         let next = pop(&script);
@@ -192,6 +198,7 @@ fn responder(
         let member = member.clone();
         let home_pem = home_pem.clone();
         let b_public = b_public.clone();
+        let test_runtime = test_runtime.clone();
         Box::pin(async move {
             if let Some(gate) = next.gate {
                 gate.arrived.notify_one();
@@ -199,10 +206,17 @@ fn responder(
             }
             let aad = params["aad"].as_str().unwrap_or_default().to_string();
             match next.step {
-                Step::Forward => match home.serve(&member, method, &params).await {
-                    HomeAnswer::Reply(body) => Reply::Ok(body),
-                    HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
-                },
+                Step::Forward => {
+                    answer_on_test_runtime(&test_runtime, async move {
+                        match home.serve(&member, method, &params).await {
+                            HomeAnswer::Reply(body) => Reply::Ok(body),
+                            HomeAnswer::InvalidParams(_) => {
+                                Reply::RouteRefusal("invalid_params".into())
+                            }
+                        }
+                    })
+                    .await
+                }
                 Step::Token {
                     version,
                     payload,
@@ -318,6 +332,7 @@ impl Rig {
         let home = HomeVault::new(Arc::clone(&a.engine)).with_cooldown_clock(clock);
         assert!(home.attach_outbound(vaults.a.outbound.clone()));
         let home = Arc::new(home);
+        let test_runtime = tokio::runtime::Handle::current();
         let script: Script = Arc::default();
         let report_script: Script = Arc::default();
         for (method, script) in [
@@ -334,6 +349,7 @@ impl Rig {
                     Arc::clone(script),
                     home_pem.clone(),
                     b_public.clone(),
+                    test_runtime.clone(),
                 )),
             );
         }

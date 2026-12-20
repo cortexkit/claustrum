@@ -362,16 +362,24 @@ impl EncryptedStore {
         put: &SecretPut,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.secret_put_approved(put, actor, crate::admin_approval::ApprovalGuard::EXEMPT)
+        self.secret_put_approved(
+            put,
+            actor,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+            false,
+        )
     }
 
+    /// Create one agent secret. With `this_computer_only`, the secret is marked in the
+    /// same transaction, before its sync projection, so it is never published.
     pub(crate) fn secret_put_approved(
         &self,
         put: &SecretPut,
         actor: &str,
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
     ) -> Result<serde_json::Value, StoreOpError> {
-        self.secret_put_inner(put, actor, &|| {}, approval)
+        self.secret_put_inner(put, actor, &|| {}, approval, this_computer_only)
     }
 
     pub(crate) fn validate_secret_put(put: &SecretPut) -> Result<(), StoreOpError> {
@@ -394,6 +402,7 @@ impl EncryptedStore {
             actor,
             gate,
             crate::admin_approval::ApprovalGuard::EXEMPT,
+            false,
         )
     }
 
@@ -403,9 +412,14 @@ impl EncryptedStore {
         actor: &str,
         gate: &dyn Fn(),
         approval: crate::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
     ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
         let (scope, material) = put.scope_and_material().map_err(secret_validation_error)?;
+        // Local-program secrets never sync, so the mark does not apply to them.
+        if this_computer_only && matches!(scope, SecretScope::LocalProgram { .. }) {
+            return Err(StoreOpError::ThisComputerOnlyNotApplicable);
+        }
         let audit_key = self.audit_key.clone();
         self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(refusal) = secret_home_role_conn(tx).local_create_allowed() {
@@ -439,6 +453,10 @@ impl EncryptedStore {
             let (host, prefix, location, origin) = super::phone::columns(&scope);
             tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
                 rusqlite::params![put.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
+            if this_computer_only {
+                let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
+                self.mark_created_secret_tx(tx, &put.name, ctx)?;
+            }
             self.sync_local_create_tx(tx, SyncName::Secret(&put.name))?;
             // The payload names the same fields a phone store does, minus the deposit id
             // an operator put never had. Material and any digest of it stay out.

@@ -1,0 +1,157 @@
+{
+  "connectors.list": {
+    "body": {
+      "result": {
+        "rows": [
+          {
+            "added_at_ms": 1755000000000,
+            "category": "ai_models",
+            "fusiform_provider_id": "openai",
+            "groups": [
+              "llm-provider",
+              "media-provider"
+            ],
+            "id": "apikey:openai",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "api_key",
+            "name": "OpenAI",
+            "permissions": [],
+            "setup": [
+              {
+                "state": "done",
+                "step": "key",
+                "where": "computer"
+              }
+            ],
+            "status": {
+              "state": "ok"
+            }
+          },
+          {
+            "added_at_ms": 1755000000000,
+            "category": "ai_models",
+            "fusiform_provider_id": "openai",
+            "groups": [
+              "llm-provider",
+              "media-provider"
+            ],
+            "id": "apikey:openai:work",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "api_key",
+            "label": "work",
+            "name": "OpenAI",
+            "permissions": [],
+            "setup": [
+              {
+                "state": "done",
+                "step": "key",
+                "where": "computer"
+              }
+            ],
+            "status": {
+              "state": "ok"
+            }
+          }
+        ],
+        "version": "ab2ce03ac3bf2e8b9330ad026ef4a6527da5a81a1f18f42bf2e8f1aac4a6de87",
+        "watch": true
+      }
+    },
+    "frame": "Response"
+  },
+  "exists": {
+    "params": {
+      "id": "apikey:openai:work",
+      "provider": "openai",
+      "replace": false
+    },
+    "reply": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "exists",
+            "message": "A credential already exists for this id."
+          }
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "invalid_params": {
+    "params": {
+      "id": "apikey:openai:two words",
+      "provider": "openai",
+      "replace": false
+    },
+    "reply": {
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "invalid_params",
+            "message": "The login parameters are invalid."
+          }
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "labelled": {
+    "login.complete": {
+      "params": {
+        "key": "<api-key>",
+        "session": "01010101010101010101010101010101"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    "login.start": {
+      "params": {
+        "id": "apikey:openai:work",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "01010101010101010101010101010101"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "login.watch": {
+      "params": {
+        "session": "01010101010101010101010101010101"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "apikey:openai:work",
+            "identity": {},
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "v": "ck-login-labelled-key-samples/v1"
+}

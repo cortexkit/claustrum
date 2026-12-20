@@ -18,7 +18,9 @@ use crate::{
     GlobalArgs,
 };
 use base64::Engine;
-use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V2};
+use credentials_core::admin_ops::{
+    AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+};
 use credentials_core::agent_secret::{self, ValidationError};
 
 const BEARER: &str = "authorization_bearer";
@@ -44,6 +46,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "revoke" => revoke(global, rest),
         "home" => home(global, rest),
         "switch" => super::secret_switch_cli::cmd_switch(global, rest),
+        "this-computer-only" => this_computer_only(global, rest),
         other => Err(CliError::Usage(format!(
             "unknown secret verb '{other}'\n\n{}",
             help_text()
@@ -75,6 +78,19 @@ const REVOKE_FLAGS: &[&str] = &["--grant-id"];
 /// The flags `secret delete` takes: the name, as an alternative to the positional operand.
 const DELETE_FLAGS: &[&str] = &["--name"];
 
+/// The flags `secret this-computer-only` takes: the name only.
+const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
+
+/// Valueless flags, per verb. Kept apart from the value tables so a value flag can
+/// never swallow one of these as its value.
+pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "put" => &["--this-computer-only"],
+        "this-computer-only" => &["--off"],
+        _ => &[],
+    }
+}
+
 pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
     Some(match verb {
         "phone-gate"
@@ -84,6 +100,7 @@ pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
         | "dev-desktop-approvals"
         | "desktop-confirm" => (&[], true),
         "delete" => (DELETE_FLAGS, true),
+        "this-computer-only" => (THIS_COMPUTER_ONLY_FLAGS, false),
         "put" => (put_flags(), true),
         "revoke" => (REVOKE_FLAGS, false),
         "list" | "grants" => (&[], false),
@@ -113,6 +130,10 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
     // a flag: `put --name ops-key ...` names the secret with the flag instead.
     let mut i = usize::from(positional && rest.first().is_some_and(|arg| !arg.starts_with("--")));
     while let Some(arg) = args_or(rest, i) {
+        if bool_flags(verb).contains(&arg.as_str()) {
+            i += 1;
+            continue;
+        }
         if value_flags.contains(&arg.as_str()) {
             match args_or(rest, i + 1) {
                 Some(value) if !value.starts_with("--") => {
@@ -172,6 +193,9 @@ pub fn help_text() -> &'static str {
       \x20 --use <use>                  optional; must match --program\n\
       \x20 --target <user>              repeat for each approved local user\n\
       \x20 --grant-id <id>              remove one grant by id (revoke)\n\
+      \x20 --this-computer-only         put: keep the new secret on this computer\n\
+      \x20 --off                        this-computer-only: let the secret sync\n\
+      \x20                             again\n\
       \n\
       VERBS\n\
       put creates a secret. list shows secrets, scopes and grants. grants shows one\n\
@@ -189,8 +213,15 @@ pub fn help_text() -> &'static str {
       after the daemon confirms with the person. Default: off.\n\
       switch dry-run|status|start moves this vault's secret permissions to\n\
       device-signed fleet records; see ck auth help secret switch.\n\
+      this-computer-only keeps a secret on this computer only, or lets it sync\n\
+      again.\n\
       \n\
       NOTES\n\
+      put --this-computer-only creates a secret that never syncs. On a synced\n\
+      secret, this-computer-only --name <name> keeps the value here and deletes\n\
+      it from your other computers; --off lets it sync again. Marking a synced\n\
+      secret and clearing the mark both need confirmation at Careful and Locked.\n\
+      Local-program secrets never sync, so the mark does not apply to them.\n\
       The material is never read from a flag. Without --material-file, a site login\n\
       is prompted for username, password and an optional otpauth URI, and an api key\n\
       for its key bytes; nothing is echoed. The file holds the same plaintext a\n\
@@ -364,6 +395,12 @@ enum Material {
 
 fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let kind = required(args, "--kind")?;
+    let this_computer_only = args.iter().any(|arg| arg == "--this-computer-only");
+    if this_computer_only && kind == "local-program" {
+        return Err(CliError::Usage(
+            "--this-computer-only does not apply to a local program, which never syncs".into(),
+        ));
+    }
     let name = secret_name(args)?;
     agent_secret::validate_name(&name).map_err(|error| {
         put_field_error(
@@ -568,7 +605,12 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let reply = commit_admin(
         global,
         AdminOpBody::SecretPut {
-            v: ADMIN_OP_SCHEMA_V2,
+            // Only a marked create needs v3; an unmarked put stays on v2.
+            v: if this_computer_only {
+                ADMIN_OP_SCHEMA_V3
+            } else {
+                ADMIN_OP_SCHEMA_V2
+            },
             kind: op_kind.to_owned(),
             name: name.clone(),
             host,
@@ -582,6 +624,7 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
             targets,
             material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD
                 .encode(frame_plaintext(&material).expose()),
+            this_computer_only: this_computer_only.then_some(true),
         },
     )?;
     // Only the incarnation is reported: it is a random id, and comparing it with
@@ -835,6 +878,9 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         println!("{NO_TABLES}");
         return Ok(());
     };
+    // Read from the same store file; the listing itself does not carry the mark.
+    let local_only = credentials_core::store::this_computer_only_secret_names_read_only(&db)
+        .map_err(CliError::Store)?;
     let stamp = |at_ms: i64| match chrono::DateTime::from_timestamp_millis(at_ms) {
         Some(at) => at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         None => at_ms.to_string(),
@@ -899,7 +945,17 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             }
             Err(_) => "scope=unreadable".into(),
         };
-        println!("{} {} {} {scope}", secret.name, secret.kind, secret.state);
+        println!(
+            "{} {} {} {scope}{}",
+            secret.name,
+            secret.kind,
+            secret.state,
+            if local_only.contains(&secret.name) {
+                "  (this computer only)"
+            } else {
+                ""
+            }
+        );
         if let Some(conflict) = &secret.sync_conflict {
             status_cli::print_sync_conflict("secret", &secret.name, conflict);
         }
@@ -1104,6 +1160,39 @@ fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         },
     )?;
     println!("deleted secret {name}");
+    Ok(())
+}
+
+/// `ck auth secret this-computer-only --name <name> [--off]`. Setting the mark on a
+/// synced secret also deletes it from the other computers; the commit path reads the
+/// current sync item set itself and says so before sending.
+fn this_computer_only(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+    let name = required(args, "--name")?;
+    agent_secret::validate_name(&name).map_err(|error| {
+        put_field_error(
+            "--name",
+            error,
+            "must start with an ASCII letter or digit and contain only ASCII letters, digits, '.', '_' or '-'",
+            &format!("must be at most {} bytes", agent_secret::MAX_SECRET_NAME_BYTES),
+        )
+    })?;
+    let this_computer_only = !args.iter().any(|arg| arg == "--off");
+    let result = commit_admin(
+        global,
+        AdminOpBody::SecretSetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V1,
+            name: name.clone(),
+            this_computer_only,
+            incarnation: None,
+            items: None,
+        },
+    )?;
+    if result["this_computer_only"].as_bool() != Some(this_computer_only) {
+        return Err(CliError::LocalFailure(
+            "secret this-computer-only returned an invalid result".into(),
+        ));
+    }
+    println!("secret {name}: this_computer_only={this_computer_only}");
     Ok(())
 }
 

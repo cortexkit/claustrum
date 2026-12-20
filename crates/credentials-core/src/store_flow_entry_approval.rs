@@ -5,6 +5,7 @@ use crate::agent_secret::{
     FlowCredentialSelector, FlowIdentity, SecretError, SecretFlowApproval, UseTarget,
     FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS,
 };
+use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use crate::store::flow_entries::{
     clean_flow_requests, connect_binding, flow_request_limit_reached, valid_connect_ref,
     valid_token_scope_method, EntryChoice, EntryFlowError, EntryPin, FlowBindingSubject,
@@ -85,15 +86,18 @@ impl EntryRequest {
         id: &str,
         member: &str,
         expiry: i64,
+        fleet: bool,
     ) -> Result<Vec<u8>, agent_secret::ValidationError> {
         let selector = match &self.source {
             RequestSource::Credential(pin) => FlowCredentialSelector::Credential {
                 id: &pin.id,
                 incarnation: &pin.incarnation,
+                fleet,
             },
             RequestSource::Connect(reference) => FlowCredentialSelector::Connect {
                 provider: &self.provider,
                 connect_ref: reference,
+                fleet,
             },
         };
         credential_flow_approval_statement(
@@ -284,7 +288,8 @@ impl EncryptedStore {
                     }
                 }
             };
-            if saved_key && super::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+            let fleet = permission_mode_is_fleet(tx)?;
+            if saved_key && fleet {
                 let RequestSource::Credential(pin) = source else {
                     return Err(rusqlite_err("saved-key item without a key"));
                 };
@@ -328,7 +333,10 @@ impl EncryptedStore {
             {
                 return Ok(Err(EntryFlowError::GrantConflict));
             }
-            Ok(entry_pending(self, tx, &request, binding.as_ref(), clock())?.map(EntryAsk::Filed))
+            Ok(
+                entry_pending(self, tx, &request, binding.as_ref(), clock(), fleet)?
+                    .map(EntryAsk::Filed),
+            )
         })
         .map_err(|_| SecretError::StoreError)?
     }
@@ -376,6 +384,7 @@ fn entry_pending(
     request: &EntryRequest,
     binding: Option<&EntryPin>,
     now: i64,
+    fleet: bool,
 ) -> EntryResult<Value> {
     let member = phone::self_member(tx);
     if matches!(member, Err(SecretError::StoreError)) {
@@ -399,7 +408,7 @@ fn entry_pending(
     ).optional()?;
     if let (Some((id, bytes, expiry, location)), Ok(member)) = (&prior, &member) {
         if location == &request.location
-            && request.statement(id, member, *expiry).as_ref() == Ok(bytes)
+            && request.statement(id, member, *expiry, fleet).as_ref() == Ok(bytes)
         {
             clean_flow_requests(tx, member, now)?;
             return Ok(Ok(approval_required(id, bytes, *expiry)));
@@ -430,7 +439,7 @@ fn entry_pending(
         agent_secret::request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
     let expiry = now + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
     let bytes = request
-        .statement(&id, &member, expiry)
+        .statement(&id, &member, expiry, fleet)
         .map_err(|_| rusqlite_err("entry statement encoding failed"))?;
     tx.execute(
         "INSERT INTO flow_entry_requests (request_id, flow_install_id, flow_version, flow_id, flow_code_hash, provider, name, \
@@ -654,12 +663,22 @@ impl EncryptedStore {
             || envelope.grant_expires_at_ms != 0
             || member != Some(p.member.as_str())
             || phone::hex(&payload_hash(&p.bytes)) != item.statement_sha256
-            || p.request
-                .statement(&item.request_id, &p.member, p.expiry)
-                .as_ref()
-                != Ok(&p.bytes)
         {
             return Ok(Err(invalid()));
+        }
+        let fleet = permission_mode_is_fleet(conn)?;
+        let matches_mode = |fleet| {
+            p.request
+                .statement(&item.request_id, &p.member, p.expiry, fleet)
+                .as_ref()
+                == Ok(&p.bytes)
+        };
+        if !matches_mode(fleet) {
+            return Ok(Err(if !fleet && matches_mode(true) {
+                EntryFlowError::ModeChanged
+            } else {
+                invalid()
+            }));
         }
         let request = p.request;
         let binding = request.binding(conn)?;

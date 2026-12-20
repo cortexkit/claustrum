@@ -990,7 +990,7 @@ fn approval_decline_is_not_a_restore_failure_or_unknown_outcome() {
         &output,
         35,
         Some("backup_declined"),
-        "this computer's check was declined",
+        "Not recovered. You declined Verify it's you.",
     );
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();

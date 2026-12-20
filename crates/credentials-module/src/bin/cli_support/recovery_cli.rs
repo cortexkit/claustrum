@@ -295,7 +295,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --to <path>        save a password file instead of showing the words\n\
             \x20 --json             print the key id and path as JSON (requires --to)\n\n\
             NOTES\n\
-            A vault is required. If it is running, approve this computer's check;\n\
+            A vault is required. If it is running, verify it's you when asked;\n\
             with an explicit --data-dir, also pass --subc <connection-file>.\n\
             Without --to, stdout must be a terminal. It shows the 24 words once.\n\
             With --to, enter the password twice at a terminal on stdin. Use at least\n\
@@ -315,7 +315,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             NOTES\n\
             A terminal on stdin is required. Enter the password twice, without echo.\n\
             Use at least 12 Unicode scalar values and at most 1,024 UTF-8 bytes.\n\
-            If the vault is running, approve this computer's check; with an explicit\n\
+            If the vault is running, verify it's you when asked; with an explicit\n\
             --data-dir, also pass --subc <connection-file>.\n\n\
             On Windows, keep stderr on the console if you redirect stdout."
         }

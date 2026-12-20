@@ -6,7 +6,6 @@ use crate::agent_secret::{
     FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
-use crate::store::flow_entries::EntryFlowError;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_providers::catalog::PROVIDER_CATALOG;
 use serde_json::{json, Value};
@@ -260,7 +259,14 @@ impl EncryptedStore {
         let Some((kind, incarnation)) = secret else {
             return Ok(Err(SecretError::NotFound));
         };
-        let items = self.secret_sync_items_from_snapshot(tx, name)?;
+        // A synced name whose versions disagree is refused before a statement is
+        // issued, on every carrier that asks for one. The answer to an earlier
+        // statement still checks again, since values can diverge in between.
+        let items = match self.secret_sync_items_from_snapshot(tx, name)? {
+            None => None,
+            Some(Ok(items)) => Some(items),
+            Some(Err(_)) => return Ok(Err(SecretError::SyncConflictUnresolved)),
+        };
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
         // Keep earlier statements until expiration so a signed stale request
         // still identifies the name and refuses the entire delete batch.
@@ -459,9 +465,7 @@ impl EncryptedStore {
                         }
                         Err(error) => {
                             // Keep the existing whole-reply domain errors for a single entry.
-                            if single_entry
-                                && error != EntryFlowError::Secret(SecretError::ApprovalInvalid)
-                            {
+                            if single_entry && error.approval_item_code().is_none() {
                                 if fleet {
                                     tx.execute_batch("RELEASE secret_fleet_envelope")?;
                                 }
@@ -578,12 +582,10 @@ impl EncryptedStore {
                         now,
                     )? {
                         Ok(checked) => DesktopPreview::Summary(checked.summary()),
-                        Err(EntryFlowError::Secret(SecretError::ApprovalInvalid)) => {
-                            DesktopPreview::Reply(json!({
-                                "results":[{"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}]
-                            }))
-                        }
-                        Err(error) => DesktopPreview::Reply(error.body()),
+                        Err(error) => DesktopPreview::Reply(match error.approval_item_code() {
+                            Some(code) => refused_all(&envelope, code),
+                            None => error.body(),
+                        }),
                     },
                 ));
             }

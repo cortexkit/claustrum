@@ -1,0 +1,153 @@
+{
+  "answer": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "decline",
+      "clientFeatures": [
+        "secret-use-approval",
+        "secret-use-envelope"
+      ],
+      "elicitationId": "el_1"
+    },
+    "reply": {
+      "result": {
+        "alreadyAnswered": false,
+        "elicitation": {
+          "answeredAtMs": 1700000000000,
+          "answeredChoiceId": "decline",
+          "answeredDevice": "55555555555555555555555555555555",
+          "createdAtMs": 1700000000000,
+          "dedupKey": "01HF7YAT000000000000000001",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700000600000,
+          "facts": [],
+          "kind": "secret_use",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Allow"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the vault's requested access.",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "secretUse": {
+            "computer": {
+              "clash": false,
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Study computer",
+              "name_source": "paired",
+              "short_id": "22222222"
+            },
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IiouZXhhbXBsZS50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+              }
+            ]
+          },
+          "secretUseAnswer": {
+            "decision": "decline",
+            "items": [
+              {
+                "decision": "decline",
+                "request_id": "01HF7YAT000000000000000001"
+              }
+            ]
+          },
+          "state": "answered",
+          "subject": {
+            "agentId": "agent-A",
+            "headAgentId": "agent-A",
+            "label": "Cedar"
+          },
+          "target": {
+            "kind": "secret_use",
+            "label": "Vault access"
+          },
+          "title": "Secret use approval",
+          "urgency": "normal"
+        },
+        "ok": true
+      }
+    }
+  },
+  "requester_get": {
+    "method": "consent.get",
+    "params": {
+      "elicitation_id": "el_1"
+    },
+    "reply": {
+      "result": {
+        "answered_at_ms": 1700000000000,
+        "answered_choice_id": "decline",
+        "answered_device": "55555555555555555555555555555555",
+        "created_at_ms": 1700000000000,
+        "dedup_key": "01HF7YAT000000000000000001",
+        "default": "decline",
+        "elicitation_id": "el_1",
+        "expires_at_ms": 1700000600000,
+        "facts": [],
+        "kind": "secret_use",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the vault's requested access.",
+        "requester_label": "reserved:claustrum",
+        "scope": {},
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IiouZXhhbXBsZS50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+            }
+          ]
+        },
+        "secret_use_answer": {
+          "decision": "decline",
+          "items": [
+            {
+              "decision": "decline",
+              "request_id": "01HF7YAT000000000000000001"
+            }
+          ]
+        },
+        "state": "answered",
+        "subject": {
+          "agent_id": "agent-A",
+          "head_agent_id": "agent-A",
+          "label": "Cedar"
+        },
+        "target": {
+          "kind": "secret_use",
+          "label": "Vault access"
+        },
+        "title": "Secret use approval",
+        "urgency": "normal"
+      }
+    }
+  }
+}

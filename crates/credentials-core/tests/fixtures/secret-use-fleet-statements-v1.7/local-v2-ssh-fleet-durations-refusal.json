@@ -1,0 +1,117 @@
+{
+  "cases": [
+    {
+      "case": "once-and-session",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "dedup_key": "01HF7YAT000000000000000102",
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000102",
+                "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY29tbWFuZCI6InNzaCBhbGljZUAxMjcuMC4wLjEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sImtleSI6eyJjcmVkZW50aWFsX2lkIjoic2lnbmluZzpsb2NhbC11c2UtdmVjdG9yIiwiZmluZ2VycHJpbnQiOiJTSEEyNTY6QUNwN2hldCs1YXQwUHVNSXlOaGhxZThPWEFKOW9laE9SU0hFeXp3UVljZyIsImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwY2QifSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6InNzaCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAyIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInRhcmdldCI6eyJob3N0IjoiMTI3LjAuMC4xIiwicG9ydCI6MjIsInVzZXIiOiJhbGljZSJ9LCJ1c2UiOiJzc2hfc2lnbiIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": null,
+        "command": "ssh alice@127.0.0.1",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "session"
+        ],
+        "key": {
+          "credential_id": "signing:local-use-vector",
+          "fingerprint": "SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg",
+          "incarnation": "000000000000000000000000000000cd"
+        },
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "mode": "fleet",
+        "program": "ssh",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000102",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "target": {
+          "host": "127.0.0.1",
+          "port": 22,
+          "user": "alice"
+        },
+        "use": "ssh_sign",
+        "v": "ck-secret-local-use-statement/v2",
+        "workdir": "/home/alice"
+      }
+    },
+    {
+      "case": "session-only",
+      "request": {
+        "method": "consent.request",
+        "params": {
+          "dedup_key": "01HF7YAT000000000000000102",
+          "kind": "secret_use",
+          "secret_use": {
+            "items": [
+              {
+                "request_id": "01HF7YAT000000000000000102",
+                "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY29tbWFuZCI6InNzaCBhbGljZUAxMjcuMC4wLjEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbInNlc3Npb24iXSwia2V5Ijp7ImNyZWRlbnRpYWxfaWQiOiJzaWduaW5nOmxvY2FsLXVzZS12ZWN0b3IiLCJmaW5nZXJwcmludCI6IlNIQTI1NjpBQ3A3aGV0KzVhdDBQdU1JeU5oaHFlOE9YQUo5b2VoT1JTSEV5endRWWNnIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBjZCJ9LCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJtb2RlIjoiZmxlZXQiLCJwcm9ncmFtIjoic3NoIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAxMDIiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwidGFyZ2V0Ijp7Imhvc3QiOiIxMjcuMC4wLjEiLCJwb3J0IjoyMiwidXNlciI6ImFsaWNlIn0sInVzZSI6InNzaF9zaWduIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+              }
+            ]
+          }
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_request",
+            "message": "invalid secret approval statement or envelope"
+          }
+        }
+      },
+      "statement": {
+        "agent_id": null,
+        "command": "ssh alice@127.0.0.1",
+        "coverage": "scope",
+        "durations": [
+          "session"
+        ],
+        "key": {
+          "credential_id": "signing:local-use-vector",
+          "fingerprint": "SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg",
+          "incarnation": "000000000000000000000000000000cd"
+        },
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "mode": "fleet",
+        "program": "ssh",
+        "request_expires_at_ms": 1700000600000,
+        "request_id": "01HF7YAT000000000000000102",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "ref": "H"
+        },
+        "target": {
+          "host": "127.0.0.1",
+          "port": 22,
+          "user": "alice"
+        },
+        "use": "ssh_sign",
+        "v": "ck-secret-local-use-statement/v2",
+        "workdir": "/home/alice"
+      }
+    }
+  ]
+}

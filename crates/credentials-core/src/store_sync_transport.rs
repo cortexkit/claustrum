@@ -55,6 +55,8 @@ pub struct SyncWrite {
     kind: Kind,
     active: bool,
     credential_items: Vec<(String, String)>,
+    /// Like `credential_items`, for agent secrets: (name, item id).
+    secret_items: Vec<(String, String)>,
 }
 
 /// Held from reservation through the hub write and delivery recording.
@@ -425,15 +427,17 @@ impl EncryptedStore {
                 list.generation = generation.get().to_string();
                 list.for_you.floor = floor;
             }
-            let credential_items = match &plain {
+            let named_items = |domain: Domain| match &plain {
                 Plaintext::List(list) => list
                     .items
                     .iter()
-                    .filter(|item| item.name.domain == Domain::Credential)
+                    .filter(|item| item.name.domain == domain)
                     .map(|item| (item.name.id.clone(), item.item_id.clone()))
                     .collect(),
                 Plaintext::Ended {} => Vec::new(),
             };
+            let credential_items = named_items(Domain::Credential);
+            let secret_items = named_items(Domain::Secret);
             let plaintext = Zeroizing::new(
                 serde_json::to_vec(&plain)
                     .map_err(|_| rusqlite_err("cannot encode sync plaintext"))?,
@@ -446,6 +450,7 @@ impl EncryptedStore {
                 kind,
                 active,
                 credential_items,
+                secret_items,
             }))
         })?)
     }
@@ -571,6 +576,18 @@ impl EncryptedStore {
                     return Ok(None);
                 }
             }
+            for (name, item_id) in &write.secret_items {
+                let ready: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_owned_items WHERE item_id = ?1)
+                        AND NOT EXISTS(SELECT 1 FROM agent_secrets
+                                       WHERE name = ?2 AND this_computer_only = 1)",
+                    params![item_id, name],
+                    |row| row.get(0),
+                )?;
+                if !ready {
+                    return Ok(None);
+                }
+            }
             if reserved_empty != Some(write.generation.get()) {
                 let next = write.generation.get().to_string();
                 tx.execute(
@@ -648,7 +665,7 @@ fn owned_items(
     key: &MasterKey,
     own_box: &str,
 ) -> rusqlite::Result<Option<Vec<Item>>> {
-    let local_only = this_computer_only::ids(conn)?;
+    let local_only = this_computer_only::local_only(conn)?;
     let mut stmt = conn.prepare(
         "SELECT item_id, domain, name, version, created_at_ms, from_owner, from_item_id,
                 from_version, envelope, corrupt FROM sync_owned_items ORDER BY item_id",
@@ -661,7 +678,7 @@ fn owned_items(
             domain: Domain::from_db(&row.get::<_, String>(1)?)?,
             id: row.get(2)?,
         };
-        if name.domain == Domain::Credential && local_only.contains(&name.id) {
+        if local_only.contains(name.domain, &name.id) {
             continue;
         }
         let version = get_sql_uint(row, 3)?;

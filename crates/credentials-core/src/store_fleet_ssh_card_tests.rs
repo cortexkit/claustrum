@@ -2,6 +2,7 @@
 //! its settlement through the local answer paths, and Approvals' recorded fleet statement
 //! samples replayed byte for byte.
 
+use super::{prepare, sql_i64, ssh_destination, CardSubject, FleetRecordTransaction};
 use crate::agent_secret::{
     self, ApprovalEnvelope, ApprovalItem, AskingScope, LocalUse, SecretSender, SecretSshSign,
     SecretUse, SshUserauth, UseTarget,
@@ -26,10 +27,10 @@ const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.3";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.7";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.3` tag of its repository.
-const SUMS_SHA256: &str = "73ab27eb9194b43d7f8709dd9a369c10fa5c3a20929465cdd52ca990dbf9475f";
+/// the `secret-use-fleet-statements-v1.7` tag (commit `d03e62a`).
+const SUMS_SHA256: &str = "273c45ebd787a007e73b3ae5d700499d70a5d3daf10942c8719be5e876e83d71";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -143,7 +144,7 @@ fn ssh_call_to(port: u16, seed: u8) -> SecretSshSign {
         scope: asking(),
         worker_parent: None,
         coverage: "scope".into(),
-        agent_id: None,
+        agent_id: Some("agent-A".into()),
         local_use: LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
             "target":{"user":"alice","host":"127.0.0.1","port":port},
             "command":"ssh alice@127.0.0.1","workdir":"/home/alice"}))
@@ -309,6 +310,115 @@ fn file_with_approvals(store: &EncryptedStore, id: &str, card_id: &str) -> Value
         .record_agent_card_filing(id, Some(card_id), false, false)
         .unwrap();
     attempt.body
+}
+
+/// Check the generated ID in the filing, then replace it with Approvals' recorded ID so
+/// the recorded answers can be replayed against the vault's own statement bytes.
+fn file_under_recorded_ids(store: &EncryptedStore, id: &str, card_id: &str) -> (Value, Vec<u8>) {
+    let (generated, statement) = open_card(store);
+    let adopted = adopt_request_id(store, id);
+    let mut body = file_with_approvals(store, id, card_id);
+    assert_eq!(body["dedup_key"], generated);
+    body["dedup_key"] = json!(id);
+    let items = body["secret_use"]["items"].as_array_mut().unwrap();
+    assert_eq!(items.len(), 1);
+    let item = &mut items[0];
+    assert_eq!(item["request_id"], generated);
+    assert_eq!(decoded(&item["statement_b64url"]), statement);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&statement).unwrap()["request_id"],
+        generated
+    );
+    item["request_id"] = json!(id);
+    item["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(&adopted));
+    (body, adopted)
+}
+
+fn file_sample(store: &EncryptedStore, name: &str) -> Value {
+    let filing = pinned_json(&format!("{name}-filing.json"));
+    let expected = &filing["params"];
+    let (body, statement) = file_under_recorded_ids(
+        store,
+        expected["dedup_key"].as_str().unwrap(),
+        filing["reply"]["result"]["elicitation_id"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(
+        std::str::from_utf8(&statement).unwrap(),
+        std::str::from_utf8(&decoded(
+            &expected["secret_use"]["items"][0]["statement_b64url"]
+        ))
+        .unwrap(),
+        "{name} statement bytes"
+    );
+    assert_eq!(&body, expected, "{name}");
+    body
+}
+
+fn assert_operator_card(card: &Value, body: &Value) {
+    assert_eq!(card["requesterLabel"], "reserved:claustrum");
+    assert_eq!(card["kind"], body["kind"]);
+    assert_eq!(card["dedupKey"], body["dedup_key"]);
+    assert_eq!(card["secretUse"]["items"], body["secret_use"]["items"]);
+}
+
+fn assert_requester_card(card: &Value, body: &Value) {
+    assert_eq!(card["requester_label"], "reserved:claustrum");
+    assert_eq!(card["kind"], body["kind"]);
+    assert_eq!(card["dedup_key"], body["dedup_key"]);
+    assert_eq!(card["secret_use"], body["secret_use"]);
+}
+
+/// The approver and the requester see the same card and (when signed) answer bytes.
+fn recorded_allow(name: &str, suffix: &str, body: &Value) -> Value {
+    let get = pinned_json(&format!("{name}-get.json"));
+    assert_operator_card(&get["reply"]["result"], body);
+    let answer = pinned_json(&format!("{name}-{suffix}.json"));
+    let card = &answer["reply"]["result"]["elicitation"];
+    assert_operator_card(card, body);
+    let read = pinned_json(&format!("{name}-requester-get.json"))["reply"]["result"].clone();
+    assert_requester_card(&read, body);
+    assert_eq!(read["elicitation_id"], card["elicitationId"]);
+    assert_eq!(read["answered_choice_id"], "allow");
+    assert_eq!(card["answeredChoiceId"], "allow");
+    assert_eq!(read["answered_device"], card["answeredDevice"]);
+    let mut operator_summary = card["secretUseAnswer"].clone();
+    if let Some(summary) = operator_summary.as_object_mut() {
+        // The requester read carries the signed bytes outside the answer summary.
+        for (operator, requester) in [
+            ("envelope_b64url", "secret_use_envelope_b64url"),
+            ("signature_b64url", "secret_use_signature_b64url"),
+        ] {
+            assert_eq!(summary.remove(operator).as_ref(), read.get(requester));
+        }
+    }
+    assert_eq!(read["secret_use_answer"], operator_summary);
+    assert_eq!(
+        read["secret_use_envelope_b64url"],
+        answer["params"]["envelope_b64url"]
+    );
+    assert_eq!(
+        read["secret_use_signature_b64url"],
+        answer["params"]["signature_b64url"]
+    );
+    read
+}
+
+/// Translate an operator answer when the corpus has no corresponding requester read.
+fn operator_answer(card: &Value) -> Value {
+    let mut read = json!({"state":card["state"], "kind":card["kind"],
+        "elicitation_id":card["elicitationId"], "answered_choice_id":card["answeredChoiceId"]});
+    let answer = &card["secretUseAnswer"];
+    for (operator, requester) in [
+        ("envelope_b64url", "secret_use_envelope_b64url"),
+        ("signature_b64url", "secret_use_signature_b64url"),
+    ] {
+        if let Some(value) = answer.get(operator) {
+            read[requester] = value.clone();
+        }
+    }
+    read
 }
 
 /// Apply one consent feed page holding `record`, then verify waiting local answers.
@@ -512,41 +622,169 @@ fn recorded_fleet_samples_are_the_pinned_approvals_corpus() {
 }
 
 #[test]
-fn recorded_ssh_and_sudo_filings_and_phone_answers_replay_byte_for_byte() {
-    // SSH: the vault files Approvals' recorded statement and accepts the phone's `once`.
-    let (_root, store) = setup("fleet-ssh-recorded", SSH_MACHINE);
-    assert_eq!(sign(&store), approval_required());
+fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
+    let (_root, store) = setup("fleet-ssh-agentless-preparation", SSH_MACHINE);
+    let mut call = ssh_call().as_secret_use();
+    call.agent_id = None;
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
     let filing = recorded_json("local-v2-ssh-filing.json");
-    let item = &filing["params"]["secret_use"]["items"][0];
-    let bytes = adopt_request_id(&store, item["request_id"].as_str().unwrap());
+    let bytes = decoded(&filing["params"]["secret_use"]["items"][0]["statement_b64url"]);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    let before = count(&store, "SELECT count(*) FROM audit_log");
+    let outcome = store
+        .fenced_write(|tx| {
+            prepare(
+                tx,
+                &FleetRecordTransaction::for_read(tx, &store),
+                &guard,
+                None,
+                &call.scope,
+                &call,
+                CardSubject::SshKey {
+                    incarnation: KEY_INCARNATION,
+                    fingerprint: statement["key"]["fingerprint"].as_str().unwrap(),
+                },
+                NOW,
+            )
+        })
+        .unwrap();
+    assert_eq!(outcome, Err(agent_secret::SecretError::NotFound));
+    assert_eq!(count(&store, "SELECT count(*) FROM secret_agent_cards"), 0);
     assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        String::from_utf8(decoded(&item["statement_b64url"])).unwrap()
+        count(&store, "SELECT count(*) FROM secret_filed_requests"),
+        0
     );
-    let body = file_with_approvals(&store, item["request_id"].as_str().unwrap(), "el_1");
-    assert_eq!(body["kind"], "secret_use");
-    assert!(body.get("grant").is_none());
-    let answer = recorded_json("local-v2-ssh-requester-get.json")["reply"]["result"].clone();
-    assert_eq!(answer["answered_choice_id"], "allow");
-    feed_and_settle(&store, SSH_MACHINE, answer);
-    assert_signed(&sign(&store));
-    assert_eq!(sign(&store), approval_required());
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM secret_prepared_records"),
+        0
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM audit_log"), before);
+}
 
-    // Sudo: the same local-only card kind, answered `allow` the same way.
+/// Install an already-filed transport fixture so the real answer intake and verifier can
+/// use its statement bytes. No request goes through preparation or filing.
+fn load_agentless_card(store: &EncryptedStore, body: &Value, read: &Value) {
+    let item = &body["secret_use"]["items"][0];
+    let id = item["request_id"].as_str().unwrap();
+    let bytes = decoded(&item["statement_b64url"]);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement.get("agent_id"), Some(&Value::Null));
+    assert_eq!(statement["request_id"], id);
+    assert_eq!(body["dedup_key"], id);
+    assert_eq!(
+        agent_secret::use_statement_mode(&statement),
+        Some(agent_secret::UseStatementMode::Fleet)
+    );
+    let expiry = statement["request_expires_at_ms"].as_i64().unwrap();
+    let local_program = statement["v"] == agent_secret::LOCAL_USE_STATEMENT_FLEET;
+    if local_program {
+        assert_eq!(statement["durations"], json!(["once"]));
+    }
+    let (name, incarnation, destination) = if statement["program"] == "ssh" {
+        let fingerprint = statement["key"]["fingerprint"].as_str().unwrap();
+        (
+            KEY,
+            KEY_INCARNATION,
+            ssh_destination(KEY, KEY_INCARNATION, fingerprint),
+        )
+    } else {
+        let secret = &statement["secret"];
+        let destination = if local_program {
+            json!({"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]})
+        } else {
+            statement["use"].clone()
+        };
+        (
+            secret["name"].as_str().unwrap(),
+            secret["incarnation"].as_str().unwrap(),
+            destination.to_string(),
+        )
+    };
+    let scope = asking();
+    store.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO secret_filed_requests (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
+             VALUES (?1,?2,?3,?4,'fleet',?5)",
+            rusqlite::params![id, bytes, sha256_hex_of_bytes(&bytes), expiry, destination],
+        )?;
+        tx.execute(
+            "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,secret_name,incarnation,
+                 asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,card_id,attempts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'scope',?10,?11,?12,?13,1)",
+            rusqlite::params![id, FLEET, SSH_MACHINE, name, incarnation, scope.owner, scope.kind,
+                scope.scope_ref, sql_i64(scope.epoch)?, serde_json::to_vec(body).unwrap(), expiry,
+                local_program, read["elicitation_id"].as_str().unwrap()],
+        )?;
+        tx.execute(
+            "INSERT INTO secret_filed_request_generations (request_id,fingerprint,registration_generation)
+               SELECT ?1,fingerprint,registration_generation FROM fleet_counted_device_keys WHERE state='counting'",
+            [id],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(open_card(store), (id.into(), bytes));
+}
+
+#[test]
+fn recorded_agentless_cards_are_transport_only() {
+    for (name, suffix, once) in [
+        ("local-v2-ssh", "answer", true),
+        ("null-agent-local-v2-ssh", "allow", true),
+        ("null-agent-v4", "allow", true),
+        ("null-agent-local-v2-sudo", "allow", false),
+    ] {
+        let filing = pinned_json(&format!("{name}-filing.json"));
+        let body = &filing["params"];
+        let read = recorded_allow(name, suffix, body);
+        assert_eq!(
+            read["elicitation_id"],
+            filing["reply"]["result"]["elicitation_id"]
+        );
+        if !once {
+            assert_eq!(read["answered_surface"], "operator_app");
+            assert!(read.get("secret_use_envelope_b64url").is_none());
+            assert!(read.get("secret_use_signature_b64url").is_none());
+        }
+        let (_root, store) = if name == "null-agent-v4" {
+            LocalDesktop::AgentSecret.vault(name)
+        } else if name == "null-agent-local-v2-sudo" {
+            LocalDesktop::Sudo.vault(name)
+        } else {
+            setup(name, SSH_MACHINE)
+        };
+        load_agentless_card(&store, body, &read);
+        assert_settlement(&store, SSH_MACHINE, read, once.then_some("once"));
+        if name.ends_with("ssh") {
+            assert_signed(&sign(&store));
+            assert_eq!(sign(&store), approval_required());
+        }
+    }
+
+    // The local Desktop declined a separate v4 card. The sample only records the
+    // Desktop's read, so translate its choice and card ID to the vault's feed fields.
+    let answer = pinned_json("null-agent-v4-decline.json");
+    let card = &answer["reply"]["result"]["elicitation"];
+    assert_eq!(card["requesterLabel"], "reserved:claustrum");
+    assert_eq!(card["kind"], "secret_use");
+    let body = json!({"dedup_key":card["dedupKey"], "kind":card["kind"],
+        "secret_use":{"items":card["secretUse"]["items"]}});
+    assert_eq!(card["answeredSurface"], "operator_app");
+    assert_eq!(card["answeredChoiceId"], "decline");
+    assert_eq!(answer["params"]["choiceId"], card["answeredChoiceId"]);
+    let read = operator_answer(card);
+    let (_root, store) = LocalDesktop::AgentSecret.vault("null-agent-v4-decline");
+    load_agentless_card(&store, &body, &read);
+    assert_settlement(&store, SSH_MACHINE, read, None);
+}
+
+#[test]
+fn recorded_sudo_filing_and_phone_answer_replay_byte_for_byte() {
     let (_root, store) = setup("fleet-sudo-recorded", SUDO_MACHINE);
     seed_sudo(&store);
     assert_eq!(use_sudo(&store), None);
-    let filing = recorded_json("local-v2-filing.json");
-    let item = &filing["params"]["secret_use"]["items"][0];
-    let bytes = adopt_request_id(&store, item["request_id"].as_str().unwrap());
-    assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        String::from_utf8(decoded(&item["statement_b64url"])).unwrap()
-    );
-    file_with_approvals(&store, item["request_id"].as_str().unwrap(), "el_1");
-    let answer = recorded_json("local-v2-requester-get.json")["reply"]["result"].clone();
-    assert_eq!(answer["answered_choice_id"], "allow");
-    feed_and_settle(&store, SUDO_MACHINE, answer);
+    let body = file_sample(&store, "local-v2");
+    let answer = recorded_allow("local-v2", "answer", &body);
+    assert_settlement(&store, SUDO_MACHINE, answer, Some("once"));
     assert_eq!(use_sudo(&store).unwrap()["status"], "released");
 }
 
@@ -564,6 +802,26 @@ fn a_fleet_ssh_statement_offering_more_than_once_is_refused() {
         agent_secret::check_fleet_ssh_durations(&hour["statement"]),
         Err(agent_secret::SecretError::InvalidParams)
     );
+    let refusals = pinned_json("local-v2-ssh-fleet-durations-refusal.json");
+    let cases = refusals["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for (case, expected) in cases
+        .iter()
+        .zip([json!(["once", "session"]), json!(["session"])])
+    {
+        let item = &case["request"]["params"]["secret_use"]["items"][0];
+        let statement: Value = serde_json::from_slice(&decoded(&item["statement_b64url"])).unwrap();
+        assert_eq!(statement, case["statement"]);
+        assert_eq!(statement["durations"], expected);
+        assert_eq!(
+            case["request"]["reply"]["error"]["code"],
+            "elicitation_invalid_request"
+        );
+        assert_eq!(
+            agent_secret::check_fleet_ssh_durations(&statement),
+            Err(agent_secret::SecretError::InvalidParams)
+        );
+    }
     let filing = recorded_json("local-v2-ssh-filing.json");
     let accepted: Value = serde_json::from_slice(&decoded(
         &filing["params"]["secret_use"]["items"][0]["statement_b64url"],
@@ -622,7 +880,7 @@ fn seed_secret(
                 path_prefix: text("path_prefix"),
                 location: location.map(str::to_owned),
                 origin: text("origin"),
-                rules: None,
+                rules: fields.get("rules").cloned(),
                 origins: None,
                 program: text("program"),
                 r#use: text("use"),
@@ -719,25 +977,27 @@ fn recorded_v4_flat_filings_are_the_statements_the_vault_files() {
     let api_key = "agent_api_key";
     let cases = [
         (
-            "v4-flat-host-filing.json",
+            "v4-flat-host",
             (
                 api_key,
                 json!({"host":"api.example.test"}),
                 Some("authorization_bearer"),
             ),
             api_target("/v1/models"),
+            "session",
         ),
         (
-            "v4-flat-prefix-filing.json",
+            "v4-flat-prefix",
             (
                 api_key,
                 json!({"host":"api.example.test","path_prefix":"/repos/a"}),
                 Some("header:X-Api-Key"),
             ),
             api_target("/repos/a/issues"),
+            "once",
         ),
         (
-            "v4-flat-login-filing.json",
+            "v4-flat-login",
             (
                 "site_login",
                 json!({"origin":"https://login.example.test"}),
@@ -746,10 +1006,11 @@ fn recorded_v4_flat_filings_are_the_statements_the_vault_files() {
             UseTarget::SiteLogin {
                 origin: "https://login.example.test".into(),
             },
+            "once",
         ),
     ];
-    for (sample, (kind, fields, location), target) in cases {
-        let (_root, store) = setup(sample.trim_end_matches(".json"), SSH_MACHINE);
+    for (sample, (kind, fields, location), target, duration) in cases {
+        let (_root, store) = setup(sample, SSH_MACHINE);
         let material = if kind == api_key {
             agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec()))
         } else {
@@ -765,22 +1026,17 @@ fn recorded_v4_flat_filings_are_the_statements_the_vault_files() {
             (kind, &fields, location),
             material,
         );
-        // An identified head's card: the vault files this statement as the card's local
-        // choice, beside the fleet grants it prepares for the same head.
+        // The recordings are local-only cards, not the combined cards with fleet grants.
+        // The statement still names the agent from the call.
         let scope = asking();
         let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
             scope: &scope,
-            agent_id: Some("agent-A"),
+            agent_id: None,
         };
         file_agent_card(&store, stamp, &scope, &agent_call(asking(), target));
-        let filing = pinned_json(sample);
-        let item = &filing["params"]["secret_use"]["items"][0];
-        let bytes = adopt_request_id(&store, item["request_id"].as_str().unwrap());
-        assert_eq!(
-            String::from_utf8(bytes).unwrap(),
-            String::from_utf8(decoded(&item["statement_b64url"])).unwrap(),
-            "{sample}"
-        );
+        let body = file_sample(&store, sample);
+        let answer = recorded_allow(sample, "answer", &body);
+        assert_settlement(&store, SSH_MACHINE, answer, Some(duration));
     }
 }
 
@@ -809,23 +1065,359 @@ fn recorded_vault_worker_filing_is_the_card_the_vault_files() {
     };
     let call = agent_call(worker.clone(), api_target("/v1/models"));
     file_agent_card(&store, stamp, &worker, &call);
-    let (filed, statement) = open_card(&store);
+    let body = file_sample(&store, "vault-worker");
+    let get = pinned_json("vault-worker-get.json");
+    assert_operator_card(&get["reply"]["result"], &body);
+    let resend = pinned_json("vault-worker-resend.json");
+    assert_eq!(body, resend["params"]);
+}
 
-    // The request id is the only random member of the card. It is the dedup key, the
-    // item's id and the statement's `request_id`; give all three the recorded id. The
-    // card's stored body keeps the id it was filed under, so the body is rewritten here.
-    let recorded = pinned_json("vault-worker-filing.json");
-    let id = recorded["params"]["dedup_key"].as_str().unwrap();
-    let adopted = adopt_request_id(&store, id);
-    let mut params = file_with_approvals(&store, id, "el_1");
-    assert_eq!(params["dedup_key"], json!(filed));
-    params["dedup_key"] = json!(id);
-    let item = &mut params["secret_use"]["items"][0];
-    assert_eq!(item["request_id"], json!(filed));
-    assert_eq!(decoded(&item["statement_b64url"]), statement);
-    item["request_id"] = json!(id);
-    item["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(adopted));
-    assert_eq!(params, recorded["params"]);
+/// One of Approvals' `local-desktop-*` sample sets: fleet cards this computer's vault filed
+/// and this computer's trusted Desktop answered with a bare choice, through Approvals'
+/// `consent.answer`, after the vault's own operator route authorized the `allow`.
+#[derive(Clone, Copy, Debug)]
+enum LocalDesktop {
+    /// A v4 agent-secret statement for the API key `key` under extended `rules`.
+    AgentSecret,
+    /// A local v2 `sudo` statement offering only `once`.
+    Sudo,
+}
+
+impl LocalDesktop {
+    const ALL: [Self; 2] = [Self::AgentSecret, Self::Sudo];
+
+    /// The sample `local-desktop-<set>-<suffix>.json`, checked against `SHA256SUMS`.
+    fn sample(self, suffix: &str) -> Value {
+        let set = match self {
+            Self::AgentSecret => "v4",
+            Self::Sudo => "local-v2",
+        };
+        pinned_json(&format!("local-desktop-{set}-{suffix}.json"))
+    }
+
+    /// The vault's recorded `consent.get` of an answered card: `allow` reads card `el_1`
+    /// and `decline` reads card `el_2`.
+    fn vault_read(self, choice: &str) -> Value {
+        self.sample(&format!("{choice}-requester-get"))["reply"]["result"].clone()
+    }
+
+    fn call(self) -> SecretUse {
+        match self {
+            Self::AgentSecret => agent_call(asking(), api_target("/repos/a/issues")),
+            Self::Sudo => sudo_call(),
+        }
+    }
+
+    /// A fleet vault on the computer the samples name (both sets name `SSH_MACHINE`), holding
+    /// the secret at the incarnation and scope the samples' statements carry.
+    fn vault(self, tag: &str) -> (TestTempDir, EncryptedStore) {
+        let (root, store) = setup(tag, SSH_MACHINE);
+        match self {
+            Self::AgentSecret => {
+                // Extended `rules` need the multi-host feature.
+                store
+                    .set_secret_multi_host_audited(
+                        true,
+                        AuditCtx::admin(AuditOp::SecretMultiHostSet),
+                    )
+                    .unwrap();
+                seed_secret(
+                    &store,
+                    ("key", AGENT_SECRET_INCARNATION),
+                    (
+                        "agent_api_key",
+                        &json!({"rules":[{"host":"*.example.test","path_prefix":"/repos/a"}]}),
+                        Some("header:X-Api-Key"),
+                    ),
+                    agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+                        b"k".to_vec(),
+                    )),
+                )
+            }
+            Self::Sudo => seed_sudo(&store),
+        }
+        (root, store)
+    }
+
+    /// Ask the vault for the samples' use: the released reply, or `None` while it needs
+    /// approval. The head's stamp names no agent, so the vault prepares no fleet grant and
+    /// files the statement alone as a `secret_use` card, which is the card these samples
+    /// record. (A `sudo` card is filed that way whatever the stamp names.)
+    fn use_secret(self, store: &EncryptedStore) -> Option<Value> {
+        let scope = asking();
+        let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+            scope: &scope,
+            agent_id: None,
+        };
+        match store
+            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || NOW)
+            .unwrap()
+        {
+            crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
+            crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
+            crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
+        }
+    }
+
+    /// File the card the vault's recorded `read` names: ask for the use, give the card the
+    /// recorded request id, and send it to Approvals under the recorded card id. Returns the
+    /// body the vault sent, with the request id it was filed under replaced by the recorded
+    /// one, and the statement bytes the card now holds.
+    fn file(self, store: &EncryptedStore, read: &Value) -> (Value, Vec<u8>) {
+        assert_eq!(self.use_secret(store), None, "{self:?}");
+        assert_eq!(open_cards(store), 1);
+        file_under_recorded_ids(
+            store,
+            read["dedup_key"].as_str().unwrap(),
+            read["elicitation_id"].as_str().unwrap(),
+        )
+    }
+}
+
+fn grants(store: &EncryptedStore) -> i64 {
+    count(store, "SELECT COUNT(*) FROM secret_grants")
+}
+
+fn assert_settlement(store: &EncryptedStore, machine: &str, read: Value, duration: Option<&str>) {
+    feed_and_settle(store, machine, read);
+    assert_eq!(open_cards(store), 0);
+    assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+    assert_eq!(grants(store), i64::from(duration.is_some()));
+    assert_eq!(once_grants(store), i64::from(duration == Some("once")));
+    assert_eq!(
+        count(
+            store,
+            "SELECT COUNT(*) FROM secret_grants WHERE duration='session'"
+        ),
+        i64::from(duration == Some("session"))
+    );
+}
+
+#[test]
+fn recorded_v4_filing_and_paired_allows_replay_byte_for_byte() {
+    let set = LocalDesktop::AgentSecret;
+    let (_root, store) = set.vault("v4-phone-allow");
+    assert_eq!(set.use_secret(&store), None);
+    let body = file_sample(&store, "v4");
+    let read = recorded_allow("v4", "answer", &body);
+    assert_settlement(&store, SSH_MACHINE, read, Some("session"));
+
+    let (_root, store) = set.vault("v4-paired-desktop-allow");
+    assert_eq!(set.use_secret(&store), None);
+    let body = file_sample(&store, "v4");
+    let answer = pinned_json("paired-desktop-v4-allow.json");
+    let card = &answer["reply"]["result"]["elicitation"];
+    assert_operator_card(card, &body);
+    assert_eq!(card["answeredDevice"], "55555555555555555555555555555555");
+    assert_eq!(card["answeredChoiceId"], "allow");
+    let read = operator_answer(card);
+    assert_eq!(
+        read["secret_use_envelope_b64url"],
+        answer["params"]["envelope_b64url"]
+    );
+    assert_eq!(
+        read["secret_use_signature_b64url"],
+        answer["params"]["signature_b64url"]
+    );
+    assert_settlement(&store, SSH_MACHINE, read, Some("session"));
+}
+
+#[test]
+fn recorded_paired_v4_declines_close_the_card_without_a_grant() {
+    for (sample, device) in [
+        (
+            "paired-phone-v4-decline",
+            "11111111111111111111111111111111",
+        ),
+        (
+            "paired-desktop-v4-decline",
+            "55555555555555555555555555555555",
+        ),
+    ] {
+        let set = LocalDesktop::AgentSecret;
+        let (_root, store) = set.vault(sample);
+        assert_eq!(set.use_secret(&store), None);
+        let body = file_sample(&store, "v4");
+        let sample = pinned_json(&format!("{sample}.json"));
+        let card = &sample["answer"]["reply"]["result"]["elicitation"];
+        let read = sample["requester_get"]["reply"]["result"].clone();
+        assert_operator_card(card, &body);
+        assert_requester_card(&read, &body);
+        assert_eq!(read["elicitation_id"], card["elicitationId"]);
+        assert_eq!(read["answered_device"], device);
+        assert_eq!(card["answeredDevice"], device);
+        assert_eq!(card["answeredChoiceId"], "decline");
+        assert_eq!(read["answered_choice_id"], "decline");
+        assert_eq!(read["secret_use_answer"], card["secretUseAnswer"]);
+        assert!(read.get("secret_use_envelope_b64url").is_none());
+        assert!(read.get("secret_use_signature_b64url").is_none());
+        assert_settlement(&store, SSH_MACHINE, read, None);
+        assert_eq!(set.use_secret(&store), None);
+        assert_ne!(open_card(&store).0, body["dedup_key"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn recorded_unsigned_paired_answer_cannot_grant() {
+    let set = LocalDesktop::AgentSecret;
+    let (_root, store) = set.vault("v4-unsigned");
+    assert_eq!(set.use_secret(&store), None);
+    let body = file_sample(&store, "v4");
+    let get = pinned_json("v4-unsigned-get.json");
+    let card = &get["reply"]["result"];
+    assert_operator_card(card, &body);
+    assert_eq!(card["state"], "pending");
+    let answer = pinned_json("v4-unsigned-answer.json");
+    let params = &answer["params"];
+    assert_eq!(
+        answer["reply"]["error"]["code"],
+        "elicitation_invalid_answer"
+    );
+    assert_eq!(params["elicitationId"], card["elicitationId"]);
+    assert!(params.get("signature_b64url").is_none());
+    // Approvals left the card pending. Even if an answer with that unsigned envelope
+    // arrived in the feed, the vault would grant nothing.
+    assert_settlement(
+        &store,
+        SSH_MACHINE,
+        json!({"state":"answered", "kind":card["kind"],
+        "elicitation_id":card["elicitationId"], "answered_choice_id":params["choiceId"],
+        "secret_use_envelope_b64url":params["envelope_b64url"]}),
+        None,
+    );
+}
+
+#[test]
+fn recorded_local_desktop_cards_are_the_cards_the_vault_files() {
+    for set in LocalDesktop::ALL {
+        for choice in ["allow", "decline"] {
+            let read = set.vault_read(choice);
+            let (_root, store) = set.vault(&format!("local-desktop-{set:?}-{choice}"));
+            let (body, _) = set.file(&store, &read);
+            // Approvals' read returns the vault's filing as sent: its kind, its dedup key
+            // (the request id) and the statement bytes.
+            assert_eq!(
+                body,
+                json!({"kind":read["kind"],"dedup_key":read["dedup_key"],
+                    "secret_use":read["secret_use"]}),
+                "{set:?} {choice}"
+            );
+            assert_eq!(read["requester_label"], "reserved:claustrum");
+        }
+        // The Desktop reviewed and answered those same statement bytes.
+        let items = |choice: &str| set.vault_read(choice)["secret_use"]["items"].clone();
+        let list = set.sample("list")["reply"]["result"]["records"].clone();
+        let desktop_reads = [
+            ("allow", list[0].clone()),
+            ("decline", list[1].clone()),
+            ("allow", set.sample("get")["reply"]["result"].clone()),
+            (
+                "allow",
+                set.sample("allow")["reply"]["result"]["elicitation"].clone(),
+            ),
+            (
+                "decline",
+                set.sample("decline")["reply"]["result"]["elicitation"].clone(),
+            ),
+        ];
+        for (choice, card) in desktop_reads {
+            assert_eq!(
+                card["secretUse"]["items"],
+                items(choice),
+                "{set:?} {choice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recorded_local_desktop_allow_settles_the_operator_route_grant() {
+    for set in LocalDesktop::ALL {
+        let read = set.vault_read("allow");
+        assert_eq!(read["answered_choice_id"], "allow");
+        assert_eq!(read["answered_surface"], "operator_app");
+        for unsigned in [
+            "secret_use_answer",
+            "secret_use_envelope_b64url",
+            "secret_use_signature_b64url",
+        ] {
+            assert!(read.get(unsigned).is_none(), "{set:?} {unsigned}");
+        }
+
+        // The trusted Desktop first authorizes the `allow` through the vault's operator
+        // route: an unsigned `secret.approve` claim naming this computer, committed after
+        // the Desktop confirmed it.
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-operator-allow"));
+        let (_, statement) = set.file(&store, &read);
+        let id = read["dedup_key"].as_str().unwrap();
+        store
+            .set_secret_desktop_confirm_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            )
+            .unwrap();
+        let claim = envelope(id, &statement, "once", SSH_MACHINE);
+        let DesktopApprovalCheck::Confirm(plan) = store
+            .check_desktop_approval(
+                DesktopApprovalOp::Secret,
+                claim,
+                Some(read["elicitation_id"].as_str().unwrap().into()),
+                NOW,
+            )
+            .unwrap()
+        else {
+            panic!("the trusted Desktop answers a {set:?} card unsigned");
+        };
+        assert_eq!(
+            store.commit_desktop_approval(plan, || NOW).unwrap(),
+            json!({"results":[{"request_id":id,"outcome":"granted"}]})
+        );
+        assert_eq!(once_grants(&store), 1, "{set:?}");
+
+        // The vault then reads Approvals' record of the choice-only `allow`. It holds no
+        // envelope, so it adds nothing to the operator route's grant and takes nothing away.
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 1, "{set:?}");
+        assert_eq!(once_grants(&store), 1, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+        assert!(set.use_secret(&store).is_some(), "{set:?}");
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+
+        // Without the operator route the same recorded `allow` grants nothing: it closes the
+        // card, and the next use files a new one.
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-choice-only"));
+        set.file(&store, &read);
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        assert_ne!(open_card(&store).0, id, "{set:?}");
+    }
+}
+
+#[test]
+fn recorded_local_desktop_decline_closes_the_card_without_a_grant() {
+    for set in LocalDesktop::ALL {
+        let read = set.vault_read("decline");
+        assert_eq!(read["answered_choice_id"], "decline");
+        assert_eq!(read["answered_surface"], "operator_app");
+        let (_root, store) = set.vault(&format!("local-desktop-{set:?}-decline"));
+        set.file(&store, &read);
+        feed_and_settle(&store, SSH_MACHINE, read.clone());
+        assert_eq!(grants(&store), 0, "{set:?}");
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        // A card filed without a head's fleet grant leaves no cooldown: the next use files a
+        // new card at once.
+        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        assert_eq!(open_cards(&store), 1, "{set:?}");
+        assert_ne!(
+            open_card(&store).0,
+            read["dedup_key"].as_str().unwrap(),
+            "{set:?}"
+        );
+    }
 }
 
 /// A fresh fleet vault whose only open card has been sent to Approvals as `card-1`, with

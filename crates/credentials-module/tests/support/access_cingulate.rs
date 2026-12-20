@@ -271,6 +271,23 @@ fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
     reply
 }
 
+fn assert_no_fleet_use_rows(db: &rusqlite::Connection) {
+    for table in [
+        "secret_agent_cards",
+        "secret_prepared_records",
+        "secret_filed_requests",
+        "secret_pending_requests",
+        "secret_head_stamps",
+    ] {
+        let rows: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0, "unexpected rows in {table}");
+    }
+}
+
 async fn fleet_agent_card_pass(f: &Fixture, ack: &mut Option<i64>) {
     let outbound = f.client();
     wait_for_signal(run_pass(
@@ -613,7 +630,11 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
     let head = fleet_agent_card_head("H", 1);
     let child = |scope, kind| {
         let mut attributes = ScopeAttributes::new();
-        attributes.on_behalf_of_agent = Some("review-agent".into());
+        if kind == ScopeKind::Worker {
+            attributes.on_behalf_of_agent = Some("review-agent".into());
+        } else {
+            attributes.agent_id = Some("review-agent".into());
+        }
         ScopeStamp::new(owner.clone(), scope, 1, kind)
             .with_parent(Some(ScopeParent::new(owner.clone(), "H", 1)))
             .with_parent_state(Some(ParentState::Linked))

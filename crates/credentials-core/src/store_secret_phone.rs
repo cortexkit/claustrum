@@ -1153,6 +1153,7 @@ fn listed_agent_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 /// Every stored secret with the members both listing modes share (name, kind, incarnation,
 /// state and its scope fields), ordered by name.
 fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
+    let local_only = super::this_computer_only::secret_names(tx)?;
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
     let secrets = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
@@ -1169,6 +1170,11 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
             for (index,key) in [(4,"host"),(5,"path_prefix"),(6,"location"),(7,"origin")] {
                 if let Some(text) = r.get::<_,Option<String>>(index)? { value[key]=json!(text); }
             }
+        }
+        // Present only on a marked secret, never `false`, so unmarked rows keep the
+        // bytes they had before the mark existed.
+        if local_only.contains(value["name"].as_str().expect("secret name")) {
+            value["this_computer_only"] = json!(true);
         }
         Ok(value)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;

@@ -1135,6 +1135,52 @@ mod secret_home_vectors {
         assert_delete_counts(&rig, (2, 0, 1, 0));
     }
 
+    /// The Desktop Secrets page asks for the same delete statement as the phone. A synced
+    /// name whose computers hold different values gets no statement; one whose computers
+    /// hold the same value gets a statement naming every version, and it can be granted.
+    #[tokio::test]
+    async fn desktop_secrets_delete_statement_refuses_differing_synced_values() {
+        use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, store::{SyncApplyOutcome, SyncReadContext}};
+        for (seed, studio_key) in [(241, &b"fixture-studio"[..]), (242, &b"fixture-laptop"[..])] {
+            let rig = Rig::new(seed).await;
+            secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+            rig.bind_direct(Some(DESKTOP_APP)).await;
+            rig.set_self(SELF_MEMBER);
+            let publish = |owner: &str, item_id: &str, key: &[u8]| {
+                let material = deposit_plaintext(&SecretMaterial::ApiKey(key.to_vec().into()));
+                let list = json!({"kind":"list","generation":"1","items":[{
+                    "item_id":item_id,"owner":owner,"created_at_ms":DESKTOP_SAMPLE_TIME_MS,
+                    "name":{"domain":"secret","id":DESKTOP_SECRET_NAME},"version":1,
+                    "value":{"kind":"agent_api_key","scope":{"host":"x.test","path_prefix":"/demo","location":"authorization_bearer"},
+                        "material":base64::engine::general_purpose::STANDARD.encode(material.expose())}
+                }],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+                assert_eq!(rig.store.apply_verified_sync_list(&SyncReadContext {
+                    fingerprint:owner, stream_key:"fixture", writer_box:owner, own_box:"cccccccccccccccccccccccccccccccc", generation:1,
+                }, &serde_json::to_vec(&list).unwrap()).unwrap(), SyncApplyOutcome::Applied);
+            };
+            publish("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "11111111111111111111111111111111", b"fixture-laptop");
+            publish("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "22222222222222222222222222222222", studio_key);
+            let reply = result(&rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, json!({"name":DESKTOP_SECRET_NAME})).await);
+            if studio_key == b"fixture-studio" {
+                assert_eq!(reply, credentials_core::agent_secret::SecretError::SyncConflictUnresolved.body());
+                assert_delete_counts(&rig, (1, 0, 0, 0));
+                continue;
+            }
+            let statement: serde_json::Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD.decode(reply["statement_b64url"].as_str().unwrap()).unwrap(),
+            ).unwrap();
+            assert_eq!(statement["items"], json!([
+                {"item_id":"11111111111111111111111111111111","version":1},
+                {"item_id":"22222222222222222222222222222222","version":1},
+            ]));
+            enable_dev_delete(&rig);
+            let commit = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, unsigned_commit(&delete_envelope(&reply))).await;
+            assert_eq!(result(&commit)["results"][0]["outcome"], "granted");
+            let remaining: i64 = rig.db().query_row("SELECT count(*) FROM agent_secrets", [], |r| r.get(0)).unwrap();
+            assert_eq!(remaining, 0);
+        }
+    }
+
     fn assert_delete_counts(rig: &Rig, expected: (i64, i64, i64, i64)) {
         let counts = rig.db().query_row(
             "SELECT (SELECT count(*) FROM agent_secrets), (SELECT count(*) FROM secret_grants),

@@ -1,0 +1,979 @@
+{
+  "cases": {
+    "google-workspace_account_changed": {
+      "authorize_url_scopes": {
+        "parameter": "scope",
+        "value": "email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/tasks openid"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/tasks",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/tasks",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-rescope-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdocuments+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Ftasks+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/documents"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "reason": "account_changed"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "google-workspace_added_scopes": {
+      "authorize_url_scopes": {
+        "parameter": "scope",
+        "value": "email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/tasks openid"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/tasks",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/gmail.send",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-rescope-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Ftasks+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/tasks",
+            "https://www.googleapis.com/auth/drive.readonly"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:google-workspace:own-client-rescope",
+          "identity": {
+            "account_id": "synthetic-rescope-google-subject",
+            "email": "rescope@example.test"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    },
+    "google-workspace_login_port_busy": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "login_port_busy",
+              "message": "The local login port is unavailable."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/tasks",
+            "https://www.googleapis.com/auth/drive.readonly"
+          ]
+        }
+      }
+    },
+    "google-workspace_not_found": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:removed",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/tasks",
+            "https://www.googleapis.com/auth/drive.readonly"
+          ]
+        }
+      }
+    },
+    "google-workspace_not_found_by_id": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:removed",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/tasks",
+            "https://www.googleapis.com/auth/drive.readonly"
+          ]
+        }
+      }
+    },
+    "google-workspace_scope_not_allowed_malformed": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "scope_not_allowed",
+              "message": "Request at most 64 allowed Google Workspace scopes."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "gmail.send"
+          ]
+        }
+      }
+    },
+    "google-workspace_scope_not_allowed_over_64": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "scope_not_allowed",
+              "message": "Request at most 64 allowed Google Workspace scopes."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/fixture.scope-01",
+            "https://www.googleapis.com/auth/fixture.scope-02",
+            "https://www.googleapis.com/auth/fixture.scope-03",
+            "https://www.googleapis.com/auth/fixture.scope-04",
+            "https://www.googleapis.com/auth/fixture.scope-05",
+            "https://www.googleapis.com/auth/fixture.scope-06",
+            "https://www.googleapis.com/auth/fixture.scope-07",
+            "https://www.googleapis.com/auth/fixture.scope-08",
+            "https://www.googleapis.com/auth/fixture.scope-09",
+            "https://www.googleapis.com/auth/fixture.scope-10",
+            "https://www.googleapis.com/auth/fixture.scope-11",
+            "https://www.googleapis.com/auth/fixture.scope-12",
+            "https://www.googleapis.com/auth/fixture.scope-13",
+            "https://www.googleapis.com/auth/fixture.scope-14",
+            "https://www.googleapis.com/auth/fixture.scope-15",
+            "https://www.googleapis.com/auth/fixture.scope-16",
+            "https://www.googleapis.com/auth/fixture.scope-17",
+            "https://www.googleapis.com/auth/fixture.scope-18",
+            "https://www.googleapis.com/auth/fixture.scope-19",
+            "https://www.googleapis.com/auth/fixture.scope-20",
+            "https://www.googleapis.com/auth/fixture.scope-21",
+            "https://www.googleapis.com/auth/fixture.scope-22",
+            "https://www.googleapis.com/auth/fixture.scope-23",
+            "https://www.googleapis.com/auth/fixture.scope-24",
+            "https://www.googleapis.com/auth/fixture.scope-25",
+            "https://www.googleapis.com/auth/fixture.scope-26",
+            "https://www.googleapis.com/auth/fixture.scope-27",
+            "https://www.googleapis.com/auth/fixture.scope-28",
+            "https://www.googleapis.com/auth/fixture.scope-29",
+            "https://www.googleapis.com/auth/fixture.scope-30",
+            "https://www.googleapis.com/auth/fixture.scope-31",
+            "https://www.googleapis.com/auth/fixture.scope-32",
+            "https://www.googleapis.com/auth/fixture.scope-33",
+            "https://www.googleapis.com/auth/fixture.scope-34",
+            "https://www.googleapis.com/auth/fixture.scope-35",
+            "https://www.googleapis.com/auth/fixture.scope-36",
+            "https://www.googleapis.com/auth/fixture.scope-37",
+            "https://www.googleapis.com/auth/fixture.scope-38",
+            "https://www.googleapis.com/auth/fixture.scope-39",
+            "https://www.googleapis.com/auth/fixture.scope-40",
+            "https://www.googleapis.com/auth/fixture.scope-41",
+            "https://www.googleapis.com/auth/fixture.scope-42",
+            "https://www.googleapis.com/auth/fixture.scope-43",
+            "https://www.googleapis.com/auth/fixture.scope-44",
+            "https://www.googleapis.com/auth/fixture.scope-45",
+            "https://www.googleapis.com/auth/fixture.scope-46",
+            "https://www.googleapis.com/auth/fixture.scope-47",
+            "https://www.googleapis.com/auth/fixture.scope-48",
+            "https://www.googleapis.com/auth/fixture.scope-49",
+            "https://www.googleapis.com/auth/fixture.scope-50",
+            "https://www.googleapis.com/auth/fixture.scope-51",
+            "https://www.googleapis.com/auth/fixture.scope-52",
+            "https://www.googleapis.com/auth/fixture.scope-53",
+            "https://www.googleapis.com/auth/fixture.scope-54",
+            "https://www.googleapis.com/auth/fixture.scope-55",
+            "https://www.googleapis.com/auth/fixture.scope-56",
+            "https://www.googleapis.com/auth/fixture.scope-57",
+            "https://www.googleapis.com/auth/fixture.scope-58",
+            "https://www.googleapis.com/auth/fixture.scope-59"
+          ]
+        }
+      }
+    },
+    "google-workspace_scope_not_granted": {
+      "authorize_url_scopes": {
+        "parameter": "scope",
+        "value": "email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/chat.messages https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/tasks openid"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/tasks",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "google-workspace-native"
+        ],
+        "id": "oauth:google-workspace:own-client-rescope",
+        "identity": "rescope@example.test",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Google Workspace",
+        "permissions": [],
+        "scopes": [
+          "email",
+          "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/tasks",
+          "openid"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&include_granted_scopes=true&client_id=synthetic-rescope-workspace-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&scope=email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fchat.messages+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.send+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fspreadsheets+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Ftasks+openid&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:google-workspace:own-client-rescope",
+          "provider": "google-workspace",
+          "replace": true,
+          "scopes": [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/chat.messages"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "missing_scopes": [
+            "https://www.googleapis.com/auth/chat.messages",
+            "https://www.googleapis.com/auth/spreadsheets"
+          ],
+          "reason": "scope_not_granted"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_account_changed": {
+      "authorize_url_scopes": {
+        "parameter": "user_scope",
+        "value": "channels:read,files:read,reactions:read,search:read,users:read"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "files:read",
+          "search:read",
+          "users:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "files:read",
+          "search:read",
+          "users:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "03030303030303030303030303030303",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Cfiles%3Aread%2Creactions%3Aread%2Csearch%3Aread%2Cusers%3Aread&client_id=synthetic-rescope-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "reactions:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "reason": "account_changed"
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_added_scopes": {
+      "authorize_url_scopes": {
+        "parameter": "user_scope",
+        "value": "channels:read,files:read,search:read,users:read"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "files:read",
+          "search:read",
+          "users:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "search:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Cfiles%3Aread%2Csearch%3Aread%2Cusers%3Aread&client_id=synthetic-rescope-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "users:read",
+            "files:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "done",
+          "id": "oauth:slack:own-client-rescope",
+          "identity": {
+            "account_id": "synthetic-team:synthetic-user",
+            "org_name": "Synthetic Workspace"
+          },
+          "notes": []
+        },
+        "frame": "StreamData"
+      }
+    },
+    "slack_login_port_busy": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "login_port_busy",
+              "message": "The local login port is unavailable."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "users:read",
+            "files:read"
+          ]
+        }
+      }
+    },
+    "slack_not_found": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:removed",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "users:read",
+            "files:read"
+          ]
+        }
+      }
+    },
+    "slack_not_found_by_id": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:removed",
+          "replace": true,
+          "scopes": [
+            "users:read",
+            "files:read"
+          ]
+        }
+      }
+    },
+    "slack_scope_not_allowed_malformed": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "scope_not_allowed",
+              "message": "Request at most 64 allowed Slack scopes."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "channels read"
+          ]
+        }
+      }
+    },
+    "slack_scope_not_allowed_over_64": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "scope_not_allowed",
+              "message": "Request at most 64 allowed Slack scopes."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "fixture:scope-01",
+            "fixture:scope-02",
+            "fixture:scope-03",
+            "fixture:scope-04",
+            "fixture:scope-05",
+            "fixture:scope-06",
+            "fixture:scope-07",
+            "fixture:scope-08",
+            "fixture:scope-09",
+            "fixture:scope-10",
+            "fixture:scope-11",
+            "fixture:scope-12",
+            "fixture:scope-13",
+            "fixture:scope-14",
+            "fixture:scope-15",
+            "fixture:scope-16",
+            "fixture:scope-17",
+            "fixture:scope-18",
+            "fixture:scope-19",
+            "fixture:scope-20",
+            "fixture:scope-21",
+            "fixture:scope-22",
+            "fixture:scope-23",
+            "fixture:scope-24",
+            "fixture:scope-25",
+            "fixture:scope-26",
+            "fixture:scope-27",
+            "fixture:scope-28",
+            "fixture:scope-29",
+            "fixture:scope-30",
+            "fixture:scope-31",
+            "fixture:scope-32",
+            "fixture:scope-33",
+            "fixture:scope-34",
+            "fixture:scope-35",
+            "fixture:scope-36",
+            "fixture:scope-37",
+            "fixture:scope-38",
+            "fixture:scope-39",
+            "fixture:scope-40",
+            "fixture:scope-41",
+            "fixture:scope-42",
+            "fixture:scope-43",
+            "fixture:scope-44",
+            "fixture:scope-45",
+            "fixture:scope-46",
+            "fixture:scope-47",
+            "fixture:scope-48",
+            "fixture:scope-49",
+            "fixture:scope-50",
+            "fixture:scope-51",
+            "fixture:scope-52",
+            "fixture:scope-53",
+            "fixture:scope-54",
+            "fixture:scope-55",
+            "fixture:scope-56",
+            "fixture:scope-57",
+            "fixture:scope-58",
+            "fixture:scope-59",
+            "fixture:scope-60",
+            "fixture:scope-61"
+          ]
+        }
+      }
+    },
+    "slack_scope_not_granted": {
+      "authorize_url_scopes": {
+        "parameter": "user_scope",
+        "value": "channels:read,emoji:read,files:read,search:read,usergroups:read,users:read"
+      },
+      "connectors.list_row_after": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "files:read",
+          "search:read",
+          "users:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "connectors.list_row_before": {
+        "added_at_ms": 1755000000000,
+        "category": "connector",
+        "groups": [
+          "connector",
+          "slack-native"
+        ],
+        "id": "oauth:slack:own-client-rescope",
+        "identity": "Synthetic Workspace",
+        "incarnation": "00000000000000000000000000000000",
+        "kind": "account",
+        "label": "own-client-rescope",
+        "name": "Slack",
+        "permissions": [],
+        "scopes": [
+          "channels:read",
+          "files:read",
+          "search:read",
+          "users:read"
+        ],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "02020202020202020202020202020202",
+            "url": "https://slack.com/oauth/v2_user/authorize?user_scope=channels%3Aread%2Cemoji%3Aread%2Cfiles%3Aread%2Csearch%3Aread%2Cusergroups%3Aread%2Cusers%3Aread&client_id=synthetic-rescope-slack-client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth2callback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=fixed-fixture-state"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:slack:own-client-rescope",
+          "provider": "slack",
+          "replace": true,
+          "scopes": [
+            "usergroups:read",
+            "emoji:read"
+          ]
+        }
+      },
+      "terminal": {
+        "body": {
+          "event": "failed",
+          "missing_scopes": [
+            "emoji:read",
+            "usergroups:read"
+          ],
+          "reason": "scope_not_granted"
+        },
+        "frame": "StreamData"
+      }
+    }
+  },
+  "v": "ck-own-client-rescope-samples/v1"
+}

@@ -36,8 +36,9 @@ pub(crate) fn request_scope(value: Value) -> Result<(String, BrokerActionScope),
         scope_ref: stamp.scope_ref.clone(),
         epoch: stamp.scope_epoch,
     };
-    let agent = secret_use::stamp_agent(stamp)
+    let agent = secret_use::stamp_agent(&stamp)
         .filter(|agent| !agent.is_empty())
+        .map(str::to_owned)
         .ok_or(Error::NotFound)?;
     Ok((agent, scope))
 }

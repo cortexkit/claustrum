@@ -14,6 +14,8 @@ use super::{
 
 #[path = "store_fleet_flow_bindings.rs"]
 pub(crate) mod flow_bindings;
+#[path = "store_flow_install_status.rs"]
+mod flow_install_status;
 #[path = "store_fleet_record_grants.rs"]
 mod grants;
 #[path = "store_fleet_record_keys.rs"]

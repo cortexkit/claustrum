@@ -120,6 +120,10 @@ pub(super) fn prepare(
     subject: CardSubject<'_>,
     now: i64,
 ) -> rusqlite::Result<Result<(), SecretError>> {
+    // Admission may have read forwarded mode just before the vault switched to fleet.
+    if call.agent_id.is_none() {
+        return Ok(Err(SecretError::NotFound));
+    }
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
         return Ok(Ok(()));

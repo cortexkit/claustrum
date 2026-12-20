@@ -20,6 +20,7 @@ use credentials_core::{
     admin_approval::ApprovalContext,
     admin_ops::{
         self, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+        ADMIN_OP_SCHEMA_V3,
     },
     agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
     audit::{AuditCtx, AuditOp},
@@ -31,7 +32,7 @@ use credentials_core::{
     signing::public_key_ed25519,
     store::{
         EncryptedStore, SetCategoryMode, StoreOpError, SyncApplyOutcome, SyncReadContext,
-        SyncRejection, SyncResolve,
+        SyncRejection, SyncResolve, SyncResolveCandidate,
     },
     test_support::TestTempDir,
 };
@@ -553,10 +554,66 @@ fn set_local_mark(vault: &Vault, name: &str) -> Result<Value, StoreOpError> {
             credential_id: name.into(),
             this_computer_only: true,
             incarnation: None,
+            items: None,
         },
         "fixture",
         ApprovalContext::Exempt,
     )
+}
+
+/// The v2 setter: keep the key here and delete it from the other computers.
+fn keep_here(
+    vault: &Vault,
+    name: &str,
+    items: Option<Vec<SyncResolveCandidate>>,
+) -> Result<Value, StoreOpError> {
+    admin_ops::apply(
+        &vault.store,
+        AdminOpBody::SetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V2,
+            credential_id: name.into(),
+            this_computer_only: true,
+            incarnation: None,
+            items,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+}
+
+fn reviewed(vault: &Vault, name: &str) -> Option<Vec<SyncResolveCandidate>> {
+    vault.store.sync_items_for("credential", name).unwrap()
+}
+
+fn local_mark(vault: &Vault, name: &str) -> bool {
+    vault
+        .sql
+        .query_row(
+            "SELECT this_computer_only FROM credentials WHERE credential_id = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn mark_audits(vault: &Vault) -> i64 {
+    vault
+        .sql
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE op = 'set_this_computer_only'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn names_sent(sent: &Value) -> Vec<String> {
+    sent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"]["id"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn put_local(vault: &Vault, name: &str, value: &str, mode: StoreMode) {
@@ -810,6 +867,553 @@ async fn this_computer_only_discards_a_seeded_unsent_item_without_notes() {
     assert_eq!(sent["notes"].as_array().unwrap().len(), 0);
     assert!(b.has(KEY, None));
     assert!(b.has(REPLACED, None));
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_keeps_published_keys_here_and_deletes_peer_copies() {
+    const REPLACED: &str = "apikey:openrouter:keep-replaced";
+    const CONTROL: &str = "apikey:openrouter:keep-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    for id in [KEY, REPLACED] {
+        a.create(id, "published value");
+        values(&[b], id, Some("published value")).await;
+    }
+    wait_for_stores(&[a], || {
+        a.sql
+            .query_row("SELECT ever_published FROM sync_state", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    })
+    .await;
+    let before = a.store.meta(KEY).unwrap();
+    let items = reviewed(a, KEY);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        keep_here(a, KEY, items).unwrap()["this_computer_only"],
+        true
+    );
+    // The row, its value, incarnation and record version stay; only the mark changes.
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(a, KEY));
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.backing(KEY).is_none());
+    assert_eq!(mark_audits(a), 1);
+
+    // A marked replacement through `admin.store` v3 follows the same rule.
+    let replace = admin_ops::apply(
+        &a.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V3,
+            id: REPLACED.into(),
+            record: Box::new(key("replaced here only")),
+            audit_op: AdminAuditOp::Overwrite,
+            mode: StoreMode::ReplaceUnconditional,
+            this_computer_only: Some(true),
+            items: reviewed(a, REPLACED),
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    );
+    assert_eq!(replace.unwrap()["stored"], true);
+    assert!(a.has(REPLACED, Some("replaced here only")));
+    assert!(local_mark(a, REPLACED));
+    assert!(a.owned(REPLACED).is_empty());
+
+    for id in [KEY, REPLACED] {
+        values(&[b], id, None).await;
+    }
+    a.create(CONTROL, "after the mark");
+    values(&[b], CONTROL, Some("after the mark")).await;
+    let sent = names_sent(&outgoing(&rig.hub, a, b));
+    assert!(sent.contains(&CONTROL.to_owned()));
+    for id in [KEY, REPLACED] {
+        assert!(!sent.contains(&id.to_owned()), "{id} was published again");
+        assert!(b.has(id, None));
+    }
+    assert!(a.has(KEY, Some("published value")));
+    assert!(a.has(REPLACED, Some("replaced here only")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_on_a_received_copy_keeps_it_and_the_owner_deletes_its_original() {
+    const CONTROL: &str = "apikey:openrouter:keep-receiver-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-receiver").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "owner value");
+    values(&[b], KEY, Some("owner value")).await;
+    assert!(b.owned(KEY).is_empty());
+    let before = b.store.meta(KEY).unwrap();
+    let items = reviewed(b, KEY);
+    assert!(items.is_some());
+    keep_here(b, KEY, items).unwrap();
+    assert!(b.has(KEY, Some("owner value")));
+    assert_eq!(b.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(b, KEY));
+    assert_eq!(b.notes(), 1, "the owner's item needs a delete note");
+    values(&[a], KEY, None).await;
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    // A later round from the owner leaves the kept copy alone.
+    a.create(CONTROL, "after the owner deleted");
+    values(&[b], CONTROL, Some("after the owner deleted")).await;
+    assert!(b.has(KEY, Some("owner value")));
+    assert!(b.owned(KEY).is_empty());
+    assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&KEY.to_owned()));
+    // The owner acknowledged the note and no longer lists the item, so it is pruned.
+    wait_for_stores(&[b], || b.notes() == 0).await;
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_refuses_different_live_values_without_changes() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-conflict").await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "value from a");
+    b.create(KEY, "value from b");
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    wait_for_stores(&[a, b], || {
+        [a, b]
+            .iter()
+            .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
+    })
+    .await;
+    let (a_owned, b_owned) = (a.owned(KEY), b.owned(KEY));
+    let (a_value, b_value) = (a.store.meta(KEY).unwrap(), b.store.meta(KEY).unwrap());
+    let refusal = keep_here(b, KEY, reviewed(b, KEY)).unwrap_err();
+    assert_eq!(refusal.wire_code(), Some("sync_conflict_unresolved"));
+    for (vault, owned, meta) in [(a, &a_owned, &a_value), (b, &b_owned, &b_value)] {
+        assert!(!local_mark(vault, KEY));
+        assert_eq!(&vault.owned(KEY), owned);
+        assert_eq!(&vault.store.meta(KEY).unwrap(), meta);
+        assert_eq!(vault.notes(), 0);
+        assert_eq!(mark_audits(vault), 0);
+        assert_eq!(reviewed(vault, KEY).map(|items| items.len()), Some(2));
+    }
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_refuses_a_stale_or_missing_set_without_changes() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-stale").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "first value");
+    values(&[b], KEY, Some("first value")).await;
+    let stale = reviewed(b, KEY);
+    a.edit(KEY, "second value");
+    values(&[b], KEY, Some("second value")).await;
+    assert_ne!(reviewed(b, KEY), stale);
+    let owned = a.owned(KEY);
+    for (items, code) in [(stale, "not_found"), (None, "statement_outdated")] {
+        let refusal = keep_here(b, KEY, items).unwrap_err();
+        assert_eq!(refusal.wire_code(), Some(code));
+    }
+    assert!(!local_mark(b, KEY));
+    assert_eq!(b.notes(), 0);
+    assert_eq!(mark_audits(b), 0);
+    assert!(b.backing(KEY).is_some());
+    assert!(b.has(KEY, Some("second value")));
+    assert!(a.has(KEY, Some("second value")));
+    assert_eq!(a.owned(KEY), owned);
+}
+
+/// The agent secret's stored incarnation and sealed value, to show a kept secret is
+/// left exactly as it was.
+fn secret_row(vault: &Vault) -> Option<(String, Vec<u8>)> {
+    vault
+        .sql
+        .query_row(
+            "SELECT incarnation, envelope FROM agent_secrets WHERE name = ?1",
+            [AGENT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .unwrap()
+}
+
+fn secret_mark(vault: &Vault) -> bool {
+    vault
+        .sql
+        .query_row(
+            "SELECT this_computer_only FROM agent_secrets WHERE name = ?1",
+            [AGENT],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn reviewed_secret(vault: &Vault) -> Option<Vec<SyncResolveCandidate>> {
+    vault.store.sync_items_for("secret", AGENT).unwrap()
+}
+
+fn set_secret_mark(
+    vault: &Vault,
+    this_computer_only: bool,
+    items: Option<Vec<SyncResolveCandidate>>,
+) -> Result<Value, StoreOpError> {
+    admin_ops::apply(
+        &vault.store,
+        AdminOpBody::SecretSetThisComputerOnly {
+            v: ADMIN_OP_SCHEMA_V1,
+            name: AGENT.into(),
+            this_computer_only,
+            incarnation: None,
+            items,
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    )
+}
+
+/// `admin.secret_put` v3: create the agent secret already marked this computer only.
+fn put_marked_secret(vault: &Vault, material: &str) {
+    let material = SecretMaterial::ApiKey(Secret::new(material.as_bytes().to_vec()));
+    let reply = admin_ops::apply(
+        &vault.store,
+        AdminOpBody::SecretPut {
+            v: ADMIN_OP_SCHEMA_V3,
+            kind: "agent_api_key".into(),
+            name: AGENT.into(),
+            host: Some("x.test".into()),
+            path_prefix: None,
+            location: Some("authorization_bearer".into()),
+            origin: None,
+            rules: None,
+            origins: None,
+            program: None,
+            r#use: None,
+            targets: None,
+            material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+            this_computer_only: Some(true),
+        },
+        "fixture",
+        ApprovalContext::Exempt,
+    );
+    assert_eq!(reply.unwrap()["status"], "stored");
+}
+
+async fn wait_published(vault: &Vault) {
+    wait_for_stores(&[vault], || {
+        vault
+            .sql
+            .query_row("SELECT ever_published FROM sync_state", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn secret_this_computer_only_keeps_a_published_secret_here_and_deletes_peer_copies() {
+    const CONTROL: &str = "apikey:openrouter:secret-keep-control";
+    let mut rig = Rig::<2>::new("sync-secret-keep-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.scoped_secret("/v1", "published secret");
+    wait_until(|| b.secret_incarnation().is_some()).await;
+    wait_published(a).await;
+    let copy = b.secret_incarnation().unwrap();
+    b.add_secret_dependents(&copy);
+    assert_eq!(b.secret_dependents(&copy), (1, 1, 1));
+    let before = secret_row(a);
+    let items = reviewed_secret(a);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        set_secret_mark(a, true, items).unwrap()["this_computer_only"],
+        true
+    );
+    // The row, its incarnation and sealed value stay; only the mark changes.
+    assert_eq!(secret_row(a), before);
+    assert!(secret_mark(a));
+    assert!(a.owned(AGENT).is_empty());
+    assert!(a.backing(AGENT).is_none());
+    assert_eq!(mark_audits(a), 1);
+
+    // The other computer deletes its copy as for a synced delete: grants and
+    // approval requests go, the delete request stays.
+    wait_until(|| b.secret_incarnation().is_none()).await;
+    assert_eq!(b.secret_dependents(&copy), (0, 0, 1));
+    a.create(CONTROL, "after the mark");
+    values(&[b], CONTROL, Some("after the mark")).await;
+    let sent = names_sent(&outgoing(&rig.hub, a, b));
+    assert!(sent.contains(&CONTROL.to_owned()));
+    assert!(
+        !sent.contains(&AGENT.to_owned()),
+        "the secret was published again"
+    );
+    assert!(b.secret_incarnation().is_none());
+    assert_eq!(secret_row(a), before);
+}
+
+#[tokio::test]
+async fn secret_this_computer_only_on_a_received_copy_keeps_it_and_the_owner_deletes_its_original()
+{
+    const CONTROL: &str = "apikey:openrouter:secret-receiver-control";
+    let mut rig = Rig::<2>::new("sync-secret-keep-receiver").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.scoped_secret("/v1", "owner secret");
+    wait_until(|| b.secret_incarnation().is_some()).await;
+    assert!(b.owned(AGENT).is_empty());
+    let before = secret_row(b);
+    let items = reviewed_secret(b);
+    assert!(items.is_some());
+    set_secret_mark(b, true, items).unwrap();
+    assert_eq!(secret_row(b), before);
+    assert!(secret_mark(b));
+    assert_eq!(b.notes(), 1, "the owner's item needs a delete note");
+    wait_until(|| a.secret_incarnation().is_none()).await;
+    wait_until(|| a.owned(AGENT).is_empty()).await;
+    // A later round from the owner leaves the kept copy alone.
+    a.create(CONTROL, "after the owner deleted");
+    values(&[b], CONTROL, Some("after the owner deleted")).await;
+    assert_eq!(secret_row(b), before);
+    assert!(b.owned(AGENT).is_empty());
+    assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&AGENT.to_owned()));
+}
+
+#[tokio::test]
+async fn secret_this_computer_only_refuses_different_live_values_without_changes() {
+    let mut rig = Rig::<2>::new("sync-secret-keep-conflict").await;
+    let [a, b] = &rig.vaults;
+    a.scoped_secret("/v1", "value from a");
+    b.scoped_secret("/v1", "value from b");
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    wait_for_stores(&[a, b], || {
+        [a, b]
+            .iter()
+            .all(|v| reviewed_secret(v).is_some_and(|items| items.len() == 2))
+    })
+    .await;
+    let (a_owned, b_owned) = (a.owned(AGENT), b.owned(AGENT));
+    let (a_row, b_row) = (secret_row(a), secret_row(b));
+    let refusal = set_secret_mark(b, true, reviewed_secret(b)).unwrap_err();
+    assert_eq!(refusal.wire_code(), Some("sync_conflict_unresolved"));
+    for (vault, owned, row) in [(a, &a_owned, &a_row), (b, &b_owned, &b_row)] {
+        assert!(!secret_mark(vault));
+        assert_eq!(&vault.owned(AGENT), owned);
+        assert_eq!(&secret_row(vault), row);
+        assert_eq!(vault.notes(), 0);
+        assert_eq!(mark_audits(vault), 0);
+        assert_eq!(reviewed_secret(vault).map(|items| items.len()), Some(2));
+    }
+}
+
+#[tokio::test]
+async fn secret_created_this_computer_only_is_never_published_until_the_mark_is_cleared() {
+    const CONTROL: &str = "apikey:openrouter:secret-created-control";
+    let mut rig = Rig::<2>::new("sync-secret-created-marked").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    put_marked_secret(a, "local only");
+    assert!(secret_mark(a));
+    assert!(a.owned(AGENT).is_empty());
+    assert!(a.backing(AGENT).is_none());
+    let target: String = a
+        .sql
+        .query_row(
+            "SELECT credential_id FROM audit_log WHERE op = 'set_this_computer_only'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(target, format!("this_computer_only:secret:{AGENT}|0|1"));
+    a.create(CONTROL, "published beside it");
+    values(&[b], CONTROL, Some("published beside it")).await;
+    assert!(!names_sent(&outgoing(&rig.hub, a, b)).contains(&AGENT.to_owned()));
+    assert!(b.secret_incarnation().is_none());
+
+    // Clearing the mark lets the secret sync again.
+    assert_eq!(
+        set_secret_mark(a, false, None).unwrap()["this_computer_only"],
+        false
+    );
+    assert!(!secret_mark(a));
+    assert_eq!(a.owned(AGENT).len(), 1);
+    wait_until(|| b.secret_incarnation().is_some()).await;
+    assert!(names_sent(&outgoing(&rig.hub, a, b)).contains(&AGENT.to_owned()));
+    assert_eq!(mark_audits(a), 2);
+}
+
+/// Turn `secrets_sync` off on `vault` and wait until its stream to `reader` on the
+/// hub says `ended`: the writer has paused.
+async fn pause_secrets_sync(hub: &HubFixture, vault: &Vault, reader: &Vault) {
+    let before = hub.sync_revision(&vault.box_id, &reader.box_id).unwrap();
+    vault.store.record_secrets_sync(false).unwrap();
+    wait_for_signal(hub.wait_for_sync_entry(
+        &vault.box_id,
+        &reader.box_id,
+        &reader.store,
+        before,
+        |entry| entry == &json!({"kind":"ended"}),
+    ))
+    .await;
+}
+
+/// `writer`, still syncing, publishes `name` to the paused `paused`. Once its list
+/// carrying `name` is on the hub, `writer` has had a full round with its peer.
+async fn round_from(hub: &HubFixture, writer: &Vault, paused: &Vault, name: &str) {
+    let before = hub.sync_revision(&writer.box_id, &paused.box_id).unwrap();
+    writer.create(name, "written while the other computer is paused");
+    wait_for_signal(hub.wait_for_sync_entry(
+        &writer.box_id,
+        &paused.box_id,
+        &paused.store,
+        before,
+        |entry| {
+            entry["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["name"]["id"] == name))
+        },
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_while_secrets_sync_is_off_deletes_peer_copies_after_resume() {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-owner-peer-round";
+    const CONTROL: &str = "apikey:openrouter:paused-owner-control";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-paused-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "published value");
+    values(&[b], KEY, Some("published value")).await;
+    wait_published(a).await;
+    pause_secrets_sync(&rig.hub, a, b).await;
+
+    let before = a.store.meta(KEY).unwrap();
+    let items = reviewed(a, KEY);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        keep_here(a, KEY, items).unwrap()["this_computer_only"],
+        true
+    );
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(a, KEY));
+    assert!(a.owned(KEY).is_empty());
+    assert!(a.backing(KEY).is_none());
+
+    // While A is paused its stream stays ended, so B keeps its copy.
+    round_from(&rig.hub, b, a, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, a, b), json!({"kind":"ended"}));
+    assert!(b.has(KEY, Some("published value")));
+    assert!(
+        a.has(PEER_ROUND, None),
+        "a paused vault applied a peer list"
+    );
+
+    // Resuming publishes a list without the name, and B deletes its copy.
+    a.store.record_secrets_sync(true).unwrap();
+    values(&[b], KEY, None).await;
+    values(
+        &[a],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
+    a.create(CONTROL, "after the resume");
+    values(&[b], CONTROL, Some("after the resume")).await;
+    let sent = names_sent(&outgoing(&rig.hub, a, b));
+    assert!(sent.contains(&CONTROL.to_owned()));
+    assert!(
+        !sent.contains(&KEY.to_owned()),
+        "the kept key was published"
+    );
+    assert!(b.has(KEY, None));
+    assert!(a.has(KEY, Some("published value")));
+    assert_eq!(a.store.meta(KEY).unwrap(), before);
+}
+
+#[tokio::test]
+async fn this_computer_only_v2_on_a_received_copy_while_secrets_sync_is_off_deletes_the_original_after_resume(
+) {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-receiver-peer-round";
+    let mut rig = Rig::<2>::new("sync-this-computer-only-paused-receiver").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "owner value");
+    values(&[b], KEY, Some("owner value")).await;
+    pause_secrets_sync(&rig.hub, b, a).await;
+
+    let before = b.store.meta(KEY).unwrap();
+    let items = reviewed(b, KEY);
+    assert!(items.is_some());
+    keep_here(b, KEY, items).unwrap();
+    assert!(b.has(KEY, Some("owner value")));
+    assert_eq!(b.store.meta(KEY).unwrap(), before);
+    assert!(local_mark(b, KEY));
+    assert_eq!(b.notes(), 1, "the owner's item needs a delete note");
+
+    // While B is paused the note waits on B, and A keeps its original.
+    let owned = a.owned(KEY);
+    assert_eq!(owned.len(), 1);
+    round_from(&rig.hub, a, b, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, b, a), json!({"kind":"ended"}));
+    assert!(a.has(KEY, Some("owner value")));
+    assert_eq!(a.owned(KEY), owned);
+    assert_eq!(b.notes(), 1);
+
+    // Resuming sends the note, and A deletes its original.
+    b.store.record_secrets_sync(true).unwrap();
+    values(&[a], KEY, None).await;
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    values(
+        &[b],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
+    assert!(b.has(KEY, Some("owner value")));
+    assert!(b.owned(KEY).is_empty());
+    assert!(!names_sent(&outgoing(&rig.hub, b, a)).contains(&KEY.to_owned()));
+    // The owner acknowledged the note and no longer lists the item, so B prunes the note.
+    wait_for_stores(&[b], || b.notes() == 0).await;
+}
+
+#[tokio::test]
+async fn secret_this_computer_only_while_secrets_sync_is_off_deletes_peer_copies_after_resume() {
+    const PEER_ROUND: &str = "apikey:openrouter:paused-secret-peer-round";
+    let mut rig = Rig::<2>::new("sync-secret-keep-paused-owner").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.scoped_secret("/v1", "published secret");
+    wait_until(|| b.secret_incarnation().is_some()).await;
+    wait_published(a).await;
+    pause_secrets_sync(&rig.hub, a, b).await;
+
+    let before = secret_row(a);
+    let items = reviewed_secret(a);
+    assert_eq!(items.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        set_secret_mark(a, true, items).unwrap()["this_computer_only"],
+        true
+    );
+    assert_eq!(secret_row(a), before);
+    assert!(secret_mark(a));
+    assert!(a.owned(AGENT).is_empty());
+
+    // While A is paused, B keeps its copy.
+    round_from(&rig.hub, b, a, PEER_ROUND).await;
+    assert_eq!(outgoing(&rig.hub, a, b), json!({"kind":"ended"}));
+    assert!(b.secret_incarnation().is_some());
+
+    a.store.record_secrets_sync(true).unwrap();
+    wait_until(|| b.secret_incarnation().is_none()).await;
+    values(
+        &[a],
+        PEER_ROUND,
+        Some("written while the other computer is paused"),
+    )
+    .await;
+    assert!(!names_sent(&outgoing(&rig.hub, a, b)).contains(&AGENT.to_owned()));
+    assert_eq!(secret_row(a), before);
 }
 
 #[tokio::test]

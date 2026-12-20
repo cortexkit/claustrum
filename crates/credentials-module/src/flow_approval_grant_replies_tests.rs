@@ -1,7 +1,7 @@
 //! Recorded replies of `secret.request_flow_approval` from the real handler on a `"fleet"`
 //! vault, for Automations and Approvals to replay: one key, two keys, a saved key beside a
 //! connection, and a binding that disagrees with its signed row, which a reader rejects.
-//! Set `CK_EMIT_SECRET_VECTORS=1` to rewrite the fixture.
+//! The published v1 fixture stays unchanged; only the live fleet connection gains a mode tag.
 
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -11,7 +11,7 @@ const MACHINE: &str = "deadbeef100000000000000000000000";
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER: &str = "fed-computer:deadbeef100000000000000000000000";
 const NOW: i64 = 1_800_000_000_000;
-const FIXTURE: &str = "tests/fixtures/flow-approval-grant-replies-v1.json";
+const FIXTURE: &str = include_str!("../tests/fixtures/flow-approval-grant-replies-v1.json");
 
 struct Rig {
     _root: credentials_core::test_support::TestTempDir,
@@ -307,17 +307,32 @@ fn recorded_fleet_flow_approval_replies_match_the_fixture() {
             }
         }
     }
-    // The connection item is filed as today; the name and saved-key items file nothing.
+    // The connection item files a request; the name and saved-key items do not.
     assert_eq!(rig.count("flow_entry_requests"), 1);
     assert_eq!(rig.count("secret_pending_requests"), 0);
 
-    let text = serde_json::to_string_pretty(&cases).unwrap() + "\n";
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
-    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-        std::fs::write(path, text).unwrap();
-    } else {
-        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
-    }
+    let mut recorded: Vec<Value> = serde_json::from_str(FIXTURE).unwrap();
+    assert_eq!(
+        serde_json::to_string_pretty(&recorded).unwrap() + "\n",
+        FIXTURE
+    );
+    let connection = recorded
+        .iter_mut()
+        .find(|case| case["case"] == "saved-key-plus-connection")
+        .unwrap()
+        .pointer_mut("/calls/1/reply/statement_b64url")
+        .unwrap();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(connection.as_str().unwrap())
+        .unwrap();
+    let mut statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v1");
+    assert!(statement.get("mode").is_none());
+    statement["v"] = json!("ck-secret-flow-connect-statement/v2");
+    statement["mode"] = json!("fleet");
+    statement.sort_all_objects();
+    *connection = json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&statement).unwrap()));
+    assert_eq!(recorded, cases);
 }
 
 #[test]
@@ -372,95 +387,14 @@ fn client_features_are_checked_in_both_modes_and_read_only_in_fleet() {
     assert_eq!(reply["binding"]["holder"]["machine_id"], MACHINE);
 }
 
-/// The approving device's Connected Devices consent key, counted in the fleet key book
-/// before any statement is issued, so every statement records its registration generation.
-fn count_consent_key(rig: &Rig) -> p256::ecdsa::SigningKey {
-    let key = p256::ecdsa::SigningKey::from_slice(&[0x5a; 32]).unwrap();
-    let public = key
-        .verifying_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec();
-    rig.db
-        .execute(
-            "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state)
-             VALUES (?1,?2,100,0,'counting')",
-            rusqlite::params![sha256_hex(&public), public],
-        )
-        .unwrap();
-    key
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// The phone's `secret.approve` for a connection statement, signed with the consent key,
-/// through the phone route's real handler. Returns the params sent and the reply.
-async fn approve_connection(
-    rig: &Rig,
-    key: &p256::ecdsa::SigningKey,
-    reply: &Value,
-) -> (Value, Value) {
-    use p256::ecdsa::{signature::Signer as _, Signature};
-    let statement = URL_SAFE_NO_PAD
-        .decode(reply["statement_b64url"].as_str().unwrap())
-        .unwrap();
-    let public = key.verifying_key().to_encoded_point(false);
-    let envelope = credentials_core::agent_secret::ApprovalEnvelope {
-        v: "ck-secret-use-envelope/v1".into(),
-        items: vec![credentials_core::agent_secret::ApprovalItem {
-            request_id: reply["request_id"].as_str().unwrap().into(),
-            statement_sha256: sha256_hex(&statement),
-        }],
-        decision: "allow".into(),
-        duration: "version".into(),
-        grant_expires_at_ms: 0,
-        device_fingerprint: sha256_hex(public.as_bytes()),
-        issued_at_ms: u64::try_from(NOW).unwrap(),
-    }
-    .canonical_bytes()
-    .unwrap();
-    let signature: Signature = key.sign(&envelope);
-    let params = json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(&envelope),
-        "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())});
-    const ROUTE: &str = "11111111111111111111111111111111";
-    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
-    let answer = crate::secret_phone::serve_with_lookup(
-        Arc::clone(&rig.store),
-        ROUTE,
-        Some("production"),
-        "secret.approve",
-        &params,
-        tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE,
-        async {
-            Some(json!({"devices":[{"class":"phone","fingerprint":ROUTE,"pairing_id":"pair-A"}]}))
-        },
-    )
-    .await;
-    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(None);
-    let crate::secret_phone::PhoneAnswer::Reply(approved) = answer else {
-        panic!("expected a secret.approve reply");
-    };
-    (params, approved)
-}
-
-/// The `client_features` samples for Automations, each recorded from the real
-/// `secret.request_flow_approval` handler on a vault in the mode it names, and an install
-/// that mixes a saved-key item (a signed grant row) with a connection item (today's
-/// statement, which the phone then approves with `secret.approve`).
-#[tokio::test]
-async fn flow_request_reader_samples_from_real_handlers() {
+/// Verify the client-feature cases in `flow-requests.json` that do not depend on fleet v1
+/// connections. The live fleet connection cases are pinned by the `connect-flow-v2` producer.
+#[test]
+fn flow_request_reader_samples_from_real_handlers() {
     let forwarded = rig(44, false);
     forwarded.put_secret("release-key", false);
     let fleet = rig(45, true);
-    let consent = count_consent_key(&fleet);
     fleet.put_secret("release-key", false);
-    fleet.put_saved_key(saved_key_id());
 
     let declared = api_request(json!({"name":"release-key"}), "api.example.test");
     let mut undeclared = declared.clone();
@@ -477,10 +411,6 @@ async fn flow_request_reader_samples_from_real_handlers() {
         .as_object_mut()
         .unwrap()
         .remove("client_features");
-    let saved = api_request(
-        json!({"name":"fetch-key", "credential":saved_key_id()}),
-        host("openai"),
-    );
 
     let mut cases = Vec::new();
     let mut record = |case: &str, mode: &str, calls: Vec<Value>| {
@@ -503,59 +433,15 @@ async fn flow_request_reader_samples_from_real_handlers() {
     );
     record("undeclared-refused", "fleet", vec![reply]);
 
-    let reply = ask(&fleet, &undeclared_connection);
-    assert_eq!(reply["reply"]["status"], "approval_required");
-    assert!(reply["reply"].get("grant").is_none());
-    record("connection-item", "fleet", vec![reply]);
-
     let reply = ask(&forwarded, &undeclared_connection);
     assert_eq!(reply["reply"]["status"], "approval_required");
     record("connection-item", "forwarded", vec![reply]);
-
-    // A declared request that asks only for connection items gets a connect statement
-    // (`ck-secret-flow-connect-statement/v1`, with no `mode` member), as before the switch.
-    let reply = ask(&fleet, &declared_connection);
-    let statement: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(reply["reply"]["statement_b64url"].as_str().unwrap())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v1");
-    assert!(statement.get("mode").is_none());
-    record("declared-connection-only", "fleet", vec![reply]);
 
     // While the vault forwards, `client_features` is accepted and ignored.
     let reply = ask(&forwarded, &declared);
     assert_eq!(reply["reply"]["status"], "approval_required");
     assert!(reply["reply"].get("statement_b64url").is_some());
     record("member-present", "forwarded", vec![reply]);
-
-    // One install asking for a saved key and a new connection: the saved key comes back as
-    // a signed grant row, the connection as a statement the phone approves.
-    // It is another flow, so neither item meets the earlier requests' bindings.
-    let other_flow = |mut request: Value| {
-        request["flow"]["flow_id"] = json!("weekly-report");
-        request["flow"]["install_id"] = json!("install-B");
-        request
-    };
-    let saved_reply = ask(&fleet, &other_flow(saved));
-    assert!(reader_accepts(&saved_reply["reply"]), "{saved_reply}");
-    let connection = other_flow(declared_connection);
-    let connection_reply = ask(&fleet, &connection);
-    assert_eq!(connection_reply["reply"]["status"], "approval_required");
-    let (params, approved) = approve_connection(&fleet, &consent, &connection_reply["reply"]).await;
-    assert_eq!(
-        approved,
-        json!({"results":[{"request_id":connection_reply["reply"]["request_id"],
-            "outcome":"granted"}]})
-    );
-    let approve = json!({"method":"secret.approve", "request":params, "reply":approved});
-    record(
-        "mixed-flow-and-connection-batch",
-        "fleet",
-        vec![saved_reply, connection_reply, approve],
-    );
 
     crate::secret_fleet_samples::pin("flow-requests.json", &Value::Array(cases), &[b"sk-example"]);
 }

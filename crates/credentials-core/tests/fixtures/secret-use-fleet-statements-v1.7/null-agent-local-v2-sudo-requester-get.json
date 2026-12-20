@@ -1,0 +1,56 @@
+{
+  "method": "consent.get",
+  "params": {
+    "elicitation_id": "el_1"
+  },
+  "reply": {
+    "result": {
+      "answered_at_ms": 1700000000000,
+      "answered_choice_id": "allow",
+      "answered_surface": "operator_app",
+      "created_at_ms": 1700000000000,
+      "dedup_key": "01HF7YAT000000000000000100",
+      "default": "decline",
+      "elicitation_id": "el_1",
+      "expires_at_ms": 1700000600000,
+      "facts": [],
+      "kind": "secret_use",
+      "late_execution": "notify_only",
+      "material_damage": false,
+      "on_expiry": "deny",
+      "options": [
+        {
+          "effect": "grant",
+          "id": "allow",
+          "label": "Allow"
+        },
+        {
+          "effect": "decline",
+          "id": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "Review the vault's requested access.",
+      "requester_label": "reserved:claustrum",
+      "scope": {},
+      "secret_use": {
+        "items": [
+          {
+            "request_id": "01HF7YAT000000000000000100",
+            "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJtb2RlIjoiZmxlZXQiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+          }
+        ]
+      },
+      "state": "answered",
+      "subject": {
+        "label": "Credential Vault"
+      },
+      "target": {
+        "kind": "secret_use",
+        "label": "Vault access"
+      },
+      "title": "Secret use approval",
+      "urgency": "normal"
+    }
+  }
+}

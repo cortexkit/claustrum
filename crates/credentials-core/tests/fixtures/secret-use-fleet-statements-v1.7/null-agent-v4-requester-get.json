@@ -1,0 +1,69 @@
+{
+  "method": "consent.get",
+  "params": {
+    "elicitation_id": "el_1"
+  },
+  "reply": {
+    "result": {
+      "answered_at_ms": 1700000000000,
+      "answered_choice_id": "allow",
+      "answered_device": "11111111111111111111111111111111",
+      "created_at_ms": 1700000000000,
+      "dedup_key": "01HF7YAT000000000000000001",
+      "default": "decline",
+      "elicitation_id": "el_1",
+      "expires_at_ms": 1700000600000,
+      "facts": [],
+      "kind": "secret_use",
+      "late_execution": "notify_only",
+      "material_damage": false,
+      "on_expiry": "deny",
+      "options": [
+        {
+          "effect": "grant",
+          "id": "allow",
+          "label": "Allow"
+        },
+        {
+          "effect": "decline",
+          "id": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "Review the vault's requested access.",
+      "requester_label": "reserved:claustrum",
+      "scope": {},
+      "secret_use": {
+        "items": [
+          {
+            "request_id": "01HF7YAT000000000000000001",
+            "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwic2Vzc2lvbiJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJtb2RlIjoiZmxlZXQiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwicnVsZXMiOlt7Imhvc3QiOiIqLmV4YW1wbGUudGVzdCIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifV19LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjQifQ"
+          }
+        ]
+      },
+      "secret_use_answer": {
+        "decision": "allow",
+        "duration": "once",
+        "envelope_sha256": "fe9b737beb3a15fdaf3e8c29ebc82f8eb7cc176cbf5c5e8e4c5794508d7d1f76",
+        "items": [
+          {
+            "decision": "allow",
+            "request_id": "01HF7YAT000000000000000001"
+          }
+        ]
+      },
+      "secret_use_envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI5NzUyM2E2MmIwNTY1MDExYzlkZjFlNDYzZjkxOTZhNjgwZDVmNGY1ZjI0ZDNiNzY4ZDA1OTlkYmMxNTFiNjc0In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+      "secret_use_signature_b64url": "MEQCIEu69wO5mUyvkgss3IcvktHqnSFHt_sHsdLEgeP5CX_5AiAUqcwIB89alTdcAPs7iJHgjFhP7qFAd_qUA4n8R9zlnw",
+      "state": "answered",
+      "subject": {
+        "label": "Credential Vault"
+      },
+      "target": {
+        "kind": "secret_use",
+        "label": "Vault access"
+      },
+      "title": "Secret use approval",
+      "urgency": "normal"
+    }
+  }
+}

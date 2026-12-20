@@ -195,7 +195,7 @@ fn secret_value(conn: &Connection, key: &MasterKey, name: &str) -> rusqlite::Res
     else {
         return Ok(RowValue::Missing);
     };
-    if kind == "local_program" {
+    if kind == "local_program" || this_computer_only::secret_marked(conn, name)? {
         return Ok(RowValue::Ineligible);
     }
     if state != "active" {

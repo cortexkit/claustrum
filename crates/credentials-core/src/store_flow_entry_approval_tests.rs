@@ -2112,14 +2112,14 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
         &call("anthropic", "/v1"),
         &provider("anthropic", Some("new-key")),
     );
-    // A connection statement carries no `mode` member in fleet mode and takes no mode comparison.
     let statement: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
             .decode(connect["statement_b64url"].as_str().unwrap())
             .unwrap(),
     )
     .unwrap();
-    assert!(statement.get("mode").is_none());
+    assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v2");
+    assert_eq!(statement["mode"], "fleet");
     assert_eq!(
         submit(&connect),
         json!({"results":[{"request_id":connect["request_id"],"outcome":"granted"}]})
@@ -2152,4 +2152,29 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn fleet_bound_connect_ref_files_a_credential_v2_statement() {
+    let (_root, store) = setup("fleet-bound-connect-statement");
+    let key = "openai";
+    let id = row(key).default_id;
+    let reference = "connected-card";
+    connect_api_key(&store, id, reference);
+    store
+        .fenced_write(|tx| tx.execute("UPDATE secret_permission_state SET mode='fleet'", []))
+        .unwrap();
+    let call = call(key, "/apps");
+    let selector = provider(key, Some(reference));
+    let reply = request(&store, &call, &selector);
+    let statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(reply["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(statement["v"], "ck-secret-flow-credential-statement/v2");
+    assert_eq!(statement["mode"], "fleet");
+    assert_eq!(statement["credential"]["id"], id);
+    assert_eq!(request(&store, &call, &selector), reply);
 }

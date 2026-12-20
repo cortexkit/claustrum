@@ -417,11 +417,11 @@ fn media_cli_live_route_uses_plain_store_at_automatic_and_reports_a_commit_time_
 fn approval_cli_waits_on_true_and_sends_the_deposit_after_a_preview_refusal() {
     let vault = Vault::new();
     let mut cases = vec![
-        (Ok(true), None, 0, "waiting for this computer's check: Add fixture access\n"),
+        (Ok(true), None, 0, "waiting for you to verify it's you: Add fixture access\n"),
         (Ok(true), Some("approval_declined/permanent"), 7,
-            "waiting for this computer's check: Add fixture access\nrefused: approval_declined\n"),
+            "waiting for you to verify it's you: Add fixture access\nrefused: approval_declined\n"),
         (Ok(true), Some("approval_unavailable/transient: reason=app_only"), 8,
-            "waiting for this computer's check: Add fixture access\nrefused: approval_unavailable (app_only)\n"),
+            "waiting for you to verify it's you: Add fixture access\nrefused: approval_unavailable (app_only)\n"),
         (Ok(false), Some("approval_stale/transient"), 8, "refused: approval_stale\n"),
     ];
     for reason in ["admin op body not decodable", "admin op body too large"] {
@@ -517,7 +517,7 @@ fn approval_cli_offline_refuses_widening_but_allows_removal_and_matches_live_sta
         .output()
         .unwrap();
     assert_eq!(widening.status.code(), Some(9));
-    assert_eq!(widening.stderr, b"refused: approval_requires_vault: this change gives something new access and needs this computer's check; start the vault module and run the command again\n");
+    assert_eq!(widening.stderr, b"refused: approval_requires_vault: this change gives something new access and needs you to verify it's you; start the vault module and run the command again\n");
     assert!(widening.stdout.is_empty());
     assert_eq!(vault.store().audit_tip().unwrap(), before);
     checked(vault.command(&["remove", "--id", OPENAI]).output().unwrap());

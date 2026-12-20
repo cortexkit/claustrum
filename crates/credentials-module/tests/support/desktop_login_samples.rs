@@ -14,6 +14,9 @@ mod vault_safety_samples;
 #[path = "connect_media_samples.rs"]
 mod connect_media_samples;
 
+#[path = "labelled_key_samples.rs"]
+mod labelled_key_samples;
+
 #[path = "desktop_mcp_signin_samples.rs"]
 mod mcp_signin_samples;
 
@@ -188,7 +191,7 @@ async fn capture_login_refusals() -> Map<String, Value> {
         ),
         (
             "login_provider_unsupported",
-            json!({"provider":"google", "replace":false}),
+            json!({"provider":"cursor", "replace":false}),
         ),
         ("exists", start_key_params()),
         ("login_port_busy", start_browser_params(false)),

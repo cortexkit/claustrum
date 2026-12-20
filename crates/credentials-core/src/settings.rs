@@ -123,15 +123,15 @@ pub fn schema() -> Value {
             "terminal_widening": {
                 "type": "string", "enum": ["allowed", "approve"], "default": "allowed",
                 "title": "Approval for ck auth changes that widen access",
-                "description": "Choose whether ck auth changes that give something new access apply at once or wait for this computer's check.",
+                "description": "Choose whether ck auth changes that give something new access apply at once or wait until you verify it's you.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["allowed", "approve"],
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
                 "x-ck-fleet": true,
                 "x-ck-safety": {
                     "open": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
                     "balanced": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
-                    "careful": {"value": "approve", "line": "Access changes from ck auth wait for your approval"},
-                    "locked": {"value": "approve", "line": "Access changes from ck auth wait for your approval"}
+                    "careful": {"value": "approve", "line": "Access changes from ck auth wait until you verify it's you"},
+                    "locked": {"value": "approve", "line": "Access changes from ck auth wait until you verify it's you"}
                 }
             }
         }

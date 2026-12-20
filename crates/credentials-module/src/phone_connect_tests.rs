@@ -941,7 +941,7 @@ async fn connect_flow_pending_grant_conflict_sample() {
 }
 
 #[tokio::test]
-async fn connect_flow_statement_keeps_forwarded_bytes_in_fleet_mode() {
+async fn connect_flow_statement_adds_only_the_fleet_tag_and_mode() {
     let (rig, _) = setup(true, true, confirmed()).await;
     let (ask, _) = shared_flow_requests();
     let reply = request_shared_flow(&rig, &ask);
@@ -959,6 +959,9 @@ async fn connect_flow_statement_keeps_forwarded_bytes_in_fleet_mode() {
     assert_ne!(fresh["request_id"], reply["request_id"]);
     assert_eq!(credentials_core::agent_secret::use_statement_mode(&fleet), None);
     forwarded["request_id"] = fresh["request_id"].clone();
+    forwarded["v"] = json!("ck-secret-flow-connect-statement/v2");
+    forwarded["mode"] = json!("fleet");
+    forwarded.sort_all_objects();
     assert_eq!(fleet_bytes, serde_json::to_vec(&forwarded).unwrap());
 }
 

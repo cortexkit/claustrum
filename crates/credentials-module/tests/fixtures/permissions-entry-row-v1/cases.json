@@ -1,0 +1,113 @@
+{
+  "approval_at_ms": 1800000000000,
+  "cases": [
+    {
+      "case": "list-with-entry-row",
+      "reply": {
+        "result": {
+          "grants": [
+            {
+              "agent_id": "review-agent",
+              "granted_at_ms": 1,
+              "holder": {
+                "agent_id": "review-agent",
+                "kind": "agent",
+                "scope_ref": "scope"
+              },
+              "id": "01MCC5RM000000000000000002",
+              "module": "claustrum",
+              "scope": "api_key",
+              "scope_label": "use review-key on api.openai.com/v1",
+              "subject_label": "review-key"
+            },
+            {
+              "granted_at_ms": 1800000000000,
+              "holder": {
+                "flow_id": "daily-fetch",
+                "flow_install_id": "install-A",
+                "flow_version": 7,
+                "kind": "flow"
+              },
+              "id": "01MCC5RM000000000000000001",
+              "methods": [
+                "GET"
+              ],
+              "module": "claustrum",
+              "scope": "api_key",
+              "scope_label": "use Anthropic (API Key) key connected on this card on api.anthropic.com/v1",
+              "subject_label": "Anthropic (API Key) key connected on this card"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "permissions.list",
+        "params": {}
+      }
+    },
+    {
+      "case": "revoke-entry-row",
+      "reply": {
+        "result": {
+          "outcome": "revoked"
+        }
+      },
+      "request": {
+        "method": "permissions.revoke",
+        "params": {
+          "id": "01MCC5RM000000000000000001"
+        }
+      },
+      "vault_after": {
+        "flow_entry_grants": 0
+      }
+    },
+    {
+      "case": "list-after-revoke",
+      "reply": {
+        "result": {
+          "grants": [
+            {
+              "agent_id": "review-agent",
+              "granted_at_ms": 1,
+              "holder": {
+                "agent_id": "review-agent",
+                "kind": "agent",
+                "scope_ref": "scope"
+              },
+              "id": "01MCC5RM000000000000000002",
+              "module": "claustrum",
+              "scope": "api_key",
+              "scope_label": "use review-key on api.openai.com/v1",
+              "subject_label": "review-key"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "permissions.list",
+        "params": {}
+      }
+    },
+    {
+      "case": "revoke-again",
+      "reply": {
+        "result": {
+          "outcome": "not_found"
+        }
+      },
+      "request": {
+        "method": "permissions.revoke",
+        "params": {
+          "id": "01MCC5RM000000000000000001"
+        }
+      }
+    }
+  ],
+  "route": {
+    "principal": "reserved:cingulate"
+  },
+  "samples": "permissions-entry-row-v1",
+  "vault": "fleet",
+  "vault_member_id": "fed-computer:0000000000000000000000000000000a"
+}

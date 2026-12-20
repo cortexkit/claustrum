@@ -359,11 +359,21 @@ async fn second_grant_audit_failure_rolls_back_the_daemon_snapshot() {
     assert_eq!(rig.home.store.verify_audit_chain().unwrap(), None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watch_reopen_rereads_on_stream_end_route_close_and_daemon_loss() {
+    use claustrum_module_probe::federation::sharing::{
+        run_with_retry_timing_for_test, RetryTimingForTest,
+    };
+
     for close in ["stream_end", "route_close", "daemon_eof", "daemon_goodbye"] {
         let mut rig = Rig::new(&format!("sharing-reopen-{close}"), snapshot("all_classes")).await;
-        rig.start().await;
+        let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
+        rig.task = Some(tokio::spawn(run_with_retry_timing_for_test(
+            Arc::clone(&rig.home.store),
+            rig.vault.outbound.clone(),
+            timing,
+        )));
+        wait_until(|| rig.callosum.saw_method(WATCH)).await;
         rig.grants(2).await;
         rig.callosum
             .answer(TARGET_MODULE, READ, Reply::Ok(snapshot("empty")));
@@ -381,6 +391,16 @@ async fn watch_reopen_rereads_on_stream_end_route_close_and_daemon_loss() {
             }
             _ => wait_for_signal(rig.callosum.close_connections(close == "daemon_goodbye")).await,
         }
+        // The reopen's backoff and the stalled reopened watch's setup budget both run
+        // on the paused clock. The reread starts only once the test moves time past
+        // the backoff, and the stalled watch is never given up and reread again, so
+        // the read count below is exact however slowly the machine runs.
+        assert!(matches!(
+            wait_for_signal(retries.recv()).await,
+            Some(RetryTimingForTest::Sleeping(_))
+        ));
+        assert_eq!(method_count(&rig, READ), 1);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
         rig.grants(0).await;
         wait_until(|| {
             rig.callosum

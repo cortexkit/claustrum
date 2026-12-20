@@ -9,11 +9,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+from threading import Thread
 from typing import Any, cast
 import unittest
 
@@ -185,6 +188,105 @@ class ScriptContracts(unittest.TestCase):
         result = self.run_shell('fail() { echo "$1"; exit 1; }\n' + source + '\nrun_expect 1 probe cat ' + repr(os.fspath(large)))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('skipped an arm', result.stdout)
+
+    def progressive_cargo_probe(self, child):
+        return '\n'.join([
+            'set -euo pipefail', 'source scripts/windows-ci.sh',
+            *(shell_function('scripts/gate.sh', name) for name in ('record_arm', 'fail', 'run_expect')),
+            'WINDOWS_CARGO_TEST_PROGRESS=1 run_expect 1 probe "$PROBE_PYTHON" -c "$PROBE_CHILD"',
+        ]), dict(self.env, PROBE_PYTHON=sys.executable, PROBE_CHILD=child)
+
+    def test_windows_cargo_progress_arrives_before_the_test_command_finishes(self):
+        shell, env = self.progressive_cargo_probe(r'''
+import os, sys
+os.write(2, b'\x1b[1m\x1b[32m     Running\x1b[0m unittests src\\lib.rs '
+            b'(D:\\not for the log\\target\\debug\\deps\\claustrum-a123.exe)\r\n')
+os.write(1, b'\r\nrunning 1 test\r\n')
+os.write(1, b'do not print this test-body output\r\n')
+os.write(1, b'test module::case has been running for over 60 seconds\r\n')
+os.write(1, b'test not/a/name has been running for over 60 seconds\r\n')
+os.write(1, b'test not_a_number has been running for over data seconds\r\n')
+os.write(1, b'test result: ok. 1 passed; 0 failed\r\n')
+os.write(2, b'     Running tests/second.rs (target/debug/deps/second-a456)\n')
+if sys.stdin.buffer.read(1) != b'!':
+    sys.exit(7)
+os.write(1, b'test result: ok. 1 passed; 0 failed\n')
+''')
+        with subprocess.Popen(['bash', '-c', shell], cwd=ROOT, env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            stdin, stdout = proc.stdin, proc.stdout
+            assert stdin is not None and stdout is not None
+            lines = Queue()
+
+            def read_output():
+                for line in stdout:
+                    lines.put(line.rstrip('\n'))
+
+            reader = Thread(target=read_output)
+            reader.start()
+            try:
+                for expected in ('', '=== probe ===',
+                                 '  [test progress] running claustrum-a123.exe',
+                                 '  [test progress] claustrum-a123.exe: module::case running for over 60 seconds',
+                                 '  [test progress] running second-a456'):
+                    self.assertEqual(lines.get(timeout=10), expected)
+                self.assertIsNone(proc.poll())
+                # The child cannot exit normally until the live progress was read.
+                stdin.write('!')
+            finally:
+                stdin.close()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise
+                finally:
+                    reader.join(timeout=10)
+            self.assertFalse(reader.is_alive())
+            remainder = []
+            while not lines.empty():
+                remainder.append(lines.get_nowait())
+        self.assertEqual(proc.returncode, 0, remainder)
+        self.assertEqual(remainder[:2], ['test result: ok. 1 passed; 0 failed'] * 2)
+        self.assertEqual(len(remainder), 3, remainder)
+        self.assertTrue(remainder[2].startswith('CK_GATE_ARM '), remainder)
+        arm = json.loads(remainder[2].removeprefix('CK_GATE_ARM '))
+        self.assertEqual((arm['status'], arm['passed'], arm['floor']), ('passed', 2, 1))
+
+    def test_windows_cargo_progress_keeps_the_failure_status_and_diagnostics(self):
+        shell, env = self.progressive_cargo_probe(r'''
+import sys
+print('     Running unittests src/lib.rs (target/debug/deps/first-a123.exe)')
+print('test result: ok. 1 passed; 0 failed')
+print('     Running tests/second.rs (target/debug/deps/second-a456.exe)')
+print('running 1 test')
+print('test module::case ... FAILED')
+print('failures:')
+print('---- module::case stdout ----')
+print('test unrelated::lookalike has been running for over 60 seconds')
+print('     Running tests/lookalike.rs (target/debug/deps/lookalike.exe)')
+print('test result: FAILED. 0 passed; 1 failed')
+sys.stderr.write('synthetic failure diagnostic without a final newline')
+sys.exit(101)
+''')
+        result = self.run_shell(shell, env)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if '[test progress]' in line], [
+            '  [test progress] running first-a123.exe', '  [test progress] running second-a456.exe'])
+        for diagnostic in ('---- module::case stdout ----', 'test unrelated::lookalike has been running for over 60 seconds',
+                           'test result: FAILED. 0 passed; 1 failed', 'synthetic failure diagnostic without a final newline',
+                           'GATE FAILED: probe', '"status": "failed"'):
+            self.assertIn(diagnostic, result.stdout)
+
+    def test_windows_cargo_progress_keeps_skip_and_count_checks(self):
+        for output, failure in (('SKIPPING probe\ntest result: ok. 1 passed', 'probe skipped an arm'),
+                                ('test result: ok. 0 passed', 'probe ran 0 tests, expected at least 1')):
+            with self.subTest(failure=failure):
+                shell, env = self.progressive_cargo_probe(f'print({output!r})')
+                result = self.run_shell(shell, env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(failure, result.stdout)
+                self.assertIn('"status": "failed"', result.stdout)
 
     def ratchet(self, ours, target):
         floor = self.root / 'gate.sh'

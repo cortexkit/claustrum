@@ -69,6 +69,7 @@ class WindowsLane(unittest.TestCase):
                 run_steps.append(step)
         self.assertEqual([step["run"] for step in run_steps], ["bash scripts/gate.sh --lane windows-ci"])
         self.assertEqual(run_steps[0]["shell"], "bash")
+        self.assertEqual(run_steps[0]["timeout-minutes"], "100")
         self.assertNotIn("continue-on-error", run_steps[0])
         driver = (ROOT / "scripts/gate-driver.py").read_text()
         self.assertIn('("Windows CI", remote_command("windows"), "Windows")', driver)
@@ -234,6 +235,25 @@ windows_ci
                 self.assertEqual(row["toolchain"], "preinstalled-toolchain")
                 self.assertEqual(row["pathconv"], "1")
                 self.assertEqual(row["arg_conv_excl"], "*")
+
+    def test_only_github_windows_workspace_test_streams_progress(self):
+        shell = '''
+source scripts/windows-ci.sh
+uname() { echo MINGW64_NT; }
+run_check() { :; }
+windows_git_check() { :; }
+run_expect() { printf '%s:%s\\n' "$2" "${WINDOWS_CARGO_TEST_PROGRESS:-}"; }
+windows_ci
+'''
+        for github, forced, expected in (("true", "", "1"), ("false", "", "0"), ("true", "1", "0")):
+            with self.subTest(github=github, forced=forced):
+                result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, check=True,
+                                        env={**os.environ, "GITHUB_ACTIONS": github,
+                                             "CK_WINDOWS_GATE_OFFLINE": forced, "WINDOWS_CARGO_TEST_PROGRESS": ""},
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(result.stdout.splitlines(), [
+                    "Windows Credential Manager round trips:", f"Test:{expected}",
+                    "Windows operator filesystem workflows:", "Security-conformance suite (crash-safety seams):"])
 
     def test_windows_target_junction_treats_paths_as_data(self):
         remote = module("gate_remote", "scripts/gate-remote.py")

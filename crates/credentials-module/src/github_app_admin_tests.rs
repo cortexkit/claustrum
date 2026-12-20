@@ -1998,6 +1998,12 @@ fn spawn_route(rig: &Rig, body: String) -> tokio::task::JoinHandle<(FrameType, V
 
 #[tokio::test]
 async fn github_app_move_prepare_waits_for_an_in_flight_conversion() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), move_during_conversion())
+        .await
+        .expect("GitHub App conversion and move did not finish");
+}
+
+async fn move_during_conversion() {
     use cortexkit_role_agent_data::{
         errors::{ErrorBody, RefusalCode},
         Op,
@@ -2024,8 +2030,11 @@ async fn github_app_move_prepare_waits_for_an_in_flight_conversion() {
         .seed_agent_move_epoch_for_tests(fixtures::BOX)
         .unwrap();
     let body = create_body(CODE, AGENT, None);
-    let call = spawn_route(&rig, body);
-    rig.http.pending.notified().await;
+    let mut call = spawn_route(&rig, body);
+    tokio::select! {
+        _ = rig.http.pending.notified() => {}
+        _ = &mut call => panic!("admin returned before exchanging the code"),
+    }
     let request = fixtures::request(Op::Prepare, fixtures::CUT, json!({}));
     let lock = &rig.admin.github_apps.agent_app_writes;
     assert!(lock.busy(AGENT));

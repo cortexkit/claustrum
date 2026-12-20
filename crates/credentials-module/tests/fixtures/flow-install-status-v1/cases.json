@@ -48,6 +48,7 @@
       "reply": {
         "items": [
           {
+            "bound": true,
             "kind": "connect",
             "name": "anthropic",
             "state": "granted"
@@ -74,6 +75,7 @@
       "reply": {
         "items": [
           {
+            "bound": true,
             "kind": "connect",
             "name": "anthropic",
             "state": "granted"
@@ -120,9 +122,78 @@
       "reply": {
         "items": [
           {
+            "bound": true,
             "kind": "connect",
             "name": "anthropic",
             "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound-key-unavailable",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound-key-removed",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "ended"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-same-provider-distinct-refs",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          },
+          {
+            "kind": "connect",
+            "name": "anthropic-other",
+            "state": "pending"
           }
         ]
       },

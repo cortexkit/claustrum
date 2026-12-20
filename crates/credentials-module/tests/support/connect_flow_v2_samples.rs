@@ -587,7 +587,7 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
         assert_eq!(
             before["items"],
             json!([
-                {"kind":"connect", "name":"openai", "state":"granted"},
+                {"kind":"connect", "name":"openai", "state":"granted", "bound":true},
                 {"kind":"credential", "name":"openai", "state":"pending", "request_id":id(&bound)}
             ])
         );
@@ -618,6 +618,11 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
 }
 
 async fn approve_desktop(rig: &Rig, entry: &Value) -> Value {
+    let mut subc = ScriptedSubc::attach(rig);
+    approve_desktop_with(rig, entry, &mut subc).await
+}
+
+async fn approve_desktop_with(rig: &Rig, entry: &Value, subc: &mut ScriptedSubc) -> Value {
     rig.store
         .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
@@ -625,7 +630,6 @@ async fn approve_desktop(rig: &Rig, entry: &Value) -> Value {
     let before = vault_after(rig, request_id);
     let envelope = approval_envelope(&entry["reply"], MIGRATION_MACHINE);
     let params = json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(envelope)});
-    let mut subc = ScriptedSubc::attach(rig);
     let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
     let mut approval = subc
         .answer_confirmation(rig, &params, true, || {
@@ -640,7 +644,10 @@ async fn approve_desktop(rig: &Rig, entry: &Value) -> Value {
     assert_eq!(approval["reply"], json!({"result":grant_reply(request_id)}));
     approval["vault_after"] = vault_after(rig, request_id);
     assert_eq!(approval["vault_after"]["request_consumed"], true);
-    assert_eq!(approval["vault_after"]["flow_entry_grants"], 1);
+    assert_eq!(
+        approval["vault_after"]["flow_entry_grants"],
+        before["flow_entry_grants"].as_i64().unwrap() + 1
+    );
     approval
 }
 

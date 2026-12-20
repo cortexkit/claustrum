@@ -5611,30 +5611,43 @@ for that exact install id, version and code hash. An unknown identity returns `{
 Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
 `kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
 `request_id` if the row deciding its state carries that id. A granted entry has no request id,
-so the member is omitted. Items sort by kind, then id (no id first), then name. If more
-than 64 distinct pairs match, the vault returns `limit_exceeded` (`context_overflow`), not
-a truncated list.
+so the member is omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
+The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
+then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
+(`context_overflow`), not a truncated list.
 
 Each pair gets the first applicable state:
 
-- `granted`: a current fleet record was accepted by the fleet guard, or a credential entry
-  grant exists. A connection is `granted` only when its entry grant exists and a key the
-  grant can use is currently bound to it. A revoked or superseded fleet record does not
-  count as a current grant.
+- `granted`: a current fleet record was accepted by the fleet guard, a credential entry
+  grant exists, or a connection grant can use its bound key (see below). A revoked or
+  superseded fleet record does not count as a current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
   its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`). An approved connection without a usable bound
-  key is also `pending`. A refused fleet signature does not end an otherwise deliverable
-  preparation: a valid answer can still arrive.
+  unexpired (`now < request_expires_at_ms`), or a connection grant is pending (see below).
+  A refused fleet signature does not end an otherwise deliverable preparation: a valid
+  answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
+
+For a connection grant, the vault checks the binding for the exact `(provider, connect_ref)`:
+
+- No binding: `pending`, with no `bound` member.
+- The binding matches the grant's pin and the key can serve: `granted`, with `bound: true`.
+- The binding matches and the same key incarnation still exists but cannot currently serve,
+  for example if it needs re-sign-in: `pending`, with `bound: true`.
+- The key was removed, the binding is marked replaced, or the pin no longer matches the
+  grant or current key: `ended`, with `bound: true`.
+
+Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
+vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
+the local Desktop's key session).
 
 After Approve, Automations polls the local vault and matches the reply against the complete
 set of `(kind, name)` pairs it filed for the card. An expected pair missing from a reply
 counts as `ended`: housekeeping may already have removed the request. Turn on the flow only
-when every expected pair is `granted`. If an approved connection has no usable bound key,
-keep waiting for one until the card's deadline. On any expected `ended`, or if the card's
-deadline passes with an expected pair still `pending`, treat the install as declined and call
+when every expected pair is `granted`. For a pending connection, wait for a new key to bind
+or for the bound key to become usable, according to `bound`. On any expected `ended`, or if
+the card's deadline passes with an expected pair still `pending`, treat the install as declined and call
 `secret.revoke_flow_grants`. The vault never hears a device's decline of a v2 entry; the card's
 own decline is still the signal to treat the install as declined.
 

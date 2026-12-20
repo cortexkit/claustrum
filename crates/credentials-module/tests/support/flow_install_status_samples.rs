@@ -102,19 +102,63 @@ async fn approve_anthropic_connection() -> Rig {
     rig
 }
 
-async fn connect_readiness() -> [Value; 2] {
+async fn connect_readiness() -> [Value; 4] {
     let rig = approve_anthropic_connection().await;
     let unbound = snapshot(&rig, "connect-approved-unbound", NOW);
-    assert_eq!(unbound["reply"], connect_status("pending"));
+    assert_eq!(unbound["reply"], connect_status("pending", None));
 
-    bind_anthropic(&rig);
+    let id = bind_anthropic(&rig);
     let bound = snapshot(&rig, "connect-bound", NOW);
-    assert_eq!(bound["reply"], connect_status("granted"));
-    [unbound, bound]
+    assert_eq!(bound["reply"], connect_status("granted", Some(true)));
+
+    rig.store.mark_needs_reauth_retaining_intent(id).unwrap();
+    let unavailable = snapshot(&rig, "connect-bound-key-unavailable", NOW);
+    assert_eq!(unavailable["reply"], connect_status("pending", Some(true)));
+
+    rig.store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    let removed = snapshot(&rig, "connect-bound-key-removed", NOW);
+    assert_eq!(removed["reply"], connect_status("ended", Some(true)));
+    bind_anthropic(&rig);
+    assert_eq!(status(&rig, &params(), NOW), removed["reply"]);
+    [unbound, bound, unavailable, removed]
 }
 
-fn connect_status(state: &str) -> Value {
-    json!({"items": [{"kind": "connect", "name": "anthropic", "state": state}]})
+fn connect_status(state: &str, bound: Option<bool>) -> Value {
+    let mut item = json!({"kind": "connect", "name": "anthropic", "state": state});
+    if let Some(bound) = bound {
+        item["bound"] = json!(bound);
+    }
+    json!({"items": [item]})
+}
+
+async fn connections_with_the_same_provider() -> Value {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    init(&rig, true);
+    let mut subc = ScriptedSubc::attach(&rig);
+    let first = ask_entry(&rig, &connection_request("anthropic"), 1);
+    approve_desktop_with(&rig, &first, &mut subc).await;
+
+    let mut another = connection_request("anthropic");
+    another["name"] = json!("anthropic-other");
+    another["connect_ref"] = json!("other-key");
+    // A grant admits one connection per provider per flow id; status groups by install.
+    another["flow"]["flow_id"] = json!("another-fetch");
+    let entry = ask_entry(&rig, &another, 2);
+    approve_desktop_with(&rig, &entry, &mut subc).await;
+
+    bind_anthropic(&rig);
+    let distinct = snapshot(&rig, "connect-same-provider-distinct-refs", NOW);
+    assert_eq!(
+        distinct["reply"]["items"],
+        json!([
+            {"kind": "connect", "name": "anthropic", "state": "granted", "bound": true},
+            {"kind": "connect", "name": "anthropic-other", "state": "pending"}
+        ])
+    );
+    distinct
 }
 
 fn expired_preparation() -> Value {
@@ -185,6 +229,7 @@ async fn collision_and_cleanup() -> [Value; 2] {
 async fn flow_install_status_samples_are_pinned() {
     let mut cases = mixed().await.to_vec();
     cases.extend(connect_readiness().await);
+    cases.push(connections_with_the_same_provider().await);
     cases.push(expired_preparation());
     cases.extend(collision_and_cleanup().await);
 
@@ -210,18 +255,17 @@ async fn flow_install_status_samples_are_pinned() {
 }
 
 #[tokio::test]
-async fn flow_install_status_requires_a_live_binding_and_active_key() {
+async fn flow_install_status_ends_a_replaced_or_mismatched_pin() {
     let rig = approve_anthropic_connection().await;
     let id = bind_anthropic(&rig);
     let read = || status(&rig, &params(), NOW);
-    assert_eq!(read(), connect_status("granted"));
+    assert_eq!(read(), connect_status("granted", Some(true)));
 
     let change = |sql| assert_eq!(rig.db().execute(sql, [id]).unwrap(), 1);
+    change("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1");
+    assert_eq!(read(), connect_status("ended", Some(true)));
     change("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1");
-    assert_eq!(read(), connect_status("pending"));
-    change("UPDATE flow_connect_bindings SET replaced=0 WHERE credential_id=?1");
-    change("UPDATE credentials SET state='needs_reauth' WHERE credential_id=?1");
-    assert_eq!(read(), connect_status("pending"));
+    assert_eq!(read(), connect_status("ended", Some(true)));
 }
 
 #[tokio::test]

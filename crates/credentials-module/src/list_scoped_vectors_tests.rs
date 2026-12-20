@@ -1,3 +1,5 @@
+use serde_json::Value;
+
 fn list_vector_case(label: &str, method: &str, frame: Frame) -> serde_json::Value {
     use base64::Engine as _;
     let mut reply: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
@@ -984,4 +986,467 @@ fn pin_claude_org_identity_v2_vectors(produced: &[(&str, &[u8])]) {
             "SHA256SUMS must list each Claude org identity v2 vector once, with its hash"
         );
     }
+}
+
+fn chatgpt_person_record(person: Option<&str>) -> VaultRecord {
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    let mut auth = json!({"chatgpt_account_id": ACCOUNT});
+    if let Some(person) = person {
+        auth["chatgpt_user_id"] = json!(person);
+        auth["user_id"] = json!(person);
+        auth["chatgpt_account_user_id"] = json!(format!("{person}__{ACCOUNT}"));
+    }
+    let claims = json!({
+        "sub": "synthetic-top-level-subject-not-a-person",
+        "https://api.openai.com/auth": auth,
+        "exp": 4_102_444_800_i64,
+    });
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(claims.to_string().as_bytes());
+    let access = format!("e30.{body}.sig");
+    VaultRecord::new_oauth(
+        "vector",
+        "openai",
+        credentials_core::oauth::OAuthCredential {
+            access_token: access.clone().into(),
+            refresh_token: "synthetic-chatgpt-refresh".to_owned().into(),
+            expires_at_ms: Some(4_102_444_800_000),
+            token_url: credentials_core::refresh_adapters::openai::TOKEN_URL.into(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        access.into_bytes(),
+    )
+    .with_identity(credentials_core::record::RecordIdentity {
+        account_id: Some(ACCOUNT.into()),
+        ..Default::default()
+    })
+}
+
+fn chatgpt_wire_sample(label: &str, method: &str, params: Value, frame: Frame) -> Value {
+    use base64::Engine as _;
+    assert!(
+        matches!(frame.header.ty, FrameType::Response | FrameType::StreamData),
+        "ChatGPT sample {label} was refused"
+    );
+    let mut reply: Value = serde_json::from_slice(&frame.body).unwrap();
+    if frame.header.ty == FrameType::StreamData {
+        reply["epoch"] = json!("00000000000000000000000000000000");
+    }
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    json!({
+        "case": label,
+        "request": {"method": method, "params": params},
+        "frame_type": format!("{:?}", frame.header.ty),
+        "reply": reply,
+        "reply_b64url": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes),
+        "reply_sha256": hex_digest(&bytes),
+    })
+}
+
+async fn chatgpt_list_sample(rig: &mut Rig, label: &str, corr: u64) -> Value {
+    rig.dispatch(1, corr, FrameType::Request, OP_LIST_SCOPED, json!({}))
+        .await;
+    chatgpt_wire_sample(label, OP_LIST_SCOPED, json!({}), rig.next().await)
+}
+
+async fn chatgpt_get_sample(rig: &mut Rig, label: &str, id: &str, corr: u64) -> Value {
+    let params = json!({"credential_id": id});
+    rig.dispatch(1, corr, FrameType::Request, OP_GET_SCOPED, params.clone())
+        .await;
+    chatgpt_wire_sample(label, OP_GET_SCOPED, params, rig.next().await)
+}
+
+fn chatgpt_watch_sample(label: &str, frame: Frame, seq: u64) -> Value {
+    let sample = chatgpt_wire_sample(label, OP_WATCH_SCOPED, json!({}), frame);
+    assert_eq!(sample["reply"]["kind"], "changed");
+    assert_eq!(sample["reply"]["seq"], seq);
+    sample
+}
+
+fn chatgpt_list_row<'a>(sample: &'a Value, id: &str) -> &'a Value {
+    sample["reply"]["result"]["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn chatgpt_person_identity_v1_samples() {
+    const ID: &str = "chatgpt:openai";
+    const SECOND: &str = "chatgpt:openai:second-seat";
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    const PERSON: &str = "person-synthetic-first";
+    const SECOND_PERSON: &str = "person-synthetic-second";
+    const RELOGIN_PERSON: &str = "person-synthetic-relogin";
+    const INCARNATION: &str = "10000000000000000000000000000001";
+    const SECOND_INCARNATION: &str = "20000000000000000000000000000002";
+    const READER: &str = "chatgpt-person-reader";
+
+    let mut rig = Rig::new();
+    rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
+    rig.store.force_credential_incarnation_for_test(ID, INCARNATION);
+    for id in [ID, SECOND] {
+        for operation in [GrantOperation::List, GrantOperation::Read] {
+            grant_for(&rig.store, READER, id, operation);
+        }
+    }
+    rig.bind(1, reserved(READER));
+    let mut cases = Vec::new();
+
+    rig.open(1, 3, json!({})).await;
+    let before_watch = chatgpt_watch_sample("before_watch_scoped", rig.next().await, 1);
+    let before_view = before_watch["reply"]["view"].clone();
+    cases.push(before_watch);
+    let before_list = chatgpt_list_sample(&mut rig, "before_list_scoped", 1).await;
+    let before_get = chatgpt_get_sample(&mut rig, "before_get_scoped", ID, 2).await;
+    assert_eq!(chatgpt_list_row(&before_list, ID)["account_id"], ACCOUNT);
+    assert!(chatgpt_list_row(&before_list, ID).get("person_id").is_none());
+    assert_eq!(before_get["reply"]["result"]["account_id"], ACCOUNT);
+    assert!(before_get["reply"]["result"].get("person_id").is_none());
+    cases.push(before_list);
+    cases.push(before_get);
+
+    rig.store
+        .overwrite_unconditional_audited(
+            ID,
+            &chatgpt_person_record(Some(PERSON)),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    let established_watch = chatgpt_watch_sample("established_watch_scoped", rig.next().await, 2);
+    assert_ne!(established_watch["reply"]["view"], before_view);
+    cases.push(established_watch);
+    let established_list = chatgpt_list_sample(&mut rig, "established_list_scoped", 4).await;
+    let established_get = chatgpt_get_sample(&mut rig, "established_get_scoped", ID, 5).await;
+    for identity in [
+        chatgpt_list_row(&established_list, ID),
+        &established_get["reply"]["result"],
+    ] {
+        assert_eq!(identity["account_id"], ACCOUNT);
+        assert_eq!(identity["person_id"], PERSON);
+    }
+    assert_eq!(chatgpt_list_row(&established_list, ID)["record_version"], 2);
+    assert_eq!(chatgpt_list_row(&established_list, ID)["incarnation"], INCARNATION);
+    cases.push(established_list);
+    cases.push(established_get);
+
+    rig.store
+        .create(SECOND, &chatgpt_person_record(Some(SECOND_PERSON)))
+        .unwrap();
+    rig.store
+        .force_credential_incarnation_for_test(SECOND, SECOND_INCARNATION);
+    let seats_watch = chatgpt_watch_sample("workspace_seats_watch_scoped", rig.next().await, 3);
+    cases.push(seats_watch);
+    let seats_list = chatgpt_list_sample(&mut rig, "workspace_seats_list_scoped", 6).await;
+    let first = chatgpt_list_row(&seats_list, ID);
+    let second = chatgpt_list_row(&seats_list, SECOND);
+    assert_eq!(first["account_id"], ACCOUNT);
+    assert_eq!(second["account_id"], ACCOUNT);
+    assert_eq!(first["person_id"], PERSON);
+    assert_eq!(second["person_id"], SECOND_PERSON);
+    assert_ne!(first["person_id"], second["person_id"]);
+    let second_get = chatgpt_get_sample(&mut rig, "workspace_seats_get_scoped", SECOND, 7).await;
+    assert_eq!(second_get["reply"]["result"]["person_id"], SECOND_PERSON);
+    cases.push(seats_list);
+    cases.push(second_get);
+
+    rig.store
+        .overwrite_unconditional_audited(
+            ID,
+            &chatgpt_person_record(Some(RELOGIN_PERSON)),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    let relogin_watch = chatgpt_watch_sample("relogin_watch_scoped", rig.next().await, 4);
+    cases.push(relogin_watch);
+    let relogin_list = chatgpt_list_sample(&mut rig, "relogin_list_scoped", 8).await;
+    let relogin_get = chatgpt_get_sample(&mut rig, "relogin_get_scoped", ID, 9).await;
+    let moved = chatgpt_list_row(&relogin_list, ID);
+    assert_eq!(moved["account_id"], ACCOUNT);
+    assert_eq!(moved["person_id"], RELOGIN_PERSON);
+    assert_eq!(moved["record_version"], 3);
+    assert_eq!(moved["incarnation"], INCARNATION);
+    assert_eq!(relogin_get["reply"]["result"]["person_id"], RELOGIN_PERSON);
+    cases.push(relogin_list);
+    cases.push(relogin_get);
+
+    // Shared login copies: logins whose home is another computer, held here as the
+    // home's shared-login list described them. One home sent the person id, the other
+    // (like an older home, or a seat whose token names no person yet) sent none.
+    const COPY: &str = "chatgpt:openai:shared-copy";
+    const COPY_UNKNOWN: &str = "chatgpt:openai:shared-copy-unknown";
+    const COPY_PERSON: &str = "person-synthetic-shared-copy";
+    const COPY_HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
+    let mut copies = Rig::new();
+    for id in [COPY, COPY_UNKNOWN] {
+        for operation in [GrantOperation::List, GrantOperation::Read] {
+            grant_for(&copies.store, READER, id, operation);
+        }
+    }
+    let copy_row = |id: &str, person: Option<&str>| credentials_core::federation::RemoteWatchRow {
+        credential_id: id.into(),
+        state: credentials_core::federation::RemoteHomeState::Active,
+        refresh_adapter: Some("openai".into()),
+        identity: credentials_core::record::RecordIdentity {
+            account_id: Some(ACCOUNT.into()),
+            person_id: person.map(str::to_owned),
+            ..Default::default()
+        },
+        categories: Vec::new(),
+        provider_ids: Some(Vec::new()),
+        detected_plan: None,
+        home_version: 4,
+        condition: None,
+    };
+    copies
+        .store
+        .remote_watch_apply_audited(
+            COPY_HOME,
+            "pair",
+            &[copy_row(COPY, Some(COPY_PERSON)), copy_row(COPY_UNKNOWN, None)],
+            credentials_core::federation::RemoteWatchApplyMode::Full,
+            &[],
+        )
+        .unwrap();
+    copies
+        .store
+        .force_remote_incarnation_for_test(COPY, "30000000000000000000000000000003");
+    copies
+        .store
+        .force_remote_incarnation_for_test(COPY_UNKNOWN, "40000000000000000000000000000004");
+    copies.bind(1, reserved(READER));
+    copies.open(1, 3, json!({})).await;
+    let copies_watch = chatgpt_watch_sample("shared_copies_watch_scoped", copies.next().await, 1);
+    cases.push(copies_watch);
+    let copies_list = chatgpt_list_sample(&mut copies, "shared_copies_list_scoped", 1).await;
+    let sent = chatgpt_list_row(&copies_list, COPY);
+    let unsent = chatgpt_list_row(&copies_list, COPY_UNKNOWN);
+    assert_eq!(sent["account_id"], ACCOUNT);
+    assert_eq!(sent["person_id"], COPY_PERSON);
+    assert_eq!(unsent["account_id"], ACCOUNT);
+    assert!(unsent.get("person_id").is_none());
+    cases.push(copies_list);
+
+    for (index, case) in cases.iter().enumerate() {
+        if case["request"]["method"] == OP_LIST_SCOPED {
+            let watch_view = cases[..=index]
+                .iter()
+                .rev()
+                .find(|case| case["request"]["method"] == OP_WATCH_SCOPED)
+                .map(|case| case["reply"]["view"].clone())
+                .unwrap();
+            assert_eq!(case["reply"]["result"]["view"], watch_view);
+        }
+    }
+    let bytes = serde_json::to_string_pretty(&json!({
+        "v": "ck-chatgpt-person-identity/v1",
+        "cases": cases,
+    }))
+    .unwrap()
+        + "\n";
+    pin_chatgpt_person_identity_v1(&[
+        (
+            "README.md",
+            include_bytes!("../tests/fixtures/chatgpt-person-identity-v1/README.md"),
+        ),
+        ("samples.json", bytes.as_bytes()),
+    ]);
+}
+
+fn pin_chatgpt_person_identity_v1(produced: &[(&str, &[u8])]) {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/chatgpt-person-identity-v1");
+    let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
+    if emit {
+        std::fs::create_dir_all(&directory).unwrap();
+    }
+    let sums = produced
+        .iter()
+        .map(|(name, bytes)| format!("{}  {name}\n", hex_digest(bytes)))
+        .collect::<String>();
+    for (name, bytes) in produced {
+        let path = directory.join(name);
+        if emit {
+            std::fs::write(path, bytes).unwrap();
+        } else {
+            assert_eq!(*bytes, std::fs::read(path).unwrap(), "changed ChatGPT sample: {name}");
+        }
+    }
+    if emit {
+        std::fs::write(directory.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(std::fs::read_to_string(directory.join("SHA256SUMS")).unwrap(), sums);
+    }
+}
+
+// Rows whose stored person id is the empty string. Write-time validation refuses an
+// empty person, so each record here is sealed underneath it, as a record stored before
+// that validation existed could be. Consumers refuse a row whose `person_id` is not a
+// valid provider id and drop it from their roster, so the member must be absent.
+
+const EMPTY_PERSON_READER: &str = "empty-person-reader";
+
+fn grant_list_and_read(store: &EncryptedStore, id: &str) {
+    for operation in [GrantOperation::List, GrantOperation::Read] {
+        grant_for(store, EMPTY_PERSON_READER, id, operation);
+    }
+}
+
+/// Seed a ChatGPT login whose access token names no person, sealed with an empty stored
+/// person, so every read falls back to that stored value.
+fn seed_empty_person_chatgpt(store: &EncryptedStore, id: &str) {
+    store.create(id, &chatgpt_person_record(None)).unwrap();
+    let mut sealed = chatgpt_person_record(None);
+    sealed.identity.person_id = Some(String::new());
+    store.replace_envelope_for_test(id, sealed);
+}
+
+/// Seed a Claude login sealed with an empty person. A Claude person id is the stored
+/// `person_id`, accepted only when the account id is exactly `<person>:<organization>`;
+/// here both the stored person and the account id's person half are empty. Returns the
+/// stored account id.
+fn seed_empty_person_claude(store: &EncryptedStore, id: &str) -> String {
+    const ORG_ID: &str = "66666666-7777-4888-9999-000000000000";
+    let account_id = format!(":{ORG_ID}");
+    let record = VaultRecord::new_oauth(
+        "vector",
+        "anthropic",
+        credentials_core::oauth::OAuthCredential {
+            access_token: "vector-test-access".to_owned().into(),
+            refresh_token: "vector-test-refresh".to_owned().into(),
+            expires_at_ms: Some(4_102_444_800_000),
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"vector-test-key".to_vec(),
+    );
+    store.create(id, &record).unwrap();
+    let mut sealed = record;
+    sealed.identity = credentials_core::record::RecordIdentity {
+        account_id: Some(account_id.clone()),
+        person_id: Some(String::new()),
+        org_id: Some(ORG_ID.into()),
+        ..Default::default()
+    };
+    store.replace_envelope_for_test(id, sealed);
+    account_id
+}
+
+#[tokio::test]
+async fn a_chatgpt_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "chatgpt:openai";
+    let mut rig = Rig::new();
+    seed_empty_person_chatgpt(&rig.store, ID);
+    grant_list_and_read(&rig.store, ID);
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, ID);
+    assert_eq!(row["account_id"], "workspace-synthetic-shared");
+    assert!(row.get("person_id").is_none(), "listed {row}");
+    let get = chatgpt_get_sample(&mut rig, "empty_person_get_scoped", ID, 2).await;
+    let served = &get["reply"]["result"];
+    assert_eq!(served["account_id"], "workspace-synthetic-shared");
+    assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+#[tokio::test]
+async fn a_claude_row_with_an_empty_stored_person_omits_person_id() {
+    const ID: &str = "oauth:anthropic:empty-person";
+    let mut rig = Rig::new();
+    let account_id = seed_empty_person_claude(&rig.store, ID);
+    grant_list_and_read(&rig.store, ID);
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_claude_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, ID);
+    assert_eq!(row["account_id"], account_id);
+    assert!(row.get("person_id").is_none(), "listed {row}");
+    let get = chatgpt_get_sample(&mut rig, "empty_claude_person_get_scoped", ID, 2).await;
+    let served = &get["reply"]["result"];
+    assert_eq!(served["account_id"], account_id);
+    assert!(served.get("person_id").is_none(), "served {served}");
+}
+
+/// The capability-handle read (`credential.get`) builds its reply separately from the
+/// principal-scoped one, so it is checked on its own: a minted handle for each login
+/// serves a reply with no `person_id` member.
+#[tokio::test]
+async fn a_handle_read_of_an_empty_stored_person_omits_person_id() {
+    const CHATGPT: &str = "chatgpt:openai";
+    const CLAUDE: &str = "oauth:anthropic:empty-person";
+    let rig = Rig::new();
+    seed_empty_person_chatgpt(&rig.store, CHATGPT);
+    let claude_account_id = seed_empty_person_claude(&rig.store, CLAUDE);
+    for (id, account_id) in [
+        (CHATGPT, "workspace-synthetic-shared".to_owned()),
+        (CLAUDE, claude_account_id),
+    ] {
+        let handle = credentials_core::store::mint_handle().unwrap();
+        rig.store
+            .put_handle_hash(&handle.hash, id, AuditCtx::admin(AuditOp::MintHandle))
+            .unwrap();
+        let outcome = rig
+            .surface
+            .get(
+                1,
+                &crate::read_surface::GetParams {
+                    handle: handle.raw.clone(),
+                    min_ttl_ms: None,
+                    force_refresh: false,
+                },
+            )
+            .await;
+        let crate::read_surface::GetOutcome::Ok(result) = outcome else {
+            panic!("the handle read of {id} was refused");
+        };
+        let reply = crate::wrap_result(result);
+        let served = &reply["result"];
+        assert_eq!(served["account_id"], account_id, "{id}");
+        assert!(served.get("person_id").is_none(), "{id} served {served}");
+    }
+}
+
+#[tokio::test]
+async fn a_shared_copy_with_an_empty_stored_person_omits_person_id() {
+    const COPY: &str = "chatgpt:openai:shared-copy";
+    const ACCOUNT: &str = "workspace-synthetic-shared";
+    let mut rig = Rig::new();
+    grant_list_and_read(&rig.store, COPY);
+    rig.store
+        .remote_watch_apply_audited(
+            "fed-computer:0123456789abcdef0123456789abcdef",
+            "pair",
+            &[credentials_core::federation::RemoteWatchRow {
+                credential_id: COPY.into(),
+                state: credentials_core::federation::RemoteHomeState::Active,
+                refresh_adapter: Some("openai".into()),
+                identity: credentials_core::record::RecordIdentity {
+                    account_id: Some(ACCOUNT.into()),
+                    ..Default::default()
+                },
+                categories: Vec::new(),
+                provider_ids: Some(Vec::new()),
+                detected_plan: None,
+                home_version: 1,
+                condition: None,
+            }],
+            credentials_core::federation::RemoteWatchApplyMode::Full,
+            &[],
+        )
+        .unwrap();
+    rig.store.force_remote_person_id_for_test(COPY, "");
+    rig.bind(1, reserved(EMPTY_PERSON_READER));
+
+    let list = chatgpt_list_sample(&mut rig, "empty_copy_person_list_scoped", 1).await;
+    let row = chatgpt_list_row(&list, COPY);
+    assert_eq!(row["account_id"], ACCOUNT);
+    assert!(row.get("person_id").is_none(), "listed {row}");
 }

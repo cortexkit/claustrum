@@ -1404,6 +1404,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE agent_secrets ADD COLUMN this_computer_only INTEGER NOT NULL \
           DEFAULT 0 CHECK (this_computer_only IN (0,1));",
     },
+    Migration {
+        version: super::REMOTE_PERSON_ID_SCHEMA_VERSION,
+        statements: "ALTER TABLE remote_records ADD COLUMN person_id TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

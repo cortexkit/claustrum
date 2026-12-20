@@ -732,9 +732,13 @@ impl EncryptedStore {
                 Some(_) => {}
             }
         }
+        record.record_version = 1;
+        if record.refresh_adapter.as_deref() == Some("openai") {
+            let person_id = crate::provider_identity::person_id_for_record(credential_id, &record);
+            record.identity.person_id = person_id;
+        }
         validate_record_identity(&record)?;
         merge_own_client_login(&mut record, None)?;
-        record.record_version = 1;
         retain_detected_plan(&mut record, None);
         Ok(record)
     }
@@ -1362,8 +1366,17 @@ impl EncryptedStore {
                     sealed.identity = identity;
                 }
             }
-            retain_detected_plan(&mut sealed, existing_record.as_ref());
+            // Derive only after the existing account-preservation decision: adding a
+            // person must not make an otherwise identity-empty replacement look as if
+            // the operator supplied identity or bypass the account-mismatch guard.
             sealed.record_version = next_version;
+            if sealed.refresh_adapter.as_deref() == Some("openai") {
+                sealed.identity.person_id =
+                    crate::provider_identity::person_id_for_record(credential_id, &sealed);
+                validate_record_identity(&sealed)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            }
+            retain_detected_plan(&mut sealed, existing_record.as_ref());
             if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
                 if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &sealed, ctx)? {
                     return Ok(Err(error));

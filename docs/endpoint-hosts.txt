@@ -1380,6 +1380,7 @@ crates/credentials-module/src/bin/cli_support/github_app_cli.rs MANIFEST_APP_URL
 crates/credentials-module/src/config_gate_tests.rs INLINE_001 json-schema.org
 crates/credentials-module/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/credentials-module/src/connectors_tests.rs INLINE_002 gateway.example.com
+crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_001 api.openai.com
 crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_001 login.example.test
 crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_002 login.example.test
 crates/credentials-module/src/github_app_admin.rs GITHUB_APPS_BASE github.com
@@ -1394,6 +1395,7 @@ crates/credentials-module/src/github_app_admin_tests.rs INLINE_003 account.corte
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_004 hooks.cortexkit.io
 crates/credentials-module/src/github_app_admin_tests.rs INLINE_005 hooks.cortexkit.io
 crates/credentials-module/src/github_installations_tests.rs INLINE_001 hooks.cortexkit.io
+crates/credentials-module/src/list_scoped_vectors_tests.rs INLINE_001 api.openai.com
 crates/credentials-module/src/phone_connect_tests.rs INLINE_001 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_002 example.test
 crates/credentials-module/src/phone_connect_tests.rs INLINE_003 mcp.notion.com

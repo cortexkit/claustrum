@@ -139,6 +139,11 @@ fn remote_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteRec
         detected_plan,
         identity: RecordIdentity {
             account_id: row.get("account_id")?,
+            // Stores older than the person-id migration have no column: no person.
+            person_id: match row.get("person_id") {
+                Err(rusqlite::Error::InvalidColumnName(_)) => None,
+                value => value?,
+            },
             email: row.get("email")?,
             org_name: row.get("org_name")?,
             ..Default::default()
@@ -371,6 +376,18 @@ fn watch_removal_contains(ids: &BTreeSet<&str>, id: &str) -> bool {
     ids.contains(id)
 }
 
+/// A snapshot row's identity with the person id this vault keeps for the copy, so
+/// comparison with the stored row and the stored value itself follow one rule.
+fn stored_watch_identity(row: &RemoteWatchRow) -> RecordIdentity {
+    RecordIdentity {
+        person_id: crate::federation::home_person_id(
+            row.refresh_adapter.as_deref(),
+            row.identity.person_id.as_deref(),
+        ),
+        ..row.identity.clone()
+    }
+}
+
 fn remote_watch_diff_conn<'a>(
     conn: &rusqlite::Connection,
     home: &str,
@@ -416,7 +433,7 @@ fn remote_watch_diff_conn<'a>(
                     || provider_ids_changed
                     || !same_plan
                     || current.refresh_adapter != row.refresh_adapter
-                    || current.identity != row.identity
+                    || current.identity != stored_watch_identity(row)
                     || current.last_home_state != row.state
                     || remote_condition_conn(conn, id, &current.incarnation)? != row.condition
                 {
@@ -775,6 +792,22 @@ impl EncryptedStore {
         assert_eq!(changed, 1, "no remote record {credential_id}");
     }
 
+    /// Write a remote row's stored person id directly, bypassing the rule a received
+    /// snapshot is held to, so a test can model a row whose column holds a value no
+    /// current write path would store (an empty string, say).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn force_remote_person_id_for_test(&self, credential_id: &str, person_id: &str) {
+        let changed = self
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE remote_records SET person_id = ?1 WHERE credential_id = ?2",
+                    rusqlite::params![person_id, credential_id],
+                )
+            })
+            .unwrap();
+        assert_eq!(changed, 1, "no remote record {credential_id}");
+    }
+
     /// Register a remote record from one validated home reply, with a fresh
     /// incarnation. Seed categories from the home and provider ids from the caller.
     ///
@@ -1113,12 +1146,13 @@ impl EncryptedStore {
                     "INSERT INTO remote_records \
                      (credential_id, home_member, source, home_pairing_id, incarnation, kind, \
                       refresh_adapter, detected_plan, account_id, email, org_name, last_home_version, \
-                      last_home_state, created_at_ms, updated_at_ms, detected_plan_tier_observed_at_ms) \
-                     VALUES (?1, ?2, 'home_watch', ?3, ?4, 'oauth', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+                      last_home_state, created_at_ms, updated_at_ms, detected_plan_tier_observed_at_ms, person_id) \
+                     VALUES (?1, ?2, 'home_watch', ?3, ?4, 'oauth', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
                     rusqlite::params![row.credential_id, home_member, pairing_id, incarnation,
                         row.refresh_adapter, plan, row.identity.account_id, row.identity.email,
                         row.identity.org_name, row.home_version as i64, row.state.as_str(), now,
-                        row.detected_plan.as_ref().filter(|p| p.tier.is_some()).map(|p| p.observed_at_ms)],
+                        row.detected_plan.as_ref().filter(|p| p.tier.is_some()).map(|p| p.observed_at_ms),
+                        stored_watch_identity(row).person_id],
                 )?;
             if row.condition.is_some() {
                 write_remote_condition_tx(
@@ -1175,7 +1209,7 @@ impl EncryptedStore {
                      account_id = ?6, email = ?7, org_name = ?8, last_home_state = ?9, \
                      last_home_error = CASE WHEN last_home_state != 'active' AND ?9 = 'active' \
                          THEN NULL ELSE last_home_error END, \
-                     updated_at_ms = ?10, detected_plan_tier_observed_at_ms = ?11 \
+                     updated_at_ms = ?10, detected_plan_tier_observed_at_ms = ?11, person_id = ?12 \
                      WHERE credential_id = ?1 AND source = 'home_watch' \
                      AND home_member = ?2 AND home_pairing_id = ?3",
                 rusqlite::params![
@@ -1189,7 +1223,8 @@ impl EncryptedStore {
                     row.identity.org_name,
                     row.state.as_str(),
                     now,
-                    observed_at
+                    observed_at,
+                    stored_watch_identity(row).person_id
                 ],
             )?;
             if categories_changed {
@@ -1602,9 +1637,21 @@ impl EncryptedStore {
             let reported_version = current.reported_version.filter(|reported| {
                 success.recheck_pending && !recreated && success.home_version <= *reported
             });
+            // A token reply carries no person id; only the shared-login snapshot does.
+            // So a read keeps the stored person while the account is unchanged, and
+            // clears it when the account changes, until the home's next snapshot
+            // names the new person.
+            let identity = RecordIdentity {
+                person_id: current
+                    .identity
+                    .person_id
+                    .clone()
+                    .filter(|_| current.identity.account_id == success.identity.account_id),
+                ..success.identity.clone()
+            };
             let unchanged = current.refresh_adapter == success.refresh_adapter
                 && current.detected_plan == success.detected_plan
-                && current.identity == success.identity
+                && current.identity == identity
                 && current.last_home_version == success.home_version
                 && current.last_home_state == RemoteHomeState::Active
                 && current.last_home_error.is_none()
@@ -1617,7 +1664,7 @@ impl EncryptedStore {
                      refresh_adapter = ?3, detected_plan = ?4, account_id = ?5, email = ?6, \
                      org_name = ?7, last_home_version = ?8, last_home_state = 'active', \
                      last_home_error = NULL, reported_version = ?9, updated_at_ms = ?10, \
-                     detected_plan_tier_observed_at_ms = ?11 \
+                     detected_plan_tier_observed_at_ms = ?11, person_id = ?12 \
                  WHERE credential_id = ?1 AND incarnation = ?2",
                 rusqlite::params![
                     credential_id,
@@ -1631,6 +1678,7 @@ impl EncryptedStore {
                     reported_version.map(|version| version as i64),
                     now,
                     detected_observed_at_ms,
+                    identity.person_id,
                 ],
             )?;
             Ok(RemoteRecordWrite::Changed)

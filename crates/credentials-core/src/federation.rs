@@ -477,6 +477,27 @@ pub struct RemoteWatchRow {
 
 const MAX_REMOTE_CONDITION_REASON_BYTES: usize = 64;
 
+/// The person id a shared copy may keep from what its home sent. Only a ChatGPT login
+/// (refresh adapter `openai`) carries one between vaults; Claude's separate account
+/// UUIDs stay on their home vault. A value that fails the rule this vault applies to a
+/// person id parsed from a ChatGPT token is dropped, so the copy simply has no
+/// `person_id` ("not known yet") instead of the whole row being refused.
+pub fn home_person_id(refresh_adapter: Option<&str>, person_id: Option<&str>) -> Option<String> {
+    person_id
+        .filter(|_| refresh_adapter == Some("openai"))
+        .filter(|person| crate::oauth_login::is_valid_chatgpt_person_id(person))
+        .map(str::to_owned)
+}
+
+/// Apply [`home_person_id`] to a received snapshot row before it is validated, so a
+/// malformed person id drops only that value and never the row.
+pub fn keep_valid_home_person_id(row: &mut RemoteWatchRow) {
+    row.identity.person_id = home_person_id(
+        row.refresh_adapter.as_deref(),
+        row.identity.person_id.as_deref(),
+    );
+}
+
 /// Check a snapshot row before applying it. A reconciler can retain a rejected row's
 /// id without blocking the other rows in the snapshot. Operator adds use these same
 /// checks with their initial state set to `active`.

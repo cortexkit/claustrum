@@ -1970,6 +1970,114 @@
           "credential_id": "chatgpt:openai"
         }
       }
+    },
+    {
+      "case": "shared_copies_watch_scoped",
+      "frame_type": "StreamData",
+      "reply": {
+        "epoch": "00000000000000000000000000000000",
+        "keys": "gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=",
+        "kind": "changed",
+        "seq": 1,
+        "view": "YTkp3P7bqXOJ0ylAdrrAAA7YaGZ0Je4qPmBmQffVUEo="
+      },
+      "reply_b64url": "eyJlcG9jaCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5cyI6ImdXWXByUWgrTlBtbXRnMlpyS0JyT3Y5WC9GOUJZQWlLKzZydGFIUjJ4eEE9Iiwia2luZCI6ImNoYW5nZWQiLCJzZXEiOjEsInZpZXciOiJZVGtwM1A3YnFYT0oweWxBZHJyQUFBN1lhR1owSmU0cVBtQm1RZmZWVUVvPSJ9",
+      "reply_sha256": "7274e25c2bef201c25c5491f7a904c510a47f7df6006190b4d59966b3f1fb9cc",
+      "request": {
+        "method": "auth.watch_scoped",
+        "params": {}
+      }
+    },
+    {
+      "case": "shared_copies_list_scoped",
+      "frame_type": "Response",
+      "reply": {
+        "result": {
+          "credentials": [
+            {
+              "account_id": "workspace-synthetic-shared",
+              "auth_method": "chatgpt",
+              "categories": [],
+              "fusiform_provider_id": "openai",
+              "hosts": [
+                "chatgpt.com"
+              ],
+              "id": "chatgpt:openai:shared-copy",
+              "incarnation": "30000000000000000000000000000003",
+              "operations": [
+                "read",
+                "list"
+              ],
+              "person_id": "person-synthetic-shared-copy",
+              "plan_tier_observed_at_ms": null,
+              "provider": "openai",
+              "provider_ids": [],
+              "record_version": 4,
+              "refresh_adapter": "openai",
+              "serves": [
+                "openai"
+              ],
+              "state": "active",
+              "type": "oauth"
+            },
+            {
+              "account_id": "workspace-synthetic-shared",
+              "auth_method": "chatgpt",
+              "categories": [],
+              "fusiform_provider_id": "openai",
+              "hosts": [
+                "chatgpt.com"
+              ],
+              "id": "chatgpt:openai:shared-copy-unknown",
+              "incarnation": "40000000000000000000000000000004",
+              "operations": [
+                "read",
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "openai",
+              "provider_ids": [],
+              "record_version": 4,
+              "refresh_adapter": "openai",
+              "serves": [
+                "openai"
+              ],
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "chatgpt:openai:shared-copy",
+              "selector_kind": "exact"
+            },
+            {
+              "operation": "read",
+              "selector": "chatgpt:openai:shared-copy",
+              "selector_kind": "exact"
+            },
+            {
+              "operation": "list",
+              "selector": "chatgpt:openai:shared-copy-unknown",
+              "selector_kind": "exact"
+            },
+            {
+              "operation": "read",
+              "selector": "chatgpt:openai:shared-copy-unknown",
+              "selector_kind": "exact"
+            }
+          ],
+          "grants": 4,
+          "view": "YTkp3P7bqXOJ0ylAdrrAAA7YaGZ0Je4qPmBmQffVUEo="
+        }
+      },
+      "reply_b64url": "eyJyZXN1bHQiOnsiY3JlZGVudGlhbHMiOlt7ImFjY291bnRfaWQiOiJ3b3Jrc3BhY2Utc3ludGhldGljLXNoYXJlZCIsImF1dGhfbWV0aG9kIjoiY2hhdGdwdCIsImNhdGVnb3JpZXMiOltdLCJmdXNpZm9ybV9wcm92aWRlcl9pZCI6Im9wZW5haSIsImhvc3RzIjpbImNoYXRncHQuY29tIl0sImlkIjoiY2hhdGdwdDpvcGVuYWk6c2hhcmVkLWNvcHkiLCJpbmNhcm5hdGlvbiI6IjMwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAzIiwib3BlcmF0aW9ucyI6WyJyZWFkIiwibGlzdCJdLCJwZXJzb25faWQiOiJwZXJzb24tc3ludGhldGljLXNoYXJlZC1jb3B5IiwicGxhbl90aWVyX29ic2VydmVkX2F0X21zIjpudWxsLCJwcm92aWRlciI6Im9wZW5haSIsInByb3ZpZGVyX2lkcyI6W10sInJlY29yZF92ZXJzaW9uIjo0LCJyZWZyZXNoX2FkYXB0ZXIiOiJvcGVuYWkiLCJzZXJ2ZXMiOlsib3BlbmFpIl0sInN0YXRlIjoiYWN0aXZlIiwidHlwZSI6Im9hdXRoIn0seyJhY2NvdW50X2lkIjoid29ya3NwYWNlLXN5bnRoZXRpYy1zaGFyZWQiLCJhdXRoX21ldGhvZCI6ImNoYXRncHQiLCJjYXRlZ29yaWVzIjpbXSwiZnVzaWZvcm1fcHJvdmlkZXJfaWQiOiJvcGVuYWkiLCJob3N0cyI6WyJjaGF0Z3B0LmNvbSJdLCJpZCI6ImNoYXRncHQ6b3BlbmFpOnNoYXJlZC1jb3B5LXVua25vd24iLCJpbmNhcm5hdGlvbiI6IjQwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA0Iiwib3BlcmF0aW9ucyI6WyJyZWFkIiwibGlzdCJdLCJwbGFuX3RpZXJfb2JzZXJ2ZWRfYXRfbXMiOm51bGwsInByb3ZpZGVyIjoib3BlbmFpIiwicHJvdmlkZXJfaWRzIjpbXSwicmVjb3JkX3ZlcnNpb24iOjQsInJlZnJlc2hfYWRhcHRlciI6Im9wZW5haSIsInNlcnZlcyI6WyJvcGVuYWkiXSwic3RhdGUiOiJhY3RpdmUiLCJ0eXBlIjoib2F1dGgifV0sImdyYW50X3R1cGxlcyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoiY2hhdGdwdDpvcGVuYWk6c2hhcmVkLWNvcHkiLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifSx7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImNoYXRncHQ6b3BlbmFpOnNoYXJlZC1jb3B5Iiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In0seyJvcGVyYXRpb24iOiJsaXN0Iiwic2VsZWN0b3IiOiJjaGF0Z3B0Om9wZW5haTpzaGFyZWQtY29weS11bmtub3duIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In0seyJvcGVyYXRpb24iOiJyZWFkIiwic2VsZWN0b3IiOiJjaGF0Z3B0Om9wZW5haTpzaGFyZWQtY29weS11bmtub3duIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJncmFudHMiOjQsInZpZXciOiJZVGtwM1A3YnFYT0oweWxBZHJyQUFBN1lhR1owSmU0cVBtQm1RZmZWVUVvPSJ9fQ",
+      "reply_sha256": "a95df903c675b98a1c8d20a4f617ec6254b966c8efcc6241100fdced55083420",
+      "request": {
+        "method": "credential.list_scoped",
+        "params": {}
+      }
     }
   ],
   "v": "ck-chatgpt-person-identity/v1"

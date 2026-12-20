@@ -22,16 +22,17 @@ use serde_json::{json, Value};
 const NOW: i64 = 1_700_000_000_000;
 /// The computer Approvals' SSH and sudo samples name as the issuing vault.
 const SSH_MACHINE: &str = "22222222222222222222222222222222";
+const SAMPLE_MEMBER: &str = "fed-computer:11111111111111111111111111111111";
 const DISTINCT_MEMBER: &str = "fed-computer:44444444444444444444444444444444";
-const SUDO_MACHINE: &str = "33333333333333333333333333333333";
+const SUDO_MACHINE: &str = SSH_MACHINE;
 const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.8";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.9";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.8` tag (commit `6894a4c`).
-const SUMS_SHA256: &str = "5770fc10c64b54efdab6ead3985192f1909011601b3f6c35e3d3c2657c9ef49f";
+/// the `secret-use-fleet-statements-v1.9` tag (commit `cd974d8`).
+const SUMS_SHA256: &str = "6aedebca41f6bc7d327cd52a10a0a9479ff4be599e7b2a1456a78d5f014a0e78";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -170,7 +171,7 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
     let (root, store) = rig(tag, 71);
     store
         .set_federation_self_member_audited(
-            &format!("fed-computer:{machine}"),
+            SAMPLE_MEMBER,
             AuditCtx::admin(AuditOp::FederationSelfSet),
         )
         .unwrap();
@@ -823,6 +824,17 @@ fn recorded_ssh_filing_and_phone_answer_replay_byte_for_byte() {
     let (_, bytes) = open_card(&store);
     let statement: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(statement["agent_id"], "agent-A");
+    assert_eq!(statement["member_id"], SAMPLE_MEMBER);
+    let get = pinned_json("local-v2-ssh-get.json");
+    let computer = &get["reply"]["result"]["secretUse"]["computer"];
+    assert_eq!(computer["member_id"], statement["member_id"]);
+    assert_eq!(computer["machine_id"], SSH_MACHINE);
+    assert_eq!(computer["short_id"], "11111111");
+    assert_eq!(computer["name_source"], "paired");
+    assert_ne!(
+        SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap(),
+        SSH_MACHINE
+    );
     let body = file_sample(&store, "local-v2-ssh");
     let answer = recorded_allow("local-v2-ssh", "answer", &body);
     let filing = pinned_json("local-v2-ssh-filing.json");
@@ -833,6 +845,23 @@ fn recorded_ssh_filing_and_phone_answer_replay_byte_for_byte() {
     assert_settlement(&store, SSH_MACHINE, answer, Some("once"));
     assert_signed(&sign(&store));
     assert_eq!(sign(&store), approval_required());
+}
+
+#[test]
+fn recorded_unmatched_member_card_retains_statement_identity() {
+    let get = pinned_json("unmatched-member-get.json");
+    let secret_use = &get["reply"]["result"]["secretUse"];
+    let computer = &secret_use["computer"];
+    let statement: Value =
+        serde_json::from_slice(&decoded(&secret_use["items"][0]["statement_b64url"])).unwrap();
+    assert_eq!(
+        statement["member_id"],
+        "fed-computer:33333333333333333333333333333333"
+    );
+    assert_eq!(computer["member_id"], statement["member_id"]);
+    assert_eq!(computer["name_source"], "unknown");
+    assert_eq!(computer["short_id"], "33333333");
+    assert!(computer.get("machine_id").is_none());
 }
 
 #[test]
@@ -1458,7 +1487,8 @@ fn recorded_local_desktop_allow_settles_the_operator_route_grant() {
                 AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
-        let claim = envelope(id, &statement, "once", SSH_MACHINE);
+        let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
+        let claim = envelope(id, &statement, "once", fingerprint);
         let DesktopApprovalCheck::Confirm(plan) = store
             .check_desktop_approval(
                 DesktopApprovalOp::Secret,

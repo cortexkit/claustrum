@@ -1,0 +1,91 @@
+{
+  "method": "consent.answer",
+  "params": {
+    "choiceId": "allow",
+    "clientFeatures": [
+      "secret-use-approval",
+      "secret-use-envelope"
+    ],
+    "elicitationId": "el_1",
+    "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMiIsInN0YXRlbWVudF9zaGEyNTYiOiIxMGVhNzkxN2Y3OTg5ODRlOWQ5NDI3ZmRlMzc0NDMxMGNjZDc1OWQ1YmFkYTdlYjdjNTJhNDBmNzk0ZGZlZWU4In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+    "signature_b64url": "MEQCIGS0A3AAcaAT9i2EwaPt7HiQ0eygc1ZOxlzx_Huvuhz2AiBiI_J9JD9PGOqE9Qq4oMkI4CiyaUDDkA6-5ltbMBDbCw"
+  },
+  "reply": {
+    "result": {
+      "alreadyAnswered": false,
+      "elicitation": {
+        "answeredAtMs": 1700000000000,
+        "answeredChoiceId": "allow",
+        "answeredDevice": "11111111111111111111111111111111",
+        "createdAtMs": 1700000000000,
+        "dedupKey": "01HF7YAT000000000000000102",
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1700000600000,
+        "facts": [],
+        "kind": "secret_use",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the vault's requested access.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "secretUse": {
+          "computer": {
+            "clash": false,
+            "machine_id": "22222222222222222222222222222222",
+            "member_id": "fed-computer:11111111111111111111111111111111",
+            "name": "Study computer",
+            "name_source": "paired",
+            "short_id": "11111111"
+          },
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000102",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoic3NoIGFsaWNlQDEyNy4wLjAuMSIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSJdLCJrZXkiOnsiY3JlZGVudGlhbF9pZCI6InNpZ25pbmc6bG9jYWwtdXNlLXZlY3RvciIsImZpbmdlcnByaW50IjoiU0hBMjU2OkFDcDdoZXQrNWF0MFB1TUl5TmhocWU4T1hBSjlvZWhPUlNIRXl6d1FZY2ciLCJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGNkIn0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJzc2giLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMiIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJ0YXJnZXQiOnsiaG9zdCI6IjEyNy4wLjAuMSIsInBvcnQiOjIyLCJ1c2VyIjoiYWxpY2UifSwidXNlIjoic3NoX3NpZ24iLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        },
+        "secretUseAnswer": {
+          "decision": "allow",
+          "duration": "once",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMiIsInN0YXRlbWVudF9zaGEyNTYiOiIxMGVhNzkxN2Y3OTg5ODRlOWQ5NDI3ZmRlMzc0NDMxMGNjZDc1OWQ1YmFkYTdlYjdjNTJhNDBmNzk0ZGZlZWU4In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "envelope_sha256": "ece27fa483553539865058936db125d3cfc16a33571b0705813bdf5b170b7f69",
+          "items": [
+            {
+              "decision": "allow",
+              "request_id": "01HF7YAT000000000000000102"
+            }
+          ],
+          "signature_b64url": "MEQCIGS0A3AAcaAT9i2EwaPt7HiQ0eygc1ZOxlzx_Huvuhz2AiBiI_J9JD9PGOqE9Qq4oMkI4CiyaUDDkA6-5ltbMBDbCw"
+        },
+        "state": "answered",
+        "subject": {
+          "agentId": "agent-A",
+          "headAgentId": "agent-A",
+          "label": "Cedar"
+        },
+        "target": {
+          "kind": "secret_use",
+          "label": "Vault access"
+        },
+        "title": "Secret use approval",
+        "urgency": "normal"
+      },
+      "ok": true
+    }
+  }
+}

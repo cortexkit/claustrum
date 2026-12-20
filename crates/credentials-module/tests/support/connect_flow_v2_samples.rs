@@ -14,9 +14,9 @@ mod flow_install_status_samples;
 #[path = "permissions_entry_row_samples.rs"]
 mod permissions_entry_row_samples;
 
-const SET: &str = "connect-flow-v2";
+const SET: &str = "connect-flow-v2.1";
 const NOW: i64 = 1_800_000_000_000;
-const MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
+const MEMBER: &str = SAMPLE_MEMBER;
 const CONNECT_V1: &str = "ck-secret-flow-connect-statement/v1";
 const CONNECT_V2: &str = "ck-secret-flow-connect-statement/v2";
 const CREDENTIAL_V1: &str = "ck-secret-flow-credential-statement/v1";
@@ -76,14 +76,14 @@ async fn register(rig: &Rig) -> Value {
 }
 
 /// `secret.request_flow_approval` as Automations sends it.
-fn flow_ask(rig: &Rig, request: &Value) -> Value {
-    flow_ask_at(rig, request, NOW)
+fn flow_ask_at(rig: &Rig, request: &Value, now: i64) -> Value {
+    flow_ask_at_on_machine(rig, MIGRATION_MACHINE, request, now)
 }
 
-fn flow_ask_at(rig: &Rig, request: &Value, now: i64) -> Value {
+fn flow_ask_at_on_machine(rig: &Rig, machine: &str, request: &Value, now: i64) -> Value {
     let UseAnswer::Reply(reply) = serve_flow_approval_on_machine(
         &rig.store,
-        Some(MIGRATION_MACHINE),
+        Some(machine),
         Some(&subc_protocol::Principal::Reserved {
             module_id: "basal".into(),
         }),
@@ -105,7 +105,15 @@ fn flow_ask_at(rig: &Rig, request: &Value, now: i64) -> Value {
 /// item only when the stored statement equals the one it would build for that id, so the
 /// recording proves the rewritten bytes are the vault's own.
 fn ask_entry(rig: &Rig, request: &Value, serial: u8) -> Value {
-    let first = flow_ask(rig, request)["reply"].clone();
+    ask_entry_on_machine(rig, MIGRATION_MACHINE, request, serial)
+}
+
+fn sample_entry(rig: &Rig, request: &Value, serial: u8) -> Value {
+    ask_entry_on_machine(rig, SAMPLE_MACHINE, request, serial)
+}
+
+fn ask_entry_on_machine(rig: &Rig, machine: &str, request: &Value, serial: u8) -> Value {
+    let first = flow_ask_at_on_machine(rig, machine, request, NOW)["reply"].clone();
     assert_eq!(first["status"], "approval_required", "{first}");
     let drawn = first["request_id"].as_str().unwrap().to_owned();
     let fixed = format!("{}{:016}", &drawn[..10], serial);
@@ -140,7 +148,7 @@ fn ask_entry(rig: &Rig, request: &Value, serial: u8) -> Value {
     .unwrap();
     db.execute_batch("COMMIT;").unwrap();
 
-    let call = flow_ask(rig, request);
+    let call = flow_ask_at_on_machine(rig, machine, request, NOW);
     let reply = &call["reply"];
     assert_eq!(reply["status"], "approval_required", "{call}");
     assert_eq!(reply["request_id"], fixed.as_str());
@@ -281,12 +289,18 @@ fn record() -> VaultRecord {
 }
 
 fn saved_key_ask(rig: &Rig, fixed_ids: u128) -> Value {
+    saved_key_ask_on_machine(rig, MIGRATION_MACHINE, fixed_ids)
+}
+
+fn saved_key_ask_on_machine(rig: &Rig, machine: &str, fixed_ids: u128) -> Value {
     rig.store.create(saved_key_id(), &record()).unwrap();
     let request = api_request(
         "openai",
         json!({"name":"fetch-key", "credential":saved_key_id()}),
     );
-    let call = with_fixed_ids(fixed_ids, || flow_ask(rig, &request));
+    let call = with_fixed_ids(fixed_ids, || {
+        flow_ask_at_on_machine(rig, machine, &request, NOW)
+    });
     let payload: Value =
         serde_json::from_slice(&decoded(&call["reply"]["grant"]["payload_b64url"])).unwrap();
     assert_eq!(
@@ -345,13 +359,19 @@ async fn fleet_phone_cases(consent: &SigningKey) -> Vec<Value> {
         .unwrap()
         .remove("client_features")
         .unwrap();
-    let undeclared = ask_entry(&rig, &request, 1);
+    let undeclared = sample_entry(&rig, &request, 1);
     assert_statement(&undeclared, CONNECT_V2, Some("fleet"));
     assert!(undeclared["reply"].get("grant").is_none());
     request["client_features"] = features;
-    let declared = ask_entry(&rig, &request, 1);
+    let declared = sample_entry(&rig, &request, 1);
     assert_eq!(declared["reply"], undeclared["reply"]);
-    let saved = saved_key_ask(&rig, 0x0202_0000);
+    let saved = saved_key_ask_on_machine(&rig, SAMPLE_MACHINE, 0x0202_0000);
+    let payload: Value =
+        serde_json::from_slice(&decoded(&saved["reply"]["grant"]["payload_b64url"])).unwrap();
+    assert_distinct_computer_ids(
+        &decoded(&declared["reply"]["statement_b64url"]),
+        &payload["rows"][0]["holder"]["machine_id"],
+    );
 
     let before = vault_after(&rig, id(&declared));
     assert_eq!(
@@ -412,7 +432,7 @@ async fn switch_case(consent: &SigningKey) -> Value {
     let f = ready().await;
     let rig = &f.rig;
     init(rig, false);
-    let connection = ask_entry(rig, &connection_request("anthropic"), 2);
+    let connection = sample_entry(rig, &connection_request("anthropic"), 2);
     assert_statement(&connection, CONNECT_V1, None);
     let request_id = id(&connection);
     let switched = start(&f, &all_readers()).await.unwrap();
@@ -441,7 +461,7 @@ async fn switch_case(consent: &SigningKey) -> Value {
     assert_eq!(reply["vault_after"], after_switch);
 
     // Filing the replacement removes the consumed pending row, leaving only the retained statement.
-    let _ = flow_ask(rig, &connection_request("anthropic"));
+    let _ = flow_ask_at_on_machine(rig, SAMPLE_MACHINE, &connection_request("anthropic"), NOW);
     let late = approve_phone(
         rig,
         &connection,
@@ -503,7 +523,7 @@ async fn home_connection_cases() -> [Value; 2] {
     let home = Rig::new(vec![]);
     init(&home, false);
     let registered = register(&home).await;
-    let call = ask_entry(&home, &connection_request("anthropic"), 3);
+    let call = sample_entry(&home, &connection_request("anthropic"), 3);
     assert_statement(&call, CONNECT_V1, None);
     let approved = approve_phone(
         &home,
@@ -514,7 +534,7 @@ async fn home_connection_cases() -> [Value; 2] {
     )
     .await;
     assert_eq!(approved["vault_after"]["flow_entry_grants"], 1);
-    let other = ask_entry(&home, &connection_request("openai"), 4);
+    let other = sample_entry(&home, &connection_request("openai"), 4);
     assert_statement(&other, CONNECT_V1, None);
     let refused = home_refuses_v2(&home, &other, CONNECT_V2).await;
     [
@@ -541,7 +561,7 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
     };
     let registration = register(&rig).await;
     let request = connection_request("openai");
-    let first = ask_entry(&rig, &request, serial);
+    let first = sample_entry(&rig, &request, serial);
     let initial_approval =
         approve_phone(&rig, &first, &fingerprint, key, grant_reply(id(&first))).await;
     rig.store
@@ -569,7 +589,7 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
             1
         );
     }
-    let bound = ask_entry(&rig, &request, serial + 1);
+    let bound = sample_entry(&rig, &request, serial + 1);
     let (tag, mode) = if fleet {
         (CREDENTIAL_V2, Some("fleet"))
     } else {
@@ -623,7 +643,8 @@ async fn approve_desktop(rig: &Rig, entry: &Value) -> Value {
         .unwrap();
     let request_id = id(entry);
     let before = vault_after(rig, request_id);
-    let envelope = approval_envelope(&entry["reply"], MIGRATION_MACHINE);
+    let fingerprint = MEMBER.strip_prefix("fed-computer:").unwrap();
+    let envelope = approval_envelope(&entry["reply"], fingerprint);
     let params = json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(envelope)});
     let mut subc = ScriptedSubc::attach(rig);
     let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
@@ -651,7 +672,7 @@ async fn paired_desktop_case() -> Value {
     let rig = &app.rig;
     init(rig, true);
     let fingerprint = count_key(rig, &key);
-    let entry = ask_entry(rig, &connection_request("anthropic"), 10);
+    let entry = sample_entry(rig, &connection_request("anthropic"), 10);
     assert_statement(&entry, CONNECT_V2, Some("fleet"));
     let params = approve_params(&entry["reply"], &fingerprint, &key);
     let reply = app
@@ -672,12 +693,12 @@ async fn paired_desktop_case() -> Value {
 }
 
 async fn mixed_desktop_case() -> Value {
-    let mut answers = Answers::new().await;
+    let mut answers = Answers::with_machine(SAMPLE_MACHINE).await;
     answers.now = NOW;
     let rig = &answers.f.rig;
     init(rig, true);
-    let saved = saved_key_ask(rig, 0x0202_0001);
-    let entry = ask_entry(rig, &connection_request("anthropic"), 11);
+    let saved = saved_key_ask_on_machine(rig, SAMPLE_MACHINE, 0x0202_0001);
+    let entry = sample_entry(rig, &connection_request("anthropic"), 11);
     assert_statement(&entry, CONNECT_V2, Some("fleet"));
     let approval = approve_desktop(rig, &entry).await;
     let grant = &saved["reply"]["grant"];
@@ -732,7 +753,7 @@ async fn connect_flow_v2_samples_are_pinned() {
     let desktop = Rig::new(vec![]);
     desktop.bind_desktop().await;
     init(&desktop, true);
-    let entry = ask_entry(&desktop, &connection_request("anthropic"), 5);
+    let entry = sample_entry(&desktop, &connection_request("anthropic"), 5);
     assert_statement(&entry, CONNECT_V2, Some("fleet"));
     let approval = approve_desktop(&desktop, &entry).await;
     cases.push(case(

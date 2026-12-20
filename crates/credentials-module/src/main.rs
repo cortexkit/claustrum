@@ -100,7 +100,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 #[cfg(test)]
-#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+#[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 mod secret_phone;
 mod secret_switch_preflight;

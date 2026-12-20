@@ -176,6 +176,8 @@ fn page(cursor: i64, records: Vec<Value>) -> Reply {
 const MIGRATION_MACHINE: &str = "0000000000000000000000000000000a";
 const MIGRATION_FLEET: &str = "0000000000000000000000000000000f";
 const MIGRATION_MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
+const SAMPLE_MACHINE: &str = "0000000000000000000000000000000b";
+const SAMPLE_MEMBER: &str = MIGRATION_MEMBER;
 
 fn fleet_agent_catalog(capabilities: &[&str]) -> Vec<Value> {
     vec![json!({"module_id":"cingulate", "capabilities":{"provides":capabilities}})]
@@ -264,9 +266,13 @@ fn review_key_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now
 }
 
 fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
+    fleet_use_reply_on_machine(f, MIGRATION_MACHINE, params, now)
+}
+
+fn fleet_use_reply_on_machine(f: &Fixture, machine: &str, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_on_machine(
         &f.rig.store,
-        Some(MIGRATION_MACHINE),
+        Some(machine),
         Some(&subc_protocol::Principal::Reserved {
             module_id: "aft".into(),
         }),
@@ -277,6 +283,16 @@ fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
         panic!("expected a secret.use reply");
     };
     reply
+}
+
+fn assert_distinct_computer_ids(statement: &[u8], machine: &Value) {
+    let statement: Value = serde_json::from_slice(statement).unwrap();
+    let member = statement["member_id"].as_str().unwrap();
+    assert_ne!(
+        member.strip_prefix("fed-computer:").unwrap(),
+        machine.as_str().unwrap(),
+        "recorded machine id matches the federation member suffix"
+    );
 }
 
 fn assert_no_fleet_use_rows(db: &rusqlite::Connection) {

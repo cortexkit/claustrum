@@ -1358,6 +1358,8 @@ mod connectors_contract {
                 // and no grant selector can reach another module's.
                 name if crate::module_secret::is_op(name) => None,
                 crate::recovery_route::DERIVED_KEY => None,
+                // Service Connections checks local App presence by its attested identity.
+                crate::github_app_present::OP => None,
                 name => panic!("unclassified operation: {name}"),
             };
             if let Some(classification) = classification {

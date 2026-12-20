@@ -4495,7 +4495,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: github_app_present::OP.into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },

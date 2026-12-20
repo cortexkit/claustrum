@@ -359,7 +359,21 @@ impl EncryptedStore {
         id: &str,
         ctx: AuditCtx<'_>,
     ) -> Result<bool, StoreOpError> {
+        self.clear_condition_fenced(id, ctx, IncarnationFence::NONE)
+    }
+
+    /// [`Self::clear_condition_audited`], refusing inside the transaction when `fence`
+    /// names an incarnation this vault no longer holds for the id.
+    pub fn clear_condition_fenced(
+        &self,
+        id: &str,
+        ctx: AuditCtx<'_>,
+        fence: IncarnationFence<'_>,
+    ) -> Result<bool, StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, id)? {
+                return Ok(Err(error));
+            }
             let incarnation: Option<String> = tx
                 .query_row(
                     "SELECT incarnation FROM credentials WHERE credential_id = ?1",

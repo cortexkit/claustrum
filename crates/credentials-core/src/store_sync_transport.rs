@@ -138,6 +138,13 @@ impl EncryptedStore {
         Ok(self.store.with_conn(Self::secrets_sync_read_only)?)
     }
 
+    /// Whether this computer may exchange synced items at all: the member gate is on,
+    /// login sharing is not off and `secrets_sync` is on. Paired-device changes are
+    /// refused while it is not, because a change made here would not reach the others.
+    pub fn sync_exchange_ready(&self) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(can_exchange)?)
+    }
+
     pub(in crate::store) fn write_secrets_sync_tx(
         tx: &rusqlite::Transaction<'_>,
         enabled: bool,

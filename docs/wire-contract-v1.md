@@ -4174,26 +4174,26 @@ Rows name the route principal and, for `reserved:callosum`, the opener harness. 
 is `federation.member_mapping`; phone setting is `secret.phone_mapping`. Each is On, Off or
 Unreadable (a store read that fails), so every row below covers all nine combinations.
 
-| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` |
-|---|---|---|---|---|---|---|---|
-| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | POR | IP | NF | served, unless federated scope (POR) |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF |
-| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
-| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
-| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR |
-| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
-| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR |
-| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR |
-| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | OCR |
-| `reserved:aft` | any | NF | served | POR | served | served (its grants) | OCR |
-| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | OCR |
-| `reserved:cingulate` | any | NF | NF | served | served | served (its grants) | served |
-| unstamped `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR |
-| unstamped `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR |
-| unstamped `direct` with a Fonso scope | any | NF | NF | POR | served | NF | OCR |
-| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR |
+| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
+|---|---|---|---|---|---|---|---|---|
+| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
+| `reserved:aft` | any | NF | served | POR | served | served (its grants) | OCR | NF |
+| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | OCR | NF |
+| `reserved:cingulate` | any | NF | NF | served | served | served (its grants) | served | NF |
+| unstamped `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` with a Fonso scope | any | NF | NF | POR | served | NF | OCR | NF |
+| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR | not reached |
 
 Gates are read only on `reserved:callosum` routes; every other principal's harness is
 ignored. On a phone channel, bearer params (`handle`, `enrollment_token`) are IP even on
@@ -4202,7 +4202,8 @@ a method the channel otherwise refuses, except `permissions.list` and
 whatever their params. `secret.use` is NF for every caller other than the two senders,
 before its params are read, so a non-sender cannot learn the grammar.
 `secret_caller_gate_and_op_matrix_matches_the_wire_contract` drives the existing secret,
-permission and credential columns through the real route dispatcher. The connectors
+permission, credential and `manage.*` columns through the real route dispatcher, and a
+`fed-app:` caller with both gates On through the `manage.*` column. The connectors
 column is driven by `connectors_admission_matrix_uses_real_binds_and_route_dispatch`.
 **PAO** is a `Response` with
 `{"result":{"error":{"code":"phone_access_off","class":"permanent"}}}`.
@@ -4684,6 +4685,137 @@ Storage and audit failures answer `store_error` and roll back mutations. Approve
 delete step 2 verify the signed canonical envelope and return ordered per-item results.
 Grant revocation is unsigned, but still requires the phone preflight.
 
+### Phone changes: `manage.*`
+
+A paired phone changes this vault's own sign-ins and keys with eight operations. Each
+body is the Desktop counterpart's body without `v`, plus the row's `incarnation` from
+the `connectors.list` reply the person acted on. The change runs the counterpart's
+own code (its safety level, grant protection and audit chain); the audit actor is
+`operator_device:fed-phone:<fingerprint>`. Each returns its counterpart's success
+reply unchanged.
+
+| op | body (required unless marked) | counterpart | asks the phone |
+|---|---|---|---|
+| `manage.logout` | `id`, `incarnation` | `admin.logout` | always |
+| `manage.remove` | `id`, `incarnation`, `items`¹ | `admin.remove` | always |
+| `manage.reactivate` | `id`, `incarnation` | `admin.reactivate` | always |
+| `manage.set_plan` | `credential_id`, `plan_tier`, `since_ms` (optional), `incarnation`, `items`¹ | `admin.set_plan` | never |
+| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | at Careful and Locked only, for `subscription_included`, an allowance added or raised, or a unit changed |
+| `manage.clear_condition` | `credential_id`, `incarnation` | `admin.clear_condition` | always |
+| `manage.revoke_grant` | `grant_id`: a `cg_` id from a row's `permissions` | Approvals' `permissions.revoke` for a non-`fleet:` id; success is `{"outcome":"revoked"}` | always |
+| `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
+
+¹ `items` is the reviewed `{item_id, version}` set. It is required when the row is a
+synced name and refused `invalid_params` when it isn't. `items` on `logout`,
+`reactivate` or `clear_condition` is `invalid_params`. The phone sends `items`
+exactly when the `connectors.list` row it acts on carries a `sync` member, copying
+`sync.items` as `{item_id, version}`; a this-computer-only row has no `sync`.
+
+`manage.set_charge_basis` takes the counterpart's `charge_basis` values:
+`subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,
+which drops the person's choice and its allowance so the catalog's value applies
+again. `null` and `metered_api` without a new or larger allowance never ask the
+phone.
+
+On the phone route (`fed-phone:` with `ApproverClass::Phone`), every
+`connectors.list` row also carries `permission_labels`: one `{id, label}` for each
+id in `permissions`, in the same order. `permissions` is unchanged. `label` names
+the holder as a `manage.revoke_grant` confirmation does: an enrolled consumer's
+display name, else the module's `display_name` from the daemon's `catalog.list`,
+else the principal id, cleaned like a summary's names. The listing reads
+`catalog.list` within `PHONE_OP_DEADLINE`, only when a row lists a module's
+permission; a refusal or no answer labels that permission with its principal id
+and never fails the listing. Other routes' rows, and `connectors.watch` snapshots
+on every route, don't carry `permission_labels`.
+
+The operations are served only on a `fed-phone:` route with `ApproverClass::Phone`,
+ahead of the paired-device preflight above, with no secrets-home or approval-key
+registration gate. Every other caller, including `fed-app:`, Desktop's own route and
+member channels, gets uniform `not_found`. There is no forward to another vault: a
+change to a synced key spreads by sync, and a sign-in copy is changed on its home.
+
+Checks run in this order and the first failure answers:
+
+1. the method is a `manage.*` name;
+2. the caller is a phone (`not_found` otherwise);
+3. an uncached `callosum.paired_devices_read` lookup within `PHONE_OP_DEADLINE`
+   (`pairing_unavailable` for no answer, a transient refusal or the deadline;
+   `phone_not_registered` for an absent device);
+4. the route's `peer_build` is exactly `"production"` (`phone_not_attested`);
+5. this computer's sync can exchange items: the member gate is on, login sharing is
+   not off and `secrets_sync` is on (`sync_not_ready`);
+6. the body has exactly the keys above, no `v`, `op` or bearer (`invalid_params`);
+7. the row is held here as a row or a copy, the grant is a visible `cg_` grant, or the
+   name has a live same-name choice (`not_found`); `items` presence (`invalid_params`);
+8. a sign-in copy (`manage_home_elsewhere`, for the six row operations only);
+9. the row's `incarnation` (`row_changed`) and the reviewed set (the Desktop
+   counterpart's codes), then the counterpart's own pre-checks;
+10. the safety level's planned access changes (no level refuses these operations);
+11. the phone's confirmation;
+12. the change, in one transaction that checks the incarnation, copy and reviewed set
+    again and can answer `not_found`, `manage_home_elsewhere`, `row_changed` or a
+    reviewed-set code with nothing changed.
+
+Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
+
+| code | class | when / extra members |
+|---|---|---|
+| `not_found` | `permanent` | not a phone, unknown row or grant, a non-`cg_` grant id, a row held only on another computer, a grant revoked while the prompt was open |
+| `pairing_unavailable` | `transient` | pairing lookup unavailable or past the deadline |
+| `phone_not_registered` | `permanent` | the device is absent from the pairing roster |
+| `phone_not_attested` | `permanent` | not a production build |
+| `sync_not_ready` | `transient` | sync can't exchange items on this computer |
+| `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
+| `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
+| `row_changed` | `permanent` | the row's `incarnation` differs from the request |
+| reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved` |
+| `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
+| `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason` |
+| `store_error` | `transient` | the confirmation path's store failure |
+
+The confirmation is one `operator.confirm` request with the phone route's channel and
+epoch, `kind: "operation"` and `operation` set to the `manage.*` name; it also covers
+the counterpart's planned access changes. The change applies only on `"confirmed"`
+and only while the phone route is still live; a route rebound during the prompt gets
+no change and no reply. No `manage.*` name is in the manifest's `confirm_operations`.
+
+The summary says the change in plain words and never carries a value or a raw id
+(`fed-computer:`, `cg_`, a credential id when the row has a name, or a wire value
+such as `subscription_included`). A row is named as `connectors.list` names it,
+`name (label)`; a company gateway row's name is its `gateway.name`. Computers are
+named from Connected Devices' `callosum.computers_read` (params `{}`), read within
+`PHONE_OP_DEADLINE` only when a summary is built; a refusal, no answer or a computer
+without a `name` leaves it unnamed. A change says "on all your computers" when sync
+carries it (a synced key's removal, plan or cost setting) or when other computers'
+copies of the login follow this row (signing out, turning on again, clearing a
+problem or removing a login); otherwise it names this computer. A removed
+permission is named by its holder's label: an enrolled consumer's display name, else
+the module's `display_name` from the daemon's `catalog.list` (read only for a
+module holder), else `<principal id> access to <subject>`. A same-name choice names
+the kept copy's computer and UTC date, with no time of day, and lists no versions.
+For example:
+
+| op | summary |
+|---|---|
+| `logout` | `Sign out of OpenAI (work) on Work MacBook.` |
+| `reactivate` | `Turn on Claude (personal) again on all your computers.` |
+| `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
+| `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
+| `set_plan` | `Set the plan for OpenAI (work) to Pro on all your computers.` |
+| `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
+| `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
+| `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
+
+The daemon shows a summary only if it is 1 to 200 characters (Unicode scalar
+values, `MAX_MANAGE_SUMMARY_CHARS`), has no whitespace at either end, and every
+character passes `subc_protocol::manifest::is_display_safe_char`; otherwise it
+refuses `operator_summary_invalid` and no prompt appears. So every summary is one
+line within that rule. In a row name, label, computer name or holder name, each
+character that fails `is_display_safe_char` becomes a space, runs of whitespace
+become one space, and the ends are trimmed. A sentence still longer than 200
+characters cuts the row name to 48 characters and each computer name to 32, then
+the holder name to 32, then the row name further until it fits; a cut name ends in
+"…" and the words around the names are never cut.
 ### Phone operations: closed key sets and golden examples
 
 All base64url is strict and unpadded and rejects nonzero trailing bits. Names are 1–64
@@ -6525,6 +6657,7 @@ and the vault's health counts.
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
+| `permission_labels?` | Phone route's `connectors.list` only: `[{id, label}]`, one per `permissions` id in the same order, naming each permission's holder. See [Phone changes](#phone-changes-manage). |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `charge_basis?`, `charge_basis_source?` | Local rows only. The same [effective charge basis and source as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method): `metered_api` or `subscription_included` from `override`, `plan` or `method`. Both are omitted when unknown and on all copies. |
@@ -6552,7 +6685,8 @@ fetch (`ok`), needed otherwise. Unknown never means done.
 
 Rows carry no `description`, `can`, `usedBy`, `settings`, `counts`, payload, token,
 handle, key material or masked fragment. Reading computes stored metadata only:
-no refresh, network call, OS permission prompt or background timer is started.
+no refresh, network call, OS permission prompt or background timer is started. The
+one exception is the phone route's `catalog.list` read for `permission_labels`.
 A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching

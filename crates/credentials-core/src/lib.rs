@@ -156,9 +156,23 @@ pub struct ConnectorRow<T> {
     pub sync: Option<store::SyncInventory>,
 }
 
+/// Who holds one visible `cg_` credential permission, read in the same snapshot as
+/// the rows that list its id, so a reader can name the permission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionHolder {
+    /// `reserved` for a module, `enrolled` for an enrolled consumer.
+    pub principal_kind: String,
+    pub principal_id: String,
+    /// An enrolled holder's display name, the `holder.label` the permission list
+    /// shows. Module holders have none stored.
+    pub label: Option<String>,
+}
+
 pub struct ConnectorInventory {
     pub local: Vec<ConnectorRow<ConnectorRecordMetadata>>,
     pub remote: Vec<ConnectorRow<federation::RemoteInventoryRow>>,
+    /// The holder of every permission id a row lists, by `cg_` id.
+    pub permission_holders: std::collections::BTreeMap<String, PermissionHolder>,
     pub providers: Vec<store::RegisteredProvider>,
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
     pub charge_basis: store::ChargeBasisInventory,

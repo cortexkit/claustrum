@@ -74,6 +74,7 @@ mod token_key_create;
 #[path = "login_shared.rs"]
 mod login_shared;
 mod long_lived_plan;
+mod manage_phone;
 mod manifest;
 mod manifest_active_report;
 mod manifest_identity;
@@ -2839,6 +2840,7 @@ async fn dispatch_request(
             if method.as_ref().is_some_and(|request| {
                 federation::is_federation_op(&request.method)
                     || secret_phone::is_phone_route_op(&request.method)
+                    || manage_phone::is_op(&request.method)
             }) {
                 return send_route_result(writer, header, uniform_not_found()).await;
             }
@@ -2904,6 +2906,13 @@ async fn dispatch_request(
                 )
                 .await;
             };
+            if manage_phone::is_op(&request.method) {
+                let reply = manage_phone::serve(admin, &phone, header, request, &routes.0);
+                let Some(reply) = reply.await else {
+                    return Ok(());
+                };
+                return send_route_result(writer, header, wrap_result(reply)).await;
+            }
             let answer = if request.method == secret_phone::OP_PASSKEY_SEAL_PHONE {
                 let store = surface.store();
                 let device = phone.device();
@@ -4465,7 +4474,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // out loud is that the manifest stops depending on an upstream default staying
         // what it is.
         concurrency: Concurrency::ModuleManaged,
-        operations: vec![
+        operations: manage_phone::with_operations(vec![
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
@@ -4810,7 +4819,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Tell a paired computer which of its copied permissions serve on this computer.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
-        ],
+        ]),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
@@ -4820,7 +4829,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // pass through this line.
     .consumes(Vec::new());
 
-    for &(name, title) in OPERATION_TITLES {
+    for &(name, title) in OPERATION_TITLES.iter().chain(&manage_phone::TITLES) {
         builder = builder
             .operation_title(name, title)
             .expect("operation titles are valid literals for declared operations");
@@ -5580,6 +5589,23 @@ mod tests {
             (
                 "federation.secret_grant_states",
                 "Report permission states to a computer",
+            ),
+            ("manage.logout", "Sign out from the phone"),
+            ("manage.remove", "Remove a sign-in or key from the phone"),
+            ("manage.reactivate", "Turn a sign-in back on from the phone"),
+            ("manage.set_plan", "Set a plan from the phone"),
+            (
+                "manage.set_charge_basis",
+                "Set how a key is charged from the phone",
+            ),
+            (
+                "manage.clear_condition",
+                "Clear a sign-in problem from the phone",
+            ),
+            ("manage.revoke_grant", "Remove access from the phone"),
+            (
+                "manage.sync_resolve",
+                "Keep one synced key copy from the phone",
             ),
         ]
         .into_iter()
@@ -8535,6 +8561,51 @@ mod tests {
             .expect("serve request");
         let reply = responses.recv().await.expect("route response");
         (reply.header.ty, reply.body)
+    }
+
+    /// Every request on every route is served inside `dispatch_request`'s future, so
+    /// that future and its poll frame must not carry the state of a large handler
+    /// inline. When a handler's future is tens of kilobytes (the phone's `manage.*`
+    /// changes are), it is boxed where it is built and the dispatcher holds a pointer.
+    /// Carried inline, the phone change doubled the stack an ordinary scoped read
+    /// needs, to about the 2 MiB a test thread gets, and overflowed it on Windows.
+    #[tokio::test]
+    async fn the_route_dispatcher_future_holds_no_large_handler_inline() {
+        // The dispatcher's future measured 10,808 bytes in a debug build with every
+        // large handler boxed, and 26,056 bytes with the phone's change handler
+        // inline. 16 KiB sits between the two, leaving room for new dispatch arms whose
+        // futures are small.
+        let budget_bytes = 16 * 1024;
+        let (surface, admin, _store) = scoped_rig(91);
+        let (writer, _responses) = mpsc::channel(1);
+        let frame = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            5,
+            1,
+            1,
+            serde_json::to_vec(&json!({ "method": "connectors.list", "params": {} }))
+                .expect("encode request"),
+        )
+        .expect("build request");
+        let routes = Arc::new(RouteEpochs::default());
+        let dispatch = dispatch_request(
+            RouteRequest::decode(frame),
+            &writer,
+            &surface,
+            &admin,
+            admin.route_caller(5),
+            None,
+            SecretCarrier::NotRequired,
+            &routes,
+        );
+        let size = std::mem::size_of_val(&dispatch);
+        assert!(
+            size <= budget_bytes,
+            "dispatch_request's future is {size} bytes; box the large handler future \
+             (build it in a plain fn that returns Pin<Box<dyn Future>>)"
+        );
     }
 
     async fn routed_json(

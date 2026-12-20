@@ -203,7 +203,7 @@ async fn dispatch_admitted(
     }
 }
 
-fn apply_refusal(error: &AdminApplyError) -> Value {
+pub(crate) fn apply_refusal(error: &AdminApplyError) -> Value {
     match error {
         AdminApplyError::UnsupportedSchemaVersion { .. } => {
             refusal("op_version_unsupported", "permanent")
@@ -251,7 +251,7 @@ fn remove_summary_for_scope(id: &str, synced: bool) -> String {
     summary
 }
 
-fn valid_remove_summary(summary: &str) -> bool {
+pub(crate) fn valid_remove_summary(summary: &str) -> bool {
     (1..=200).contains(&summary.chars().count())
         && !summary.chars().any(|c| {
             c.is_control()
@@ -397,12 +397,14 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SecretMultiHostDisabled
         | E::SecretBasicAuthDisabled
         | E::SecretLocalProgramsDisabled
-        | E::SecretNameExists => ("store_error", "transient"),
+        | E::SecretNameExists
+        | E::RowChanged
+        | E::ManageHomeElsewhere { .. } => ("store_error", "transient"),
     };
     refusal(code, class)
 }
 
-fn refusal(code: &str, class: &str) -> Value {
+pub(crate) fn refusal(code: &str, class: &str) -> Value {
     let message = match code {
         "operator_op_not_allowed" => "This operation is not available from the desktop app.",
         "op_version_unsupported" => "This vault does not support that operation version.",
@@ -441,6 +443,8 @@ fn refusal(code: &str, class: &str) -> Value {
             "This item is managed by its home vault."
         }
         "credential_id_is_remote" => "This credential belongs to another vault.",
+        "row_changed" => "The item changed since it was shown. Refresh and try again.",
+        "manage_home_elsewhere" => "Make this change on the computer that holds the sign-in.",
         _ => "The vault refused the operation.",
     };
     json!({"error": {"code": code, "class": class, "message": message}})
@@ -763,6 +767,20 @@ mod tests {
                 GENERIC,
             ),
             (E::SecretNameExists, "name_exists", P, GENERIC),
+            (
+                E::RowChanged,
+                "row_changed",
+                P,
+                "The item changed since it was shown. Refresh and try again.",
+            ),
+            (
+                E::ManageHomeElsewhere {
+                    home_member: detail(),
+                },
+                "manage_home_elsewhere",
+                P,
+                "Make this change on the computer that holds the sign-in.",
+            ),
             (
                 E::SecretHomeElsewhere {
                     home_member: detail(),

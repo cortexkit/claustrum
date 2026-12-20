@@ -1,0 +1,3455 @@
+{
+  "connectors_list": {
+    "given": "The manage samples' fixture vault, asked by the paired production phone.",
+    "reply": {
+      "body": {
+        "result": {
+          "computer": "fed-computer:9a2db2e23f1504cd056606553ac049c5",
+          "rows": [
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "condition": {
+                "reason": "provider_verification_required",
+                "since_ms": 1704067200000
+              },
+              "fusiform_provider_id": "google",
+              "groups": [
+                "antigravity-native",
+                "llm-provider"
+              ],
+              "id": "antigravity:google:manage-condition",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-condition",
+              "name": "Antigravity",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:active",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:active",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [
+                "llm-provider"
+              ],
+              "id": "apikey:anthropic:manage-unpriced",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-unpriced",
+              "name": "Anthropic",
+              "permission_labels": [],
+              "permissions": [],
+              "plan": {
+                "source": "operator",
+                "tier": "max"
+              },
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 2
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:dead",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:dead",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "remedy": "replace_key",
+                  "state": "needed",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "key_refused"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1704067200000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "cccccccccccccccccccccccccccccccc",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "charge_basis": "subscription_included",
+              "charge_basis_source": "plan",
+              "fusiform_provider_id": "openai",
+              "groups": [
+                "llm-provider",
+                "media-provider"
+              ],
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-fixture",
+              "name": "OpenAI",
+              "permission_labels": [
+                {
+                  "id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259",
+                  "label": "plexus"
+                }
+              ],
+              "permissions": [
+                "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+              ],
+              "plan": {
+                "name": "Plus",
+                "source": "operator",
+                "tier": "plus"
+              },
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "this_computer_only": true
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "charge_basis": "metered_api",
+              "charge_basis_source": "method",
+              "fusiform_provider_id": "openai",
+              "groups": [
+                "custom"
+              ],
+              "id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "label": "manage-synced",
+              "name": "OpenAI",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000002000,
+                    "in_use": true,
+                    "item_id": "55555555555555555555555555555555",
+                    "owner": "dddddddddddddddddddddddddddddddd",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "groups": [],
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "kind": "api_key",
+              "name": "apikey:sync-listing",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "11111111111111111111111111111111",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  },
+                  {
+                    "created_at_ms": 1700000001000,
+                    "in_use": false,
+                    "item_id": "22222222222222222222222222222222",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ]
+              },
+              "sync_conflict": {
+                "candidates": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "11111111111111111111111111111111",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  },
+                  {
+                    "created_at_ms": 1700000001000,
+                    "item_id": "22222222222222222222222222222222",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ]
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [],
+              "home_computer": "fed-computer:0123456789abcdef0123456789abcdef",
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-copy",
+              "name": "Claude",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                },
+                {
+                  "state": "unknown",
+                  "step": "home",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            },
+            {
+              "added_at_ms": 1704067200000,
+              "category": "ai_models",
+              "fusiform_provider_id": "anthropic",
+              "groups": [],
+              "home_computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "id": "oauth:anthropic:manage-imac",
+              "incarnation": "<incarnation>",
+              "kind": "account",
+              "label": "manage-imac",
+              "name": "Claude",
+              "permission_labels": [],
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                },
+                {
+                  "state": "unknown",
+                  "step": "home",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "<version>",
+          "watch": true
+        }
+      },
+      "frame": "Response"
+    },
+    "request": {
+      "method": "connectors.list",
+      "params": {}
+    }
+  },
+  "manifest": [
+    {
+      "description": "Sign out of a sign-in held on this computer, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.logout",
+      "title": "Sign out from the phone"
+    },
+    {
+      "description": "Delete a sign-in or key from this vault, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.remove",
+      "title": "Remove a sign-in or key from the phone"
+    },
+    {
+      "description": "Turn a signed-out sign-in back on, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.reactivate",
+      "title": "Turn a sign-in back on from the phone"
+    },
+    {
+      "description": "Set or clear the plan label of a sign-in or key from the phone.",
+      "kind": "mutate",
+      "name": "manage.set_plan",
+      "title": "Set a plan from the phone"
+    },
+    {
+      "description": "Set how a saved key is charged from the phone.",
+      "kind": "mutate",
+      "name": "manage.set_charge_basis",
+      "title": "Set how a key is charged from the phone"
+    },
+    {
+      "description": "Clear a sign-in problem, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.clear_condition",
+      "title": "Clear a sign-in problem from the phone"
+    },
+    {
+      "description": "Remove a permission to use a sign-in or key, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.revoke_grant",
+      "title": "Remove access from the phone"
+    },
+    {
+      "description": "Keep one version of a synced key, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.sync_resolve",
+      "title": "Keep one synced key copy from the phone"
+    }
+  ],
+  "ops": {
+    "manage.clear_condition": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.clear_condition",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Clear the problem reported for OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "cleared": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.clear_condition",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.logout": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.logout",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Sign out of OpenAI (manage-fixture) on Work MacBook."
+          },
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_revoked": 0,
+                "intent_cleared": false,
+                "state_changed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.logout",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.reactivate": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The body carries items, which this operation never takes.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": []
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.reactivate",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Turn on OpenAI (manage-fixture) again on Work MacBook."
+          },
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "state_changed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.reactivate",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      }
+    },
+    "manage.remove": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete OpenAI (manage-fixture) on Work MacBook. This can't be undone."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete OpenAI (manage-fixture) on Work MacBook. This can't be undone."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete OpenAI (manage-fixture) on Work MacBook. This can't be undone."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete OpenAI (manage-fixture) on Work MacBook. This can't be undone."
+          },
+          "given": "A this-computer-only key, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_deleted": 0,
+                "removed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.synced": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.remove",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Delete OpenAI (manage-synced) from all your computers. This can't be undone."
+          },
+          "given": "A synced key with the reviewed set the phone read; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "handles_deleted": 0,
+                "removed": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.remove",
+            "params": {
+              "id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "manage.revoke_grant": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no grant_id.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {}
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "not_found.fleet": {
+          "given": "A fleet: id is never a phone-revocable permission.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "fleet:0123456789abcdef"
+            }
+          }
+        },
+        "not_found.revoked": {
+          "given": "The same permission again, already removed.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No permission with this id reaches a row on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.revoke_grant",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+          },
+          "given": "A permission the phone read from the row's permissions; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "outcome": "revoked"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.revoke_grant",
+            "params": {
+              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
+            }
+          }
+        }
+      }
+    },
+    "manage.set_charge_basis": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "given": "At Open, a charge-basis change applies without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.allowance": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as paid per use with 10 usd free each month on Work MacBook."
+          },
+          "given": "At Careful, metered_api with an allowance added asks the phone, which confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "allowance": {
+                  "amount": "10",
+                  "unit": "usd"
+                },
+                "charge_basis": "metered_api"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "allowance": {
+                "amount": "10",
+                "unit": "usd"
+              },
+              "charge_basis": "metered_api",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.cleared": {
+          "given": "At Careful, a null charge_basis drops the person's choice and its allowance, so the catalog's value applies again, without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": null
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": null,
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.confirmed": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_charge_basis",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
+          },
+          "given": "At Careful, subscription_included asks the phone, which confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.metered": {
+          "given": "At Careful, metered_api without an allowance applies without asking the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "metered_api"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "metered_api",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
+        "success.synced": {
+          "given": "A synced key with the reviewed set the phone read.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "manage.set_plan": {
+      "refusals": {
+        "invalid_params": {
+          "given": "The body has no incarnation.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The key is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a sign-in copy; the reply names the computer holding the sign-in by its member id only.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row or copy with this id is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "00000000000000000000000000000000",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "reviewed_set.conflict": {
+          "given": "Two computers saved different values under this name and neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that sync has since replaced.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "given": "A this-computer-only key, so the body has no items; no level asks the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "plan_tier": "pro"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "plan_tier": "pro"
+            }
+          }
+        },
+        "success.synced": {
+          "given": "A synced key with the reviewed set the phone read.",
+          "reply": {
+            "body": {
+              "result": {
+                "plan_tier": "pro"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_plan",
+            "params": {
+              "credential_id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ],
+              "plan_tier": "pro"
+            }
+          }
+        }
+      }
+    },
+    "manage.sync_resolve": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep the copy of apikey:sync-listing saved on Home iMac on 14 Nov 2023 and replace the copy saved on another computer."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep the copy of apikey:sync-listing saved on Home iMac on 14 Nov 2023 and replace the copy saved on another computer."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "invalid_params": {
+          "given": "The body has no candidates.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No same-name choice is open for this name on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:manage-absent",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The candidates name a version that is no longer one of the choices.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 2
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep the copy of apikey:sync-listing saved on Home iMac on 14 Nov 2023 and replace the copy saved on another computer."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        }
+      },
+      "success": {
+        "success": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.sync_resolve",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep the copy of apikey:sync-listing saved on Home iMac on 14 Nov 2023 and replace the copy saved on another computer."
+          },
+          "given": "Keep the first version; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "status": "resolved"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.sync_resolve",
+            "params": {
+              "candidates": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "id": "credential:apikey:sync-listing",
+              "keep": "11111111111111111111111111111111"
+            }
+          }
+        }
+      }
+    }
+  },
+  "routes": {
+    "desktop": {
+      "given": "Desktop's own route, bound as the trusted desktop app.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    },
+    "fed_app": {
+      "given": "A fed-app: approver route.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    },
+    "phone": {
+      "given": "A production phone route on a daemon with no Callosum client.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "pairing_unavailable"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    }
+  },
+  "v": "ck-manage-phone-samples/v1"
+}

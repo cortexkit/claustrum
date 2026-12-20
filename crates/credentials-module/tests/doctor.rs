@@ -432,6 +432,38 @@ fn doctor_check_creates_no_files_in_stopped_wal_store() {
     }
 }
 
+/// The command that writes `doctor-manifest.json`, printed when the committed file is stale.
+const REGENERATE_MANIFEST: &str =
+    "cargo install cortexkit-log-manifest --version 0.3.4 --locked && \
+    cortexkit-log-manifest --crate crates/credentials-module --module-id claustrum \
+    --repository https://github.com/cortexkit/claustrum --log-glob 'logs/claustrum.*.log'";
+
+// The doctor scan matches log lines against the templates in the committed manifest,
+// so a log line added or reworded without regenerating it goes unrecognised in the
+// field. Generating the manifest here with the same library and metadata as the
+// command above, and comparing bytes, refuses that stale file in every test run.
+#[test]
+fn doctor_manifest_matches_the_log_templates_in_source() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let metadata = cortexkit_log_manifest::ManifestMetadata::new(
+        cortexkit_doctor::ModuleId::new("claustrum").unwrap(),
+        "https://github.com/cortexkit/claustrum",
+        vec![cortexkit_doctor::LogSource::new("logs/claustrum.*.log").unwrap()],
+    );
+    let (manifest, _skipped_sites) = cortexkit_log_manifest::generate(crate_dir, &metadata)
+        .unwrap_or_else(|err| panic!("generating the doctor manifest failed: {err}"));
+    let generated = manifest.to_canonical_bytes().unwrap();
+    let committed = fs::read(crate_dir.join("doctor-manifest.json")).unwrap();
+    assert!(
+        committed == generated,
+        "crates/credentials-module/doctor-manifest.json does not match the log call sites \
+         in the source ({} committed bytes, {} generated). Regenerate it from the \
+         repository root and commit the result:\n\n    {REGENERATE_MANIFEST}\n",
+        committed.len(),
+        generated.len(),
+    );
+}
+
 struct DoctorAdapter;
 
 impl Adapter for DoctorAdapter {

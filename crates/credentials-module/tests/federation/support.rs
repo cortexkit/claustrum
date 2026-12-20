@@ -296,7 +296,8 @@ pub fn catalogue_kind(method: &str) -> Option<OpKind> {
 fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
     use claustrum_module_probe::federation::ingress;
     let start = source
-        .find("operations: vec![")
+        .find("operations: manage_phone::with_operations(vec![")
+        .or_else(|| source.find("operations: vec!["))
         .expect("the manifest lists its operations");
     let end = start
         + source[start..]
@@ -374,6 +375,26 @@ fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
             "operation {name} is declared twice"
         );
         catalogue.push((name, kind));
+    }
+    // `manage_phone::with_operations` appends the phone's `manage.*` mutations, each
+    // named by a `manage.` constant in that file.
+    if region.starts_with("operations: manage_phone::with_operations(") {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manage_phone.rs");
+        let manage = std::fs::read_to_string(&path).expect("read src/manage_phone.rs");
+        for line in manage.lines() {
+            let name = line
+                .strip_prefix("pub(crate) const ")
+                .and_then(|rest| rest.split_once(": &str = \""))
+                .and_then(|(_, value)| value.strip_suffix("\";"))
+                .filter(|name| name.starts_with("manage."));
+            if let Some(name) = name {
+                assert!(
+                    catalogue.iter().all(|(seen, _)| seen != name),
+                    "operation {name} is declared twice"
+                );
+                catalogue.push((name.to_string(), OpKind::Mutate));
+            }
+        }
     }
     catalogue
 }

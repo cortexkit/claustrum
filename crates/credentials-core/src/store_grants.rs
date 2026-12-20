@@ -1693,6 +1693,7 @@ impl EncryptedStore {
             since_ms,
             ctx,
             SyncChangeReview::Internal,
+            IncarnationFence::NONE,
         )
     }
 
@@ -1703,6 +1704,7 @@ impl EncryptedStore {
         since_ms: Option<u64>,
         ctx: AuditCtx<'_>,
         review: SyncChangeReview<'_>,
+        fence: IncarnationFence<'_>,
     ) -> Result<Option<String>, StoreOpError> {
         if plan_tier.is_some_and(|tier| !crate::plan_tier::valid_plan_tier(tier)) {
             return Err(StoreOpError::InvalidPlanTier);
@@ -1714,6 +1716,9 @@ impl EncryptedStore {
             return Err(StoreOpError::InvalidPlanTier);
         }
         self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = fence.check(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             let name = SyncName::Credential(credential_id);
             if let Err(error) = review.prepare(self, tx, name)? {
                 return Ok(Err(error));

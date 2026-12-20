@@ -5809,6 +5809,7 @@ mod error_class_tests {
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
             section("## 22. Desktop key creation"),
+            section("### Phone changes: `manage.*`"),
         ];
         for row in doc
             .lines()

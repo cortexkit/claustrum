@@ -1,0 +1,1247 @@
+//! `manage.*`: a paired phone's changes to this vault's own sign-ins and keys.
+//!
+//! Each operation takes its Desktop counterpart's body without `v`, plus the row's
+//! `incarnation` the person acted on. The effect is the counterpart's own code through
+//! `AdminSurface::dispatch`; this layer adds the admission, the guards and one phone
+//! confirmation. Checks run in this order and the first failure answers:
+//!
+//! 1. the method is a `manage.*` name (the route dispatcher sends it here);
+//! 2. the caller is a phone (`ApproverClass::Phone`), else uniform `not_found`;
+//! 3. the phone is in Callosum's pairing roster, read within `PHONE_OP_DEADLINE`;
+//! 4. the route carries the `production` build mark;
+//! 5. this computer's sync can exchange items;
+//! 6. the body parses and carries no bearer;
+//! 7. the target exists here, and `items` is present exactly for a synced name;
+//! 8. a sign-in copy is refused with the computer that holds it;
+//! 9. the row incarnation and reviewed set still match;
+//! 10. the safety level's widening plan is computed (no level refuses these ops);
+//! 11. the phone confirms, for the ops that prompt;
+//! 12. the change applies in one transaction that checks the guards again.
+//!
+//! There is no forward to another vault: a copy's change is made on its home.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+
+use credentials_core::admin_ops::AdminOpBody;
+use credentials_core::admin_widening::WideningEffects;
+use credentials_core::agent_secret::SecretError;
+use credentials_core::charge_basis::ChargeBasis;
+use credentials_core::federation::{ApproverClass, MEMBER_ID_PREFIX};
+use credentials_core::store::{
+    GrantOperation, ManageTarget, ReadGrant, SelectorKind, StoreOpError, SyncResolve,
+    SyncResolveCandidate,
+};
+use credentials_core::PermissionHolder;
+use serde_json::{json, Map, Value};
+use subc_protocol::manifest::{is_display_safe_char, ManagementOperation, ManagementOperationKind};
+use subc_protocol::session::{OperatorConfirmKind, OperatorConfirmRequest};
+use subc_protocol::EnvelopeHeader;
+
+use crate::admin_surface::{AdminAdmission, AdminApplyError, AdminDispatch, AdminSurface};
+use crate::connectors::RowWords;
+use crate::federation::{self, ingress::PhoneCaller, Lookup};
+use crate::operator_admission::{
+    apply_refusal, decode_op, refusal, store_refusal, while_live, RouteEpochMap,
+};
+
+pub(crate) const LOGOUT: &str = "manage.logout";
+pub(crate) const REMOVE: &str = "manage.remove";
+pub(crate) const REACTIVATE: &str = "manage.reactivate";
+pub(crate) const SET_PLAN: &str = "manage.set_plan";
+pub(crate) const SET_CHARGE_BASIS: &str = "manage.set_charge_basis";
+pub(crate) const CLEAR_CONDITION: &str = "manage.clear_condition";
+pub(crate) const REVOKE_GRANT: &str = "manage.revoke_grant";
+pub(crate) const SYNC_RESOLVE: &str = "manage.sync_resolve";
+
+pub(crate) const OPS: [&str; 8] = [
+    LOGOUT,
+    REMOVE,
+    REACTIVATE,
+    SET_PLAN,
+    SET_CHARGE_BASIS,
+    CLEAR_CONDITION,
+    REVOKE_GRANT,
+    SYNC_RESOLVE,
+];
+
+/// Whether `method` is one of the phone's change operations. Every route that is
+/// not a phone answers these with the uniform `not_found`.
+pub(crate) fn is_op(method: &str) -> bool {
+    OPS.contains(&method)
+}
+
+/// The titles the phone and desktop show when a person chooses a device's operations.
+pub(crate) const TITLES: [(&str, &str); 8] = [
+    (LOGOUT, "Sign out from the phone"),
+    (REMOVE, "Remove a sign-in or key from the phone"),
+    (REACTIVATE, "Turn a sign-in back on from the phone"),
+    (SET_PLAN, "Set a plan from the phone"),
+    (SET_CHARGE_BASIS, "Set how a key is charged from the phone"),
+    (CLEAR_CONDITION, "Clear a sign-in problem from the phone"),
+    (REVOKE_GRANT, "Remove access from the phone"),
+    (SYNC_RESOLVE, "Keep one synced key copy from the phone"),
+];
+
+/// Add the eight `manage.*` mutations to the module's declared operations.
+pub(crate) fn with_operations(
+    mut operations: Vec<ManagementOperation>,
+) -> Vec<ManagementOperation> {
+    let described = [
+        (
+            LOGOUT,
+            "Sign out of a sign-in held on this computer, after the phone confirms.",
+        ),
+        (
+            REMOVE,
+            "Delete a sign-in or key from this vault, after the phone confirms.",
+        ),
+        (
+            REACTIVATE,
+            "Turn a signed-out sign-in back on, after the phone confirms.",
+        ),
+        (
+            SET_PLAN,
+            "Set or clear the plan label of a sign-in or key from the phone.",
+        ),
+        (
+            SET_CHARGE_BASIS,
+            "Set how a saved key is charged from the phone.",
+        ),
+        (
+            CLEAR_CONDITION,
+            "Clear a sign-in problem, after the phone confirms.",
+        ),
+        (
+            REVOKE_GRANT,
+            "Remove a permission to use a sign-in or key, after the phone confirms.",
+        ),
+        (
+            SYNC_RESOLVE,
+            "Keep one version of a synced key, after the phone confirms.",
+        ),
+    ];
+    operations.extend(described.map(|(name, description)| ManagementOperation {
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+        kind: ManagementOperationKind::Mutate,
+    }));
+    operations
+}
+
+// THRESHOLD: the daemon refuses an `operator.confirm` summary longer than this many
+// characters (Unicode scalar values), so the phone would never see the prompt.
+pub(crate) const MAX_MANAGE_SUMMARY_CHARS: usize = 200;
+
+/// Serve one `manage.*` request on a phone route. `None` means the route was rebound
+/// while the change waited, so nothing was applied and nothing is sent.
+///
+/// The change's future is tens of kilobytes (it holds the admin dispatch and the
+/// phone confirmation), so it is built and boxed here, in a plain function, and the
+/// caller awaits only a pointer. Built inline, it would sit in the route dispatcher's
+/// future and stack frame, which every request on every route goes through, and the
+/// deepest of those paths would overflow a test thread's stack on Windows.
+pub(crate) fn serve<'a>(
+    admin: &'a AdminSurface,
+    phone: &'a PhoneCaller,
+    header: EnvelopeHeader,
+    request: &'a crate::ReadRequest,
+    epochs: &'a RouteEpochMap,
+) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+    Box::pin(async move {
+        let route = Route {
+            channel: header.channel,
+            epoch: header.epoch,
+            epochs,
+        };
+        serve_on(admin, phone, &route, &request.method, &request.params).await
+    })
+}
+
+pub(crate) struct Route<'a> {
+    pub(crate) channel: u16,
+    pub(crate) epoch: u32,
+    pub(crate) epochs: &'a RouteEpochMap,
+}
+
+impl Route<'_> {
+    fn live(&self) -> bool {
+        while_live(self.epochs, self.channel, self.epoch, || ()).is_some()
+    }
+}
+
+pub(crate) async fn serve_on(
+    admin: &AdminSurface,
+    phone: &PhoneCaller,
+    route: &Route<'_>,
+    method: &str,
+    params: &Value,
+) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
+    let outbound = admin.home().outbound();
+    let roster = federation::callosum_lookup(outbound, "callosum.paired_devices_read", deadline);
+    // Neither is sent until a summary needs it, so a change that never prompts asks
+    // nothing.
+    let names = read_computer_names(outbound, deadline);
+    let modules = read_module_names(outbound, deadline);
+    serve_with_roster(
+        admin,
+        phone,
+        route,
+        (method, params),
+        (roster, deadline),
+        (names, modules),
+    )
+    .await
+}
+
+/// [`serve_on`] with the pairing roster read, the computer names and the module names
+/// supplied by the caller, so tests can script Callosum's, Connected Devices' and the
+/// daemon's answers.
+pub(crate) async fn serve_with_roster(
+    admin: &AdminSurface,
+    phone: &PhoneCaller,
+    route: &Route<'_>,
+    (method, params): (&str, &Value),
+    roster: (impl Future<Output = RosterReply>, tokio::time::Instant),
+    names: (
+        impl Future<Output = ComputerNames>,
+        impl Future<Output = ModuleNames>,
+    ),
+) -> Option<Value> {
+    match admit(admin, phone, method, params, roster).await {
+        Ok((change, roster)) => change.run(admin, phone, route, &roster, names).await,
+        Err(refused) => Some(refused),
+    }
+}
+
+type RosterReply = Result<Value, federation::OutboundError>;
+
+fn not_found() -> Value {
+    SecretError::NotFound.body()
+}
+
+fn invalid_params() -> Value {
+    SecretError::InvalidParams.body()
+}
+
+/// Steps 2 to 6: who is asking, from where, and what they asked for.
+async fn admit(
+    admin: &AdminSurface,
+    phone: &PhoneCaller,
+    method: &str,
+    params: &Value,
+    (lookup, deadline): (impl Future<Output = RosterReply>, tokio::time::Instant),
+) -> Result<(Change, Roster), Value> {
+    if !is_op(method) || phone.class != ApproverClass::Phone {
+        return Err(not_found());
+    }
+    let reply = tokio::time::timeout_at(deadline, lookup)
+        .await
+        .map_err(|_| SecretError::PairingUnavailable.body())?;
+    match federation::ingress::lookup_approver_pairing(&reply, phone.device()) {
+        Lookup::Found(_) => {}
+        Lookup::Absent => return Err(SecretError::PhoneNotRegistered.body()),
+        Lookup::Unavailable => return Err(SecretError::PairingUnavailable.body()),
+    }
+    if phone.peer_build.as_deref() != Some("production") {
+        return Err(SecretError::PhoneNotAttested.body());
+    }
+    let store = std::sync::Arc::clone(admin.manage_store());
+    let ready = tokio::task::spawn_blocking(move || store.sync_exchange_ready()).await;
+    match ready {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            return Err(json!({"error":{"code":"sync_not_ready","class":"transient"}}))
+        }
+        _ => return Err(SecretError::StoreError.body()),
+    }
+    let change = Change::parse(method, params).ok_or_else(invalid_params)?;
+    Ok((change, Roster(reply.ok())))
+}
+
+/// One parsed change, before any store read.
+pub(crate) struct Change {
+    method: &'static str,
+    kind: ChangeKind,
+}
+
+enum ChangeKind {
+    /// One of the six row operations, with the counterpart's body.
+    Row {
+        op: AdminOpBody,
+        id: String,
+        incarnation: String,
+        items: Option<Vec<SyncResolveCandidate>>,
+    },
+    Grant(String),
+    Resolve {
+        op: AdminOpBody,
+        domain: String,
+        name: String,
+        keep: String,
+        candidates: Vec<SyncResolveCandidate>,
+    },
+}
+
+/// The counterpart's name and version, the field naming the row, whether `items` is
+/// accepted, and the other fields the body may carry.
+struct Shape {
+    counterpart: &'static str,
+    v: u32,
+    id_field: &'static str,
+    takes_items: bool,
+    required: &'static [&'static str],
+    optional: &'static [&'static str],
+}
+
+fn shape(method: &str) -> Option<Shape> {
+    let row = |counterpart, v, id_field, takes_items, required, optional| Shape {
+        counterpart,
+        v,
+        id_field,
+        takes_items,
+        required,
+        optional,
+    };
+    Some(match method {
+        LOGOUT => row("admin.logout", 1, "id", false, &[], &[]),
+        REMOVE => row("admin.remove", 1, "id", true, &[], &[]),
+        REACTIVATE => row("admin.reactivate", 1, "id", false, &[], &[]),
+        SET_PLAN => row(
+            "admin.set_plan",
+            2,
+            "credential_id",
+            true,
+            &["plan_tier"],
+            &["since_ms"],
+        ),
+        SET_CHARGE_BASIS => row(
+            "admin.set_charge_basis",
+            3,
+            "credential_id",
+            true,
+            &["charge_basis"],
+            &["allowance"],
+        ),
+        CLEAR_CONDITION => row("admin.clear_condition", 1, "credential_id", false, &[], &[]),
+        _ => return None,
+    })
+}
+
+impl Change {
+    fn parse(method: &str, params: &Value) -> Option<Self> {
+        let method = *OPS.iter().find(|op| **op == method)?;
+        let object = params.as_object()?;
+        if federation::carries_bearer(params)
+            || object.contains_key("v")
+            || object.contains_key("op")
+        {
+            return None;
+        }
+        let only = |keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
+        let text = |key: &str| object.get(key)?.as_str().map(str::to_owned);
+        let kind = match method {
+            REVOKE_GRANT => {
+                if !only(&["grant_id"]) {
+                    return None;
+                }
+                ChangeKind::Grant(text("grant_id")?)
+            }
+            SYNC_RESOLVE => {
+                if !only(&["id", "keep", "candidates"]) {
+                    return None;
+                }
+                let candidates: Vec<SyncResolveCandidate> =
+                    serde_json::from_value(object.get("candidates")?.clone()).ok()?;
+                let pick = SyncResolve {
+                    id: text("id")?,
+                    keep: text("keep")?,
+                    candidates: Some(candidates.clone()),
+                };
+                if !pick.is_valid() {
+                    return None;
+                }
+                let (domain, name) = pick.id.split_once(':')?;
+                let mut body = object.clone();
+                body.insert("op".into(), json!("admin.sync_resolve"));
+                body.insert("v".into(), json!(1));
+                ChangeKind::Resolve {
+                    op: decode_op(Value::Object(body))?,
+                    domain: domain.to_owned(),
+                    name: name.to_owned(),
+                    keep: pick.keep,
+                    candidates,
+                }
+            }
+            _ => Self::row(&shape(method)?, object)?,
+        };
+        Some(Self { method, kind })
+    }
+
+    fn row(shape: &Shape, object: &Map<String, Value>) -> Option<ChangeKind> {
+        let mut keys = vec![shape.id_field, "incarnation"];
+        keys.extend(shape.required);
+        if !keys.iter().all(|key| object.contains_key(*key)) {
+            return None;
+        }
+        keys.extend(shape.optional);
+        if shape.takes_items {
+            keys.push("items");
+        }
+        if !object.keys().all(|key| keys.contains(&key.as_str())) {
+            return None;
+        }
+        let id = object.get(shape.id_field)?.as_str()?.to_owned();
+        let incarnation = object.get("incarnation")?.as_str()?.to_owned();
+        let items = match object.get("items") {
+            Some(items) => Some(serde_json::from_value(items.clone()).ok()?),
+            None => None,
+        };
+        let mut body = object.clone();
+        // Only the charge-basis counterpart names the incarnation in its own body.
+        if shape.counterpart != "admin.set_charge_basis" {
+            body.remove("incarnation");
+        }
+        body.insert("op".into(), json!(shape.counterpart));
+        body.insert("v".into(), json!(shape.v));
+        let op = decode_op(Value::Object(body))?;
+        op.validate_sync_items().ok()?;
+        Some(ChangeKind::Row {
+            op,
+            id,
+            incarnation,
+            items,
+        })
+    }
+
+    /// Whether this change asks the phone before applying at every safety level.
+    fn always_prompts(&self) -> bool {
+        !matches!(self.method, SET_PLAN | SET_CHARGE_BASIS)
+    }
+
+    /// Steps 7 to 12.
+    async fn run(
+        self,
+        admin: &AdminSurface,
+        phone: &PhoneCaller,
+        route: &Route<'_>,
+        roster: &Roster,
+        (names, modules): (
+            impl Future<Output = ComputerNames>,
+            impl Future<Output = ModuleNames>,
+        ),
+    ) -> Option<Value> {
+        let store = std::sync::Arc::clone(admin.manage_store());
+        let actor = format!("operator_device:{}", phone.device().route_id());
+        match self.kind {
+            ChangeKind::Grant(ref id) => {
+                let check = {
+                    let (store, id) = (std::sync::Arc::clone(&store), id.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let Some((grant, holder)) = store.credential_permission(&id)? else {
+                            return Ok(None);
+                        };
+                        let subject = match grant.selector_kind {
+                            SelectorKind::Exact => {
+                                crate::connectors::row_words(&store, &grant.selector, None)?
+                            }
+                            _ => None,
+                        };
+                        Ok::<_, StoreOpError>(Some((grant, holder, subject)))
+                    })
+                    .await
+                };
+                let (grant, holder, subject) = match check {
+                    Ok(Ok(Some(found))) => found,
+                    Ok(Ok(None)) => return Some(not_found()),
+                    _ => return Some(SecretError::StoreError.body()),
+                };
+                // A module holder has no stored label; the daemon's catalog may name it.
+                let modules = if holder.is_none() && grant.principal_kind == "reserved" {
+                    modules.await
+                } else {
+                    ModuleNames::default()
+                };
+                let holder = holder_name(
+                    &grant.principal_kind,
+                    &grant.principal_id,
+                    holder.as_deref(),
+                    &modules,
+                );
+                let names = names.await;
+                let summary = grant_summary(
+                    &grant,
+                    holder.as_deref(),
+                    subject.as_ref(),
+                    names.this_computer(roster),
+                );
+                if let Err(refused) = confirm(admin, route, self.method, summary).await {
+                    return refused;
+                }
+                let id = id.clone();
+                let now = crate::secret_phone::wall_now_ms();
+                let worker = while_live(route.epochs, route.channel, route.epoch, || {
+                    tokio::task::spawn_blocking(move || {
+                        store.secret_permissions_revoke(&id, &actor, now)
+                    })
+                })?;
+                Some(match worker.await {
+                    Ok(Ok(reply)) if reply["outcome"] == "revoked" => reply,
+                    Ok(Ok(_)) => not_found(),
+                    _ => SecretError::StoreError.body(),
+                })
+            }
+            ChangeKind::Resolve {
+                ref domain,
+                ref name,
+                ref keep,
+                ref candidates,
+                ..
+            } => {
+                let lookup = {
+                    let (store, domain, name) =
+                        (std::sync::Arc::clone(&store), domain.clone(), name.clone());
+                    tokio::task::spawn_blocking(move || {
+                        Ok::<_, StoreOpError>((
+                            store.sync_conflict_for(&domain, &name)?,
+                            store.sync_box_owners()?,
+                            crate::connectors::row_words(&store, &name, None)?,
+                        ))
+                    })
+                    .await
+                };
+                let (conflict, owners, words) = match lookup {
+                    Ok(Ok(found)) => found,
+                    Ok(Err(error)) => return Some(store_refusal(&error)),
+                    Err(_) => return Some(SecretError::StoreError.body()),
+                };
+                let Some(conflict) = conflict else {
+                    return Some(not_found());
+                };
+                let mut live: Vec<_> = conflict
+                    .candidates
+                    .iter()
+                    .map(|c| (c.item_id.as_str(), c.version))
+                    .collect();
+                live.sort_unstable();
+                if !live
+                    .into_iter()
+                    .eq(candidates.iter().map(|c| (c.item_id.as_str(), c.version)))
+                {
+                    // The counterpart's code for a stale set of candidates.
+                    let stale = StoreOpError::Encode("not_found: no live sync candidate".into());
+                    return Some(store_refusal(&stale));
+                }
+                let names = names.await;
+                let versions: Vec<Version> = conflict
+                    .candidates
+                    .iter()
+                    .map(|c| Version {
+                        computer: match owners.get(&c.owner) {
+                            Some(None) => names
+                                .this_computer(roster)
+                                .map_or_else(|| SENT_TO.to_owned(), str::to_owned),
+                            Some(Some(fingerprint)) => names
+                                .name(&format!("{MEMBER_ID_PREFIX}{fingerprint}"))
+                                .unwrap_or(ANOTHER_COMPUTER)
+                                .to_owned(),
+                            None => ANOTHER_COMPUTER.to_owned(),
+                        },
+                        saved_at_ms: c.created_at_ms,
+                        kept: c.item_id == *keep,
+                    })
+                    .collect();
+                let summary = resolve_summary(&row_text(words.as_ref(), name), &versions);
+                if let Err(refused) = confirm(admin, route, self.method, summary).await {
+                    return refused;
+                }
+                let ChangeKind::Resolve { op, .. } = self.kind else {
+                    unreachable!("matched a resolve")
+                };
+                apply(admin, route, op, &actor, WideningEffects::new(), None).await
+            }
+            ChangeKind::Row { .. } => self.run_row(admin, route, roster, &actor, names).await,
+        }
+    }
+
+    async fn run_row(
+        self,
+        admin: &AdminSurface,
+        route: &Route<'_>,
+        roster: &Roster,
+        actor: &str,
+        names: impl Future<Output = ComputerNames>,
+    ) -> Option<Value> {
+        let always_prompts = self.always_prompts();
+        let method = self.method;
+        let ChangeKind::Row {
+            op,
+            id,
+            incarnation,
+            items,
+        } = self.kind
+        else {
+            unreachable!("only row changes reach here")
+        };
+        let takes_items = shape(method).is_some_and(|shape| shape.takes_items);
+        let store = std::sync::Arc::clone(admin.manage_store());
+        let checked = {
+            let (id, items, incarnation) = (id.clone(), items.clone(), incarnation.clone());
+            tokio::task::spawn_blocking(move || -> Result<Result<bool, Value>, StoreOpError> {
+                // Step 7: the row is held here, as a row or a copy.
+                let target = store.manage_target(&id)?;
+                if target == ManageTarget::Absent {
+                    return Ok(Err(not_found()));
+                }
+                let synced = takes_items && store.credential_is_synced(&id)?;
+                if takes_items && synced != items.is_some() {
+                    return Ok(Err(invalid_params()));
+                }
+                // Step 8: a copy is changed on the computer that holds the sign-in.
+                let local = match target {
+                    ManageTarget::Copy { home_member, .. } => {
+                        return Ok(Err(home_elsewhere(&home_member)))
+                    }
+                    ManageTarget::Local { incarnation } => incarnation,
+                    ManageTarget::Absent => unreachable!("refused above"),
+                };
+                // Step 9: the row and its reviewed set are the ones the person saw.
+                if local != incarnation {
+                    return Ok(Err(store_refusal(&StoreOpError::RowChanged)));
+                }
+                if takes_items {
+                    store.check_credential_sync_change(&id, items.as_deref())?;
+                }
+                if method == REMOVE {
+                    store.preflight_remove(&id)?;
+                }
+                if method == SET_CHARGE_BASIS {
+                    store.validate_charge_basis_target(&id, Some(&incarnation))?;
+                }
+                Ok(Ok(synced))
+            })
+            .await
+        };
+        let synced = match checked {
+            Ok(Ok(Ok(synced))) => synced,
+            Ok(Ok(Err(refused))) => return Some(refused),
+            Ok(Err(error)) => return Some(store_refusal(&error)),
+            Err(_) => return Some(SecretError::StoreError.body()),
+        };
+        if let Err(error) = crate::admin_surface::validate_op(&op) {
+            return Some(apply_refusal(&error));
+        }
+        // Step 10: the access the counterpart would widen at this safety level.
+        let plan = match admin.plan_phone_widening(&op).await {
+            Ok(plan) => plan,
+            Err(error) => return Some(store_refusal(&error)),
+        };
+        let effects = plan.map(|plan| plan.effects).unwrap_or_default();
+        // Step 11: one prompt, which also covers the widening effects.
+        if always_prompts || !effects.is_empty() {
+            let described = {
+                let store = std::sync::Arc::clone(admin.manage_store());
+                let (id, tier) = (id.clone(), plan_tier(&op).map(str::to_owned));
+                tokio::task::spawn_blocking(move || {
+                    Ok::<_, StoreOpError>((
+                        store.credential_is_shared_login(&id)?,
+                        crate::connectors::row_words(&store, &id, tier.as_deref())?,
+                    ))
+                })
+                .await
+            };
+            let (shared_login, words) = match described {
+                Ok(Ok(described)) => described,
+                Ok(Err(error)) => return Some(store_refusal(&error)),
+                Err(_) => return Some(SecretError::StoreError.body()),
+            };
+            let reach = match reach(method, synced, shared_login) {
+                Some(reach) => reach,
+                None => Reach::Here(names.await.this_computer(roster).map(str::to_owned)),
+            };
+            let summary = row_summary(&op, &row_text(words.as_ref(), &id), words.as_ref(), &reach);
+            if let Err(refused) = confirm(admin, route, method, summary).await {
+                return refused;
+            }
+        }
+        apply(admin, route, op, actor, effects, Some(incarnation)).await
+    }
+}
+
+/// Step 12: the counterpart's own code, with the guards checked again inside its
+/// transaction.
+async fn apply(
+    admin: &AdminSurface,
+    route: &Route<'_>,
+    op: AdminOpBody,
+    actor: &str,
+    effects: WideningEffects,
+    incarnation: Option<String>,
+) -> Option<Value> {
+    let admission = AdminAdmission::Phone(crate::admin_surface::PhoneApproval {
+        channel: route.channel,
+        epoch: route.epoch,
+        epochs: route.epochs,
+        effects,
+        incarnation,
+    });
+    match admin.dispatch(op, actor, admission).await {
+        AdminDispatch::Local(Ok(reply)) => Some(reply),
+        AdminDispatch::Local(Err(AdminApplyError::Store(StoreOpError::ManageHomeElsewhere {
+            home_member,
+        }))) => Some(home_elsewhere(&home_member)),
+        AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
+        AdminDispatch::BindChanged => None,
+        AdminDispatch::Daemon(_) => Some(refusal("operator_op_not_allowed", "permanent")),
+    }
+}
+
+/// The refusal for a login copy. It names the `fed-computer:` member that holds the
+/// login, so the phone can send the change there.
+fn home_elsewhere(home_member: &str) -> Value {
+    json!({"error":{
+        "code":"manage_home_elsewhere",
+        "class":"permanent",
+        "detail":{"home_computer":home_member},
+    }})
+}
+
+/// Ask the phone once. `Err(None)` means the route was rebound while it waited.
+async fn confirm(
+    admin: &AdminSurface,
+    route: &Route<'_>,
+    method: &'static str,
+    summary: String,
+) -> Result<(), Option<Value>> {
+    if !route.live() {
+        return Err(None);
+    }
+    let mut request = OperatorConfirmRequest::new(summary, route.channel, route.epoch)
+        .with_kind(Some(OperatorConfirmKind::Operation));
+    request.operation = Some(method.into());
+    let answer =
+        crate::desktop_confirm::confirm_desktop(admin.desktop_confirmation(), request, method)
+            .await;
+    if !route.live() {
+        return Err(None);
+    }
+    answer.map_err(|refused| Some(refused.body()))
+}
+
+/// The pairing roster read at admission, kept to find this computer's member id.
+pub(crate) struct Roster(pub(crate) Option<Value>);
+
+impl Roster {
+    /// This computer's `fed-computer:` id from the roster's `self` member.
+    fn this_member(&self) -> Option<String> {
+        match self.0.as_ref().map(federation::ingress::decode_self_member) {
+            Some(Lookup::Found(member)) => Some(member),
+            _ => None,
+        }
+    }
+}
+
+const COMPUTERS_READ: &str = "callosum.computers_read";
+/// How a summary names this computer when Connected Devices has no name for it.
+const SENT_TO: &str = "the computer it was sent to";
+/// How a summary names another computer that has no name.
+const ANOTHER_COMPUTER: &str = "another computer";
+
+/// Computers' display names by member id, as Connected Devices knows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ComputerNames {
+    /// The name in the reply's `self` entry, which is this computer.
+    own: Option<String>,
+    by_member: BTreeMap<String, String>,
+}
+
+impl ComputerNames {
+    /// The name of the computer whose member id is `member`.
+    pub(crate) fn name(&self, member: &str) -> Option<&str> {
+        self.by_member.get(member).map(String::as_str)
+    }
+
+    /// This computer's name: found by the member id the pairing roster gives it,
+    /// else the reply's `self` entry.
+    fn this_computer(&self, roster: &Roster) -> Option<&str> {
+        roster
+            .this_member()
+            .and_then(|member| self.name(&member))
+            .or(self.own.as_deref())
+    }
+}
+
+/// Every computer's name from Connected Devices' `callosum.computers_read`, read
+/// before `deadline`. A refusal (`fed_not_ready` before Connected Devices has its
+/// identity) or no answer leaves every computer unnamed.
+pub(crate) async fn read_computer_names(
+    outbound: Option<&federation::OutboundClient>,
+    deadline: tokio::time::Instant,
+) -> ComputerNames {
+    match federation::callosum_lookup(outbound, COMPUTERS_READ, deadline).await {
+        Ok(reply) => decode_computer_names(&reply),
+        Err(_) => ComputerNames::default(),
+    }
+}
+
+/// Decode a `callosum.computers_read` reply,
+/// `{"self":{"machine_id","fingerprint","name"?},"computers":[{"machine_id","fingerprint","name"?}]}`.
+/// `fingerprint` is the 32 lowercase hex of the computer's `fed-computer:` member
+/// id. A `name` is cleaned by [`sanitized`]; an entry whose `name` is missing, not a
+/// string or empty once cleaned names nothing, as does an entry without a usable
+/// fingerprint (except that the `self` entry still names this computer). A refusal
+/// names nothing.
+pub(crate) fn decode_computer_names(reply: &Value) -> ComputerNames {
+    let mut names = ComputerNames::default();
+    if reply.get("error").is_some() {
+        return names;
+    }
+    let own = reply.get("self").into_iter().map(|entry| (entry, true));
+    let others = reply
+        .get("computers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| (entry, false));
+    for (entry, is_self) in own.chain(others) {
+        let Some(name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(sanitized)
+        else {
+            continue;
+        };
+        if is_self {
+            names.own = Some(name.clone());
+        }
+        let fingerprint = entry
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .filter(|hex| {
+                hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if let Some(fingerprint) = fingerprint {
+            names
+                .by_member
+                .insert(format!("{MEMBER_ID_PREFIX}{fingerprint}"), name);
+        }
+    }
+    names
+}
+
+/// Modules' display names by module id, as the daemon's `catalog.list` gives them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModuleNames(BTreeMap<String, String>);
+
+impl ModuleNames {
+    /// The display name of the module whose id is `module_id`.
+    pub(crate) fn name(&self, module_id: &str) -> Option<&str> {
+        self.0.get(module_id).map(String::as_str)
+    }
+}
+
+/// Every module's display name from the daemon's `catalog.list`, read before
+/// `deadline`. A refusal or no answer leaves every module unnamed.
+pub(crate) async fn read_module_names(
+    outbound: Option<&federation::OutboundClient>,
+    deadline: tokio::time::Instant,
+) -> ModuleNames {
+    let left = deadline
+        .checked_duration_since(tokio::time::Instant::now())
+        .filter(|left| !left.is_zero());
+    let (Some(outbound), Some(left)) = (outbound, left) else {
+        return ModuleNames::default();
+    };
+    match outbound
+        .control_request(&json!({"op":"catalog.list"}), left)
+        .await
+    {
+        Ok(reply) => decode_module_names(&reply),
+        Err(_) => ModuleNames::default(),
+    }
+}
+
+/// Decode a `catalog.list` reply, `{"modules":[{"module_id","display_name"?,…}]}`.
+/// A `display_name` is cleaned by [`sanitized`]; an entry without a string
+/// `module_id`, or whose name is missing or empty once cleaned, names nothing.
+pub(crate) fn decode_module_names(reply: &Value) -> ModuleNames {
+    let modules = reply.get("modules").and_then(Value::as_array);
+    ModuleNames(
+        modules
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.get("module_id")?.as_str()?;
+                let name = sanitized(entry.get("display_name")?.as_str()?)?;
+                Some((id.to_owned(), name))
+            })
+            .collect(),
+    )
+}
+
+/// `text` when the phone's system prompt can show it: not empty, not padded, at
+/// most 200 characters and free of invisible or control characters. Used for short
+/// values with a fixed grammar (a plan tier, an allowance); names go through
+/// [`sanitized`] instead.
+fn shown(text: &str) -> Option<&str> {
+    (!text.is_empty()
+        && text.trim() == text
+        && crate::operator_admission::valid_remove_summary(text))
+    .then_some(text)
+}
+
+/// A name as one printable line: each character the daemon refuses in a summary
+/// becomes a space, each run of whitespace becomes one space, and the ends are
+/// trimmed. `None` when nothing is left.
+fn sanitized(text: &str) -> Option<String> {
+    let safe: String = text
+        .chars()
+        .map(|c| if is_display_safe_char(c) { c } else { ' ' })
+        .collect();
+    let line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// What a name in a summary stands for, which decides how it is shortened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fill {
+    /// A row, or what a permission covers.
+    Row,
+    Computer,
+    /// Who holds a permission.
+    Holder,
+}
+
+/// How many characters a row, computer or holder name is cut to when a summary is
+/// too long, counting the closing "…".
+const ROW_SHORT_CHARS: usize = 48;
+const COMPUTER_SHORT_CHARS: usize = 32;
+const HOLDER_SHORT_CHARS: usize = 32;
+
+/// A summary sentence as its fixed words and the names between them. Only names are
+/// ever shortened, so the fixed words always read whole.
+#[derive(Default)]
+struct Sentence(Vec<(Option<Fill>, String)>);
+
+impl Sentence {
+    fn words(mut self, text: &str) -> Self {
+        self.0.push((None, text.to_owned()));
+        self
+    }
+
+    fn name(mut self, fill: Fill, text: &str) -> Self {
+        self.0.push((Some(fill), text.to_owned()));
+        self
+    }
+
+    /// "on <computer>", or "on the computer it was sent to" without a name.
+    fn on(self, computer: Option<&str>) -> Self {
+        match computer {
+            Some(name) => self.words("on ").name(Fill::Computer, name),
+            None => self.words("on ").words(SENT_TO),
+        }
+    }
+
+    /// Where a row change applies.
+    fn place(self, reach: &Reach) -> Self {
+        match reach {
+            Reach::Sync | Reach::Copies => self.words("on all your computers"),
+            Reach::Here(computer) => self.on(computer.as_deref()),
+        }
+    }
+
+    fn chars(&self) -> usize {
+        self.0.iter().map(|(_, text)| text.chars().count()).sum()
+    }
+
+    /// Cut every `fill` name longer than `width` characters to `width`.
+    fn cut(&mut self, fill: Fill, width: usize) {
+        for (part, text) in &mut self.0 {
+            if *part == Some(fill) && text.chars().count() > width {
+                *text = shortened(text, width);
+            }
+        }
+    }
+
+    /// The sentence within [`MAX_MANAGE_SUMMARY_CHARS`]. Past it, the row is cut to
+    /// [`ROW_SHORT_CHARS`] and each computer to [`COMPUTER_SHORT_CHARS`], then the
+    /// holder to [`HOLDER_SHORT_CHARS`], each step only while the sentence is still
+    /// too long; last, the row is cut as far as it takes to fit.
+    fn fit(mut self) -> String {
+        let steps: [&[(Fill, usize)]; 2] = [
+            &[
+                (Fill::Row, ROW_SHORT_CHARS),
+                (Fill::Computer, COMPUTER_SHORT_CHARS),
+            ],
+            &[(Fill::Holder, HOLDER_SHORT_CHARS)],
+        ];
+        for step in steps {
+            if self.chars() <= MAX_MANAGE_SUMMARY_CHARS {
+                break;
+            }
+            for &(fill, width) in step {
+                self.cut(fill, width);
+            }
+        }
+        let over = self.chars().saturating_sub(MAX_MANAGE_SUMMARY_CHARS);
+        if over > 0 {
+            let row = self
+                .0
+                .iter()
+                .filter(|(part, _)| *part == Some(Fill::Row))
+                .map(|(_, text)| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            self.cut(Fill::Row, row.saturating_sub(over).max(1));
+        }
+        let summary: String = self.0.into_iter().map(|(_, text)| text).collect();
+        debug_assert!(summary.chars().count() <= MAX_MANAGE_SUMMARY_CHARS);
+        summary
+    }
+}
+
+/// `text` cut to `width` characters at a character boundary, ending in "…".
+fn shortened(text: &str, width: usize) -> String {
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// A row the way `connectors.list` names it, `name (label)`, or its id when nothing
+/// else names it. Each part is cleaned by [`sanitized`].
+fn row_text(words: Option<&RowWords>, id: &str) -> String {
+    let named = words.filter(|words| words.named(id)).and_then(|words| {
+        let name = sanitized(&words.name)?;
+        Some(match words.label.as_deref().and_then(sanitized) {
+            Some(label) => format!("{name} ({label})"),
+            None => name,
+        })
+    });
+    named
+        .or_else(|| sanitized(id))
+        .unwrap_or_else(|| "a saved sign-in or key".to_owned())
+}
+
+/// Where a row change applies.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// Every computer, through sync.
+    Sync,
+    /// Every computer that holds a copy of the login, which follows this row.
+    Copies,
+    /// This computer only, by its name when Connected Devices has one.
+    Here(Option<String>),
+}
+
+/// Whether a row change reaches the row on every computer that holds it. `None`
+/// means this computer only. A login never syncs, so at most one of `synced` (the
+/// key is a synced name) and `shared_login` (paired computers hold copies of the
+/// login through the home watch) is true.
+fn reach(method: &str, synced: bool, shared_login: bool) -> Option<Reach> {
+    match method {
+        // The home watch publishes only active or needs-reauth logins, so a signed-out
+        // login's copies are removed; a synced key's item carries no state.
+        LOGOUT => shared_login.then_some(Reach::Copies),
+        // An active login is back in the home watch, which gives each copy its state.
+        REACTIVATE => shared_login.then_some(Reach::Copies),
+        // The home watch carries the login's condition, which each copy stores.
+        CLEAR_CONDITION => shared_login.then_some(Reach::Copies),
+        // Sync deletes a synced key everywhere; a removed login leaves the home watch,
+        // which removes its copies.
+        REMOVE if synced => Some(Reach::Sync),
+        REMOVE => shared_login.then_some(Reach::Copies),
+        // A synced key's item carries its plan; a login copy keeps its own plan row.
+        SET_PLAN => synced.then_some(Reach::Sync),
+        // A synced key's item carries its cost setting and allowance.
+        SET_CHARGE_BASIS => synced.then_some(Reach::Sync),
+        _ => None,
+    }
+}
+
+fn plan_tier(op: &AdminOpBody) -> Option<&str> {
+    match op {
+        AdminOpBody::SetPlan { plan_tier, .. } => plan_tier.as_deref(),
+        _ => None,
+    }
+}
+
+fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Reach) -> String {
+    let lead = |words: &str| Sentence::default().words(words).name(Fill::Row, row);
+    let sentence = match op {
+        AdminOpBody::Logout { .. } => lead("Sign out of ").words(" ").place(reach),
+        AdminOpBody::Reactivate { .. } => lead("Turn on ").words(" again ").place(reach),
+        AdminOpBody::ClearCondition { .. } => lead("Clear the problem reported for ")
+            .words(" ")
+            .place(reach),
+        AdminOpBody::Remove { .. } if *reach == Reach::Sync => {
+            lead("Delete ").words(" from all your computers. This can't be undone")
+        }
+        AdminOpBody::Remove { .. } => lead("Delete ")
+            .words(" ")
+            .place(reach)
+            .words(". This can't be undone"),
+        AdminOpBody::SetPlan {
+            plan_tier: Some(tier),
+            ..
+        } => {
+            let plan = words
+                .and_then(|words| words.plan_name)
+                .or_else(|| shown(tier))
+                .unwrap_or("the chosen plan");
+            lead("Set the plan for ")
+                .words(&format!(" to {plan} "))
+                .place(reach)
+        }
+        AdminOpBody::SetPlan { .. } => lead("Clear the plan for ").words(" ").place(reach),
+        AdminOpBody::SetChargeBasis {
+            charge_basis: Some(basis),
+            allowance,
+            ..
+        } => {
+            let basis = match basis {
+                ChargeBasis::SubscriptionIncluded => "covered by your plan",
+                ChargeBasis::MeteredApi => "paid per use",
+            };
+            let allowance = allowance
+                .as_ref()
+                .and_then(|allowance| {
+                    Some(format!(
+                        " with {} {} free each month",
+                        shown(allowance.get("amount")?.as_str()?)?,
+                        shown(allowance.get("unit")?.as_str()?)?
+                    ))
+                })
+                .unwrap_or_default();
+            lead("Count ")
+                .words(&format!(" as {basis}{allowance} "))
+                .place(reach)
+        }
+        AdminOpBody::SetChargeBasis { .. } => {
+            lead("Clear the cost setting for ").words(" ").place(reach)
+        }
+        _ => lead("Change ").words(" ").place(reach),
+    };
+    sentence.words(".").fit()
+}
+
+/// A permission holder's name, the same in a confirmation and beside the permission's
+/// id on the phone's `connectors.list` rows: an enrolled consumer's display name
+/// (`stored`), else a module's display name from the daemon's `catalog.list`, cleaned
+/// by [`sanitized`]. `None` when neither is known.
+pub(crate) fn holder_name(
+    principal_kind: &str,
+    principal_id: &str,
+    stored: Option<&str>,
+    modules: &ModuleNames,
+) -> Option<String> {
+    stored.and_then(sanitized).or_else(|| {
+        (principal_kind == "reserved")
+            .then(|| modules.name(principal_id))
+            .flatten()
+            .and_then(sanitized)
+    })
+}
+
+/// A holder without a name, shown by its principal id.
+fn principal_text(principal_id: &str) -> String {
+    sanitized(principal_id).unwrap_or_else(|| "an app".to_owned())
+}
+
+/// The label beside a permission's id on the phone's `connectors.list` rows: the
+/// holder's name from [`holder_name`], else its principal id, which is how a
+/// confirmation names the holder too.
+pub(crate) fn permission_label(holder: &PermissionHolder, modules: &ModuleNames) -> String {
+    holder_name(
+        &holder.principal_kind,
+        &holder.principal_id,
+        holder.label.as_deref(),
+        modules,
+    )
+    .unwrap_or_else(|| principal_text(&holder.principal_id))
+}
+
+/// "Remove a permission on <computer>: <label>.", where the label is the holder's
+/// name as the permission list shows it: an enrolled consumer's display name, or a
+/// module's display name from the daemon's catalog. Without one it reads "<principal
+/// id> access to <subject>".
+fn grant_summary(
+    grant: &ReadGrant,
+    holder: Option<&str>,
+    subject: Option<&RowWords>,
+    this_computer: Option<&str>,
+) -> String {
+    // A permission is a row of this vault's own grants, which sync never carries.
+    let sentence = Sentence::default()
+        .words("Remove a permission ")
+        .on(this_computer)
+        .words(": ");
+    let sentence = match holder.and_then(sanitized) {
+        Some(label) => sentence.name(Fill::Holder, &label),
+        None => {
+            let principal = principal_text(&grant.principal_id);
+            let sentence = sentence.name(Fill::Holder, &principal).words(" access to ");
+            let named =
+                |fallback: &str| sanitized(&grant.selector).unwrap_or_else(|| fallback.to_owned());
+            match (&grant.operation, &grant.selector_kind) {
+                (GrantOperation::AccountIdentity, _) => {
+                    sentence.words("this computer's CortexKit account")
+                }
+                (_, SelectorKind::Exact) => {
+                    sentence.name(Fill::Row, &row_text(subject, &grant.selector))
+                }
+                (_, SelectorKind::Category) => sentence
+                    .words("every key in ")
+                    .name(Fill::Row, &named("a group")),
+                (_, SelectorKind::Audience) => sentence.name(Fill::Row, &named("an audience")),
+            }
+        }
+    };
+    sentence.words(".").fit()
+}
+
+/// One version of a synced name, as the same-name choice shows it: the computer
+/// that saved it and when, never its value.
+pub(crate) struct Version {
+    /// The computer's name, or how the summary describes a computer with none.
+    pub(crate) computer: String,
+    pub(crate) saved_at_ms: i64,
+    pub(crate) kept: bool,
+}
+
+/// A date as the phone shows it, for example `14 Nov 2023`. The vault doesn't know
+/// the person's time zone, so this is the UTC date with no time of day.
+fn shown_date(at_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at_ms).map_or_else(
+        || "an unknown date".to_owned(),
+        |at| at.format("%-d %b %Y").to_string(),
+    )
+}
+
+/// "Keep the copy of <row> saved on <computer> on <date> and replace the copy saved
+/// on <computer>.", or "… and replace <N> other copies." when more than one is
+/// replaced. The phone lists every version on its own screen.
+pub(crate) fn resolve_summary(row: &str, versions: &[Version]) -> String {
+    let sentence = Sentence::default()
+        .words("Keep the copy of ")
+        .name(Fill::Row, row);
+    let sentence = match versions.iter().find(|version| version.kept) {
+        Some(kept) => sentence
+            .words(" saved on ")
+            .name(Fill::Computer, &kept.computer)
+            .words(&format!(" on {}", shown_date(kept.saved_at_ms))),
+        None => sentence,
+    };
+    let replaced: Vec<&Version> = versions.iter().filter(|version| !version.kept).collect();
+    let sentence = match replaced.as_slice() {
+        [one] => sentence
+            .words(" and replace the copy saved on ")
+            .name(Fill::Computer, &one.computer),
+        more => sentence.words(&format!(" and replace {} other copies", more.len())),
+    };
+    sentence.words(".").fit()
+}
+
+#[cfg(test)]
+#[path = "manage_phone_tests.rs"]
+mod tests;

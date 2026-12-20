@@ -1,8 +1,8 @@
 use super::*;
-use crate::{ConnectorInventory, ConnectorRecordMetadata, ConnectorRow};
+use crate::{ConnectorInventory, ConnectorRecordMetadata, ConnectorRow, PermissionHolder};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The category an operator puts on a stored secret that a module needs in order to run
 /// at all, such as Broca's session-storage key. Grants on such a record are left out of
@@ -67,6 +67,45 @@ impl PermissionIndex {
 }
 
 impl EncryptedStore {
+    /// Whether `id` is a `cg_` permission the apps can list and revoke now. Fleet ids,
+    /// unknown ids and revoked grants are not.
+    pub fn credential_permission_visible(&self, id: &str) -> Result<bool, StoreOpError> {
+        if !id.starts_with("cg_") {
+            return Ok(false);
+        }
+        self.store
+            .with_read(|conn| {
+                Ok(visible_grants(conn)?
+                    .iter()
+                    .any(|grant| grant_id(grant) == id))
+            })
+            .map_err(StoreOpError::from)
+    }
+
+    /// The visible `cg_` permission `id` names, with the holder's display name when it
+    /// is an enrolled consumer that has one (the `holder.label` the permission list
+    /// shows). `None` for anything [`Self::credential_permission_visible`] refuses.
+    pub fn credential_permission(
+        &self,
+        id: &str,
+    ) -> Result<Option<(ReadGrant, Option<String>)>, StoreOpError> {
+        if !id.starts_with("cg_") {
+            return Ok(None);
+        }
+        self.store
+            .with_read(|conn| {
+                let Some(grant) = visible_grants(conn)?
+                    .into_iter()
+                    .find(|grant| grant_id(grant) == id)
+                else {
+                    return Ok(None);
+                };
+                let label = holder_label(conn, &grant)?;
+                Ok(Some((grant, label)))
+            })
+            .map_err(StoreOpError::from)
+    }
+
     /// Newest existing diagnostic reason, without imposing a global event limit.
     pub fn connector_auth_reason(&self, id: &str) -> Result<Option<String>, StoreOpError> {
         self.store
@@ -89,7 +128,21 @@ impl EncryptedStore {
         let runtime = runtime_ids(conn)?;
         #[cfg(test)]
         tests::after_first_read()?;
-        let permissions = PermissionIndex::new(visible_grants_for_runtime(conn, &runtime)?);
+        let grants = visible_grants_for_runtime(conn, &runtime)?;
+        let mut permission_holders = BTreeMap::new();
+        // Audience grants never reach a row, so no row lists their ids.
+        for grant in grants
+            .iter()
+            .filter(|grant| grant.selector_kind != SelectorKind::Audience)
+        {
+            let holder = PermissionHolder {
+                principal_kind: grant.principal_kind.clone(),
+                principal_id: grant.principal_id.clone(),
+                label: holder_label(conn, grant)?,
+            };
+            permission_holders.insert(grant_id(grant), holder);
+        }
+        let permissions = PermissionIndex::new(grants);
         let mut local = Vec::new();
         let schema_version = read_schema_version(conn)?;
         let mut sync =
@@ -219,6 +272,7 @@ impl EncryptedStore {
         Ok(ConnectorInventory {
             local,
             remote,
+            permission_holders,
             providers,
             gateways,
             charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
@@ -261,25 +315,8 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
             } else {
                 json!({"kind":"enrolled", "name":grant.principal_id})
             };
-            if grant.principal_kind == "enrolled" {
-                let label: Option<String> = conn
-                    .query_row(
-                        "SELECT display_name FROM enrolled_consumers WHERE name=?1 AND revoked_at_ms IS NULL",
-                        [&grant.principal_id],
-                        |row| {
-                            let label: Option<String> = row.get(0)?;
-                            Ok(crate::display_name::effective_enrollment_display_name(
-                                &grant.principal_id,
-                                label.as_deref(),
-                            )
-                            .map(str::to_owned))
-                        },
-                    )
-                    .optional()?
-                    .flatten();
-                if let Some(label) = label {
-                    holder["label"] = json!(label);
-                }
+            if let Some(label) = holder_label(conn, &grant)? {
+                holder["label"] = json!(label);
             }
             let reach = if grant.selector_kind == SelectorKind::Category {
                 conn.query_row(
@@ -343,6 +380,32 @@ pub(super) fn revoke(
         },
     )?;
     Ok(json!({"outcome":if changed > 0 {"revoked"} else {"not_found"}}))
+}
+
+/// An enrolled holder's display name: its stored label, else the default for an
+/// exact CortexKit plugin name. Module holders have none.
+fn holder_label(
+    conn: &rusqlite::Connection,
+    grant: &ReadGrant,
+) -> rusqlite::Result<Option<String>> {
+    if grant.principal_kind != "enrolled" {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT display_name FROM enrolled_consumers WHERE name=?1 AND revoked_at_ms IS NULL",
+            [&grant.principal_id],
+            |row| {
+                let label: Option<String> = row.get(0)?;
+                Ok(crate::display_name::effective_enrollment_display_name(
+                    &grant.principal_id,
+                    label.as_deref(),
+                )
+                .map(str::to_owned))
+            },
+        )
+        .optional()?
+        .flatten())
 }
 
 fn credential_permission_id(columns: [&str; 5]) -> String {

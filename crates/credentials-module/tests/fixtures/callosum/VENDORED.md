@@ -25,6 +25,9 @@ the corresponding test pins.
 | `peer-keys-watch-v1/SHA256SUMS` | `test-vectors/peer-keys-watch-v1/SHA256SUMS` | `peer-keys-watch-vectors-v1.0` | `e1405776952bb476618fbec3be5fe3f94a43dace` | `9bd33a0c087a164505369b04d104e349d5b08739e7a678f6554f082edab522e5` |
 | `fed-reexport-watch/local.json` | `test-vectors/fed-reexport-watch-v1/local.json` | `fed-reexport-watch-v1.0` | `1c9d715d` | `d235fcedee29caaf257c984edaa0c4883e19951585acd11a4a8a0991eb19d647` |
 | `fed-reexport-watch/README.md` | `test-vectors/fed-reexport-watch-v1/README.md` | `fed-reexport-watch-v1.0` | `1c9d715d` | `322215e1f2c654fae79aed04468cbbe75e1176e5c9b3651da1b80761b0c4435b` |
+| `computers-read-v1.2/cases.json` | `test-vectors/computers-read-v1.2/cases.json` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `21ca1d5db3fc25c2c4baff11847d1292e5941569d5883a5c010677acfee46bac` |
+| `computers-read-v1.2/README.md` | `test-vectors/computers-read-v1.2/README.md` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `2b3f40f10e0d59fa5a98c40b302f69af1be55e9a08e849470dfef8a143c5f0ab` |
+| `computers-read-v1.2/SHA256SUMS` | `test-vectors/computers-read-v1.2/SHA256SUMS` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `804ae0834d2bea969f84ba735b11dac6468d938e6175f6564236add266ff5a0d` |
 
 The paired-devices fixture's own static key is `8520f009…4e6a`, and its documented
 member id is `fed-computer:300c9c9603b92a4b39ed3958bf924011` (the first 16 bytes of

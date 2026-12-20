@@ -45,7 +45,7 @@ use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    MigrationWithdrawalStatus, SettingsRefSet, StoreOpError,
+    IncarnationFence, MigrationWithdrawalStatus, SettingsRefSet, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -266,6 +266,20 @@ pub(crate) enum AdminAdmission<'a> {
     /// request: any confirmation it needed was given, and the approval is rechecked
     /// when it applies.
     OperatorConfirmed(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
+    /// A paired phone's `manage.*` change, already confirmed by its own prompt.
+    #[allow(dead_code)] // Only the daemon binary's `manage.*` layer builds it.
+    Phone(PhoneApproval<'a>),
+}
+
+/// What a phone's `manage.*` layer authorized before handing its change over: the
+/// phone route that must still be live, the widening effects its one confirmation
+/// covered, and the row incarnation the change was reviewed against.
+pub(crate) struct PhoneApproval<'a> {
+    pub(crate) channel: u16,
+    pub(crate) epoch: u32,
+    pub(crate) epochs: &'a RouteEpochMap,
+    pub(crate) effects: WideningEffects,
+    pub(crate) incarnation: Option<String>,
 }
 
 pub(crate) enum AdminPreparationFailure {
@@ -769,6 +783,30 @@ impl AdminSurface {
         &self,
     ) -> Option<&dyn crate::desktop_confirm::OperatorConfirmation> {
         self.desktop_confirmation.get().map(Arc::as_ref)
+    }
+
+    #[allow(dead_code)] // The daemon binary owns the phone's `manage.*` layer.
+    pub(crate) fn manage_store(&self) -> &Arc<EncryptedStore> {
+        self.engine.store()
+    }
+
+    /// Plan the access a paired phone's change would widen at this computer's safety
+    /// level, with the same planner the terminal's confirmation uses. `None` when the
+    /// level asks for no approval or the operation never widens access.
+    #[allow(dead_code)] // The daemon binary owns the phone's `manage.*` layer.
+    pub(crate) async fn plan_phone_widening(
+        &self,
+        op: &AdminOpBody,
+    ) -> Result<Option<WideningPlan>, StoreOpError> {
+        let store = Arc::clone(self.engine.store());
+        let binds = Arc::clone(&self.binds);
+        let op = op.clone();
+        tokio::task::spawn_blocking(move || {
+            op.validate_before_approval()?;
+            Ok(advisory_plan(&store, &binds, &op, 0))
+        })
+        .await
+        .unwrap_or_else(|_| Err(StoreOpError::Store("phone plan task failed".into())))
     }
 
     pub(crate) async fn preflight_operator_remove(
@@ -1579,14 +1617,14 @@ impl AdminSurface {
     pub(crate) async fn dispatch(
         &self,
         op: AdminOpBody,
-        actor: &'static str,
+        actor: &str,
         admission: AdminAdmission<'_>,
     ) -> AdminDispatch {
         let ControlFlow::Continue(op) = RecoveryAdminOp::split(op) else {
             return AdminDispatch::Daemon(match admission {
-                AdminAdmission::Exempt(_) | AdminAdmission::OperatorConfirmed(..) => {
-                    refused("operator_op_not_allowed", "permanent", None)
-                }
+                AdminAdmission::Exempt(_)
+                | AdminAdmission::OperatorConfirmed(..)
+                | AdminAdmission::Phone(_) => refused("operator_op_not_allowed", "permanent", None),
                 AdminAdmission::Direct(_) => approval_unavailable("unsupported_platform"),
             });
         };
@@ -1678,7 +1716,7 @@ impl AdminSurface {
                     }
                 }
                 AdminAdmission::Exempt(_) => (op, None, None),
-                AdminAdmission::OperatorConfirmed(..) => {
+                AdminAdmission::OperatorConfirmed(..) | AdminAdmission::Phone(_) => {
                     return AdminDispatch::Daemon(refused(
                         "operator_op_not_allowed",
                         "permanent",
@@ -1766,13 +1804,26 @@ impl AdminSurface {
             (AdminOpBody::AgentPolicyMigrateDryRun(_), Some((machine, _))) => Some(machine.clone()),
             _ => None,
         };
-        let spawn = move |effects: Option<WideningEffects>, flow_pins: Option<FlowPinCarryPlan>| {
+        let actor = actor.to_owned();
+        let spawn = move |effects: Option<WideningEffects>,
+                          flow_pins: Option<FlowPinCarryPlan>,
+                          incarnation: Option<String>| {
             tokio::task::spawn_blocking(move || {
                 // The worker owns the admission guard: a dropped reply cannot unlock
                 // the credential before this mutation commits.
                 let _guard = guard;
+                let actor = actor.as_str();
                 let mut result = with_approval(&binds, effects.as_ref(), |context| {
-                    if let Some(flow_pins) = flow_pins.as_ref() {
+                    if let Some(incarnation) = incarnation.as_deref() {
+                        credentials_core::admin_ops::apply_fenced(
+                            &store,
+                            op,
+                            actor,
+                            context,
+                            IncarnationFence::expect(incarnation),
+                        )
+                        .map_err(AdminApplyError::Store)
+                    } else if let Some(flow_pins) = flow_pins.as_ref() {
                         apply_unlocked_with_deposit_identity(
                             &store,
                             op,
@@ -1815,22 +1866,38 @@ impl AdminSurface {
         };
         let worker = match admission {
             AdminAdmission::Exempt(Some((bind, epochs))) => {
-                match bind.while_live(epochs, || spawn(None, None)) {
+                match bind.while_live(epochs, || spawn(None, None, None)) {
                     Some(worker) => worker,
                     None => return AdminDispatch::BindChanged,
                 }
             }
-            AdminAdmission::Exempt(None) => spawn(None, None),
+            AdminAdmission::Exempt(None) => spawn(None, None, None),
             AdminAdmission::OperatorConfirmed(
                 DirectApproval {
                     effects, flow_pins, ..
                 },
                 bind,
                 epochs,
-            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins)) {
+            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins, None)) {
                 Some(worker) => worker,
                 None => return AdminDispatch::BindChanged,
             },
+            AdminAdmission::Phone(PhoneApproval {
+                channel,
+                epoch,
+                epochs,
+                effects,
+                incarnation,
+            }) => {
+                // A rebound phone route gets no write and no reply.
+                let live = crate::operator_admission::while_live(epochs, channel, epoch, || {
+                    spawn(Some(effects), None, incarnation)
+                });
+                match live {
+                    Some(worker) => worker,
+                    None => return AdminDispatch::BindChanged,
+                }
+            }
             AdminAdmission::Direct(DirectApproval {
                 channel,
                 epoch,
@@ -1838,7 +1905,7 @@ impl AdminSurface {
                 flow_pins,
             }) => {
                 let Some(worker) =
-                    self.while_direct(channel, epoch, || spawn(Some(effects), flow_pins))
+                    self.while_direct(channel, epoch, || spawn(Some(effects), flow_pins, None))
                 else {
                     return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                 };

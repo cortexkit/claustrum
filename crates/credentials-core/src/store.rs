@@ -109,6 +109,9 @@ mod this_computer_only;
 pub use this_computer_only::{
     this_computer_only_ids_read_only, this_computer_only_secret_names_read_only,
 };
+#[path = "store_manage_fence.rs"]
+mod manage_fence;
+pub use manage_fence::{IncarnationFence, ManageTarget};
 #[path = "store_token_keys.rs"]
 mod token_keys;
 pub use token_keys::{refuse_token_key_deposit, TokenKeyWriteMode};
@@ -1173,6 +1176,14 @@ pub enum StoreOpError {
         code: &'static str,
         reason: Option<serde_json::Value>,
     },
+    /// A paired-device change named a row incarnation the vault no longer holds.
+    /// Only a caller that passes an expected incarnation can receive it.
+    RowChanged,
+    /// A paired-device change named a login copy; `home_member` is the
+    /// `fed-computer:` member that holds the login and must make the change.
+    ManageHomeElsewhere {
+        home_member: String,
+    },
     Store(String),
 }
 
@@ -1373,6 +1384,13 @@ impl std::fmt::Display for StoreOpError {
                 }
                 Ok(())
             }
+            StoreOpError::RowChanged => {
+                f.write_str("row_changed/permanent: the row changed since it was read")
+            }
+            StoreOpError::ManageHomeElsewhere { home_member } => write!(
+                f,
+                "manage_home_elsewhere/permanent: {home_member} holds this login"
+            ),
             StoreOpError::Store(m) => write!(f, "storage error: {m}"),
         }
     }
@@ -1447,6 +1465,8 @@ impl StoreOpError {
             StoreOpError::PolicyRootAbsent => Some("policy_root_absent"),
             StoreOpError::SigningKeyNotFound => Some("signing_key_not_found"),
             StoreOpError::NotSigningKey => Some("not_signing_key"),
+            StoreOpError::RowChanged => Some("row_changed"),
+            StoreOpError::ManageHomeElsewhere { .. } => Some("manage_home_elsewhere"),
             _ => None,
         }
     }

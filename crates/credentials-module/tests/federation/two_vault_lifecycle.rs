@@ -1,22 +1,33 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use claustrum_module_probe::{
-    federation::{transfer::ensure_transfer_key, OutboundClient},
+    federation::{
+        ingress::OP_REMOTE_TOKEN, transfer::ensure_transfer_key, HomeAnswer, HomeVault,
+        OutboundClient, RemoteAnswer, RemoteReader,
+    },
     hub_test_support::{record_manifest_report, HubFixture, RunningVault},
 };
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
+    engine::RefreshEngine,
     federation::{NewRemoteRecord, RemoteRecord, RemoteRecordSource, VAULT_TRANSFER_ID},
     fleet::RECORD_KEY_ID,
     oauth::OAuthCredential,
-    record::{RecordIdentity, VaultRecord},
-    store::{EncryptedStore, GhManifestSource, GhManifestVersion, HubLoginKind, SetCategoryMode},
+    record::{CredentialKind, RecordIdentity, VaultRecord},
+    refresh_adapters::{
+        fixture::FixtureTransport,
+        mcp::{GenericMcpAdapter, GENERIC_ADAPTER_NAME},
+    },
+    store::{
+        DeclaredGrantSet, EncryptedStore, GhManifestSource, GhManifestVersion, GrantOperation,
+        HubLoginKind, ScopedInventoryCaller, SelectorKind, SetCategoryMode, SetProvidersMode,
+    },
     test_support::TestTempDir,
 };
 use serde_json::{json, Value};
 
 use super::support::{
-    temp_root, wait_until, Held, HomeStore, Reply, SharedCallosumStandIn, VaultFixture,
+    temp_root, wait_until, Held, HomeStore, Reply, Responder, SharedCallosumStandIn, VaultFixture,
     TARGET_MODULE,
 };
 
@@ -36,6 +47,7 @@ const MANIFEST_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 struct Rig {
     home_tasks: RunningVault,
     member_tasks: RunningVault,
+    home_outbound: OutboundClient,
     member_outbound: OutboundClient,
     hub: HubFixture,
     home: Arc<EncryptedStore>,
@@ -74,6 +86,7 @@ impl Rig {
         );
         answer(&member_callosum, &roster(&home, HOME_FP, HOME_BOX, PAIR));
         let hub = HubFixture::default();
+        let home_outbound = home_fixture.outbound.clone();
         let home_tasks = hub.start_vault(Arc::clone(&home), home_fixture.outbound, HOME_BOX);
         let member_outbound = member_fixture.outbound.clone();
         let member_tasks =
@@ -81,6 +94,7 @@ impl Rig {
         Self {
             home_tasks,
             member_tasks,
+            home_outbound,
             member_outbound,
             hub,
             home,
@@ -137,6 +151,46 @@ impl Rig {
             // carries the paired-device view and the peer-keys view together.
             assert_eq!(callosum.watch_snapshot(Some(body)).await, 2);
         }
+    }
+
+    fn mcp_reader(&self, http: Arc<FixtureTransport>) -> Arc<RemoteReader> {
+        let home = Arc::new(HomeVault::new(Arc::new(RefreshEngine::new(
+            Arc::clone(&self.home),
+            vec![Arc::new(GenericMcpAdapter)],
+            http,
+        ))));
+        assert!(home.attach_outbound(self.home_outbound.clone()));
+        for (callosum, peer, fp, box_id) in [
+            (&self.home_callosum, &self.member, MEMBER_FP, MEMBER_BOX),
+            (&self.member_callosum, &self.home, HOME_FP, HOME_BOX),
+        ] {
+            callosum.answer(
+                TARGET_MODULE,
+                "callosum.peer_keys_read",
+                Reply::Ok(roster(peer, fp, box_id, PAIR)),
+            );
+        }
+        self.member_callosum.answer(
+            TARGET_MODULE,
+            OP_REMOTE_TOKEN,
+            Reply::Handler(Responder(Arc::new(move |params| {
+                let home = Arc::clone(&home);
+                Box::pin(async move {
+                    match home
+                        .serve(&member_id(MEMBER_FP), OP_REMOTE_TOKEN, &params)
+                        .await
+                    {
+                        HomeAnswer::Reply(body) => Reply::Ok(body),
+                        HomeAnswer::InvalidParams(_) => {
+                            Reply::RouteRefusal("invalid_params".into())
+                        }
+                    }
+                })
+            }))),
+        );
+        let reader = RemoteReader::new(Arc::clone(&self.member), [GENERIC_ADAPTER_NAME.into()]);
+        assert!(reader.attach_outbound(self.member_outbound.clone()));
+        Arc::new(reader)
     }
 }
 
@@ -302,6 +356,157 @@ fn secrets_sync_off_does_not_stop_login_sharing() {
         rig.wait_for_login("updated-with-secrets-sync-off", PAIR)
             .await;
     });
+}
+
+#[test]
+fn sharing_a_paired_mcp_login_refreshes_on_its_home_until_opt_out() {
+    within_hang_guard(
+        stringify!(sharing_a_paired_mcp_login_refreshes_on_its_home_until_opt_out),
+        sharing_a_paired_mcp_login_refreshes_on_its_home_until_opt_out_steps,
+    );
+}
+
+async fn sharing_a_paired_mcp_login_refreshes_on_its_home_until_opt_out_steps() {
+    const ID: &str = "oauth:mcp:mcp.example.test";
+    const STATIC_ID: &str = "apikey:connector-lifecycle";
+    const RESOURCE: &str = "https://mcp.example.test:443/team/mcp";
+    const TOKEN_URL: &str = "https://mcp.example.test/token";
+    let rig = Rig::new("hub-connector-login").await;
+    // Let the already paired computers finish their first login sync.
+    rig.wait_for_login("original", PAIR).await;
+    let mut mcp = login("mcp");
+    mcp.refresh_adapter = Some(GENERIC_ADAPTER_NAME.into());
+    mcp.resource = Some(RESOURCE.into());
+    let oauth = mcp.oauth.as_mut().unwrap();
+    oauth.token_url = TOKEN_URL.into();
+    oauth.client_id = Some("inert-mcp-client".into());
+    rig.home.create(ID, &mcp).unwrap();
+    rig.home
+        .set_providers_audited(
+            ID,
+            SetProvidersMode::Set,
+            &["mcp-example".into()],
+            AuditCtx::admin(AuditOp::SetProviders),
+        )
+        .unwrap();
+    rig.home
+        .create(
+            STATIC_ID,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"inert-key".to_vec(), None),
+        )
+        .unwrap();
+    for (id, categories) in [
+        (STATIC_ID, vec!["connector".into()]),
+        (ID, vec!["connector".into(), "mcp-native".into()]),
+    ] {
+        rig.home
+            .set_categories_audited(
+                id,
+                SetCategoryMode::Set,
+                &categories,
+                AuditCtx::admin(AuditOp::SetCategory),
+            )
+            .unwrap();
+    }
+
+    let remote = wait_for_store(&rig.member, || rig.member.remote_record(ID).unwrap())
+        .await
+        .expect("paired member did not receive the connector login");
+    assert_eq!(remote.source, RemoteRecordSource::HomeWatch);
+    assert_eq!(remote.home_member, member_id(HOME_FP));
+    assert_eq!(remote.home_pairing_id.as_deref(), Some(PAIR));
+    assert!(rig.member.remote_record(STATIC_ID).unwrap().is_none());
+
+    for operation in [GrantOperation::List, GrantOperation::Read] {
+        rig.member
+            .create_read_grant_audited(
+                "reserved",
+                "plexus",
+                SelectorKind::Category,
+                "connector",
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    let declared = DeclaredGrantSet::empty();
+    let listed = rig
+        .member
+        .scoped_inventory_snapshot(
+            ScopedInventoryCaller::Principal {
+                kind: "reserved",
+                id: "plexus",
+            },
+            &declared,
+            false,
+        )
+        .unwrap()
+        .unwrap()
+        .list;
+    let row = listed
+        .rows
+        .iter()
+        .find(|row| row.id == ID)
+        .expect("Plexus lists the copy");
+    assert_eq!(row.categories, ["connector", "mcp-native"]);
+    assert_eq!(row.provider_ids, ["mcp-example"]);
+    assert_eq!(row.refresh_adapter.as_deref(), Some(GENERIC_ADAPTER_NAME));
+    assert!(row.operations.contains(&GrantOperation::List));
+    assert!(rig
+        .member
+        .read_grant_covers("reserved", "plexus", ID, GrantOperation::Read, &declared)
+        .unwrap());
+    let inventory = rig.member.connector_inventory().unwrap();
+    let connector = inventory
+        .remote
+        .iter()
+        .find(|entry| entry.record.record.credential_id == ID)
+        .expect("connector inventory includes the copy");
+    assert_eq!(connector.record.categories, row.categories);
+    assert_eq!(connector.record.provider_ids, row.provider_ids);
+
+    let http = Arc::new(FixtureTransport::ok(
+        200,
+        r#"{"access_token":"inert-mcp-rotation","expires_in":3600}"#,
+    ));
+    let reader = rig.mcp_reader(Arc::clone(&http));
+    let token = match reader.get(&remote, Some(60_000)).await {
+        RemoteAnswer::Served(token) => token,
+        RemoteAnswer::Refused(error) => panic!("the connector's home refused the token: {error:?}"),
+    };
+    assert_eq!(token.payload, b"inert-mcp-rotation");
+    assert!(token.expires_at_ms.is_some());
+    assert!(token.record_version > remote.last_home_version);
+    assert!(rig.member_callosum.saw_method(OP_REMOTE_TOKEN));
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, TOKEN_URL);
+    let mut form = reqwest::Url::parse(TOKEN_URL).unwrap();
+    form.set_query(Some(std::str::from_utf8(&requests[0].body).unwrap()));
+    let fields = form
+        .query_pairs()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        fields.get("grant_type").map(|v| v.as_ref()),
+        Some("refresh_token")
+    );
+    assert_eq!(fields.get("resource").map(|v| v.as_ref()), Some(RESOURCE));
+
+    rig.home.set_login_sharing_audited(false, "test").unwrap();
+    assert!(rig.home.list_member_grants().unwrap().is_empty());
+    wait_for_store(&rig.member, || {
+        rig.member
+            .remote_record(ID)
+            .unwrap()
+            .is_none()
+            .then_some(())
+    })
+    .await
+    .expect("member did not remove the connector login after opt-out");
+    assert!(!rig
+        .member
+        .read_grant_covers("reserved", "plexus", ID, GrantOperation::Read, &declared)
+        .unwrap());
 }
 
 #[test]

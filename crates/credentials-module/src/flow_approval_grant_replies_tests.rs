@@ -1,17 +1,17 @@
 //! Recorded replies of `secret.request_flow_approval` from the real handler on a `"fleet"`
 //! vault, for Automations and Approvals to replay: one key, two keys, a saved key beside a
 //! connection, and a binding that disagrees with its signed row, which a reader rejects.
-//! The published v1 fixture stays unchanged; only the live fleet connection gains a mode tag.
+//! The recording uses the current fleet connection statement; the published v1 fixture is historical.
 
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::fleet_record_guard::with_fixed_ids;
 
-const MACHINE: &str = "deadbeef100000000000000000000000";
+const MACHINE: &str = "deadbeef200000000000000000000000";
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER: &str = "fed-computer:deadbeef100000000000000000000000";
 const NOW: i64 = 1_800_000_000_000;
-const FIXTURE: &str = include_str!("../tests/fixtures/flow-approval-grant-replies-v1.json");
+const SET: &str = "flow-approval-grant-replies-v1.1";
 
 struct Rig {
     _root: credentials_core::test_support::TestTempDir,
@@ -256,6 +256,23 @@ fn call(request: Value, reply: Value) -> Value {
     json!({"request": request, "reply": reply, "form": form})
 }
 
+fn assert_grant_machine_differs_from_member(grant: &Value, connection: &Value) {
+    let payload = decoded(grant, "payload_b64url");
+    let statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(connection["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let member = statement["member_id"].as_str().unwrap();
+    let machine = payload["rows"][0]["holder"]["machine_id"].as_str().unwrap();
+    assert_ne!(
+        member.strip_prefix("fed-computer:").unwrap(),
+        machine,
+        "recorded machine id matches the federation member suffix"
+    );
+}
+
 #[test]
 fn recorded_fleet_flow_approval_replies_match_the_fixture() {
     let rig = rig(41, true);
@@ -286,6 +303,7 @@ fn recorded_fleet_flow_approval_replies_match_the_fixture() {
         let saved_reply = rig.ask(&saved);
         let mut connection_reply = rig.ask(&connection);
         pin_statement_request_id(&mut connection_reply);
+        assert_grant_machine_differs_from_member(&saved_reply, &connection_reply);
         cases.push(
             json!({"case":"saved-key-plus-connection", "reader":"accepts",
             "calls":[call(saved, saved_reply), call(connection, connection_reply)]}),
@@ -311,28 +329,7 @@ fn recorded_fleet_flow_approval_replies_match_the_fixture() {
     assert_eq!(rig.count("flow_entry_requests"), 1);
     assert_eq!(rig.count("secret_pending_requests"), 0);
 
-    let mut recorded: Vec<Value> = serde_json::from_str(FIXTURE).unwrap();
-    assert_eq!(
-        serde_json::to_string_pretty(&recorded).unwrap() + "\n",
-        FIXTURE
-    );
-    let connection = recorded
-        .iter_mut()
-        .find(|case| case["case"] == "saved-key-plus-connection")
-        .unwrap()
-        .pointer_mut("/calls/1/reply/statement_b64url")
-        .unwrap();
-    let bytes = URL_SAFE_NO_PAD
-        .decode(connection.as_str().unwrap())
-        .unwrap();
-    let mut statement: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v1");
-    assert!(statement.get("mode").is_none());
-    statement["v"] = json!("ck-secret-flow-connect-statement/v2");
-    statement["mode"] = json!("fleet");
-    statement.sort_all_objects();
-    *connection = json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&statement).unwrap()));
-    assert_eq!(recorded, cases);
+    crate::phone_sample_pin::pin(SET, "CK_EMIT_SECRET_VECTORS", &Value::Array(cases));
 }
 
 #[test]
@@ -387,8 +384,8 @@ fn client_features_are_checked_in_both_modes_and_read_only_in_fleet() {
     assert_eq!(reply["binding"]["holder"]["machine_id"], MACHINE);
 }
 
-/// Verify the client-feature cases in `flow-requests.json` that do not depend on fleet v1
-/// connections. The live fleet connection cases are pinned by the `connect-flow-v2` producer.
+/// Record the client-feature cases in `flow-requests.json`. The `connect-flow-v2.1` producer
+/// records the fleet connection cases.
 #[test]
 fn flow_request_reader_samples_from_real_handlers() {
     let forwarded = rig(44, false);
@@ -423,6 +420,7 @@ fn flow_request_reader_samples_from_real_handlers() {
 
     let reply = ask(&fleet, &declared);
     assert!(reader_accepts(&reply["reply"]), "{reply}");
+    let grant = reply["reply"].clone();
     record("declared", "fleet", vec![reply]);
 
     let reply = ask(&fleet, &undeclared);
@@ -435,6 +433,7 @@ fn flow_request_reader_samples_from_real_handlers() {
 
     let reply = ask(&forwarded, &undeclared_connection);
     assert_eq!(reply["reply"]["status"], "approval_required");
+    assert_grant_machine_differs_from_member(&grant, &reply["reply"]);
     record("connection-item", "forwarded", vec![reply]);
 
     // While the vault forwards, `client_features` is accepted and ignored.

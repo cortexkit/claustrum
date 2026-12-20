@@ -1271,7 +1271,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
+           login               OAuth and keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
         remove              delete a credential on every computer that syncs it\n\
          status              vault health, applied settings, recovery and inventory\n\
@@ -1606,7 +1606,11 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              Vault-native first-party login — mints an INDEPENDENT credential the vault\n\
-             solely custodies (no dual-custody rotation race).\n\
+              solely custodies (no dual-custody rotation race).\n\
+              \n\
+              For --provider mcp, the vault uses the CortexKit client document when\n\
+              the server advertises support for client documents. Otherwise it uses\n\
+              dynamic registration if the server offers it.\n\
              \n\
              Anthropic, OpenAI, xAI and Google-family browser OAuth ask where you will\n\
              approve before showing the URL. On this computer, a CLI-local loopback\n\

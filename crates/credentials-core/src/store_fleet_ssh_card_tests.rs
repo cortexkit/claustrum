@@ -22,15 +22,17 @@ use serde_json::{json, Value};
 const NOW: i64 = 1_700_000_000_000;
 /// The computer Approvals' SSH and sudo samples name as the issuing vault.
 const SSH_MACHINE: &str = "22222222222222222222222222222222";
-const SUDO_MACHINE: &str = "33333333333333333333333333333333";
+const SAMPLE_MEMBER: &str = "fed-computer:11111111111111111111111111111111";
+const DISTINCT_MEMBER: &str = "fed-computer:44444444444444444444444444444444";
+const SUDO_MACHINE: &str = SSH_MACHINE;
 const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.8";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.9";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.8` tag (commit `6894a4c`).
-const SUMS_SHA256: &str = "5770fc10c64b54efdab6ead3985192f1909011601b3f6c35e3d3c2657c9ef49f";
+/// the `secret-use-fleet-statements-v1.9` tag (commit `cd974d8`).
+const SUMS_SHA256: &str = "6aedebca41f6bc7d327cd52a10a0a9479ff4be599e7b2a1456a78d5f014a0e78";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -169,7 +171,7 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
     let (root, store) = rig(tag, 71);
     store
         .set_federation_self_member_audited(
-            &format!("fed-computer:{machine}"),
+            SAMPLE_MEMBER,
             AuditCtx::admin(AuditOp::FederationSelfSet),
         )
         .unwrap();
@@ -480,8 +482,27 @@ fn allow_record(card_id: &str, envelope: &[u8]) -> Value {
 #[test]
 fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     let (_root, store) = setup("fleet-ssh-once", SSH_MACHINE);
+    store
+        .set_federation_self_member_audited(
+            DISTINCT_MEMBER,
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
     assert_eq!(sign(&store), approval_required());
     let (first, statement) = open_card(&store);
+    let filed: Value = serde_json::from_slice(&statement).unwrap();
+    assert_eq!(filed["member_id"], DISTINCT_MEMBER);
+    let machine: String = store
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT computer_id FROM secret_agent_cards WHERE request_id=?1",
+                [&first],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(machine, SSH_MACHINE);
 
     // The approving phone answers through the feed with a fleet envelope.
     file_with_approvals(&store, &first, "card-1");
@@ -504,7 +525,8 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     store
         .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
-    let claim = envelope(&second, &statement, "once", SSH_MACHINE);
+    let fingerprint = DISTINCT_MEMBER.strip_prefix("fed-computer:").unwrap();
+    let claim = envelope(&second, &statement, "once", fingerprint);
     let DesktopApprovalCheck::Confirm(plan) = store
         .check_desktop_approval(
             DesktopApprovalOp::Secret,
@@ -525,6 +547,25 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     let (third, _) = open_card(&store);
     assert_ne!(third, second);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 3);
+}
+
+#[test]
+fn fleet_ssh_without_a_member_refuses_to_file() {
+    let (_root, store) = setup("fleet-ssh-no-member", SSH_MACHINE);
+    execute(
+        &store,
+        "DELETE FROM settings WHERE name='federation.self_member'",
+    );
+    let result = store.secret_ssh_sign_on_machine(&ssh_call(), SSH_MACHINE, &asking(), || NOW);
+    assert!(matches!(
+        result,
+        Err(agent_secret::SecretError::SecretSetupIncomplete)
+    ));
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 0);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM secret_filed_requests"),
+        0
+    );
 }
 
 /// Settle the vault's only open card with the approver's signed `once`, read from the
@@ -783,6 +824,17 @@ fn recorded_ssh_filing_and_phone_answer_replay_byte_for_byte() {
     let (_, bytes) = open_card(&store);
     let statement: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(statement["agent_id"], "agent-A");
+    assert_eq!(statement["member_id"], SAMPLE_MEMBER);
+    let get = pinned_json("local-v2-ssh-get.json");
+    let computer = &get["reply"]["result"]["secretUse"]["computer"];
+    assert_eq!(computer["member_id"], statement["member_id"]);
+    assert_eq!(computer["machine_id"], SSH_MACHINE);
+    assert_eq!(computer["short_id"], "11111111");
+    assert_eq!(computer["name_source"], "paired");
+    assert_ne!(
+        SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap(),
+        SSH_MACHINE
+    );
     let body = file_sample(&store, "local-v2-ssh");
     let answer = recorded_allow("local-v2-ssh", "answer", &body);
     let filing = pinned_json("local-v2-ssh-filing.json");
@@ -793,6 +845,23 @@ fn recorded_ssh_filing_and_phone_answer_replay_byte_for_byte() {
     assert_settlement(&store, SSH_MACHINE, answer, Some("once"));
     assert_signed(&sign(&store));
     assert_eq!(sign(&store), approval_required());
+}
+
+#[test]
+fn recorded_unmatched_member_card_retains_statement_identity() {
+    let get = pinned_json("unmatched-member-get.json");
+    let secret_use = &get["reply"]["result"]["secretUse"];
+    let computer = &secret_use["computer"];
+    let statement: Value =
+        serde_json::from_slice(&decoded(&secret_use["items"][0]["statement_b64url"])).unwrap();
+    assert_eq!(
+        statement["member_id"],
+        "fed-computer:33333333333333333333333333333333"
+    );
+    assert_eq!(computer["member_id"], statement["member_id"]);
+    assert_eq!(computer["name_source"], "unknown");
+    assert_eq!(computer["short_id"], "33333333");
+    assert!(computer.get("machine_id").is_none());
 }
 
 #[test]
@@ -988,6 +1057,50 @@ fn file_agent_card(
         crate::store::FleetAgentUse::ApprovalRequired { .. }
     ));
     assert_eq!(open_cards(store), 1);
+}
+
+#[test]
+fn a_pending_fleet_card_keeps_its_statement_until_expiry() {
+    let (_root, store) = setup("fleet-issuer-after-expiry", SSH_MACHINE);
+    seed_secret(
+        &store,
+        ("key", AGENT_SECRET_INCARNATION),
+        (
+            "agent_api_key",
+            &json!({"host":"api.example.test"}),
+            Some("authorization_bearer"),
+        ),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+    );
+    let scope = asking();
+    let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: None,
+    };
+    let call = agent_call(asking(), api_target("/v1/models"));
+    let request = |now| {
+        let reply = store
+            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &call, || now)
+            .unwrap();
+        assert!(matches!(
+            reply,
+            crate::store::FleetAgentUse::ApprovalRequired { .. }
+        ));
+        open_card(&store)
+    };
+    let (first, original) = request(NOW);
+    let expiry = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    store
+        .set_federation_self_member_audited(
+            DISTINCT_MEMBER,
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    assert_eq!(request(expiry - 1), (first.clone(), original));
+    let (replacement, bytes) = request(expiry);
+    assert_ne!(replacement, first);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement["member_id"], DISTINCT_MEMBER);
 }
 
 #[test]
@@ -1374,7 +1487,8 @@ fn recorded_local_desktop_allow_settles_the_operator_route_grant() {
                 AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
-        let claim = envelope(id, &statement, "once", SSH_MACHINE);
+        let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
+        let claim = envelope(id, &statement, "once", fingerprint);
         let DesktopApprovalCheck::Confirm(plan) = store
             .check_desktop_approval(
                 DesktopApprovalOp::Secret,

@@ -2877,9 +2877,9 @@ transfer. There is no automatic static-credential synchronization or remote-reco
 The switch on computer A for peer B means **B may use A's vault**. At daemon start
 and on each `callosum.paired_devices_watch` full snapshot, A reconciles grants for
 `fed-computer:<B>` at B's current `pairing_id`. An enabled `vault` share on a
-`computer` creates `remote_read` on category `llm-provider` and selector-free
-`secret_use`, with source `sharing_switch`. Switch-off, disappearance, a non-computer
-class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
+`computer` creates `remote_read` on categories `llm-provider` and `connector` and
+selector-free `secret_use`, with source `sharing_switch`. Switch-off, disappearance,
+a non-computer class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
 only while at least one operation the operator approved for the switch is still in this
 vault's manifest, so a vault build that stops declaring all of them reads as off, and a
 later build that declares one again reads as on, with no operator action. The
@@ -3003,7 +3003,8 @@ A test-only sealed value and an independent Node verifier are in
 ### Computer-local login sharing opt-out
 
 `<config home>/cortexkit/claustrum.jsonc` can set `login_sharing` to `false` (default
-`true`). This is a local live setting, not a new wire operation. While off, no
+`true`). This setting controls sharing of both model and connector OAuth sign-ins.
+It is a local live setting, not a new wire operation. While off, no
 `sharing_switch` grants or `home_watch` remote copies exist on that vault. The setting
 and automatic-state removals commit in one transaction, with a `login_sharing_set`
 audit row (actor `config:<path>`) and the existing per-removal audit rows. Reapplying
@@ -11592,8 +11593,9 @@ different credential acquired the id during sign-in, `login.watch` ends with
 `{"event":"failed","reason":"id_in_use"}` instead of replacing it.
 
 The [desktop MCP sign-in samples](../crates/credentials-module/tests/vectors/desktop-mcp-signin-v1/README.md)
-record the vault's browser-start replies for default and explicit ids, along
-with the refusals for missing, malformed, or inapplicable `resource` values.
+record the vault's browser-start replies with dynamic registration and with the
+client document, along with refusals for missing, malformed, or inapplicable
+`resource` values.
 They also show the completion events and connector inventory after sign-in.
 
 The server URL and every endpoint used in discovery or sign-in must be HTTPS,
@@ -11611,9 +11613,19 @@ protected-resource document exists, it uses root RFC 8414 metadata on the
 server's origin. A challenge `scope` takes precedence over space-joined protected-
 resource `scopes_supported`; when neither is available, no scope is sent.
 
-The vault uses dynamic registration with `token_endpoint_auth_method: "none"`, an
-authorization code and PKCE S256, and the same loopback redirect for registration
-and exchange. Authorize, token exchange and every refresh carry the exact `resource`.
+On each start, including a replacement, the vault uses
+`https://account.cortexkit.io/oauth/mcp-client-v1.json` as the public `client_id`
+without registration if the authorization server advertises
+`client_id_metadata_document_supported: true`. Before using the document, the
+vault fetches it without redirects and checks its exact bytes against a pinned
+digest. Otherwise, the vault registers a public client if `registration_endpoint`
+is advertised, or refuses with `registration_unsupported` if neither is offered.
+A refusal at authorize or token exchange does not trigger a retry with dynamic
+registration. Existing records keep their client until replaced.
+
+Both paths use an authorization code and PKCE S256. Dynamic registration uses
+`token_endpoint_auth_method: "none"` and the same loopback redirect as the token
+exchange. Authorize, token exchange and every refresh carry the exact `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
 and `mcp-native` groups. The sealed record keeps the resource, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
@@ -11624,7 +11636,9 @@ token's only receiving host is the server URL's host, not the authorization host
 | Generic MCP start refusal | Class | Meaning |
 |---|---|---|
 | `address_refused` | permanent | A URL or discovery redirect violates the address rules. |
-| `registration_unsupported` | permanent | No dynamic `registration_endpoint` was advertised. |
+| `registration_unsupported` | permanent | Neither client document support nor a dynamic `registration_endpoint` was advertised. |
+| `mcp_client_document_changed` | permanent | The hosted client document did not match the pinned digest. |
+| `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. |
 | `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
 | `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server. |
 | `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |

@@ -629,14 +629,14 @@ pub(crate) async fn plan_mcp_login_wire(
     state: &str,
     http: &dyn HttpTransport,
 ) -> Result<LoginWirePlan, mcp::GenericLoginError> {
-    // Paste-only approval still needs a registered URI, but does not bind a socket.
+    // Paste-only approval still needs a loopback redirect, but does not bind a socket.
     let port = listener_addr.map_or(54545, |addr| addr.port());
     let redirect = bound_redirect(wire.redirect_uri, port);
     let registration = match target {
         McpTarget::Hosted(profile) => mcp::register(profile, redirect, http)
             .await
             .map_err(mcp::GenericLoginError::Registration)?,
-        McpTarget::Generic(resource) => mcp::register_generic(resource, redirect, http).await?,
+        McpTarget::Generic(resource) => mcp::prepare_generic(resource, redirect, http).await?,
     };
     let scope: Vec<_> = registration.scope().into_iter().collect();
     let authorize_url = build_authorize_url(

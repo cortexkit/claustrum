@@ -12,6 +12,10 @@ const SWITCH_CAPABILITIES: &[&str] = &["grant-card-alternatives/v1", "grant-card
 /// A forwarding vault with `heads` permanent head permissions on `review-key`, prepared
 /// for the switch. Returns the run id; the run is not committed yet.
 fn switch_seed(f: &Fixture, heads: usize, now: i64) -> String {
+    switch_seed_on_machine(f, MIGRATION_MACHINE, heads, now)
+}
+
+fn switch_seed_on_machine(f: &Fixture, machine: &str, heads: usize, now: i64) -> String {
     seed_review_key(f);
     f.rig
         .db()
@@ -39,7 +43,7 @@ fn switch_seed(f: &Fixture, heads: usize, now: i64) -> String {
             )
             .unwrap();
     }
-    let guard = FleetRecordGuard::new(MIGRATION_MACHINE.into());
+    let guard = FleetRecordGuard::new(machine.into());
     let preparation = guard
         .prepare_secret_switch(&f.rig.store, now, &verified)
         .unwrap()
@@ -303,7 +307,7 @@ async fn switch_card_reader_samples_from_the_filing_pass() {
     for (case, heads) in [("batch", 2), ("single-record", 1)] {
         let f = Fixture::new().await;
         let now = wall_now_ms();
-        let run = switch_seed(&f, heads, now);
+        let run = switch_seed_on_machine(&f, SAMPLE_MACHINE, heads, now);
         commit(&f, &run, now);
         f.answer(FILINGS, card_reply("switch-card"));
         let mut ack = Some(0);

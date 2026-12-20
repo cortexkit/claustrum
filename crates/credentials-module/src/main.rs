@@ -104,7 +104,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 #[cfg(test)]
-#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+#[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 mod secret_phone;
 mod secret_switch_preflight;
@@ -11299,11 +11299,11 @@ mod tests {
                     .store()
                     .reconcile_vault_sharing_audited(&wanted)
                     .unwrap(),
-                if enabled { (2, 0) } else { (0, 0) }
+                if enabled { (3, 0) } else { (0, 0) }
             );
             assert_eq!(
                 surface.store().list_member_grants().unwrap().len(),
-                if enabled { 2 } else { 0 }
+                if enabled { 3 } else { 0 }
             );
             drop((surface, admin, poll));
         }
@@ -24307,6 +24307,7 @@ mod tests {
     /// GitHub repository access warns on a malformed outbound request (code and
     /// status only) or a rejected clone token (code, installation id, validated
     /// repository name only). Neither site includes the relay body or token.
+    /// MCP login warns on client document drift with only the received SHA-256.
     ///
     /// The count makes a new site impossible to add without editing this test, which puts
     /// the question in front of whoever does it. The count alone cannot see what an
@@ -24425,7 +24426,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 59, 0),
+            (3, 4, 1, 60, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24446,6 +24447,13 @@ mod tests {
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
         }
+        assert_eq!(
+            output_site_arguments(login_daemon, &shapes),
+            vec![(
+                "warn".into(),
+                "%received_sha256, \"MCP client document changed unexpectedly\"".into(),
+            )]
+        );
         assert_eq!(
             output_site_arguments(recovery_create, &shapes),
             vec![(
@@ -24479,7 +24487,6 @@ mod tests {
             )]
         );
         for (source, marker) in [
-            (login_daemon, "fn complete_claimed("),
             (login_shared, "fn probe_api_key("),
             (operator_admission, "fn execute_operator_op("),
         ] {

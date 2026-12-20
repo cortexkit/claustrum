@@ -1,4 +1,7 @@
-use super::super::mcp_tests::{provider_reply, sign_in_replies};
+use super::super::mcp_tests::{
+    client_document_reply, document_discovery_replies, provider_reply, sign_in_replies,
+    CLIENT_DOCUMENT_URL,
+};
 use super::*;
 use credentials_core::refresh_adapters::fixture::FixtureTransport;
 
@@ -269,6 +272,14 @@ async fn record_desktop_mcp_signin_samples() {
         [RESOURCE, OTHER_RESOURCE]
             .into_iter()
             .flat_map(issuer_replies)
+            .chain(document_discovery_replies(RESOURCE, ISSUER, false))
+            .chain([
+                client_document_reply(),
+                provider_reply(
+                    200,
+                    json!({"access_token":ACCESS,"refresh_token":REFRESH,"expires_in":3456}),
+                ),
+            ])
             .map(Ok)
             .collect(),
     ));
@@ -340,6 +351,23 @@ async fn record_desktop_mcp_signin_samples() {
             .is_none());
     }
     assert_eq!(transport.requests().len(), outbound_count);
+    let (document_start, document_watch) = capture_browser_sign_in(
+        &rig,
+        json!({"provider":"mcp","resource":RESOURCE,"replace":true}),
+        DEFAULT_ID,
+        "On replacement, use the hosted client document when the server advertises document support.",
+    )
+    .await;
+    assert_eq!(
+        transport.requests()[outbound_count + 3].url,
+        CLIENT_DOCUMENT_URL
+    );
+    assert_eq!(transport.requests().len(), outbound_count + 5);
+    let oauth = rig.store.get(DEFAULT_ID).unwrap().oauth.unwrap();
+    assert_eq!(oauth.client_id.as_deref(), Some(CLIENT_DOCUMENT_URL));
+    assert!(oauth.client_secret.is_none());
+    cases.insert("start_document_client".into(), document_start);
+    cases.insert("watch_document_client".into(), document_watch);
     goodbye(&rig).await;
 
     let corpus = json!({"v":"ck-desktop-mcp-signin-samples/v1","cases":cases});

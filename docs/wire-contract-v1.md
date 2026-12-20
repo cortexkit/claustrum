@@ -2856,9 +2856,9 @@ transfer. There is no automatic static-credential synchronization or remote-reco
 The switch on computer A for peer B means **B may use A's vault**. At daemon start
 and on each `callosum.paired_devices_watch` full snapshot, A reconciles grants for
 `fed-computer:<B>` at B's current `pairing_id`. An enabled `vault` share on a
-`computer` creates `remote_read` on category `llm-provider` and selector-free
-`secret_use`, with source `sharing_switch`. Switch-off, disappearance, a non-computer
-class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
+`computer` creates `remote_read` on categories `llm-provider` and `connector` and
+selector-free `secret_use`, with source `sharing_switch`. Switch-off, disappearance,
+a non-computer class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
 only while at least one operation the operator approved for the switch is still in this
 vault's manifest, so a vault build that stops declaring all of them reads as off, and a
 later build that declares one again reads as on, with no operator action. The
@@ -2980,7 +2980,8 @@ A test-only sealed value and an independent Node verifier are in
 ### Computer-local login sharing opt-out
 
 `<config home>/cortexkit/claustrum.jsonc` can set `login_sharing` to `false` (default
-`true`). This is a local live setting, not a new wire operation. While off, no
+`true`). This setting controls sharing of both model and connector OAuth sign-ins.
+It is a local live setting, not a new wire operation. While off, no
 `sharing_switch` grants or `home_watch` remote copies exist on that vault. The setting
 and automatic-state removals commit in one transaction, with a `login_sharing_set`
 audit row (actor `config:<path>`) and the existing per-removal audit rows. Reapplying

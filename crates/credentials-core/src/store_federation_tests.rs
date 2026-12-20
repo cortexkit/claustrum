@@ -354,7 +354,7 @@ mod remote_watch {
         assert_eq!(AuditOp::LoginSharingSet.as_str(), "login_sharing_set");
         assert_eq!(changes.len(), 2);
         assert_eq!(changes.last().unwrap().actor, "config:claustrum.jsonc");
-        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 2);
+        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 3);
         assert_eq!(audit_rows(&store, AuditOp::RemoteRemove).len(), 1);
         let audits = store.read_audit(None).unwrap();
         let writes = store.subscribe_writes();
@@ -401,7 +401,7 @@ mod remote_watch {
             .unwrap();
         assert_eq!(
             store.reconcile_vault_sharing_audited(&members).unwrap(),
-            (2, 0)
+            (3, 0)
         );
     }
 
@@ -4020,9 +4020,9 @@ fn sharing_reconcile_noop_does_not_signal_or_change_audit_or_generation() {
     }];
     for (wanted, expected) in [
         (&[][..], (0, 0)),
-        (&members[..], (2, 0)),
+        (&members[..], (3, 0)),
         (&members[..], (0, 0)),
-        (&[][..], (0, 2)),
+        (&[][..], (0, 3)),
         (&[][..], (0, 0)),
     ] {
         let grants = store.list_member_grants().unwrap();
@@ -4065,15 +4065,18 @@ fn sharing_reconcile_noop_does_not_signal_or_change_audit_or_generation() {
 fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
     use crate::federation::VaultSharingMember;
     let (_root, store) = rig("sharing-one-change", 244);
-    // The operator owns remote_read, so only the secret_use grant is switch-owned.
-    store
-        .create_member_grant_audited(
-            HOME,
+    // The operator owns the previous grant set, leaving only connector remote_read to reconcile.
+    for (operation, selector) in [
+        (
             MemberGrantOperation::RemoteRead,
-            &MemberGrantSelector::Category("llm-provider".into()),
-            "operator-pair",
-        )
-        .unwrap();
+            MemberGrantSelector::Category("llm-provider".into()),
+        ),
+        (MemberGrantOperation::SecretUse, MemberGrantSelector::None),
+    ] {
+        store
+            .create_member_grant_audited(HOME, operation, &selector, "operator-pair")
+            .unwrap();
+    }
     let members = [VaultSharingMember {
         member_id: HOME.into(),
         pairing_id: "pair-one".into(),
@@ -4097,13 +4100,28 @@ fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
         assert_eq!(audit.last().unwrap().op, op.as_str());
         assert_eq!(audit.last().unwrap().actor, "vault");
         assert_eq!(store.verify_audit_chain().unwrap(), None);
+        let grants = store.list_member_grants().unwrap();
+        let connector = grants.iter().find(|grant| {
+            grant.operation == MemberGrantOperation::RemoteRead
+                && grant.selector == MemberGrantSelector::Category("connector".into())
+        });
+        if op == AuditOp::MemberGrantCreate {
+            let connector = connector.expect("connector grant was not reconciled");
+            assert_eq!(connector.member_id, HOME);
+            assert_eq!(connector.pairing_id, "pair-one");
+            assert_eq!(
+                connector.source,
+                crate::federation::MemberGrantSource::SharingSwitch
+            );
+        } else {
+            assert!(connector.is_none());
+        }
     }
     let remaining = store.list_member_grants().unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(
-        remaining[0].source,
-        crate::federation::MemberGrantSource::Operator
-    );
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining
+        .iter()
+        .all(|grant| grant.source == crate::federation::MemberGrantSource::Operator));
 }
 
 #[test]
@@ -4146,7 +4164,7 @@ fn sharing_reconcile_rolls_back_every_grant_and_audit_on_panic_or_second_audit_f
             assert_eq!(writes, 1);
         } else {
             let trigger = if replacing {
-                "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_revoke' AND (SELECT count(*) FROM member_grants) = 0 BEGIN SELECT RAISE(ABORT, 'second revoke audit failed'); END;"
+                "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_revoke' AND (SELECT count(*) FROM member_grants) = 1 BEGIN SELECT RAISE(ABORT, 'second revoke audit failed'); END;"
             } else {
                 "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_create' AND (SELECT count(*) FROM member_grants) = 2 BEGIN SELECT RAISE(ABORT, 'second grant audit failed'); END;"
             };

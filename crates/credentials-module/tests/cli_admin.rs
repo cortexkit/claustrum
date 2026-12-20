@@ -11522,7 +11522,7 @@ fn member_list_shows_sources_and_revoke_refuses_switch_grants() {
         text.lines()
             .filter(|line| line.contains("source sharing_switch"))
             .count(),
-        2,
+        3,
         "{text}"
     );
     assert_eq!(
@@ -11534,6 +11534,7 @@ fn member_list_shows_sources_and_revoke_refuses_switch_grants() {
     );
     for (operation, selector) in [
         ("remote_read", vec!["--category", "llm-provider"]),
+        ("remote_read", vec!["--category", "connector"]),
         ("secret_use", vec![]),
     ] {
         let mut args = vec![

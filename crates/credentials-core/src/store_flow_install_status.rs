@@ -1,10 +1,18 @@
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use rusqlite::params;
+use rusqlite::{params, Row};
 use serde::Serialize;
 
 use super::{sql_i64, EncryptedStore, FleetRecordTransaction};
-use crate::{agent_secret::SecretError, fleet_record_guard::applied_flow_rows};
+use crate::{
+    agent_secret::SecretError,
+    catalog::PROVIDER_CATALOG,
+    fleet_record_guard::applied_flow_rows,
+    store::{
+        flow_entries::{connect_binding, EntryPin},
+        flow_entry_release::flow_release_provider,
+    },
+};
 
 const MAX_FLOW_INSTALL_STATUS_ITEMS: usize = 64;
 
@@ -130,21 +138,10 @@ fn status(
     let mut entries = tx.tx.prepare(
         "SELECT name, connect_ref IS NOT NULL, request_id, consumed = 0 AND request_expires_at_ms > ?4
          FROM flow_entry_requests
-         WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3
-         UNION ALL
-         SELECT name, connect_ref IS NOT NULL, NULL, 0 FROM flow_entry_grants
          WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
     )?;
     let mut rows = entries.query(params![install, version_sql, code_hash, now])?;
     while let Some(row) = rows.next()? {
-        let request_id: Option<String> = row.get(2)?;
-        let state = if request_id.is_none() {
-            State::Granted
-        } else if row.get(3)? {
-            State::Pending
-        } else {
-            State::Ended
-        };
         if let Err(error) = items.add(Item {
             kind: if row.get(1)? {
                 Kind::Connect
@@ -152,9 +149,42 @@ fn status(
                 Kind::Credential
             },
             name: row.get(0)?,
+            state: if row.get(3)? {
+                State::Pending
+            } else {
+                State::Ended
+            },
+            record_id: None,
+            request_id: Some(row.get(2)?),
+        }) {
+            return Ok(Err(error));
+        }
+    }
+
+    let mut grants = tx.tx.prepare(
+        "SELECT name, connect_ref, provider, host, location, credential_id, incarnation, fingerprint, replaced
+         FROM flow_entry_grants
+         WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
+    )?;
+    let mut rows = grants.query(params![install, version_sql, code_hash])?;
+    while let Some(row) = rows.next()? {
+        let (kind, state) = match row.get::<_, Option<String>>(1)? {
+            Some(reference) => (
+                Kind::Connect,
+                if connect_grant_has_usable_key(tx, row, &reference)? {
+                    State::Granted
+                } else {
+                    State::Pending
+                },
+            ),
+            None => (Kind::Credential, State::Granted),
+        };
+        if let Err(error) = items.add(Item {
+            kind,
+            name: row.get(0)?,
             state,
             record_id: None,
-            request_id,
+            request_id: None,
         }) {
             return Ok(Err(error));
         }
@@ -163,4 +193,28 @@ fn status(
     let mut items: Vec<_> = items.0.into_values().collect();
     items.sort_unstable_by(|a, b| (a.kind, a.id(), &a.name).cmp(&(b.kind, b.id(), &b.name)));
     Ok(Ok(serde_json::json!({"items": items})))
+}
+
+fn connect_grant_has_usable_key(
+    tx: &FleetRecordTransaction<'_, '_>,
+    grant: &Row<'_>,
+    reference: &str,
+) -> rusqlite::Result<bool> {
+    let Some(pin) = EntryPin::read_optional(grant, 5)? else {
+        return Ok(false);
+    };
+    let provider_key: String = grant.get(2)?;
+    if connect_binding(tx.tx, &provider_key, reference)?.as_ref() != Some(&pin) {
+        return Ok(false);
+    }
+    let Some(provider) = flow_release_provider(PROVIDER_CATALOG, &provider_key, Some(&pin)) else {
+        return Ok(false);
+    };
+    let host: String = grant.get(3)?;
+    let location: String = grant.get(4)?;
+    Ok(provider.allows_signed_use(&host, &location)
+        && tx
+            .store
+            .flow_release_entry(tx.tx, &pin, provider.kind)?
+            .is_ok())
 }

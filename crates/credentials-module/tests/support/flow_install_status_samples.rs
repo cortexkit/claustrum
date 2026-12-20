@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::secret_use::serve_flow_install_status;
+use credentials_core::{admin_approval::ApprovalGuard, catalog::PROVIDER_CATALOG};
 use subc_protocol::Principal;
 
 const STATUS: &str = "secret.flow_install_status";
@@ -46,6 +47,25 @@ fn signed_record(reply: &Value, key: &SigningKey) -> Vec<u8> {
     )
 }
 
+fn bind_anthropic(rig: &Rig) -> &'static str {
+    let id = PROVIDER_CATALOG
+        .api_key_provider("anthropic")
+        .unwrap()
+        .default_id;
+    rig.store
+        .create_login_key_with_connect_ref(
+            PROVIDER_CATALOG,
+            id,
+            &record(),
+            "new-key",
+            "sample",
+            None,
+            ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    id
+}
+
 async fn mixed() -> [Value; 4] {
     let mut answers = Answers::new().await;
     answers.now = NOW;
@@ -58,6 +78,7 @@ async fn mixed() -> [Value; 4] {
     let pending = snapshot(rig, "pending", NOW);
 
     approve_desktop(rig, &entry).await;
+    bind_anthropic(rig);
     let good = signed_record(&saved["reply"], &answers.device);
     let other = signed_record(&saved["reply"], &device_key(77));
     let (state, reason) = answers.deliver(&with_wrong_signature(&good, &other)).await;
@@ -70,6 +91,30 @@ async fn mixed() -> [Value; 4] {
     assert_eq!(answers.deliver(&good).await, (ResultState::Applied, None));
     let granted = snapshot(rig, "all-granted", NOW);
     [empty, pending, partial, granted]
+}
+
+async fn approve_anthropic_connection() -> Rig {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    init(&rig, true);
+    let entry = ask_entry(&rig, &connection_request("anthropic"), 1);
+    approve_desktop(&rig, &entry).await;
+    rig
+}
+
+async fn connect_readiness() -> [Value; 2] {
+    let rig = approve_anthropic_connection().await;
+    let unbound = snapshot(&rig, "connect-approved-unbound", NOW);
+    assert_eq!(unbound["reply"], connect_status("pending"));
+
+    bind_anthropic(&rig);
+    let bound = snapshot(&rig, "connect-bound", NOW);
+    assert_eq!(bound["reply"], connect_status("granted"));
+    [unbound, bound]
+}
+
+fn connect_status(state: &str) -> Value {
+    json!({"items": [{"kind": "connect", "name": "anthropic", "state": state}]})
 }
 
 fn expired_preparation() -> Value {
@@ -139,6 +184,7 @@ async fn collision_and_cleanup() -> [Value; 2] {
 #[tokio::test]
 async fn flow_install_status_samples_are_pinned() {
     let mut cases = mixed().await.to_vec();
+    cases.extend(connect_readiness().await);
     cases.push(expired_preparation());
     cases.extend(collision_and_cleanup().await);
 
@@ -161,6 +207,21 @@ async fn flow_install_status_samples_are_pinned() {
         "CK_EMIT_SECRET_VECTORS",
         &json!({"samples": SET, "cases": cases}),
     );
+}
+
+#[tokio::test]
+async fn flow_install_status_requires_a_live_binding_and_active_key() {
+    let rig = approve_anthropic_connection().await;
+    let id = bind_anthropic(&rig);
+    let read = || status(&rig, &params(), NOW);
+    assert_eq!(read(), connect_status("granted"));
+
+    let change = |sql| assert_eq!(rig.db().execute(sql, [id]).unwrap(), 1);
+    change("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1");
+    assert_eq!(read(), connect_status("pending"));
+    change("UPDATE flow_connect_bindings SET replaced=0 WHERE credential_id=?1");
+    change("UPDATE credentials SET state='needs_reauth' WHERE credential_id=?1");
+    assert_eq!(read(), connect_status("pending"));
 }
 
 #[tokio::test]

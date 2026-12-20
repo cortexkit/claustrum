@@ -94,6 +94,46 @@
       "route": "reserved:basal"
     },
     {
+      "at_ms": 1800000000000,
+      "case": "connect-approved-unbound",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
       "at_ms": 1800086400001,
       "case": "ended",
       "method": "secret.flow_install_status",

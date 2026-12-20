@@ -60,6 +60,19 @@ fn methods(raw: &str) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(raw).map_err(|_| rusqlite_err("invalid entry grant method list"))
 }
 
+pub(in crate::store) fn flow_release_provider(
+    catalog: ProviderCatalog<'_>,
+    provider: &str,
+    pin: Option<&EntryPin>,
+) -> Option<FlowProvider> {
+    FlowProvider::by_key(catalog, provider).filter(|provider| {
+        pin.is_none_or(|pin| {
+            FlowProvider::for_entry(catalog, &pin.id, provider.kind)
+                .is_some_and(|row| row.key == provider.key)
+        })
+    })
+}
+
 fn entry_grant(
     conn: &Connection,
     call: &EntryFlowUse,
@@ -336,30 +349,20 @@ impl EncryptedStore {
                 if !grant.matches(call) {
                     return Ok(Err(not_found()));
                 }
-                let provider = FlowProvider::by_key(catalog, &grant.provider).filter(|provider| {
-                    (from_fleet || provider.allows_signed_use(&grant.host, &grant.location))
-                        && grant.pin.as_ref().is_none_or(|pin| {
-                            FlowProvider::for_entry(catalog, &pin.id, provider.kind)
-                                .is_some_and(|row| row.key == provider.key)
-                        })
-                });
+                let provider = flow_release_provider(catalog, &grant.provider, grant.pin.as_ref())
+                    .filter(|provider| {
+                        from_fleet || provider.allows_signed_use(&grant.host, &grant.location)
+                    });
                 let Some(provider) = provider else {
                     return Ok(Err(EntryFlowError::ProviderNotFlowUsable));
                 };
                 let Some(pin) = grant.pin else {
                     return Ok(Err(EntryFlowError::NeedsConnect(None)));
                 };
-                let Some((current, record, state)) =
-                    self.local_flow_entry_record(tx, &pin.id, false)?
-                else {
-                    return Ok(Err(EntryFlowError::CredentialReplaced));
+                let record = match self.flow_release_entry(tx, &pin, provider.kind)? {
+                    Ok(record) => record,
+                    Err(error) => return Ok(Err(error)),
                 };
-                if pin != current || record.kind != provider.kind {
-                    return Ok(Err(EntryFlowError::CredentialReplaced));
-                }
-                if state != RecordState::Active.as_str() {
-                    return Ok(Err(EntryFlowError::CredentialUnavailable));
-                }
                 if let GrantSource::Fleet { key, row_key, .. } = &grant.source {
                     if provider.kind == CredentialKind::TokenKey && !token_scope_fits(call) {
                         return Ok(Err(EntryFlowError::ScopeInvalid));
@@ -406,6 +409,25 @@ impl EncryptedStore {
             .read_flow_token(catalog, &release, &scope, clock)
             .await?;
         Ok(released(&token.token, &location))
+    }
+
+    pub(in crate::store) fn flow_release_entry(
+        &self,
+        conn: &Connection,
+        pin: &EntryPin,
+        kind: CredentialKind,
+    ) -> rusqlite::Result<Result<VaultRecord, EntryFlowError>> {
+        let Some((current, record, state)) = self.local_flow_entry_record(conn, &pin.id, false)?
+        else {
+            return Ok(Err(EntryFlowError::CredentialReplaced));
+        };
+        if *pin != current || record.kind != kind {
+            return Ok(Err(EntryFlowError::CredentialReplaced));
+        }
+        if state != RecordState::Active.as_str() {
+            return Ok(Err(EntryFlowError::CredentialUnavailable));
+        }
+        Ok(Ok(record))
     }
 }
 

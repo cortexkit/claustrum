@@ -5,7 +5,7 @@ use subc_protocol::{
 };
 
 #[path = "desktop_fleet_local_samples.rs"]
-mod desktop_samples;
+pub(super) mod desktop_samples;
 
 fn worker(scope: &str, epoch: u64) -> ScopeStamp {
     let owner = Principal::Reserved {

@@ -325,13 +325,13 @@ fn desktop_params(card: &Value, duration: &str) -> Value {
 
 /// A scripted peer for the SubC registration control lane, not an operator presence provider.
 /// The real confirmation transport writes a frame here; no prompt goes outside the test.
-struct ScriptedSubc {
+pub(in super::super) struct ScriptedSubc {
     claims: Arc<RegistrationClaims>,
     frames: mpsc::Receiver<Frame>,
 }
 
 impl ScriptedSubc {
-    fn attach(rig: &Rig) -> Self {
+    pub(in super::super) fn attach(rig: &Rig) -> Self {
         let (writer, frames) = mpsc::channel(1);
         let claims = Arc::new(RegistrationClaims::new(writer));
         rig.admin.attach_desktop_confirmation(claims.clone());
@@ -352,52 +352,15 @@ impl ScriptedSubc {
         let params = desktop_params(card, duration);
         let id = request_id(card);
         let before = vault_after(rig, &id);
-        let answer = rig.request("secret.approve", params.clone());
-        tokio::pin!(answer);
-        let prompt = tokio::select! {
-            frame = &mut answer => panic!("secret.approve returned before confirmation: {}",
-                serde_json::from_slice::<Value>(&frame.body).unwrap()),
-            prompt = self.frames.recv() => prompt.unwrap(),
-        };
-        assert_eq!(prompt.header.ty, FrameType::Request);
-        assert_eq!((prompt.header.channel, prompt.header.epoch), (0, 0));
-        let request: Value = serde_json::from_slice(&prompt.body).unwrap();
-        assert_eq!(request["op"], "operator.confirm");
-        assert_eq!(
-            vault_after(rig, &id),
-            before,
-            "vault wrote before operator.confirm"
-        );
-        let (kind, frame_type, body) = if confirm {
-            (FrameType::Response, "Response", confirmed())
-        } else {
-            (
-                FrameType::Error,
-                "Error",
-                refused(OPERATOR_DECLINED, json!({"reason":"person"})),
-            )
-        };
-        let frame = Frame::build(
-            kind,
-            crate::control_flags(),
-            0,
-            0,
-            prompt.header.corr,
-            serde_json::to_vec(&body).unwrap(),
-        )
-        .unwrap();
-        assert!(self.claims.dispatch(&frame));
-        let reply = answer.await;
-        assert_eq!(reply.header.ty, FrameType::Response);
-        assert_eq!(request["route_channel"], reply.header.channel);
-        assert_eq!(request["route_epoch"], reply.header.epoch);
-        let mut call = exchange(
-            "secret.approve",
-            &params,
-            serde_json::from_slice(&reply.body).unwrap(),
-        );
-        call["confirmation"] =
-            json!({"request":request, "reply":{"frame_type":frame_type,"body":body}});
+        let mut call = self
+            .answer_confirmation(rig, &params, confirm, || {
+                assert_eq!(
+                    vault_after(rig, &id),
+                    before,
+                    "vault wrote before operator.confirm"
+                );
+            })
+            .await;
         call["vault_after"] = vault_after(rig, &id);
         if confirm {
             assert_eq!(
@@ -432,6 +395,58 @@ impl ScriptedSubc {
             assert_eq!(before["grant_count"], 0);
             assert_eq!(before["card"]["active"], true);
         }
+        call
+    }
+
+    pub(in super::super) async fn answer_confirmation(
+        &mut self,
+        rig: &Rig,
+        params: &Value,
+        confirm: bool,
+        before_answer: impl FnOnce(),
+    ) -> Value {
+        let answer = rig.request("secret.approve", params.clone());
+        tokio::pin!(answer);
+        let prompt = tokio::select! {
+            frame = &mut answer => panic!("secret.approve returned before confirmation: {}",
+                serde_json::from_slice::<Value>(&frame.body).unwrap()),
+            prompt = self.frames.recv() => prompt.unwrap(),
+        };
+        assert_eq!(prompt.header.ty, FrameType::Request);
+        assert_eq!((prompt.header.channel, prompt.header.epoch), (0, 0));
+        let request: Value = serde_json::from_slice(&prompt.body).unwrap();
+        assert_eq!(request["op"], "operator.confirm");
+        before_answer();
+        let (kind, frame_type, body) = if confirm {
+            (FrameType::Response, "Response", confirmed())
+        } else {
+            (
+                FrameType::Error,
+                "Error",
+                refused(OPERATOR_DECLINED, json!({"reason":"person"})),
+            )
+        };
+        let frame = Frame::build(
+            kind,
+            crate::control_flags(),
+            0,
+            0,
+            prompt.header.corr,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        assert!(self.claims.dispatch(&frame));
+        let reply = answer.await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(request["route_channel"], reply.header.channel);
+        assert_eq!(request["route_epoch"], reply.header.epoch);
+        let mut call = exchange(
+            "secret.approve",
+            params,
+            serde_json::from_slice(&reply.body).unwrap(),
+        );
+        call["confirmation"] =
+            json!({"request":request, "reply":{"frame_type":frame_type,"body":body}});
         call
     }
 }

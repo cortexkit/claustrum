@@ -12,7 +12,7 @@ const HEADS: [(&str, &str); 2] = [("agent_switch_0", "Head 0"), ("agent_switch_1
 /// A grant held by an agent Agents and Projects does not list, so it cannot map.
 const GONE_AGENT: &str = "agent_switch_gone";
 
-fn all_readers() -> Vec<&'static str> {
+pub(super) fn all_readers() -> Vec<&'static str> {
     READERS.iter().map(|(id, _)| *id).collect()
 }
 
@@ -68,7 +68,7 @@ fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
 /// switched, secrets sync on, Approvals declaring every capability, this computer
 /// reporting fleet delivery with no other computer paired, and two live heads. It holds
 /// a permanent permission for each head and one for an agent that no longer exists.
-async fn ready() -> Fixture {
+pub(super) async fn ready() -> Fixture {
     let f = Fixture::on_machine(MIGRATION_MACHINE).await;
     seed_review_key(&f);
     let db = f.rig.db();
@@ -132,7 +132,7 @@ async fn dry_run(f: &Fixture, readers: &[&str]) -> Result<Value, String> {
     .await
 }
 
-async fn start(f: &Fixture, readers: &[&str]) -> Result<Value, String> {
+pub(super) async fn start(f: &Fixture, readers: &[&str]) -> Result<Value, String> {
     admin_op(
         f,
         json!({"op":"admin.secret_switch_start","v":2,"confirmed_readers":readers}),

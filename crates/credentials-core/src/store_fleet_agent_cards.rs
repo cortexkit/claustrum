@@ -5,7 +5,7 @@ use super::super::{
     fleet_store::CURRENT_FLEET_SETTING,
     get_sql_uint, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore,
 };
-use super::use_secret::Record;
+use super::{phone, use_secret::Record};
 use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
@@ -109,6 +109,9 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests. Only a head's card, which never
 /// asks for a local program, reads `stamp`.
+/// A pending card can be reused until it expires. Keep its filed bytes intact: direct approval
+/// can refuse an old issuer with `wrong_computer`, while feed settlement still checks the
+/// answer against the original statement digest.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
@@ -203,6 +206,11 @@ pub(super) fn prepare(
         }
     }
 
+    let member = match phone::self_member(tx) {
+        Ok(member) => member,
+        Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
+        Err(error) => return Ok(Err(error)),
+    };
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
     let Some(mut expiry) = now.checked_add(SECRET_PENDING_LIFETIME_LIMIT_MS) else {
         return Ok(Err(SecretError::InvalidParams));
@@ -240,7 +248,6 @@ pub(super) fn prepare(
             alternatives.push(built);
         }
     }
-    let member = format!("fed-computer:{machine}");
     let statement = match subject.statement(&id, &member, call, expiry) {
         Ok(statement) => statement,
         Err(error) => return Ok(Err(error)),

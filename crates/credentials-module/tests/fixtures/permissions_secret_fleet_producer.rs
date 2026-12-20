@@ -73,6 +73,12 @@ impl Vault {
         let surface = ready_surface(surface);
         store.fleet_name_current(FLEET).unwrap();
         store
+            .set_federation_self_member_audited(
+                "fed-computer:0000000000000000000000000000000a",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
             .secret_put_audited(
                 &SecretPut {
                     name: SECRET.into(),

@@ -175,6 +175,7 @@ fn page(cursor: i64, records: Vec<Value>) -> Reply {
 
 const MIGRATION_MACHINE: &str = "0000000000000000000000000000000a";
 const MIGRATION_FLEET: &str = "0000000000000000000000000000000f";
+const MIGRATION_MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
 
 fn fleet_agent_catalog(capabilities: &[&str]) -> Vec<Value> {
     vec![json!({"module_id":"cingulate", "capabilities":{"provides":capabilities}})]
@@ -217,6 +218,13 @@ fn seed_review_key(f: &Fixture) {
 
 fn fleet_agent_card_seed(f: &Fixture) {
     seed_review_key(f);
+    f.rig
+        .store
+        .set_federation_self_member_audited(
+            MIGRATION_MEMBER,
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
     f.rig.db().execute_batch(&format!(
         "UPDATE secret_permission_state SET mode='fleet';
          INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','{MIGRATION_FLEET}',0);"

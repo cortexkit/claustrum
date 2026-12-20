@@ -1408,6 +1408,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::REMOTE_PERSON_ID_SCHEMA_VERSION,
         statements: "ALTER TABLE remote_records ADD COLUMN person_id TEXT;",
     },
+    Migration {
+        version: super::agent_moves::SCHEMA_VERSION,
+        statements: include_str!("agent_moves.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

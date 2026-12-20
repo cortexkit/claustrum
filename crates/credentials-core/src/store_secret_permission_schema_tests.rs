@@ -71,7 +71,7 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     EncryptedStore::migrate(&db).unwrap();
     assert_eq!(snapshot(), before);
     db.with_conn(|conn| {
-        assert_eq!(read_schema_version(conn)?, 79);
+        assert_eq!(read_schema_version(conn)?, 80);
         assert_eq!(
             rows(conn, "SELECT mode FROM secret_permission_state")?,
             [vec![Value::Text("forwarded".into())]]
@@ -147,10 +147,19 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     };
     let before = tables();
     EncryptedStore::migrate(&db).unwrap();
-    let added: Vec<_> = tables()
+    let mut added: Vec<_> = tables()
         .into_iter()
         .filter(|name| !before.contains(name))
         .collect();
+    for table in ["agent_move_refs", "agent_moves"] {
+        let index = added.iter().position(|name| name == table).unwrap();
+        added.remove(index);
+        db.with_conn(|conn| {
+            assert!(rows(conn, &format!("SELECT * FROM {table}"))?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
     assert_eq!(added, TABLES.map(|(table, _)| table));
     db.with_conn(|conn| {
         let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;

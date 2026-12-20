@@ -11,6 +11,7 @@ use subc_protocol::{EnvelopeHeader, Frame, FrameType, Principal};
 use tokio::sync::mpsc;
 
 use crate::{
+    github_app_present,
     manifest_active_report::{parse_active_report, record_own_manifest_active_report},
     policy_token::{self, OP_INSTALLATION_REPOSITORIES, OP_POLICY_TOKEN},
     read_surface::ReadSurface,
@@ -39,6 +40,7 @@ pub(crate) fn is_op(method: &str) -> bool {
             | OP_BOT_GRANTS_WATCH
             | OP_POLICY_TOKEN
             | OP_INSTALLATION_REPOSITORIES
+            | github_app_present::OP
     )
 }
 
@@ -46,7 +48,7 @@ pub(crate) fn admitted(method: &str, principal: Option<&Principal>) -> bool {
     matches!(principal, Some(Principal::Reserved { module_id }) if match method {
         OP_LATEST | OP_REPORT_ACTIVE => module_id == "aft",
         OP_WATCH | OP_POLICY_ACTIVE | OP_POLICY_WATCH | OP_POLICY_TOKEN | OP_INSTALLATION_REPOSITORIES => module_id == "aft" || module_id == "plexus",
-        OP_ACTIVE_STATUS | OP_BOT_GRANTS_ACTIVE | OP_BOT_GRANTS_WATCH => module_id == "plexus",
+        OP_ACTIVE_STATUS | OP_BOT_GRANTS_ACTIVE | OP_BOT_GRANTS_WATCH | github_app_present::OP => module_id == "plexus",
         _ => false,
     })
 }
@@ -155,6 +157,9 @@ pub(crate) async fn serve(
 ) -> Result<(), ModuleError> {
     if !admitted(method, principal) {
         return crate::send_route_result(writer, header, crate::uniform_not_found()).await;
+    }
+    if method == github_app_present::OP {
+        return github_app_present::serve(header, writer, surface.store(), params).await;
     }
     if let (OP_POLICY_TOKEN, Some(Principal::Reserved { module_id })) = (method, principal) {
         return policy_token::serve(

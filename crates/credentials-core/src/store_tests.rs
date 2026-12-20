@@ -5860,7 +5860,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        79,
+        80,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."
@@ -5878,6 +5878,59 @@ fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
             m.version
         );
     }
+}
+
+#[test]
+fn agent_move_migration_pins_columns() {
+    let (_root, store) = super::taxonomy_tests::sqlite("agent-move-migration", 64);
+    migrate_through_for_test(&store, 79).unwrap();
+    let remote_columns = |conn: &rusqlite::Connection| {
+        let mut stmt =
+            conn.prepare("SELECT name FROM pragma_table_info('remote_records') ORDER BY cid")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        names.collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let before = store.with_conn(remote_columns).unwrap();
+    assert_eq!(before.last().map(String::as_str), Some("person_id"));
+    EncryptedStore::migrate(&store).unwrap();
+    assert_eq!(store.with_conn(remote_columns).unwrap(), before);
+    store
+        .with_conn(|conn| {
+            for (table, columns) in [
+                (
+                    "agent_moves",
+                    &[
+                        "cut_id",
+                        "side",
+                        "step",
+                        "refs",
+                        "source_cut_id",
+                        "operations",
+                        "export_items",
+                        "staged_payload",
+                    ][..],
+                ),
+                (
+                    "agent_move_refs",
+                    &[
+                        "cut_id",
+                        "agent_id",
+                        "app_credential_id",
+                        "released",
+                        "holder_box",
+                        "archive",
+                    ][..],
+                ),
+            ] {
+                let actual = conn
+                    .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
+                    .query_map([table], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(actual, columns);
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

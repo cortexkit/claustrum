@@ -312,14 +312,12 @@ impl EncryptedStore {
                 "agent_invalid: expected agent_ followed by 16 lowercase hex digits".into(),
             ));
         }
-        let (role, app, policy) = self
+        let (app, policy) = self
             .store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
-                let role = secret_home_role_conn(&tx);
-                if !matches!(role, SecretHomeRole::Single | SecretHomeRole::Home { .. }) {
-                    return Ok((role, None, None));
-                }
+                super::github_app_store::github_app_operator_role(&tx)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 let app = super::github_app_store::github_app_for_agent_conn(&tx, agent)?;
                 let policy = if app.is_some() {
                     None
@@ -327,12 +325,9 @@ impl EncryptedStore {
                     head_agent_policy_conn(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?
                 };
                 tx.commit()?;
-                Ok((role, app, policy))
+                Ok((app, policy))
             })
             .map_err(|_| manifest_policy_unavailable())?;
-        if !matches!(role, SecretHomeRole::Single | SecretHomeRole::Home { .. }) {
-            return Err(manifest_policy_unavailable());
-        }
         if let Some(app) = app {
             let slug = app
                 .id

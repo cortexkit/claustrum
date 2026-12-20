@@ -303,6 +303,47 @@ fn open_record_key(
     open_epoch(master_key, fleet, &row)
 }
 
+pub(super) fn current_agent_move_epoch(
+    master_key: &MasterKey,
+    conn: &rusqlite::Connection,
+) -> Result<(String, u32, Zeroizing<Vec<u8>>), FleetError> {
+    let fleet = current_fleet(conn)?;
+    let myself = self_member(conn)?;
+    let row = current_row(conn, &fleet)?
+        .filter(|row| row.members.contains(&myself))
+        .ok_or(FleetError::EpochUnavailable)?;
+    if any_removed(conn, &fleet, &row.members)? {
+        return Err(FleetError::EpochUnavailable);
+    }
+    Ok((
+        fleet.clone(),
+        row.epoch,
+        open_epoch(master_key, &fleet, &row)?,
+    ))
+}
+
+pub(super) fn held_agent_move_epoch(
+    master_key: &MasterKey,
+    conn: &rusqlite::Connection,
+    fleet: &str,
+    epoch: u32,
+) -> Result<Zeroizing<Vec<u8>>, FleetError> {
+    // Existing archives keep the original fleet selector in authenticated metadata.
+    // A rename rewraps the same epoch keys under the saved name, not a new fleet.
+    let alias = if fleet.is_empty() {
+        read_fleet_setting(conn, UNNAMED_NAMED_SETTING)?
+    } else {
+        check_fleet_id(fleet)?;
+        None
+    };
+    let fleet = alias.as_deref().unwrap_or(fleet);
+    let row = epoch_row(conn, fleet, epoch)?.ok_or(FleetError::EpochUnavailable)?;
+    if row.state == "pending" {
+        return Err(FleetError::EpochPending);
+    }
+    open_epoch(master_key, fleet, &row)
+}
+
 fn open_record(key: &[u8], sealer: FleetSealer, item: &FleetOpenInput<'_>) -> FleetOpenResult {
     XChaCha20Poly1305::new_from_slice(key)
         .map_err(|_| FleetError::StoreError)?
@@ -351,6 +392,19 @@ fn usable_current<'a>(
 }
 
 impl EncryptedStore {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_agent_move_epoch_for_tests(&self, member: &str) -> Result<(), FleetError> {
+        self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
+            let blob = seal_epoch(&self.key, &fleet, 1, &[42; 32])?;
+            tx.execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+                 VALUES (?1, 1, ?2, ?3, ?4, 'current', 1)",
+                rusqlite::params![fleet, blob, member, serde_json::json!([member]).to_string()])?;
+            federation_store::write_setting_tx(tx, crate::federation::SELF_MEMBER_SETTING, member)?;
+            Ok(())
+        })
+    }
+
     // Returning a typed refusal through a SQL error rolls back writes that preceded
     // it. An Ok(Err(...)) would commit those writes before reporting the refusal.
     fn fleet_write<T>(

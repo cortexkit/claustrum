@@ -1368,6 +1368,31 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
 }
 
 #[test]
+fn broker_action_request_and_desktop_approval_work_on_a_non_home_fleet_vault() {
+    let (rig, _, _) = setup_actions();
+    use_remote_home(&rig);
+    assert!(matches!(
+        mint_at(&rig, NOW),
+        Err(BrokerActionRequestError::NotFound)
+    ));
+    rig.sql("UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1");
+    rig.store
+        .set_secret_dev_desktop_approvals_audited(
+            true,
+            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+        )
+        .unwrap();
+    let request = mint_at(&rig, NOW).unwrap();
+    let bytes = serde_json::to_vec(&envelope(&request, DEVELOPMENT_DESKTOP, NOW)).unwrap();
+    assert_eq!(
+        rig.store
+            .broker_action_dev_desktop_approval(&bytes, || NOW)
+            .unwrap(),
+        approval_reply(&request)
+    );
+}
+
+#[test]
 fn broker_action_approval_is_rolled_back_if_the_audit_append_fails() {
     let (rig, _, _) = setup_actions();
     rig.store

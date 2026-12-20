@@ -1,0 +1,111 @@
+[
+  {
+    "caller": "reserved:plexus",
+    "case": "absent",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "present": false
+      }
+    }
+  },
+  {
+    "caller": "reserved:plexus",
+    "case": "install-pending",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "present": false
+      }
+    }
+  },
+  {
+    "caller": "reserved:plexus",
+    "case": "present",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "present": true
+      }
+    }
+  },
+  {
+    "caller": "reserved:aft",
+    "case": "caller-refused",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    }
+  },
+  {
+    "caller": "reserved:aft",
+    "case": "malformed-but-caller-refused",
+    "request": {
+      "method": "github_app.present",
+      "params": {}
+    },
+    "response": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    }
+  },
+  {
+    "caller": "reserved:plexus",
+    "case": "ambiguous",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "present": false
+      }
+    }
+  },
+  {
+    "caller": "reserved:plexus",
+    "case": "inactive-or-unattested",
+    "request": {
+      "method": "github_app.present",
+      "params": {
+        "app_id": "20"
+      }
+    },
+    "response": {
+      "result": {
+        "present": false
+      }
+    }
+  }
+]

@@ -2061,6 +2061,8 @@ pub use agent_policy_migration::{
     MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 
+#[path = "store_agent_moves.rs"]
+pub mod agent_moves;
 #[path = "store_github_app.rs"]
 mod github_app_store;
 pub use github_app_store::{
@@ -2655,6 +2657,7 @@ impl EncryptedStore {
                 sync::rotate_sync_values_tx(tx, old_key, &new_key)?;
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
+                agent_moves::rotate_staging_tx(tx, old_key, &new_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
                 recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
                     .map_err(|error| rusqlite_err(&error.to_string()))?;

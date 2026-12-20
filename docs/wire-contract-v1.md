@@ -8060,7 +8060,8 @@ The manifest also advertises action-pair support as `policy-token-action/v1`.
 Before using the cache or making any GitHub request, the vault reads the mode
 in its preparation transaction, then applies these checks in both modes:
 
-1. The vault must serve as Single or Home; other roles get `not_found`/`permanent`.
+1. The vault must serve as Single or Home, or have completed the secrets switch
+   to fleet mode. Forwarding vaults get `not_found`/`permanent`.
    A request that does not decode (including unknown fields) gets transport
    `invalid_params` on a serving vault.
 2. The attested caller must have a persisted exact `policy_token` grant on
@@ -8246,13 +8247,29 @@ legs only.
 See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
 for mints and refusals in both modes.
 
+### GitHub App presence
+
+`github_app.present` is a Query for `reserved:plexus` only. It accepts the
+closed request `{"app_id":"20"}`: a positive GitHub App id in canonical decimal
+string form. The result is `{"present":true}` only if exactly one active,
+installed, vault-attested `github_app:` row here has that id. Unpublished,
+inactive, and unattested rows do not count. This checks the local vault only;
+it does not mint a token or require a policy or token grant.
+
+Other callers receive the uniform `result.error` with `not_found` and
+`permanent`, even for malformed parameters. For `reserved:plexus`, malformed
+parameters return the `invalid_params` transport error and a failed store
+read returns `result.error` with `store_error` and `transient`. See the
+[recorded request and reply samples](../crates/credentials-module/tests/fixtures/github-app-present-v1/).
+
 ### GitHub App installation repositories
 
 `credential.installation_repositories` is a Query advertised by the
 `installation-repositories/v1` capability. It takes the closed request
 `{"credential_id":"github_app:example-app"}`. Only attested `reserved:aft` and
 `reserved:plexus` callers with a persisted exact `policy_token` grant on that
-GitHub App credential may use it on a Single or Home vault. A `read` grant
+GitHub App credential may use it on a Single or Home vault, or a vault that
+has completed the secrets switch to fleet mode. A `read` grant
 does not suffice and is not required. No signed policy, binding, or approval
 is required: the listing is used to discover repositories before binding.
 
@@ -8291,7 +8308,8 @@ request from an admitted caller on a serving vault is a transport
 
 ### Request broker action approval
 
-`policy.request_action` is a Mutate operation on the Single or Home vault. It
+`policy.request_action` is a Mutate operation on a Single or Home vault, or a
+vault that has completed the secrets switch to fleet mode. It
 is never relayed and never contacts GitHub. Only `reserved:aft` and
 `reserved:plexus` may call it, with a persisted exact `policy_token` grant on the
 `github_app:<slug>` identity. The request is one of two closed objects:
@@ -8382,12 +8400,14 @@ or its audit row.
 
 ### Approve a broker action
 
-`policy.approve_action` is a Mutate operation on the Single or Home vault. It
-admits an authenticated `fed-phone:` route marked `peer_build: "production"`,
-an authenticated `fed-app:` route with current approval-key proof, or the trusted
-desktop while its development approval switch is on. A caller without one of
-these carriers gets the desktop carrier refusal (§ 20). A paired approver must
-have a current pairing and a registered approval key for that pairing.
+`policy.approve_action` is a Mutate operation. It admits an authenticated
+`fed-phone:` route marked `peer_build: "production"` or an authenticated
+`fed-app:` route with current approval-key proof on a Single or Home vault.
+The trusted desktop, while its development approval switch is on, may also
+approve on a vault that has completed the secrets switch to fleet mode.
+A caller without one of these carriers gets the desktop carrier refusal
+(§ 20). A paired approver must have a current pairing and a registered
+approval key for that pairing.
 
 The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
 values are strict and unpadded. If present, `card_ref` is 1–64 ASCII graphic bytes;
@@ -8989,7 +9009,12 @@ the exact webhook URL for that slot, and an expiry. Its refusals use the
 | `relay_reply_invalid` | permanent | Unexpected success status or invalid slot reply |
 | `audit_write_failed` | permanent | The relay opened a slot but recording the audit row failed; the unused slot expires |
 
-Create complete requires the serving daemon. It validates the Fonso id and optional
+Manifest preparation, relay slot opening, create complete, install check,
+relay retry and webhook rotation serve on Single and Home vaults and on any
+vault that has completed the secrets switch to fleet mode. These operations
+use the authenticated `admin_op` route and the master-key challenge and MAC
+described above. Create complete requires the serving daemon. It validates
+the Fonso id and optional
 relay slot and checks that the Fonso has no App before POSTing the manifest code
 to GitHub's conversion endpoint. The code is 1–128 ASCII letters, digits,
 underscores or hyphens. A conversion reply over 64 KiB is not accepted. The reply
@@ -9013,6 +9038,8 @@ The following failures return `admin_refused`:
 | `agent_invalid` | permanent | Fonso id is not in registry form |
 | `invalid_params` | permanent | Malformed code or relay slot; reported inside the `admin_refused` transport Error |
 | `github_app_agent_exists` | permanent | The Fonso already has an App before conversion |
+| `invalid_state` | permanent | The Fonso's GitHub App data is frozen for the named move |
+| `agent_held_elsewhere` | permanent | The Fonso's App data was released; create or bind its GitHub App on its current computer, or restore the archive first |
 | `relay_unavailable` | transient | The precheck could not finish; no conversion was attempted |
 | `github_app_code_invalid` | permanent | GitHub returned a client error other than a rate limit |
 | `github_app_conversion_unknown` | permanent | GitHub conversion was not confirmed, including `429` and `403` with `Retry-After` or `X-RateLimit-Remaining: 0`. Check GitHub before deleting the App. Do not reuse the code. |
@@ -9061,6 +9088,11 @@ App preserves its attestation and claim on the Fonso. Replacing it clears the Ap
 attestation and slot; removing it also frees the slug. Either write deletes the
 companion in the same transaction if the outgoing App was attested and had a
 relay slot. A hand-added App has no managed companion to delete.
+During a prepared move, App replacement, removal, invalidation, logout,
+reactivation, rotation and explicit binding changes refuse `invalid_state`
+and name the cut. Existing policy tokens can still be minted. After release,
+explicit creation or binding for that Fonso refuses `agent_held_elsewhere`
+until a move back or restore activates here.
 
 Retry and rotation require the serving daemon. They check the App's state and
 run under the `github_app:<slug>` lock, using the App id and slot recorded at
@@ -9086,6 +9118,49 @@ already saved. The boolean `repeated_put` is true when this run re-sent a
 pending secret that an earlier run may already have sent. Each committed
 rotation step records a keyed digest in its audit row. Relay-token mints do not
 write an `account_token` audit row.
+
+#### Moving a Fonso's GitHub App
+
+The vault advertises `agent-data/v1` and serves all ten operations on its
+`agent-data` internal bulk service. Only a daemon-attested, unscoped
+`reserved:entorhinal` route is admitted. Requests, `result` replies, ERROR
+frames, state transitions and whole-request idempotency follow
+`cortexkit-role-agent-data` 0.5.1. The vault is a required participant; it
+handles `agent` refs in store `github-app` (sync class `agent`), supports
+archive release, and does not accept carried streams. A Fonso with no
+App produces no stream. A creation, pending installation or staged webhook
+rotation makes the Fonso busy.
+
+`prepare` freezes the Fonso and admits the `reserved:claustrum` stream to
+Backup and Restore under the first 32 lowercase hex characters of
+SHA-256(`claustrum-agent:{agent}:{cut}`). `export` confirms coverage to the cut.
+The format `claustrum-agent/1` starts with `ck-claustrum-agent/1` and a line
+feed, followed by one canonical JSON envelope. The fleet epoch seals the App
+record and its webhook companion, if any, in vault domain
+`ck-claustrum-agent-move/v1`. The authenticated context includes the original
+cut, Fonso, credential id and App id. Module `fleet.epoch_open` cannot open it.
+
+The destination checks the cut digest and stages the App under its own vault
+master key. It reserves the Fonso and any staged App slug until activation or
+abort. Creating even an unrelated App can be deferred while a slug is reserved:
+GitHub reveals the new App's slug only after consuming the one-use code.
+Only activation makes the App, companion and exact Plexus
+`policy_token` grant live, together. A move carrying an App can import only on
+a vault that can [mint bot tokens locally](#policy-narrowed-github-token): a
+standalone vault, the computer that serves forwarded secret requests, or any
+vault whose secret permission mode is `fleet`. Otherwise import refuses `participant_failed`
+with reason `bot_tokens_not_served_here` before the claim changes. A move with
+no App is unaffected. A missing epoch refuses `unavailable` on a move. A
+restore with `sourceCutId` that lacks the archived epoch succeeds with
+`dropped: {"fleet_key_unavailable": 1}`; that Fonso restores without its App.
+An unreadable format refuses `incompatible_version`. Divergence compares App
+id and key digest, not vault-local row metadata.
+
+`release` on the source removes the App and companion, revokes their grants
+and drops cached policy tokens. Its durable tombstone returns `enforced: true`
+even for a Fonso that had no App. This move does not sync the records outside
+the session door or forward policy-token mints to another computer. See the
+[recorded participant samples](../crates/credentials-module/tests/fixtures/claustrum-agent-move-v1/).
 
 Sign and derive require the newest manifest to have no paired policy. Sign requires
 the next policy version and, if a policy is stored, the same bindings as the head,

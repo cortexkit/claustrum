@@ -19,7 +19,7 @@ use credentials_core::{
     secret::{SecretBytes, SecretString},
     store::{
         GitHubAppCreation, GitHubAppInstallMaterial, GitHubAppRelay, GitHubAppRelayError,
-        SecretHomeRole, StoreOpError, WebhookRotation,
+        StoreOpError, WebhookRotation,
     },
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -51,6 +51,7 @@ const GITHUB_USERS_BASE: &str = "https://api.github.com/users";
 
 pub(crate) struct GitHubAppAdmin {
     pub(crate) budget: Duration,
+    pub(crate) agent_app_writes: crate::agent_move_writes::AgentAppWrites,
     transport: Option<Arc<dyn HttpTransport>>,
     live_http: OnceLock<Result<Arc<dyn HttpTransport>, RelayFailure>>,
     machine_path: Option<PathBuf>,
@@ -61,6 +62,7 @@ impl Default for GitHubAppAdmin {
     fn default() -> Self {
         Self {
             budget: crate::federation::ADMIN_OP_BUDGET,
+            agent_app_writes: Default::default(),
             transport: None,
             live_http: OnceLock::new(),
             machine_path: None,
@@ -101,23 +103,19 @@ impl GitHubAppAdmin {
         let store = Arc::clone(engine.store());
         let role = timeout_at(
             deadline,
-            tokio::task::spawn_blocking(move || store.secret_home_role()),
+            tokio::task::spawn_blocking(move || store.check_github_app_operator_role()),
         )
         .await
         .ok()
         .and_then(Result::ok)
         .ok_or_else(|| RelayFailure::Unavailable.refusal())?;
         match role {
-            SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(deadline),
-            SecretHomeRole::Remote { home_member } => {
-                Err(store_err(StoreOpError::SecretHomeElsewhere { home_member }))
-            }
-            SecretHomeRole::RemoteSetupIncomplete { self_member } => {
-                Err(store_err(StoreOpError::SecretRemoteSetupIncomplete {
-                    remedy_member: self_member,
-                }))
-            }
-            SecretHomeRole::StoreError => Err(RelayFailure::Unavailable.refusal()),
+            Ok(()) => Ok(deadline),
+            Err(
+                error @ (StoreOpError::SecretHomeElsewhere { .. }
+                | StoreOpError::SecretRemoteSetupIncomplete { .. }),
+            ) => Err(store_err(error)),
+            Err(_) => Err(RelayFailure::Unavailable.refusal()),
         }
     }
 
@@ -215,11 +213,19 @@ impl GitHubAppAdmin {
             Ok(deadline) => deadline,
             Err(refusal) => return refusal,
         };
+        let write = match self.agent_app_writes.begin_create(agent) {
+            Ok(write) => write,
+            Err(cut) => {
+                return refusal(&format!(
+                    "invalid_state/permanent: GitHub App is frozen for move {cut}"
+                ))
+            }
+        };
         let store = Arc::clone(engine.store());
         let agent_owned = agent.to_owned();
         match timeout_at(
             deadline,
-            tokio::task::spawn_blocking(move || store.github_app_agent_exists(&agent_owned)),
+            tokio::task::spawn_blocking(move || store.github_app_creation_check(&agent_owned)),
         )
         .await
         {
@@ -229,6 +235,7 @@ impl GitHubAppAdmin {
                 )
             }
             Ok(Ok(Ok(false))) => {}
+            Ok(Ok(Err(error))) if move_refusal(&error).is_some() => return move_refusal(&error).expect("move refusal"),
             _ => return refusal(
                 "relay_unavailable/transient: could not check whether the Fonso already has a GitHub App before conversion",
             ),
@@ -284,7 +291,7 @@ impl GitHubAppAdmin {
             Err(outcome) => return outcome,
         };
         drop(body);
-        self.commit_conversion(engine, http.as_ref(), deadline, agent, slot, app)
+        self.commit_conversion(engine, http.as_ref(), deadline, (agent, write), slot, app)
             .await
     }
 
@@ -391,7 +398,7 @@ impl GitHubAppAdmin {
         engine: &Arc<RefreshEngine>,
         http: &dyn HttpTransport,
         deadline: Instant,
-        agent: &str,
+        agent: (&str, crate::agent_move_writes::AppWrite),
         slot: Option<&str>,
         app: Conversion,
     ) -> AdminOutcome {
@@ -404,9 +411,11 @@ impl GitHubAppAdmin {
         let Ok(lock) = timeout_at(deadline, engine.acquire_admin_lock(&id)).await else {
             return unsaved("busy");
         };
+        let (agent, write) = agent;
         let agent = agent.to_owned();
         let relay_slot = slot.map(str::to_owned);
         let Ok((_lock, (app, stored))) = app_store_task(engine, lock, move |store| {
+            let _write = write;
             let stored = store.create_github_app_audited(
                 GitHubAppCreation {
                     slug: &app.slug,
@@ -491,6 +500,7 @@ impl GitHubAppAdmin {
         &self,
         engine: &RefreshEngine,
         slug: &str,
+        rotating: bool,
     ) -> Result<(Instant, tokio::sync::OwnedMutexGuard<()>, GitHubAppRelay), AdminOutcome> {
         if !valid_app_slug(slug) {
             return Err(refusal("invalid_params/permanent: invalid GitHub App slug"));
@@ -506,10 +516,16 @@ impl GitHubAppAdmin {
             return Err(RelayFailure::Unavailable.refusal());
         }
         let slug = slug.to_owned();
-        let (lock, relay) =
-            app_store_task(engine, lock, move |store| store.github_app_relay(&slug))
-                .await
-                .map_err(|_| RelayFailure::Unavailable.refusal())?;
+        let (lock, relay) = app_store_task(engine, lock, move |store| {
+            if rotating {
+                store
+                    .github_app_rotation_check(&slug)
+                    .map_err(GitHubAppRelayError::Store)?;
+            }
+            store.github_app_relay(&slug)
+        })
+        .await
+        .map_err(|_| RelayFailure::Unavailable.refusal())?;
         let relay = relay.map_err(|reason| match reason {
             GitHubAppRelayError::NotFound => refusal("not_found/permanent: GitHub App not found"),
             GitHubAppRelayError::Inactive => {
@@ -518,7 +534,9 @@ impl GitHubAppAdmin {
             GitHubAppRelayError::NoRelay => {
                 refusal("github_app_no_relay/permanent: GitHub App has no managed relay slot")
             }
-            GitHubAppRelayError::Store(_) => RelayFailure::Unavailable.refusal(),
+            GitHubAppRelayError::Store(error) => {
+                move_refusal(&error).unwrap_or_else(|| RelayFailure::Unavailable.refusal())
+            }
         })?;
         if !valid_relay_slot(&relay.slot) {
             return Err(RelayFailure::ReplyInvalid.refusal());
@@ -531,7 +549,7 @@ impl GitHubAppAdmin {
         engine: &Arc<RefreshEngine>,
         slug: &str,
     ) -> AdminOutcome {
-        let (deadline, lock, relay) = match self.locked_relay(engine, slug).await {
+        let (deadline, lock, relay) = match self.locked_relay(engine, slug, false).await {
             Ok(state) => state,
             Err(refused) => return refused,
         };
@@ -564,7 +582,7 @@ impl GitHubAppAdmin {
         engine: &Arc<RefreshEngine>,
         slug: &str,
     ) -> AdminOutcome {
-        let (deadline, mut lock, mut relay) = match self.locked_relay(engine, slug).await {
+        let (deadline, mut lock, mut relay) = match self.locked_relay(engine, slug, true).await {
             Ok(state) => state,
             Err(refused) => return refused,
         };
@@ -591,11 +609,11 @@ impl GitHubAppAdmin {
                     })
                     .collect(),
             );
-            let Some(state) =
-                rotate_relay(engine, lock, relay, WebhookRotation::Stage(secret)).await
-            else {
-                return refusal(HOOK_UPDATE_FAILED);
-            };
+            let state =
+                match rotate_relay(engine, lock, relay, WebhookRotation::Stage(secret)).await {
+                    Ok(state) => state,
+                    Err(refusal) => return refusal,
+                };
             (lock, relay) = state;
         }
         if !relay.pending_put_confirmed() {
@@ -608,9 +626,9 @@ impl GitHubAppAdmin {
             {
                 return failure.refusal();
             }
-            let Some(state) = rotate_relay(engine, lock, relay, WebhookRotation::ConfirmPut).await
-            else {
-                return refusal(HOOK_UPDATE_FAILED);
+            let state = match rotate_relay(engine, lock, relay, WebhookRotation::ConfirmPut).await {
+                Ok(state) => state,
+                Err(refusal) => return refusal,
             };
             (lock, relay) = state;
         }
@@ -618,11 +636,8 @@ impl GitHubAppAdmin {
         else {
             return refusal(HOOK_UPDATE_FAILED);
         };
-        if rotate_relay(engine, lock, relay, WebhookRotation::Promote)
-            .await
-            .is_none()
-        {
-            return refusal(HOOK_UPDATE_FAILED);
+        if let Err(refusal) = rotate_relay(engine, lock, relay, WebhookRotation::Promote).await {
+            return refusal;
         }
         AdminOutcome::Ok(json!({"slug": slug, "repeated_put": repeated_put}))
     }
@@ -888,16 +903,25 @@ async fn rotate_relay(
     lock: AppLock,
     mut relay: GitHubAppRelay,
     rotation: WebhookRotation,
-) -> Option<(AppLock, GitHubAppRelay)> {
+) -> Result<(AppLock, GitHubAppRelay), AdminOutcome> {
     let (lock, (relay, result)) = app_store_task(engine, lock, move |store| {
         let result =
             store.rotate_github_app_webhook_audited(&mut relay, rotation, ROUTE_ADMIN_ACTOR);
         (relay, result)
     })
     .await
-    .ok()?;
-    result.ok()?;
-    Some((lock, relay))
+    .map_err(|_| refusal(HOOK_UPDATE_FAILED))?;
+    result.map_err(|error| move_refusal(&error).unwrap_or_else(|| refusal(HOOK_UPDATE_FAILED)))?;
+    Ok((lock, relay))
+}
+
+fn move_refusal(error: &StoreOpError) -> Option<AdminOutcome> {
+    let StoreOpError::Encode(message) = error else {
+        return None;
+    };
+    let (code, detail) = message.split_once(':')?;
+    matches!(code, "invalid_state" | "agent_held_elsewhere")
+        .then(|| refusal(&format!("{code}/permanent:{detail}")))
 }
 
 #[derive(Serialize)]

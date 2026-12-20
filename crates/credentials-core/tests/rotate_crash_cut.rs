@@ -35,6 +35,10 @@ mod common;
 /// Spawn the helper at one cut point, wait for it to park, SIGKILL it, and return
 /// the rig dir so the caller can re-open the vault from the killed-at-cut state.
 fn kill_at_cut(cut: &str) -> TestTempDir {
+    kill_at_cut_with_staging(cut, false)
+}
+
+fn kill_at_cut_with_staging(cut: &str, staging: bool) -> TestTempDir {
     // Unique per CALL, not per cut. Keying on the cut name alone collided the moment a
     // second test reused a cut: both rigs resolved to one directory, the second helper
     // found a provisioned key slot and panicked, and the failure surfaced in whichever
@@ -55,7 +59,11 @@ fn kill_at_cut(cut: &str) -> TestTempDir {
     let marker = root.join("ready.marker");
 
     let helper = common::warmed(env!("CARGO_BIN_EXE_rotate_cut_helper"));
-    let mut child = std::process::Command::new(helper)
+    let mut command = std::process::Command::new(helper);
+    if staging {
+        command.env("CK_ROTATE_TEST_WITH_AGENT_MOVE", "1");
+    }
+    let mut child = command
         .arg(db_path.to_string_lossy().to_string())
         .arg(key_dir.to_string_lossy().to_string())
         .arg(marker.to_string_lossy().to_string())
@@ -107,6 +115,10 @@ fn kill_at_cut(cut: &str) -> TestTempDir {
 /// bricks: resolve finds the matching slot, the credential is readable, the chain
 /// verifies. Returns the resolved key's fingerprint (hex) for cross-cut assertions.
 fn assert_reopens_clean(root: &Path) -> String {
+    assert_reopens_clean_with_staging(root, false)
+}
+
+fn assert_reopens_clean_with_staging(root: &Path, staging: bool) -> String {
     let data_dir = root.join("data");
     let key_dir = root.join("secrets");
     let db_path = data_dir.join("store.db");
@@ -153,7 +165,31 @@ fn assert_reopens_clean(root: &Path) -> String {
         None,
         "audit chain intact after a crash at this cut"
     );
+    if staging {
+        use cortexkit_role_agent_data::Op;
+        use credentials_core::store::agent_moves::fixtures;
+        assert!(!store.github_app_present(fixtures::APP_ID).unwrap());
+        let activate = fixtures::request(Op::Activate, fixtures::CUT, serde_json::json!({}));
+        store.agent_move_finish_local(&activate).unwrap();
+        assert!(store.github_app_present(fixtures::APP_ID).unwrap());
+    }
     key_hex
+}
+
+#[test]
+fn agent_move_staging_survives_each_rotation_crash_cut() {
+    for (cut, key) in [
+        ("stage", "k1"),
+        ("rewrap", "k2"),
+        ("promote", "k2"),
+        ("double-heal-staged", "k2"),
+    ] {
+        let root = kill_at_cut_with_staging(cut, true);
+        assert_eq!(
+            assert_reopens_clean_with_staging(&root, true),
+            rig_keys(&root)[key]
+        );
+    }
 }
 
 /// A genuinely wrong key (matching neither slot) must still fail closed at the

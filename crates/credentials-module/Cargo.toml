@@ -69,6 +69,7 @@ windows-runtime-test-seam = ["credentials-core/test-support"]
 ring = { workspace = true }
 base64 = { workspace = true }
 credentials-core = { path = "../credentials-core" }
+cortexkit-role-agent-data = "=0.5.1"
 subc-protocol = { workspace = true }
 subc-transport = { workspace = true }
 subc-os = { workspace = true }
@@ -112,6 +113,7 @@ rustix = { version = "1.1.4", features = ["fs", "process", "termios"] }
 console = "0.16.4"
 
 [dev-dependencies]
+cortexkit-role-agent-data = { version = "=0.5.1", features = ["test-vectors"] }
 # Integration tests link the probe library without cfg(test); enable its seams only
 # in the development graph, never in a default-feature release build.
 credentials-module = { path = ".", features = ["test-support"] }

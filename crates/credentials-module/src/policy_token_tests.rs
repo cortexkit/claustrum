@@ -1136,6 +1136,25 @@ async fn policy_token_grants_preserves_common_check_order() {
 }
 
 #[tokio::test]
+async fn policy_token_mints_for_a_local_app_on_a_non_home_fleet_vault() {
+    let (mut rig, github, _) = setup();
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    use_remote_home(&rig);
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
+        refusal("not_found", "permanent")
+    );
+    github.counts(0, 0);
+
+    rig.sql("UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1");
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_TOKEN, params()).await["token"],
+        "fixture-token-1"
+    );
+    github.counts(1, 1);
+}
+
+#[tokio::test]
 async fn policy_token_routes_hide_role_failures_and_never_relay() {
     let (mut rig, github, _) = setup();
     let ingress = Ingress::new(&rig);

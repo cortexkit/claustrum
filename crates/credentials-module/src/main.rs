@@ -53,8 +53,12 @@ macro_rules! sync_worker_modules {
         $($visibility mod $name;)*
     };
 }
+mod agent_move;
+mod agent_move_door;
+mod agent_move_writes;
 mod federation;
 mod fleet_ops;
+mod github_app_present;
 mod github_installations;
 mod health_check;
 mod health_summary;
@@ -256,6 +260,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         "credential.installation_repositories",
         "List GitHub App repositories",
     ),
+    (github_app_present::OP, "Check whether a GitHub App is here"),
     (github_installations::TOKEN, "Create a GitHub clone token"),
     ("policy.request_action", "Request approval for a bot action"),
     ("policy.approve_action", "Approve a bot action"),
@@ -652,6 +657,7 @@ struct RouteEpochs(
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
     #[cfg(test)] recovery_file_route::FileHooks,
+    agent_move::MoveBinds,
     Arc<Semaphore>,
 );
 
@@ -672,6 +678,7 @@ impl Default for RouteEpochs {
             Default::default(),
             #[cfg(test)]
             Default::default(),
+            Default::default(),
             Arc::new(Semaphore::new(1)),
         )
     }
@@ -681,6 +688,11 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn move_binds(&self) -> &agent_move::MoveBinds {
+        let Self(.., moves, _) = self;
+        moves
+    }
+
     fn try_acquire_kdf_permit(&self) -> Option<OwnedSemaphorePermit> {
         let Self(.., permits) = self;
         Arc::clone(permits).try_acquire_owned().ok()
@@ -782,6 +794,7 @@ impl RouteEpochs {
     }
 
     fn remove(&self, channel: u16) {
+        self.move_binds().remove(channel);
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
@@ -1916,6 +1929,16 @@ async fn handle_frame(
             // response egresses on the route lane, never the control lane.
             let route = egress.route.clone();
             let admin = Arc::clone(admin);
+            if let Some(admitted) = routes
+                .move_binds()
+                .admitted(frame.header.channel, frame.header.epoch)
+            {
+                let surface = Arc::clone(surface);
+                tokio::spawn(async move {
+                    let _ = agent_move::serve(frame, route, surface, admin, admitted).await;
+                });
+                return Ok(true);
+            }
             let mut request = RouteRequest::decode(frame);
             if let Some(method) = request
                 .body
@@ -2089,6 +2112,7 @@ async fn handle_control_request(
         ModuleControlRequest::RouteBind {
             route_channel,
             epoch,
+            target,
             identity,
             principal,
             scope,
@@ -2165,6 +2189,9 @@ async fn handle_control_request(
             if identity.harness.starts_with("fed-phone:") {
                 tracing::info!(target: "routes", route_channel, production_build = peer.peer_build.as_deref() == Some("production"), "phone route bound");
             }
+            routes
+                .move_binds()
+                .bind(route_channel, epoch, &target, &principal, scope.is_none());
             let admin = Arc::clone(admin);
             blocking_task(move || {
                 admin.record_connector_bind(
@@ -2433,6 +2460,7 @@ impl std::fmt::Debug for ReadRequest {
                 | callosum_fleet::DELIVER
                 | policy_token::OP_POLICY_TOKEN
                 | policy_token::OP_INSTALLATION_REPOSITORIES
+                | github_app_present::OP
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
                 | secret_phone::OP_PASSKEY_SEAL_PHONE
@@ -4241,6 +4269,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
+            cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4466,6 +4495,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: github_app_present::OP.into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },
@@ -4784,7 +4814,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
-    }])
+     }, agent_move::provider_role()])
     // Empty AND explicit. This module consumes no other module's surface, and an empty
     // `consumes` is the tripwire that says so: a capability arriving here later has to
     // pass through this line.
@@ -5146,6 +5176,7 @@ mod tests {
                 "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
+                "agent-data/v1",
             ]
         );
     }
@@ -5211,6 +5242,7 @@ mod tests {
             manifest::OP_BOT_GRANTS_WATCH,
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
+            github_app_present::OP,
             broker_action::OP_REQUEST_ACTION,
             "federation.manifest_latest",
             "federation.manifest_watch",
@@ -5247,6 +5279,7 @@ mod tests {
                     | manifest::OP_BOT_GRANTS_WATCH
                     | policy_token::OP_POLICY_TOKEN
                     | policy_token::OP_INSTALLATION_REPOSITORIES
+                    | github_app_present::OP
                     | "federation.manifest_latest"
                     | "federation.manifest_watch"
             ) {
@@ -5388,6 +5421,7 @@ mod tests {
                 "credential.installation_repositories",
                 "List GitHub App repositories",
             ),
+            (github_app_present::OP, "Check whether a GitHub App is here"),
             (
                 "credential.installation_token",
                 "Create a GitHub clone token",

@@ -103,6 +103,8 @@ pub enum AuditOp {
     GitHubAppInstalled,
     GitHubAppRelayRetry,
     GitHubAppWebhookRotate,
+    AgentMoveIn,
+    AgentMoveOut,
 
     /// A module creates a cookie row, recording itself as the immutable creator.
     DepositCookieCreate,
@@ -365,6 +367,8 @@ impl AuditOp {
             AuditOp::GitHubAppInstalled => "github_app.installed",
             AuditOp::GitHubAppRelayRetry => "github_app.relay_retry",
             AuditOp::GitHubAppWebhookRotate => "github_app.webhook_rotate",
+            AuditOp::AgentMoveIn => "agent_move_in",
+            AuditOp::AgentMoveOut => "agent_move_out",
 
             AuditOp::DepositCookieCreate => "deposit_cookie_create",
             AuditOp::DepositCookieReplace => "deposit_cookie_replace",
@@ -1191,6 +1195,8 @@ mod vocabulary_documentation_tests {
                 AuditOp::GitHubAppInstalled => AuditOp::GitHubAppInstalled.as_str(),
                 AuditOp::GitHubAppRelayRetry => AuditOp::GitHubAppRelayRetry.as_str(),
                 AuditOp::GitHubAppWebhookRotate => AuditOp::GitHubAppWebhookRotate.as_str(),
+                AuditOp::AgentMoveIn => AuditOp::AgentMoveIn.as_str(),
+                AuditOp::AgentMoveOut => AuditOp::AgentMoveOut.as_str(),
 
                 AuditOp::DepositCookieCreate => AuditOp::DepositCookieCreate.as_str(),
                 AuditOp::DepositCookieReplace => AuditOp::DepositCookieReplace.as_str(),

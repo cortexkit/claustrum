@@ -870,6 +870,9 @@ impl EncryptedStore {
         now: i64,
         categories: Option<&[String]>,
     ) -> rusqlite::Result<Result<RecordIdentity, StoreOpError>> {
+        if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+            return Ok(Err(error));
+        }
         let record = match Self::prepare_create_record(credential_id, record) {
             Ok(record) => record,
             Err(error) => return Ok(Err(error)),
@@ -1122,6 +1125,9 @@ impl EncryptedStore {
         // version we read, so a concurrent writer that already bumped it leaves zero
         // rows changed (no error-string matching). Zero changed => CasMismatch.
         let changed = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
                 return Ok(Err(error));
             }
@@ -1305,6 +1311,9 @@ impl EncryptedStore {
         // concurrent delete), which cannot happen under the single writer, so the
         // guard is belt-and-suspenders that also documents the invariant.
         let (outcome, identity, pins) = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
                 return Ok(Err(error));
             }
@@ -2083,7 +2092,13 @@ impl EncryptedStore {
         let audit_key = self.audit_key.clone();
         let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
             if !credential_incarnation_matches(tx, credential_id, incarnation)? {
-                return Ok(None);
+                return Ok(Ok(None));
+            }
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                if let Some(obs) = observation {
+                    record_frozen_app_report(tx, credential_id, expected_version, obs, &error)?;
+                }
+                return Ok(Err(error));
             }
             // `state = active` makes this a STATE TRANSITION rather than a
             // repeatable write, and that is what bounds the audit chain here.
@@ -2140,8 +2155,8 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(Some((n > 0, opened_outage)))
-        })?;
+            Ok(Ok(Some((n > 0, opened_outage))))
+        })??;
         let (changed, opened_outage) = changed.ok_or(StoreOpError::NotFound)?;
         if changed {
             self.prune_token_key_runtime(credential_id);
@@ -2184,7 +2199,11 @@ impl EncryptedStore {
         let audit_key = self.audit_key.clone();
         let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
             if !credential_incarnation_matches(tx, credential_id, incarnation)? {
-                return Ok(None);
+                return Ok(Ok(None));
+            }
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                record_frozen_app_report(tx, credential_id, expected_version, observation, &error)?;
+                return Ok(Err(error));
             }
             // A repeated report for the same version has already instructed the
             // next read to refresh. Treat it as no new state transition so the
@@ -2214,8 +2233,8 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(Some(n))
-        })?;
+            Ok(Ok(Some(n)))
+        })??;
         Ok(changed.ok_or(StoreOpError::NotFound)? > 0)
     }
 
@@ -2243,6 +2262,9 @@ impl EncryptedStore {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let outcome = self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2335,6 +2357,9 @@ impl EncryptedStore {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let outcome = self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2465,6 +2490,9 @@ impl EncryptedStore {
         self.check_vault_transfer_key_writable(credential_id)?;
         let audit_key = self.audit_key.clone();
         let handles = self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2493,6 +2521,20 @@ impl EncryptedStore {
         self.prune_token_key_runtime(credential_id);
         Ok(handles)
     }
+}
+
+fn record_frozen_app_report<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    version: u64,
+    mut observation: AuthObservation<'a>,
+    error: &'a StoreOpError,
+) -> rusqlite::Result<()> {
+    if let StoreOpError::Encode(message) = error {
+        observation.detail = Some(message);
+        append_auth_event_tx(tx, id, &observation, Some(version), false)?;
+    }
+    Ok(())
 }
 
 /// Delete serving state without appending an audit entry or creating a local sync item.
@@ -2751,6 +2793,9 @@ impl EncryptedStore {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             if credential_id.starts_with("tokenkey:") {
                 let row: Option<(i64, Vec<u8>)> = tx.query_row(
                     "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",
@@ -2808,6 +2853,9 @@ impl EncryptedStore {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
             let n = tx.execute(
                 "UPDATE credentials SET state = ?2, updated_at_ms = ?3 \
                  WHERE credential_id = ?1 AND state <> ?2 AND state <> 'corrupt'",
@@ -2833,8 +2881,8 @@ impl EncryptedStore {
                     )?;
                 }
             }
-            Ok(n > 0)
-        })?;
+            Ok(Ok(n > 0))
+        })??;
         if changed {
             self.prune_token_key_runtime(credential_id);
         }

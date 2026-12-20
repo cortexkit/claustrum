@@ -721,6 +721,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
+name = "cortexkit-role-agent-data"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a856462102fc3267c9289c2e1acdff3889c008bfd4d4cc1faa55435300b702d"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cortexkit-store"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -789,6 +799,7 @@ dependencies = [
  "cortexkit-fleet-records",
  "cortexkit-lease",
  "cortexkit-paths",
+ "cortexkit-role-agent-data",
  "cortexkit-store",
  "cortexkit-store-types",
  "cortexkit-test-support",
@@ -805,6 +816,7 @@ dependencies = [
  "rusqlite",
  "rustix",
  "serde",
+ "serde_jcs",
  "serde_json",
  "sha1",
  "sha2",
@@ -838,6 +850,7 @@ dependencies = [
  "cortexkit-doctor-conformance",
  "cortexkit-lease",
  "cortexkit-log",
+ "cortexkit-role-agent-data",
  "cortexkit-store",
  "cortexkit-test-support",
  "credentials-core",

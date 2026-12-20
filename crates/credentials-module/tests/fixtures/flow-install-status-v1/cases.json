@@ -1,0 +1,295 @@
+{
+  "cases": [
+    {
+      "at_ms": 1800000000000,
+      "case": "empty",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": []
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "pending",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "connect",
+            "name": "anthropic",
+            "request_id": "01MCC5RM000000000000000001",
+            "state": "pending"
+          },
+          {
+            "kind": "grant",
+            "name": "fetch-key",
+            "record_id": "00000000000000000000000002020001",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "partial",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          },
+          {
+            "kind": "grant",
+            "name": "fetch-key",
+            "record_id": "00000000000000000000000002020001",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "all-granted",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          },
+          {
+            "kind": "grant",
+            "name": "fetch-key",
+            "record_id": "00000000000000000000000002020001",
+            "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-approved-unbound",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound-key-unavailable",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-bound-key-removed",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "ended"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "connect-same-provider-distinct-refs",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "bound": true,
+            "kind": "connect",
+            "name": "anthropic",
+            "state": "granted"
+          },
+          {
+            "kind": "connect",
+            "name": "anthropic-other",
+            "state": "pending"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800086400001,
+      "case": "ended",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "grant",
+            "name": "fetch-key",
+            "record_id": "00000000000000000000000002020010",
+            "state": "ended"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800086400000,
+      "case": "same-name-different-kinds",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "connect",
+            "name": "anthropic",
+            "request_id": "01MCC5RM000000000000000002",
+            "state": "ended"
+          },
+          {
+            "kind": "grant",
+            "name": "anthropic",
+            "record_id": "00000000000000000000000002020011",
+            "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800086400000,
+      "case": "request-cleaned-up",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "items": [
+          {
+            "kind": "grant",
+            "name": "anthropic",
+            "record_id": "00000000000000000000000002020011",
+            "state": "granted"
+          }
+        ]
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "at_ms": 1800000000000,
+      "case": "not-basal",
+      "method": "secret.flow_install_status",
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      },
+      "request": {
+        "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_install_id": "install-A",
+        "flow_version": 7
+      },
+      "route": "direct"
+    }
+  ],
+  "samples": "flow-install-status-v1"
+}

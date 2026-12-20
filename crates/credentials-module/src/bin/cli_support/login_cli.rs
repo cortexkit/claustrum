@@ -76,6 +76,19 @@ pub(super) fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
         .map_err(|e| CliError::Io(e.to_string()))
 }
 
+fn mcp_login_error(error: mcp::GenericLoginError) -> CliError {
+    let message = match error {
+        mcp::GenericLoginError::DocumentChanged { received_sha256 } => format!(
+            "The CortexKit client file changed unexpectedly (received SHA-256: {received_sha256}); sign-in refused."
+        ),
+        mcp::GenericLoginError::DocumentUnavailable => {
+            "The CortexKit client file could not be reached. Try again.".into()
+        }
+        error => error.to_string(),
+    };
+    CliError::Io(message)
+}
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 mod reply_replay {
     use super::{CliError, HttpTransport};
@@ -1312,7 +1325,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             &state,
             http.as_ref(),
         ))
-        .map_err(|e| CliError::Io(e.to_string()))?
+        .map_err(mcp_login_error)?
     } else {
         login_shared::plan_login_wire(
             wire,

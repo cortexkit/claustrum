@@ -13,6 +13,8 @@ use credentials_core::{
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 
+#[path = "connect_flow_v2_samples.rs"]
+mod connect_flow_v2_samples;
 #[path = "access_cingulate_fleet_local.rs"]
 mod fleet_local;
 #[path = "access_cingulate_phone_samples.rs"]
@@ -67,6 +69,20 @@ fn container(body: &Value, index: usize, key: &SigningKey) -> Vec<u8> {
     sign_filed_grant(&record, &payload, key)
 }
 
+/// Keep the counted signer's fingerprint but replace its signature with another key's.
+fn with_wrong_signature(genuine: &[u8], other: &[u8]) -> Vec<u8> {
+    let signature = |bytes: &[u8]| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["signature"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    std::str::from_utf8(genuine)
+        .unwrap()
+        .replace(&signature(genuine), &signature(other))
+        .into_bytes()
+}
+
 fn card_id(body: &Value) -> String {
     body["dedup_key"].as_str().unwrap().to_owned()
 }
@@ -93,21 +109,14 @@ fn statement(body: &Value) -> Vec<u8> {
     )
 }
 
-/// Sign `duration` for the card's own request, naming `fingerprint` as the approving device.
-fn envelope(
-    body: &Value,
-    duration: &str,
-    issued: i64,
-    fingerprint: &str,
-    key: &SigningKey,
-) -> (Vec<u8>, Vec<u8>) {
+fn unsigned_envelope(body: &Value, duration: &str, issued: i64, fingerprint: &str) -> Vec<u8> {
     let statement = statement(body);
     let request_id = serde_json::from_slice::<Value>(&statement).unwrap()["request_id"]
         .as_str()
         .unwrap()
         .to_owned();
     let issued = u64::try_from(issued).unwrap();
-    let bytes = ApprovalEnvelope {
+    ApprovalEnvelope {
         v: "ck-secret-use-envelope/v1".into(),
         items: vec![ApprovalItem {
             request_id,
@@ -116,22 +125,35 @@ fn envelope(
         decision: "allow".into(),
         duration: duration.into(),
         grant_expires_at_ms: issued
-            + if duration == "once" {
-                600_000
-            } else {
-                86_400_000
+            + match duration {
+                "once" => 600_000,
+                "session" => 86_400_000,
+                "hour" => 3_600_000,
+                _ => panic!("unsupported fixture duration: {duration}"),
             },
         device_fingerprint: fingerprint.into(),
         issued_at_ms: issued,
     }
     .canonical_bytes()
-    .unwrap();
+    .unwrap()
+}
+
+/// Sign `duration` for the card's own request, naming `fingerprint` as the approving device.
+fn envelope(
+    body: &Value,
+    duration: &str,
+    issued: i64,
+    fingerprint: &str,
+    key: &SigningKey,
+) -> (Vec<u8>, Vec<u8>) {
+    let bytes = unsigned_envelope(body, duration, issued, fingerprint);
     let signature: Signature = key.sign(&bytes);
     (bytes, signature.to_der().as_bytes().to_vec())
 }
 
 struct Answers {
     f: Fixture,
+    machine: &'static str,
     guard: FleetRecordGuard,
     device: SigningKey,
     now: i64,
@@ -141,6 +163,10 @@ struct Answers {
 
 impl Answers {
     async fn new() -> Self {
+        Self::with_machine(MIGRATION_MACHINE).await
+    }
+
+    async fn with_machine(machine: &'static str) -> Self {
         let f = Fixture::new().await;
         fleet_agent_card_seed(&f);
         // The vault has switched and caught up, so the guard settles secret grants.
@@ -168,7 +194,8 @@ impl Answers {
         }
         let answers = Self {
             f,
-            guard: FleetRecordGuard::new(MIGRATION_MACHINE.into()),
+            machine,
+            guard: FleetRecordGuard::new(machine.into()),
             device: device_key(9),
             now: wall_now_ms(),
             ack: Some(0),
@@ -217,9 +244,16 @@ impl Answers {
 
     /// File the card for one `secret.use` and return the body sent to Approvals.
     async fn file(&mut self, stamp: impl serde::Serialize, coverage: &str, at: i64) -> Value {
-        fleet_agent_card_use(&self.f, stamp, coverage, at);
+        assert_eq!(
+            self.use_reply(&review_key_params(stamp, coverage), at),
+            json!({"status":"approval_required"})
+        );
         self.pass().await;
         self.f.requests(FILINGS).last().cloned().unwrap()
+    }
+
+    fn use_reply(&self, params: &Value, at: i64) -> Value {
+        fleet_use_reply_on_machine(&self.f, self.machine, params, at)
     }
 
     async fn feed(&mut self, records: Vec<Value>) {
@@ -387,18 +421,8 @@ async fn fleet_card_answer_refused_by_the_guard_voids_the_choice_and_refiles() {
     let card = card_id(&body);
     let (chosen, _, _) = alternative(&body, 0);
     let genuine = container(&body, 0, &t.device);
-    // Keep the device's signer name but carry another key's signature.
     let other = container(&body, 0, &device_key(77));
-    let signature = |bytes: &[u8]| {
-        serde_json::from_slice::<Value>(bytes).unwrap()["signature"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let forged = String::from_utf8(genuine.clone())
-        .unwrap()
-        .replace(&signature(&genuine), &signature(&other))
-        .into_bytes();
+    let forged = with_wrong_signature(&genuine, &other);
 
     t.feed(vec![grant_answer(&card, &chosen, &forged)]).await;
     assert_eq!(t.count("SELECT count(*) FROM secret_pending_answers"), 1);

@@ -100,9 +100,15 @@ const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
 const SECRET_PERMISSION_SCHEMA_VERSION: u32 = 77;
+/// Adds the this-computer-only mark to agent secrets.
+const SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 78;
+/// Shared login copies store the ChatGPT person id their home sent.
+const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 79;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
-pub use this_computer_only::this_computer_only_ids_read_only;
+pub use this_computer_only::{
+    this_computer_only_ids_read_only, this_computer_only_secret_names_read_only,
+};
 #[path = "store_manage_fence.rs"]
 mod manage_fence;
 pub use manage_fence::{IncarnationFence, ManageTarget};

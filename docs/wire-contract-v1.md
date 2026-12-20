@@ -831,8 +831,8 @@ For a category not in the table, show the raw category name unchanged.
 
 `credential.get` returns the opaque payload as a JSON array of byte integers, plus
 `expires_at_ms` and `record_version`, plus non-secret metadata where the vault has it
-(`credential_id`, `account_id`, `email`, `org_name`, `person_id` and `org_id` for
-Claude logins, and `project_id` for `antigravity`).
+(`credential_id`, `account_id`, `email`, `org_name`, `person_id` for Claude and ChatGPT
+logins, `org_id` for Claude logins, and `project_id` for `antigravity`).
 Use `credential_id` only to verify a handle-to-manifest binding, never to route: it is an
 operator-chosen label. Account routing pools on `account_id` (with the refresh adapter from
 `list_scoped`), never on `record_version`: that bumps on every token refresh, so a key that
@@ -899,6 +899,27 @@ a different organization changes `account_id`. Legacy logins may still have only
 account UUID until the vault can read and confirm their profile. Logins served from another
 computer's vault omit `person_id` and `org_id`; they still carry the combined `account_id`
 when known by that vault. `credential.status` is health-only and does not return identity.
+
+A local ChatGPT sign-in (`chatgpt:openai` or a labeled login) keeps the token's
+`chatgpt_account_id` as `account_id`: it names the Business workspace and remains the
+value sent as the `chatgpt-account-id` header. The optional top-level `person_id` is
+`chatgpt_user_id`, falling back to `user_id`, from the same
+`https://api.openai.com/auth` claim in the served access token. Thus two people in one
+workspace have the same `account_id` and different `person_id` values. Top-level `sub`
+is a different identity and is never used. If the two user claims disagree, or a present
+`chatgpt_account_user_id` is not exactly `<person_id>__<account_id>`, the vault omits
+`person_id` rather than guessing. Absence means "not known yet", never "same person".
+A re-login into a different seat on the same credential id changes `person_id`.
+
+A shared login copy (a ChatGPT login whose home is another computer, received through
+that computer's shared-login list) carries the `person_id` its home vault lists for the
+login, on its `list_scoped` row and under the same `read` or `list` coverage as the other
+identity fields. The copy has no `person_id` when the home sent none, either because the
+home does not know the person yet or because it is an older vault that does not send one.
+The receiving vault applies the same validation as for a local ChatGPT person id and drops
+a malformed value, keeping the copy. A copy added by an operator with `remote add`, and
+`credential.get`/`credential.get_scoped` on any copy, carry no `person_id`. Claude copies
+never carry `person_id` or `org_id`. All copies retain `account_id` when known.
 
 **A handle survives repair of the credential it names.** An operator repairing a dead
 credential (`login --replace`, `put --replace`) resets it to `active` and bumps
@@ -1682,6 +1703,7 @@ the single-writer lease. It is not available on trusted-desktop `operator.op`.
 
 ```json
 {"op":"admin.set_this_computer_only","v":1,"credential_id":"opaque:example","this_computer_only":true}
+{"op":"admin.set_this_computer_only","v":2,"credential_id":"apikey:example","this_computer_only":true,"items":[{"item_id":"00112233445566778899aabbccddeeff","version":1}]}
 ```
 
 The result is `{ "this_computer_only": true }` (or `false` when cleared).
@@ -1691,50 +1713,134 @@ Only otherwise syncable local API keys (including gateway keys), cookies, DSNs,
 opaque records and token keys can carry the mark. Signing keys, KEM keys, OAuth
 and other non-syncable records return `this_computer_only_not_applicable/permanent`.
 
-For a name with an owned sync item, setting the mark refuses
-`this_computer_only_synced/permanent` if this vault has a recorded publication or
-an outstanding send reservation. A reservation left after a failed send or a
-restart could mean the hub received the list but its reply was lost. If no
-publication is recorded but a send is active in this process,
-`this_computer_only_busy/transient` means to try again shortly. Otherwise the
-mark removes the unsent owned item in the same transaction, with no replace or
-delete note. These rules also apply when
-setting the mark with `ck auth put --replace`.
-
-This operation does not unpublish a key. An existing key can be marked only while
-this vault has never sent its list of synced items to the shared hub, the store
-every computer's vault reads synced items from. Once a vault may have sent its
-list, create a per-computer key with `ck auth put --this-computer-only` instead. If the local row is backed only
-by another computer, marking keeps the current value, discards the retained
-peer items for the name, and sends no replace or delete note. This does not
-change the owning computer's key or its sync with any other computer.
-
 Setting the existing value does nothing and writes no audit row. A change writes
 one HMAC audit row with op `set_this_computer_only` and target
 `this_computer_only:<credential-id>|<old 0/1>|<new 0/1>`. Clearing a set mark allows
 the key to sync to every computer and requires `operator.confirm` at Careful or
-Locked. Setting a mark narrows sync and never prompts.
+Locked. Clearing behaves the same in v1 and v2; `items` is accepted only when v2
+sets the mark, and is otherwise `invalid_params/permanent`.
+
+#### v1: mark a key that has not synced
+
+v1 does not unpublish a key. For a name with an owned sync item, setting the
+mark refuses `this_computer_only_synced/permanent` if this vault has a recorded
+publication or an outstanding send reservation. A reservation left after a
+failed send or a restart could mean the hub received the list but its reply was
+lost. If no publication is recorded but a send is active in this process,
+`this_computer_only_busy/transient` means to try again shortly. Otherwise the
+mark removes the unsent owned item in the same transaction, with no replace or
+delete note. An existing key can be marked only while this vault has never sent
+its list of synced items to the shared hub, the store every computer's vault
+reads synced items from. If the local row is backed only by another computer,
+marking keeps the current value, discards the retained peer items for the name,
+and sends no replace or delete note. This does not change the owning computer's
+key or its sync with any other computer. Setting the mark with v1 never prompts.
+These rules also apply when setting the mark with `admin.store` v2.
+
+#### v2: keep a synced key on this computer only
+
+v2 setting the mark works on any saved key at any time. It never returns
+`this_computer_only_synced` or `this_computer_only_busy`. In one transaction it
+keeps the row, its value, incarnation, record version, grants and handles, sets
+the mark with the audit row above, and does the sync bookkeeping of a synced
+delete for the name: this vault's owned items for the name are retired, live
+peer items get delete notes, and the name's backing, held rows and retained peer
+items are discarded. Every other computer then deletes its copy as it does for
+a synced delete. On a computer that holds only a received copy, the copy stays
+here and the owner's item gets a delete note, so the owner deletes its original.
+A name with no sync state is only marked, with no notes.
+With `secrets_sync` off the setting works the same and replies the same: the key
+stays here, and the retirements and delete notes wait on this vault until
+`secrets_sync` is turned back on, when the other computers delete their copies.
+
+When the name has live sync items, the request carries `items`, the reviewed set
+from the row's `sync.items`, checked as for `admin.remove`. The refusals are
+those of the [reviewed sync set table](#changing-a-synced-name):
+a set that no longer matches is `not_found/permanent`, a request without `items`
+is `statement_outdated/permanent`, and different live values are
+`sync_conflict_unresolved/permanent`. Nothing changes on a refusal. A name with
+no live sync items needs no `items`. Setting the mark on a name with live sync
+items deletes copies on other computers, so at Careful and Locked it requires
+`operator.confirm` with the summary
+`Keep <credential-id> on this computer only and delete it from your other computers`.
+If the name gains live items between the confirmation and the write, the write
+refuses `approval_stale` and changes nothing. A name with no live sync items
+never prompts. The offline CLI cannot confirm, so at Careful and Locked it
+refuses a v2 mark on a name with live items like other confirmed changes.
 
 Signed `admin.op` admits these versions for the setter and the atomic writes used
 by `ck auth put`:
 
 | `op` | `v` | Params |
 |---|---|---|
-| `admin.set_this_computer_only` | 1 | `credential_id`, `this_computer_only` (boolean), `incarnation?` |
-| `admin.store` | 1, 2 | `id`, `record`, `audit_op`, `mode`, `items?`; v2 adds `this_computer_only?` |
+| `admin.set_this_computer_only` | 1, 2 | `credential_id`, `this_computer_only` (boolean), `incarnation?`; v2 adds `items?` |
+| `admin.store` | 1, 2, 3 | `id`, `record`, `audit_op`, `mode`, `items?`; v2 adds `this_computer_only?`; v3 lets a marked replacement take `items` |
 | `admin.store_with_categories` | 1, 2 | `id`, `record`, `categories`; v2 adds `this_computer_only?` |
 | `admin.store_with_media_choice` | 2, 3 | `id`, `record`, `audit_op`, `mode`, `media`, `items?`; v3 adds `this_computer_only?` |
 | `admin.gateway_create` | 2, 3 | `id`, `record`, `audit_op`, `base_url`, `auth_header`, `auth_scheme`, `headers`, `provider_ids`; v3 adds `this_computer_only?` |
 
 On a write, `this_computer_only: true` sets the mark in the same transaction as
-the key; an omitted or false value does not change an existing mark. A marked
-replacement does not take `items`: it edits this computer's row only and uses
-the same refusal and peer-detachment rules as the setter. `put` sends the new body
-version only when `--this-computer-only` is set. Never retry a refused new
-version without the mark. Replacing a credential keeps its mark; removing the
-row removes the mark. `ck auth list` displays the mark and `--json` includes
-`this_computer_only: true` only on marked rows. App-facing listings do not carry
-the mark.
+the key; an omitted or false value does not change an existing mark. In
+`admin.store` v2 and the other bodies, a marked replacement does not take
+`items`: it edits this computer's row only and uses the v1 refusal and
+peer-detachment rules. An `admin.store` v3 replacement with
+`this_computer_only: true` follows the v2 setter: it takes the reviewed `items`,
+keeps the new value here, deletes the name from the other computers, and needs
+the same confirmation. `ck auth put` sends a newer body version only when
+`--this-computer-only` is set, and v3 only for a replacement. Never retry a
+refused new version without the mark. Replacing a credential keeps its mark;
+removing the row removes the mark. `ck auth list` displays the mark and `--json`
+includes `this_computer_only: true` only on marked rows. On app-facing listings,
+saved keys show the mark on `connectors.list` (local rows) and agent secrets on
+`secret.list` (`secrets[]` rows), as `this_computer_only: true` on a marked row
+only; the member is absent otherwise, never `false` or `null`.
+
+#### `admin.secret_set_this_computer_only` and `admin.secret_put` v3: agent secrets
+
+Agent secrets (sync domain `secret`) take the same mark.
+
+```json
+{"op":"admin.secret_set_this_computer_only","v":1,"name":"ops-key","this_computer_only":true,"items":[{"item_id":"00112233445566778899aabbccddeeff","version":1}]}
+```
+
+| `op` | `v` | Params |
+|---|---|---|
+| `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only` (boolean), `incarnation?`, `items?` |
+| `admin.secret_put` | 2, 3 | as before; v3 adds `this_computer_only?` |
+
+The result is `{ "this_computer_only": true }` (or `false` when cleared). The
+setter has exactly the semantics of `admin.set_this_computer_only` v2 above.
+Setting the mark keeps the secret's row, incarnation, sealed value, grants and
+pending requests here, and does the sync bookkeeping of a synced delete for the
+name, so every other computer deletes its copy together with its grants and
+pending requests there, as it does for a synced `admin.secret_delete`. On a
+computer that holds only a received copy, the copy stays here and the owner
+deletes its original. A name with live sync items needs the reviewed `items`,
+with the same refusals: a set that no longer matches is `not_found/permanent`,
+a missing set is `statement_outdated/permanent`, and different live values are
+`sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
+items requires `operator.confirm` with the summary
+`Keep secret <name> on this computer only and delete it from your other computers`.
+A secret that never synced is only marked, with no notes and no prompt.
+Clearing the mark requires the same confirmation as clearing a key's mark and
+then publishes the secret again. `items` is accepted only when setting the mark;
+otherwise it is `invalid_params/permanent`. A missing name, or an
+`incarnation` that does not match, is `not_found/permanent`. Local-program
+secrets never sync, and corrupt secrets cannot be compared with other copies:
+both refuse `this_computer_only_not_applicable/permanent`. Setting the current
+value does nothing and writes no audit row. A change writes one audit row with op
+`set_this_computer_only` and target
+`this_computer_only:secret:<name>|<old 0/1>|<new 0/1>`.
+
+`admin.secret_put` stays create-only, so v3 only marks a create: with
+`this_computer_only: true` the secret is written and marked in the same
+transaction and is never published. A local-program secret with the mark refuses
+`this_computer_only_not_applicable/permanent`. `ck auth secret put` sends v3
+only with `--this-computer-only`; `ck auth secret this-computer-only --name
+<name> [--off]` sends the setter and reads the reviewed set itself. `ck auth
+secret list` ends a marked secret's line with `(this computer only)`. The
+trusted desktop's `operator.op` offers the setter and `admin.secret_put` v3; see
+[§ 20](#20-operatorop--desktop-vault-operations).
 
 ### `admin.operator_sign` and `ck auth sign`
 
@@ -2771,9 +2877,9 @@ transfer. There is no automatic static-credential synchronization or remote-reco
 The switch on computer A for peer B means **B may use A's vault**. At daemon start
 and on each `callosum.paired_devices_watch` full snapshot, A reconciles grants for
 `fed-computer:<B>` at B's current `pairing_id`. An enabled `vault` share on a
-`computer` creates `remote_read` on category `llm-provider` and selector-free
-`secret_use`, with source `sharing_switch`. Switch-off, disappearance, a non-computer
-class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
+`computer` creates `remote_read` on categories `llm-provider` and `connector` and
+selector-free `secret_use`, with source `sharing_switch`. Switch-off, disappearance,
+a non-computer class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
 only while at least one operation the operator approved for the switch is still in this
 vault's manifest, so a vault build that stops declaring all of them reads as off, and a
 later build that declares one again reads as on, with no operator action. The
@@ -2844,14 +2950,16 @@ Each login row contains:
 | `credential_id` | The login's id on the home. |
 | `state` | `active` or `needs_reauth`. |
 | `refresh_adapter` | The home's refresh adapter. |
-| `identity` | The same identity object as the token reply. |
+| `identity` | The same identity object as the token reply, plus an optional `person_id` on a ChatGPT (`openai`) login whose home lists one. |
 | `categories` | The home's category set. |
 | `provider_ids` | The home's stored provider ids, sorted and deduplicated; always present, `[]` when unset. |
 | `detected_plan` | The same detected-plan object as the token reply, or null. |
 | `home_version` | The home's record version. |
 | `condition` | When set, `{reason, since_ms, action_url?}`; otherwise omitted. The reporter is never sent. |
 
-Members ignore unknown login-row fields. If `provider_ids` is absent, members keep
+Members ignore unknown login-row fields. A member keeps `identity.person_id` only on a
+ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
+other `person_id` is dropped without rejecting the row. If `provider_ids` is absent, members keep
 an existing copy's ids and seed an empty set for a new copy.
 When present, the set replaces the ids of a `home_watch` copy in the same transaction
 as its other metadata. Invalid provider-id syntax, duplicates, or a set exceeding
@@ -2895,7 +3003,8 @@ A test-only sealed value and an independent Node verifier are in
 ### Computer-local login sharing opt-out
 
 `<config home>/cortexkit/claustrum.jsonc` can set `login_sharing` to `false` (default
-`true`). This is a local live setting, not a new wire operation. While off, no
+`true`). This setting controls sharing of both model and connector OAuth sign-ins.
+It is a local live setting, not a new wire operation. While off, no
 `sharing_switch` grants or `home_watch` remote copies exist on that vault. The setting
 and automatic-state removals commit in one transaction, with a `login_sharing_set`
 audit row (actor `config:<path>`) and the existing per-removal audit rows. Reapplying
@@ -3945,7 +4054,9 @@ an empty array or `null`. Show that the change reaches all the person's computer
 
 This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
 `admin.set_providers`, `admin.set_plan`, `admin.set_charge_basis` (v2 and v3),
-replacement modes of `admin.store` and
+`admin.set_this_computer_only` v2 and `admin.secret_set_this_computer_only` when
+setting the mark,
+replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
 set themselves. Create-only operations (`admin.secret_put`, phone secret deposit,
@@ -3954,14 +4065,18 @@ Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
 not projected into sync (such as state, identity and detected plan) is not part of this rule.
 
-Credentials marked [this computer only](#adminset_this_computer_only) are never
-seeded, published or re-published. Incoming items with a marked credential's name
+Credentials and agent secrets marked [this computer only](#adminset_this_computer_only) are never
+seeded, published or re-published. Incoming items with a marked credential's or
+secret's name
 are ignored: their values are neither applied nor retained, and they appear in
 neither `sync.items` nor a conflict listing. They cannot block a local change with
 `sync_conflict_unresolved`. The vault logs the ignored name once per process at
-INFO, without the value. The mark never travels in a sync item. Neither the mark
-operation nor a replacement that sets it reviews `sync.items` or sends a note
-about a peer's item.
+INFO, without the value. The mark never travels in a sync item. The v1 mark
+operation and an `admin.store` v2 replacement that sets it neither review
+`sync.items` nor send a note about a peer's item. The v2 mark operation, the
+secret mark operation and an `admin.store` v3 marked replacement review the set
+and delete the name from the other computers, as described under the mark
+operation.
 
 | Refusal | When |
 |---|---|
@@ -4967,12 +5082,15 @@ keys. It gets the same inventory and home-role refusals as the paired, registere
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
 Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
-location?, origin?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
+location?, origin?, this_computer_only?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
 ssh_keys?: [{credential_id, incarnation, fingerprint, grants}]}`. An API key carries `host`,
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
-`state` is `active` or `corrupt`. A Fonso grant always names its `agent_id`, `null` when
+`state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
+carries `this_computer_only: true`; the member is absent on every other secret, never
+`false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
+`other_computers` never carry it. A Fonso grant always names its `agent_id`, `null` when
 the statement named no Fonso, and omits `expires_at_ms` when its duration is `permanent`.
 A flow grant appears in `flow_grants` with `flow` and duration `version` in place of an
 asking scope and coverage, and carries `methods` only for an API key. A grant of either
@@ -5183,9 +5301,10 @@ only site logins; basal receives both kinds.
 
 There is **no Fonso name parameter**. A sender holds no trusted human-readable name for
 a Fonso, and the approval statement is signed, so the vault names the Fonso only by the
-stamp's `attributes.agent_id`. Showing a person-readable name for the Fonso is the
-approval card's job (Cingulate's), not the vault's. A request that still carries
-`display_name` is refused with `invalid_params` as an unknown key.
+stamp's `attributes.agent_id`, or `attributes.on_behalf_of_agent` for a Worker. Showing
+a person-readable name for the Fonso is the approval card's job (Cingulate's), not the
+vault's. A request that still carries `display_name` is refused with `invalid_params` as
+an unknown key.
 
 **Stamp grammar**, from subc-protocol's `ScopeStamp` (`crates/subc-protocol/src/scope.rs`
 in the subconscious repository, at the version locked in `Cargo.lock`):
@@ -5246,14 +5365,15 @@ The same call with `coverage` and `port` omitted is equivalent:
 {"name":"key","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7,"kind":"head","attributes":{"agent_id":"agent-A"},"owner_authorized":true},"target":{"scheme":"https","host":"x.test","path":"/repos/a/issues/1"}}
 ```
 
-A login asked for by a Worker whose parent is a live Head:
+A forwarded-mode login request from a Worker whose parent is a live Head. In fleet mode,
+the Worker must name the agent in `attributes.on_behalf_of_agent`:
 
 <!-- golden:use.request.site_login -->
 ```json
 {"name":"login","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"W","scope_epoch":7,"kind":"worker","parent":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7},"parent_state":"linked","attributes":{"agent_id":"agent-A"},"owner_authorized":true},"target":{"origin":"https://x.test"}}
 ```
 
-**Replies.** Exactly one of three success shapes, as a `Response` result:
+**Replies.** Release and approval replies are `Response` results:
 
 API key released to AFT, `{status: "released", kind: "agent_api_key", key_b64url,
 location}`; `location` tells AFT where to put the key and took no part in matching:
@@ -5272,7 +5392,7 @@ seed. The seed itself never leaves the vault.
 {"status":"released","kind":"site_login","username":"alice","password":"correct horse","totp":"123456"}
 ```
 
-No live grant covers the call, `{status: "approval_required", request_id,
+In forwarded mode, when no live grant covers the call: `{status: "approval_required", request_id,
 statement_b64url, expires_at_ms}`. The sender shows nothing from it to the model; the
 statement goes to the approval card, and the sender retries `secret.use` after the phone
 answers. `approval_required` does not mean any phone can currently approve: it is returned
@@ -5285,11 +5405,18 @@ whatever its path.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0","expires_at_ms":1700000600000}
 ```
 
+In fleet mode, an eligible call with no live grant replies exactly
+`{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
+`expires_at_ms`. The vault files the card itself through `consent.request` as
+`reserved:claustrum`; callers never receive or file a fleet statement. A fleet call
+whose stamp names no agent is refused `not_found`.
+
 **Ordered checks and refusals.** Checking stops at the first failure.
 
 | Step | Condition | Answer |
 |---|---|---|
 | 1 | caller is not AFT or Cerebellum | uniform `not_found` |
+| 1 (fleet) | a decoded agent-call stamp names no agent | uniform `not_found` |
 | 2 | name, coverage value or target grammar invalid; unknown or missing key; malformed stamp | `invalid_params` Error frame |
 | 2 | a name or other length over its limit | `limit_exceeded` (`context_overflow`) |
 | 3 | the stamp maps to nothing, or lacks a field the mapping needs | uniform `not_found` |
@@ -5312,13 +5439,13 @@ basal's stamp carries — `flow_id`, `flow_version`, `flow_code_hash` and `flow_
 not an asking scope. All four arrive together and only with `flow_id`. `flow_code_hash` is
 core's stored hash: 64 lowercase hex, compared byte for byte and never recomputed here.
 
-Basal is the only caller of `secret.request_flow_approval`, `secret.revoke_flow_grants` and
-a flow-run `secret.use`; every other caller gets the uniform `not_found` before its params
+Basal is the only caller of `secret.request_flow_approval`, `secret.revoke_flow_grants`,
+`secret.flow_install_status` and a flow-run `secret.use`; every other caller gets the uniform `not_found` before its params
 are read. Basal's `secret.use` is flow-only: a stamp without the flow attributes is that
 uniform `not_found` too, never an asking scope, so basal can never reach a Fonso grant.
 The reverse holds as well — a flow grant never satisfies `reserved:aft` or
 `reserved:cerebellum`, whose `secret.use` keeps its closed key set and its
-`approval_required` reply byte for byte.
+mode-specific `approval_required` reply.
 
 #### The flow identity object
 
@@ -5433,25 +5560,35 @@ incarnation, and the request also pins the material fingerprint privately. A
 signed catalog location require a fresh request.
 See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
-A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
-`credential` object `{id,incarnation,name}`; a `connect` statement
-(`ck-secret-flow-connect-statement/v1`) signs `{connect_ref,name,provider}` in
-`connect` instead. Both are canonical JSON, with `durations:["version"]` and
+A `cred` statement signs the exact `credential` object `{id,incarnation,name}`;
+a `connect` statement signs `{connect_ref,name,provider}` in `connect` instead.
+Both are canonical JSON, with `durations:["version"]` and
 `use:{host,location,methods,path_prefix}` for the single requested host. The
 fingerprint is not signed. The approval envelope must name the request id and
-hash of those exact bytes. These two tags are reserved as flow ids only on
+hash of those exact bytes. All four tags below are reserved as flow ids only on
 selector-form requests. At run time, `secret.use` can select an entry grant by
 its pinned credential id, whether the approval request used `provider` or `credential`.
 A paired phone or desktop can include both statement types and ordinary flow secret
-statements in one signed `secret.approve` envelope. A refusal in a multi-item
-envelope uses the entry's error code in the item's result and does not stop
-approval of other valid items.
+statements in one signed `secret.approve` envelope where the vault supports those
+items. A vault that has not switched can refuse an item without stopping approval
+of other valid items. A fleet vault applies all items in an envelope or none.
 
-These two statements carry no `mode` member, even from a vault that has switched to
-fleet permissions, so a device cannot tell from them which key signs them. A device that
-picks its signing key from the statement (`mode: "fleet"` for its consent key, no mode
-for its forwarded approval key) must not sign them. A future fleet form will be a new
-statement version that carries `mode`, shipped with samples to every reader first.
+A vault that has not switched writes `ck-secret-flow-connect-statement/v1` and
+`ck-secret-flow-credential-statement/v1`, with no `mode` member. A fleet vault
+writes `ck-secret-flow-connect-statement/v2` for a new connection and
+`ck-secret-flow-credential-statement/v2` when the `connect_ref` already has a
+live binding. The v2 statements add `"mode":"fleet"` to the corresponding v1
+members. A saved key requested without a live binding comes back as a signed
+grant row on a fleet vault.
+
+A vault that has not switched verifies an envelope against the device's
+registered approval key and refuses v2 items with `mode_changed`. A fleet vault
+verifies v2 envelopes against the device's Connected Devices consent key from
+the fleet key book. The local trusted Desktop can commit an unsigned v2 envelope
+under the existing fleet confirmation rules. After the switch, pending v1
+connection statements are superseded and refused with `mode_changed`; pending v1
+credential statements keep their existing superseded refusal. See the
+[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2/README.md).
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
@@ -5610,6 +5747,67 @@ last run finished. Deleting a secret also deletes its flow grants and its pendin
 requests. The vault never expires an older version's grants when a newer one is granted, so
 a still-running old version is not cut off; only an explicit revoke or a delete removes a
 grant.
+
+#### `secret.flow_install_status`
+
+A vault advertising `secret-flow-install-status/v1` serves this query on the local vault
+only. It is never forwarded or federated. Only `reserved:basal` can call it; other callers
+get uniform `not_found` before parameter validation. The read takes one snapshot and does
+not write state or audit rows.
+
+The request has exactly these three required fields, with the same grammar as the
+corresponding flow identity fields. Any other shape or value is `invalid_params`:
+
+```json
+{"flow_install_id":"install-A","flow_version":7,"flow_code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+The result is `{"items":[…]}`, one item per distinct `(kind, name)` the vault still holds
+for that exact install id, version and code hash. An unknown identity returns `{"items":[]}`.
+Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
+`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
+`request_id` if the row deciding its state carries that id. A granted entry has no request id,
+so the member is omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
+The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
+then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
+(`context_overflow`), not a truncated list.
+
+Each pair gets the first applicable state:
+
+- `granted`: a current fleet record was accepted by the fleet guard, a credential entry
+  grant exists, or a connection grant can use its bound key (see below). A revoked or
+  superseded fleet record does not count as a current grant.
+- `pending`: not granted, but an active, uncancelled prepared record is still within
+  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
+  unexpired (`now < request_expires_at_ms`), or a connection grant is pending (see below).
+  A refused fleet signature does not end an otherwise deliverable preparation: a valid
+  answer can still arrive.
+- `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
+  revocation, or consumption without a grant. Older rows do not override a better state.
+
+For a connection grant, the vault checks the binding for the exact `(provider, connect_ref)`:
+
+- No binding: `pending`, with no `bound` member.
+- The binding matches the grant's pin and the key can serve: `granted`, with `bound: true`.
+- The binding matches and the same key incarnation still exists but cannot currently serve,
+  for example if it needs re-sign-in: `pending`, with `bound: true`.
+- The key was removed, the binding is marked replaced, or the pin no longer matches the
+  grant or current key: `ended`, with `bound: true`.
+
+Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
+vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
+the local Desktop's key session).
+
+After Approve, Automations polls the local vault and matches the reply against the complete
+set of `(kind, name)` pairs it filed for the card. An expected pair missing from a reply
+counts as `ended`: housekeeping may already have removed the request. Turn on the flow only
+when every expected pair is `granted`. For a pending connection, wait for a new key to bind
+or for the bound key to become usable, according to `bound`. On any expected `ended`, or if
+the card's deadline passes with an expected pair still `pending`, treat the install as declined and call
+`secret.revoke_flow_grants`. The vault never hears a device's decline of a v2 entry; the card's
+own decline is still the signal to treat the install as declined.
+
+See the pinned [flow install status samples](../crates/credentials-module/tests/fixtures/flow-install-status-v1/README.md).
 
 #### Listing a flow grant
 
@@ -6341,9 +6539,10 @@ even an empty string.
 ```
 
 The signature above is a 64-byte framing placeholder. Tests verify a real signature
-over the exact packet. Without a grant, the reply has the same four members as
-`use.result.approval_required`, with a `ck-secret-local-use-statement/v1` statement
-carrying the vault-authored key identity and fingerprint, not a secret name.
+over the exact packet. In forwarded mode, without a grant, the reply has the same
+four members as `use.result.approval_required`, with a `ck-secret-local-use-statement/v1`
+statement carrying the vault-authored key identity and fingerprint, not a secret name.
+Fleet mode uses the status-only reply and agent attribution rule described for `secret.use`.
 
 Every `ck-secret-local-use-statement/v1` statement carries `agent_id`: a string
 when the scope names a Fonso, or `null` otherwise. Sudo statements carry
@@ -6466,6 +6665,7 @@ and the vault's health counts.
 | `token_ends_at_ms?` | End of a local long-lived token in Unix milliseconds, emitted only with a current end-date row. Copies and token-key rows omit it. Minting a token from a token key does not change the connector row or watch `version`. |
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
+| `this_computer_only?` | Local rows only: `true` when the key is [marked this computer only](#adminset_this_computer_only). Absent otherwise, never `false` or `null`; copies never carry it. Like every row member it is covered by `version`, so setting or clearing the mark changes `version` and wakes watchers. |
 
 Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
@@ -6581,8 +6781,10 @@ sign-in the desktop can start, plus the token-key row, sorted by `id`. Several r
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 when `login.start` with that `provider` and `id` would start it, supplying `resource`
 when required. The daemon
-does not serve Google OAuth or the Cursor, Devin, Snowflake, and DigitalOcean
-sign-in drivers, so those rows are absent; `apikey:google` is listed. App
+does not serve the Cursor, Devin, Snowflake, and DigitalOcean
+sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
+`google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
+`browser` rows, and `apikey:google` is a `key` row. App
 Store Connect is the exception to the `login.start` rule and uses
 [`key.create`](#keycreate).
 
@@ -10630,8 +10832,10 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
-| `admin.secret_put` | 2 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put` |
+| `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
 | `admin.secret_revoke_grant` | 2 | `grant_id` |
+| `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
+| `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
 
 All other decoded bodies are refused before dispatch, including enrollment
 approval, grant creation, the legacy grant revoke, and `admin.secret_delete`.
@@ -10653,6 +10857,18 @@ material is never included in diagnostics or replies.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
 
+The two [this-computer-only setters](#adminset_this_computer_only) and
+`admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target
+and reviewed-set refusals before any prompt, the same `operator.confirm` prompt
+at Careful and Locked (for example `Keep <credential-id> on this computer only and
+delete it from your other computers` when the name has live sync items, and the
+prompt for clearing a mark), and the same recheck in the write's transaction.
+A declined prompt answers `approval_declined/permanent` and an unavailable one
+`approval_unavailable/transient`, with nothing changed. `admin.secret_put` v3 is
+applied like v2 and only marks a create. Recorded Desktop samples of these
+operations and of the listings' `this_computer_only` member are in
+`crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
+
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
 An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is
 the corresponding `admin.op` result, under `Response.result`. Mutations use the
@@ -10661,7 +10877,7 @@ change before the store-worker hand-off prevents a write. After the hand-off
 the mutation can commit, but no reply is delivered to the new epoch.
 
 On this route, `admin.remove` permanently removes a stored sign-in only after
-the computer's check (such as Touch ID, Windows Hello, or a password). Missing
+Verify it's you (Touch ID, Windows Hello or a password). Missing
 or protected ids keep their normal refusals without prompting. For an existing,
 removable id, the vault asks the daemon on the request's channel and epoch with
 `kind: "operation"` and `operation: "admin.remove"`. It shows:
@@ -10764,6 +10980,8 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `charge_basis_override_not_allowed` | Only saved API keys and gateways can have a charge basis override. |
 | `approval_declined` (charge basis) | The operator declined this charge basis change. |
 | `approval_unavailable` (charge basis) | The vault could not confirm this charge basis change. |
+| `approval_declined` (this-computer-only setters) | The operator declined this change. |
+| `approval_unavailable` (this-computer-only setters) | The vault could not confirm this change. |
 | `invalid_provider_id` | A provider ID is invalid. |
 | `declared_grant` | This grant is managed by its module. |
 | `member_grant_sharing_switch` | This grant is managed by the sharing switch. |
@@ -11239,17 +11457,19 @@ The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
-**Labelled API keys.** In `key` mode, `id` is the API-key row's default id
-(`apikey:<provider>`) or that id with one `:label`, which adds another key for
-the same provider, such as `apikey:openai:work` beside `apikey:openai`. The
-label follows the [`apikey.create`](#apikeycreate) naming rule: it is nonempty
-and contains no `:`, whitespace, control characters or `|`. Any other `apikey:`
-id is refused with the permanent `invalid_params` result error before provider
-I/O or storage, whatever `replace` says. This applies when signing in again by
-id too. The [labelled key samples](../crates/credentials-module/tests/fixtures/login-labelled-key-v1/README.md)
+**Labelled ids.** In every mode, `id` is the row's default id or that id with
+one `:label`, which adds another account for the same provider: `apikey:openai:work`
+beside `apikey:openai` in `key` mode, or `antigravity:google:work` beside
+`antigravity:google` in browser mode. The label follows the
+[`apikey.create`](#apikeycreate) naming rule: it is nonempty and contains no `:`,
+whitespace, control characters or `|`. Any other id is refused with the permanent
+`invalid_params` result error before provider I/O, a session or an audit row,
+whatever `replace` and `device` say. This applies when signing in again by id
+too. The [labelled key samples](../crates/credentials-module/tests/fixtures/login-labelled-key-v1/README.md)
 show a second OpenAI key started, completed and listed beside the first, the
 `exists` refusal for the same id with `replace: false`, and `invalid_params` for
-a label with a space.
+a label with a space; the [Google sign-in samples](../crates/credentials-module/tests/fixtures/login-google-v1/README.md)
+show the same for a second Antigravity account.
 
 **Signing in again by id.** `provider` may be omitted to sign in again to a
 stored login. Then `id` and `replace: true` are both required (otherwise
@@ -11260,8 +11480,9 @@ then starts exactly as if that `provider` had been sent with the same `id`,
 `device`, `account_id` and `resource`: `device: true` on an API-key row is still
 `invalid_params`, and a row that prompts for an account id still needs
 `account_id`. `copilot:github` starts its device login, `apikey:google` a key
-session, and an OAuth row its browser login. An id that matches no entry or more
-than one, or whose entry the desktop cannot sign in to (Google OAuth, Snowflake and
+session, and an OAuth row (including `oauth:google` and `antigravity:google`) its
+browser login. An id that matches no entry or more
+than one, or whose entry the desktop cannot sign in to (Snowflake and
 the other proprietary drivers), is `provider_required` (`permanent`): ask the
 person to choose the provider. With `provider` given, behavior is unchanged.
 
@@ -11278,10 +11499,36 @@ and epoch. The modes and their public fields are:
 
 `account_id` is a string required only for a key row that prompts for one; it
 is invalid elsewhere. `device: true` on a key session or on a wire that does
-not serve device login is also invalid. Google OAuth and proprietary drivers
+not serve device login is also invalid. Proprietary drivers
 (Cursor, Devin, Snowflake, DigitalOcean) are not served. Bare `google` selects
-Google OAuth and is refused, while `apikey:google` can start in `key` mode.
+Gemini CLI's Google sign-in, while `apikey:google` can start in `key` mode.
 The CLI picker's company gateway and other-API-key flows are not wire inputs.
+
+**Gemini CLI and Antigravity sign-in.** `provider: "google"` (default id
+`oauth:google`) and `provider: "antigravity"` (default id `antigravity:google`)
+run the same Google sign-in as `ck auth login --provider google|antigravity` and
+store the same record. They start in `loopback` mode on the one redirect each
+Google client is registered for: `http://127.0.0.1:8085/oauth2callback` for
+Gemini CLI and `http://127.0.0.1:51121/callback` for Antigravity. Google shows no
+code to paste, so if that port is taken the start is refused with
+`login_port_busy`; there is no `paste` mode. The person can still paste the
+browser's full callback URL into `login.complete` while the listener waits. The
+authorization URL asks for offline access with `prompt=consent` and carries no
+PKCE challenge: Google's installed-app clients authenticate the code exchange
+with their public client secret. `device: true`, `connect_ref`, `media`,
+`resource`, `client_id`, `client_secret` and `scopes` are `invalid_params`.
+
+After the exchange, Antigravity looks up (or provisions on the free tier) the
+Google Code Assist project and stores it with the refresh token; Gemini CLI does
+not. Both read the account email from Google's userinfo when it is available and
+store it as both `account_id` and `email`. A rejected or expired code (HTTP 400
+from Google's token endpoint) ends with the terminal event
+`{event:"failed",reason:"callback_invalid"}`. Any other token endpoint failure,
+or an Antigravity project that cannot be found or provisioned, ends with
+`reason:"provider_error"`. Neither stores a credential or changes the prior one.
+The [Google sign-in samples](../crates/credentials-module/tests/fixtures/login-google-v1/README.md)
+record start, watch and complete for both providers, signing in again by id, a
+second Antigravity account under a labelled id, and the refusals.
 
 **Google Workspace sign-in.** For `provider: "google-workspace"`, provide
 `client_id` and `client_secret` as nonempty strings for your own Google Desktop
@@ -11290,7 +11537,10 @@ client. `scopes` is an optional array of additional scope strings. These three
 fields are valid only for Google Workspace and Slack, on the trusted desktop route described
 above. A different caller receives the existing `operator_carrier_required`
 route error. A partial client pair, wrong types, or these fields on another
-provider are `invalid_params` (permanent). Workspace refuses `connect_ref`,
+provider are `invalid_params` (permanent). A replacement without client fields
+on an id with no record (the account was removed) is the uniform `not_found`
+`Response` at start, as when signing in again by id; without `replace`, a new
+id with no client fields stays `invalid_params`. Workspace refuses `connect_ref`,
 `resource` and `device: true`.
 
 Google's fixed authorization and token endpoints use PKCE S256, a loopback
@@ -11317,15 +11567,21 @@ The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtur
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the authorize URL, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 The [Workspace scoped identity samples](../crates/credentials-module/tests/fixtures/google-workspace-identity-v1/README.md)
 show verified and unverified identity in the connector reader's listing.
 
 **Slack sign-in.** For `provider: "slack"`, use the `client_id` and `client_secret`
 of your own internal Slack app configured for Slack MCP Server. On replacement
 (`replace: true`), omit both to reuse the sealed app client. The same field and
-trusted-route rules as Google Workspace apply. Slack uses `loopback` mode and
-refuses `connect_ref`, `resource` and `device: true`.
+trusted-route rules as Google Workspace apply, including the uniform
+`not_found` for a replacement without client fields on an id with no record.
+Slack uses `loopback` mode and refuses `connect_ref`, `resource` and
+`device: true`.
 
 The fixed Slack authorization endpoint uses PKCE S256 and requests the union of
 the optional `scopes` array and any previously granted scopes as `user_scope`.
@@ -11347,7 +11603,11 @@ The [Slack sign-in samples](../crates/credentials-module/tests/fixtures/slack-si
 show start, progress, refusals, inventory and CLI output. The [own-client start
 samples](../crates/credentials-module/tests/fixtures/own-client-start-v1/README.md)
 pin the exact trusted-desktop request parameters beside the start replies and
-terminal events.
+terminal events. The [own-client rescope
+samples](../crates/credentials-module/tests/fixtures/own-client-rescope-v1/README.md)
+show signing in again with only the new scopes: the listing row before and
+after, the requested union in the `user_scope` field, `scope_not_granted`,
+`account_changed`, `scope_not_allowed`, `not_found` and `login_port_busy`.
 
 `media` is an optional boolean for `key` mode with or without `connect_ref`.
 It is `invalid_params` on a browser or device login, or if present as anything
@@ -11392,8 +11652,9 @@ different credential acquired the id during sign-in, `login.watch` ends with
 `{"event":"failed","reason":"id_in_use"}` instead of replacing it.
 
 The [desktop MCP sign-in samples](../crates/credentials-module/tests/vectors/desktop-mcp-signin-v1/README.md)
-record the vault's browser-start replies for default and explicit ids, along
-with the refusals for missing, malformed, or inapplicable `resource` values.
+record the vault's browser-start replies with dynamic registration and with the
+client document, along with refusals for missing, malformed, or inapplicable
+`resource` values.
 They also show the completion events and connector inventory after sign-in.
 
 The server URL and every endpoint used in discovery or sign-in must be HTTPS,
@@ -11411,9 +11672,19 @@ protected-resource document exists, it uses root RFC 8414 metadata on the
 server's origin. A challenge `scope` takes precedence over space-joined protected-
 resource `scopes_supported`; when neither is available, no scope is sent.
 
-The vault uses dynamic registration with `token_endpoint_auth_method: "none"`, an
-authorization code and PKCE S256, and the same loopback redirect for registration
-and exchange. Authorize, token exchange and every refresh carry the exact `resource`.
+On each start, including a replacement, the vault uses
+`https://account.cortexkit.io/oauth/mcp-client-v1.json` as the public `client_id`
+without registration if the authorization server advertises
+`client_id_metadata_document_supported: true`. Before using the document, the
+vault fetches it without redirects and checks its exact bytes against a pinned
+digest. Otherwise, the vault registers a public client if `registration_endpoint`
+is advertised, or refuses with `registration_unsupported` if neither is offered.
+A refusal at authorize or token exchange does not trigger a retry with dynamic
+registration. Existing records keep their client until replaced.
+
+Both paths use an authorization code and PKCE S256. Dynamic registration uses
+`token_endpoint_auth_method: "none"` and the same loopback redirect as the token
+exchange. Authorize, token exchange and every refresh carry the exact `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
 and `mcp-native` groups. The sealed record keeps the resource, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
@@ -11424,7 +11695,9 @@ token's only receiving host is the server URL's host, not the authorization host
 | Generic MCP start refusal | Class | Meaning |
 |---|---|---|
 | `address_refused` | permanent | A URL or discovery redirect violates the address rules. |
-| `registration_unsupported` | permanent | No dynamic `registration_endpoint` was advertised. |
+| `registration_unsupported` | permanent | Neither client document support nor a dynamic `registration_endpoint` was advertised. |
+| `mcp_client_document_changed` | permanent | The hosted client document did not match the pinned digest. |
+| `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. |
 | `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
 | `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server. |
 | `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |

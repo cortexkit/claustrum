@@ -13,11 +13,14 @@ use credentials_core::device_flow::{
     authorize_device_flow, authorize_openai_device_flow, DeviceAbort, DeviceBodyEncoding,
     DeviceClock, DeviceFlowConfig, DeviceFlowError, DeviceTokens,
 };
+use credentials_core::google_login::{self, GoogleLoginError, GoogleLoginProvider};
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::oauth_login::{
-    access_token_expiry_ms, account_id_for_adapter, build_authorize_url, decode_jwt_claims,
-    exchange_authorization_code, exchange_authorization_code_form, extract_chatgpt_account_id,
-    login_id_is_valid, parse_callback, states_equal, Callback, LoginError, LoginTokens, Pkce,
+    access_token_expiry_ms, account_id_for_adapter, build_authorize_url,
+    build_authorize_url_google, decode_jwt_claims, exchange_authorization_code,
+    exchange_authorization_code_form, exchange_authorization_code_google,
+    extract_chatgpt_account_id, parse_callback, states_equal, Callback, LoginError, LoginTokens,
+    Pkce,
 };
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::refresh_adapters::{
@@ -29,16 +32,35 @@ use credentials_core::store::{
 };
 use credentials_core::DeviceAuthorization;
 
+/// The label a person adds after a provider's default id to keep a second account
+/// apart (`apikey:openai:work`, `antigravity:google:work`). It must be non-empty and
+/// hold no `:`, whitespace, control character or `|`: `:` would read as another id
+/// segment, whitespace and control characters cannot be typed back reliably, and `|`
+/// separates the fields of the audit target that names a grant.
+pub(crate) fn login_label_is_valid(label: &str) -> bool {
+    !label.is_empty()
+        && !label.contains([':', '|'])
+        && !label.contains(char::is_whitespace)
+        && !label.contains(char::is_control)
+}
+
+/// Whether `id` is the provider's `default_id` or that id followed by `:` and one
+/// label that passes [`login_label_is_valid`]. Every `login.start` mode checks its
+/// id with this rule, so no mode stores a label another mode would refuse.
+pub(crate) fn labelled_login_id_is_valid(default_id: &str, id: &str) -> bool {
+    id == default_id
+        || id
+            .strip_prefix(default_id)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(login_label_is_valid)
+}
+
 pub(crate) fn api_key_id(name: &str) -> Result<String, String> {
     let provider = name.split(':').next().unwrap_or_default();
-    let label = name.split_once(':').map(|(_, label)| label);
     let id = format!("apikey:{name}");
     credentials_core::catalog::validate_mcp_remote_key_id(&id)?;
     if !valid_api_key_service_name(provider)
-        || label.is_some_and(|label| {
-            label.contains(char::is_whitespace) || label.contains(char::is_control)
-        })
-        || !login_id_is_valid(&format!("apikey:{provider}"), &id)
+        || !labelled_login_id_is_valid(&format!("apikey:{provider}"), &id)
     {
         return Err(
             "use a provider name and optionally one non-empty :label, without spaces".into(),
@@ -473,6 +495,127 @@ pub(crate) fn bound_redirect(template: &str, port: u16) -> String {
     format!("http://127.0.0.1:{port}{}", redirect_path(template))
 }
 
+/// Plan a Gemini CLI or Antigravity sign-in. Each Google client is registered for
+/// one fixed loopback redirect, and Google's installed-app flow authenticates the
+/// exchange with the public client secret instead of PKCE, so the authorize URL
+/// carries no code challenge.
+pub(crate) fn plan_google_login_wire(
+    provider: GoogleLoginProvider,
+    authorize_endpoint: &str,
+    redirect_uri: &str,
+    state: &str,
+) -> Result<LoginWirePlan, String> {
+    let authorize_url = build_authorize_url_google(
+        authorize_endpoint,
+        &provider.client_id(),
+        redirect_uri,
+        provider.scopes(),
+        state,
+        google_login::AUTHORIZE_EXTRA_PARAMS,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(LoginWirePlan {
+        authorize_url,
+        redirect_uri: redirect_uri.to_owned().into(),
+        paste_prompt:
+            "Copy the full callback URL from the browser's address bar and paste it here, then Enter:",
+        registration: None,
+    })
+}
+
+/// Why a Google sign-in could not produce a record.
+pub(crate) enum GoogleSignInError {
+    /// The authorization code exchange failed or the callback state did not match.
+    Exchange(LoginError),
+    /// Antigravity's Code Assist project could not be found or provisioned.
+    Discovery(GoogleLoginError),
+}
+
+impl std::fmt::Display for GoogleSignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exchange(error) => error.fmt(f),
+            Self::Discovery(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Finish a Gemini CLI or Antigravity sign-in: exchange the code, discover the
+/// Antigravity project, capture the account email, and build the stored record.
+/// `token_endpoint` is where the code is exchanged; the record always names
+/// Google's real token URL because the refresh adapter calls it later.
+pub(crate) async fn google_sign_in(
+    http: &dyn HttpTransport,
+    provider: GoogleLoginProvider,
+    token_endpoint: &str,
+    plan: &LoginWirePlan,
+    callback: &Callback,
+    state: &str,
+    now_ms: i64,
+) -> Result<VaultRecord, GoogleSignInError> {
+    let client_id = provider.client_id();
+    let tokens = exchange_authorization_code_google(
+        http,
+        token_endpoint,
+        &client_id,
+        &provider.client_secret(),
+        &plan.redirect_uri,
+        callback,
+        state,
+        now_ms,
+    )
+    .await
+    .map_err(GoogleSignInError::Exchange)?;
+    let project = if provider == GoogleLoginProvider::Antigravity {
+        Some(
+            google_login::discover_antigravity_project(http, &tokens.access_token)
+                .await
+                .map_err(GoogleSignInError::Discovery)?,
+        )
+    } else {
+        None
+    };
+    let email = google_login::google_userinfo_email(http, &tokens.access_token).await;
+    let refresh_token = match project.as_ref() {
+        Some(project) => google_login::pack_antigravity_refresh(&tokens.refresh_token, project),
+        None => tokens.refresh_token.clone(),
+    };
+    let oauth = OAuthCredential {
+        access_token: tokens.access_token.clone().into(),
+        refresh_token: refresh_token.into(),
+        expires_at_ms: tokens.expires_at_ms,
+        token_url: google_login::TOKEN_URL.to_string(),
+        client_id: Some(client_id),
+        client_secret: None,
+        scopes: provider
+            .scopes()
+            .iter()
+            .map(|scope| (*scope).to_string())
+            .collect(),
+    };
+    Ok(VaultRecord::new_oauth(
+        "login",
+        provider.adapter_name(),
+        oauth,
+        tokens.access_token.into_bytes(),
+    )
+    .with_identity(RecordIdentity {
+        // The email is the identity, not just a label. The read surface serves
+        // `account_id` as the field consumers join on and treats `email` as display
+        // metadata, so populating only `email` yields a record that renders a value
+        // while resolving no identity -- a consumer labelling per account collapses
+        // its accounts into one unlabelled entry and the wire looks unchanged. The
+        // read surface states the invariant: email never ships without account_id.
+        //
+        // Google/antigravity access tokens are opaque rather than JWTs, so there is no
+        // claim to parse live and no other stable per-account identifier available.
+        account_id: email.clone(),
+        email,
+        org_name: None,
+        ..Default::default()
+    }))
+}
+
 pub(crate) enum McpTarget<'a> {
     Hosted(mcp::Profile),
     Generic(&'a mcp::Resource),
@@ -486,14 +629,14 @@ pub(crate) async fn plan_mcp_login_wire(
     state: &str,
     http: &dyn HttpTransport,
 ) -> Result<LoginWirePlan, mcp::GenericLoginError> {
-    // Paste-only approval still needs a registered URI, but does not bind a socket.
+    // Paste-only approval still needs a loopback redirect, but does not bind a socket.
     let port = listener_addr.map_or(54545, |addr| addr.port());
     let redirect = bound_redirect(wire.redirect_uri, port);
     let registration = match target {
         McpTarget::Hosted(profile) => mcp::register(profile, redirect, http)
             .await
             .map_err(mcp::GenericLoginError::Registration)?,
-        McpTarget::Generic(resource) => mcp::register_generic(resource, redirect, http).await?,
+        McpTarget::Generic(resource) => mcp::prepare_generic(resource, redirect, http).await?,
     };
     let scope: Vec<_> = registration.scope().into_iter().collect();
     let authorize_url = build_authorize_url(

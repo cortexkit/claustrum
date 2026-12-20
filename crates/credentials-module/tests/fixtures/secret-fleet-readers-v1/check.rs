@@ -12,23 +12,38 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 const DIR: &str = "tests/fixtures/secret-fleet-readers-v1";
+const HISTORICAL_FLOW_CASES: &[&str] = &[
+    "connection-item",
+    "declared-connection-only",
+    "mixed-flow-and-connection-batch",
+];
 
 /// Compare `cases` with the recording in `file`, or write them there when emitting.
 /// Refuses any recording that carries one of `secrets`, in any of the encodings a reply
-/// could use.
+/// could use. `flow-requests.json` is read-only and its fleet v1 connection cases are
+/// excluded from the comparison; `connect-flow-v2` records those cases from current handlers.
 pub(crate) fn pin(file: &str, cases: &Value, secrets: &[&[u8]]) {
     let mut text = serde_json::to_string_pretty(cases).unwrap();
     text.push('\n');
     assert_no_secret_value(&text, secrets);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR).join(file);
-    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+    let historical = file == "flow-requests.json";
+    if !historical && std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
         std::fs::write(&path, &text).unwrap();
         return;
     }
-    let recorded: Value = serde_json::from_slice(
+    let mut recorded: Value = serde_json::from_slice(
         &std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
     )
     .unwrap();
+    if historical {
+        recorded.as_array_mut().unwrap().retain(|case| {
+            case["mode"] != "fleet"
+                || !HISTORICAL_FLOW_CASES.contains(&case["case"].as_str().unwrap())
+        });
+        assert_eq!(shape(cases), shape(&recorded), "{file}: live cases drifted");
+        return;
+    }
     assert_eq!(
         shape(cases),
         shape(&recorded),

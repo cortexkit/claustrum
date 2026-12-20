@@ -7,6 +7,7 @@
 //!   another issuer in `member_id`: `wrong_computer`;
 //! - secret-use statements of both modes in one envelope: `mixed_mode`;
 //! - a secret-use statement filed in `"forwarded"` mode: `mode_changed`;
+//! - a v1 connection statement, superseded by the switch: `mode_changed`;
 //! - today's flow statement for an agent secret, or a credential statement for a saved key
 //!   not issued in `"fleet"`: the whole reply is today's `invalid_params`, because those items
 //!   are approved only as signed records in Automations' install card;
@@ -20,15 +21,15 @@
 
 use crate::agent_secret::{
     use_statement_mode, verify_approval_signature, ApprovalEnvelope, SecretError, UseStatementMode,
-    LOCAL_USE_STATEMENT_FLEET,
+    FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET,
 };
+use crate::store::flow_entries::MODE_CHANGED;
 use crate::store::{fleet_records::secrets::permission_mode_is_fleet, sha256_hex_of_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 pub(super) const WRONG_COMPUTER: &str = "wrong_computer";
 pub(super) const MIXED_MODE: &str = "mixed_mode";
-pub(super) const MODE_CHANGED: &str = "mode_changed";
 pub(super) const APPROVAL_KEY_UNKNOWN: &str = "approval_key_unknown";
 pub(super) const PAIRING_REVOKED: &str = "pairing_revoked";
 pub(super) const MODE_UNSUPPORTED: &str = "mode_unsupported";
@@ -233,8 +234,8 @@ pub(super) fn envelope_check(
         return Ok(Err(Refusal::Code(MODE_CHANGED)));
     }
     for item in &resolved {
-        if is_superseded_flow_statement(conn, item)? {
-            return Ok(Err(Refusal::Error(SecretError::InvalidParams)));
+        if let Some(refusal) = superseded_flow_statement(conn, item)? {
+            return Ok(Err(refusal));
         }
     }
     if let Some((bytes, signature)) = signed {
@@ -251,12 +252,15 @@ pub(super) fn envelope_check(
     Ok(Ok(()))
 }
 
-/// Whether an item answers today's flow statement for an agent secret, or today's credential
-/// statement for a saved key. In `"fleet"` those items are approved only as signed records in
-/// Automations' install card, so such an answer is refused as malformed. A credential
-/// statement issued in `"fleet"` is a connection item's (a connection that was bound after it
-/// was first requested) and keeps today's commit.
-fn is_superseded_flow_statement(conn: &Connection, item: &Resolved<'_>) -> rusqlite::Result<bool> {
+/// A v1 connection statement cannot be approved after the switch, even if its pending row
+/// was cleaned up. Pre-switch agent flow and saved-key items keep their original refusal.
+fn superseded_flow_statement(
+    conn: &Connection,
+    item: &Resolved<'_>,
+) -> rusqlite::Result<Option<Refusal>> {
+    if item.statement["v"].as_str().map(str::as_bytes) == Some(FLOW_CONNECT_STATEMENT_TAG) {
+        return Ok(Some(Refusal::Code(MODE_CHANGED)));
+    }
     let query = match item.filed {
         Filed::Pending => {
             "SELECT flow_id IS NOT NULL FROM secret_pending_requests WHERE request_id = ?1"
@@ -266,12 +270,13 @@ fn is_superseded_flow_statement(conn: &Connection, item: &Resolved<'_>) -> rusql
                  SELECT 1 FROM secret_filed_requests f WHERE f.request_id = ?1 AND f.mode = 'fleet')
                FROM flow_entry_requests WHERE request_id = ?1"
         }
-        Filed::Card | Filed::Retained => return Ok(false),
+        Filed::Card | Filed::Retained => return Ok(None),
     };
     Ok(conn
         .query_row(query, [item.request_id], |r| r.get(0))
         .optional()?
-        .unwrap_or(false))
+        .unwrap_or(false)
+        .then_some(Refusal::Error(SecretError::InvalidParams)))
 }
 
 /// Record a statement `secret.request_flow_approval` issues in `"fleet"` mode as filed, with

@@ -59,6 +59,7 @@ pub use claustrum_providers::own_client;
 pub use claustrum_providers::plan_detection;
 pub mod plan_tier;
 mod process_hardening;
+pub mod provider_identity;
 pub mod provider_ids;
 pub use claustrum_model::record;
 pub mod recovery;
@@ -142,6 +143,8 @@ pub struct ConnectorRecordMetadata {
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,
     pub token_ends_at_ms: Option<i64>,
+    /// The person kept this key on this computer only; sync never publishes it.
+    pub this_computer_only: bool,
 }
 
 pub struct ConnectorRow<T> {

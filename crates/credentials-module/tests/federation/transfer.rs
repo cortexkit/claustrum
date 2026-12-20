@@ -38,8 +38,8 @@ use credentials_core::store::{EncryptedStore, SetCategoryMode, SetProvidersMode}
 use serde_json::{json, Value};
 
 use crate::support::{
-    poll_once, resolved_after_advance, wait_for_signal, wall_ms, Held, HomeStore, Ledger, Reply,
-    Responder, TwoVaults, VaultFixture,
+    answer_on_test_runtime, poll_once, resolved_after_advance, wait_for_signal, wall_ms, Held,
+    HomeStore, Ledger, Reply, Responder, TwoVaults, VaultFixture,
 };
 
 const API_ID: &str = "apikey:openai";
@@ -275,21 +275,32 @@ enum Step {
 
 type Script = Arc<Mutex<VecDeque<Step>>>;
 
-fn deliver_responder(home: Arc<HomeVault>, sender: String, script: Script) -> Responder {
+/// B's handler for `federation.transfer_deliver`: the next scripted step, or B's answer
+/// as the attested `sender`, computed on `test_runtime` (see [`answer_on_test_runtime`]).
+fn deliver_responder(
+    home: Arc<HomeVault>,
+    sender: String,
+    script: Script,
+    test_runtime: tokio::runtime::Handle,
+) -> Responder {
     Responder(Arc::new(move |params: Value| {
         let step = script.lock().unwrap().pop_front().unwrap_or(Step::Forward);
         let home = Arc::clone(&home);
         let sender = sender.clone();
+        let test_runtime = test_runtime.clone();
         Box::pin(async move {
             match step {
                 Step::Unreachable(code) => Reply::RouteRefusal(code.into()),
                 Step::Forward | Step::ForwardThenDrop(_) => {
-                    let reply = match home.serve(&sender, OP_TRANSFER_DELIVER, &params).await {
-                        HomeAnswer::Reply(body) => Reply::Ok(body),
-                        HomeAnswer::InvalidParams(_) => {
-                            Reply::RouteRefusal("invalid_params".into())
+                    let reply = answer_on_test_runtime(&test_runtime, async move {
+                        match home.serve(&sender, OP_TRANSFER_DELIVER, &params).await {
+                            HomeAnswer::Reply(body) => Reply::Ok(body),
+                            HomeAnswer::InvalidParams(_) => {
+                                Reply::RouteRefusal("invalid_params".into())
+                            }
                         }
-                    };
+                    })
+                    .await;
                     match step {
                         Step::ForwardThenDrop(held) => Reply::Hold(held),
                         _ => reply,
@@ -364,6 +375,7 @@ impl Rig {
                 Arc::clone(&self.b.home),
                 self.a.member.clone(),
                 Arc::clone(&self.script),
+                tokio::runtime::Handle::current(),
             )),
         );
     }

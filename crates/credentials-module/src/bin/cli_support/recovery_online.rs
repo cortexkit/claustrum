@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const WAITING: &str = "waiting for this computer's check";
+const WAITING: &str = "waiting for you to verify it's you";
 const STOP_HINT: &str = "Stop the vault and run the command again.";
 const PREPARE: &str = "recovery.key_create_prepare";
 const FILE: &str = "recovery.password_file_create";

@@ -1073,6 +1073,91 @@ mod scoped_watch {
         assert_eq!(initial, rig.notice(1, 12, 1).await);
     }
 
+    /// A ChatGPT token refresh that newly names the person moves the listed `person_id`,
+    /// so it must move the caller's view and wake an open watch, unlike a refresh that
+    /// changes only the token.
+    #[tokio::test]
+    async fn watch_scoped_chatgpt_refresh_that_names_the_person_moves_view() {
+        const ID: &str = "chatgpt:openai";
+        const PERSON: &str = "person-synthetic-refreshed";
+        let mut rig = Rig::new();
+        rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
+        rig.grant("watcher", ID);
+        rig.bind(1, reserved("watcher"));
+        rig.open(1, 11, json!({})).await;
+        let initial = rig.notice(1, 11, 1).await;
+        let before =
+            scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        assert!(before["result"]["credentials"][0].get("person_id").is_none());
+        assert_eq!(before["result"]["view"], initial["view"]);
+
+        let incarnation = rig.store.credential_incarnation(ID).unwrap();
+        rig.store
+            .commit_refresh(ID, 1, &incarnation, &chatgpt_person_record(Some(PERSON)), None)
+            .unwrap();
+        assert_eq!(rig.store.meta(ID).unwrap().record_version, 2);
+        let changed = rig.notice(1, 11, 2).await;
+        assert_ne!(changed["view"], initial["view"]);
+        let after =
+            scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        assert_eq!(after["result"]["credentials"][0]["person_id"], PERSON);
+        assert_eq!(after["result"]["view"], changed["view"]);
+    }
+
+    /// A shared login copy that gains `person_id` from a newer snapshot of its home's
+    /// shared-login list moves the caller's view and wakes an open watch.
+    #[tokio::test]
+    async fn watch_scoped_shared_copy_gaining_a_person_moves_view() {
+        use credentials_core::federation::{RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow};
+        const PERSON: &str = "person-synthetic-shared-copy";
+        let mut rig = Rig::new();
+        let home = "fed-computer:aa11bb22cc33dd44ee55ff6600112233";
+        let mut row = RemoteWatchRow {
+            credential_id: "chatgpt:openai:shared".into(),
+            state: RemoteHomeState::Active,
+            refresh_adapter: Some("openai".into()),
+            identity: credentials_core::record::RecordIdentity {
+                account_id: Some("workspace-synthetic-shared".into()),
+                ..Default::default()
+            },
+            categories: Vec::new(),
+            provider_ids: Some(Vec::new()),
+            detected_plan: None,
+            home_version: 1,
+            condition: None,
+        };
+        let store = rig.store.clone();
+        let apply = |row: &RemoteWatchRow| {
+            store
+                .remote_watch_apply_audited(
+                    home,
+                    "pair",
+                    std::slice::from_ref(row),
+                    RemoteWatchApplyMode::Full,
+                    &[],
+                )
+                .unwrap()
+        };
+        assert_eq!(apply(&row).inserted, 1);
+        rig.grant("watcher", &row.credential_id);
+        rig.bind(1, reserved("watcher"));
+        rig.open(1, 11, json!({})).await;
+        let initial = rig.notice(1, 11, 1).await;
+        let before =
+            scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        assert!(before["result"]["credentials"][0].get("person_id").is_none());
+        assert_eq!(before["result"]["view"], initial["view"]);
+
+        row.identity.person_id = Some(PERSON.into());
+        assert_eq!(apply(&row).updated, 1);
+        let changed = rig.notice(1, 11, 2).await;
+        assert_ne!(changed["view"], initial["view"]);
+        let after =
+            scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        assert_eq!(after["result"]["credentials"][0]["person_id"], PERSON);
+        assert_eq!(after["result"]["view"], changed["view"]);
+    }
+
     /// Callosum re-reads the transfer key to announce it only when its watch's held-key
     /// digest moves, so granting it the key must move that digest. Any other watcher's
     /// digest stays blind to the transfer key.

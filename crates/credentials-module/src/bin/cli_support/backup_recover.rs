@@ -343,10 +343,10 @@ pub(crate) mod flow {
         };
         match CliError::route_approval_refusal(message) {
             Some(CliError::Approval(ApprovalRefusal::Declined)) => {
-                Some("this computer's check was declined")
+                Some("Not recovered. You declined Verify it's you.")
             }
             Some(CliError::Approval(ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_))) => {
-                Some("this computer's check wasn't answered")
+                Some("Not recovered. Verifying it's you didn't complete.")
             }
             _ => None,
         }
@@ -1169,28 +1169,28 @@ pub(crate) mod flow {
                         FrameType::Error,
                         json!({"message":"approval_declined/permanent"}),
                     )),
-                    Some((35, "was declined")),
+                    Some((35, "You declined Verify it's you")),
                 ),
                 (
                     Some((
                         FrameType::Error,
                         json!({"message":"approval_unavailable/transient: reason=provider_error"}),
                     )),
-                    Some((35, "wasn't answered")),
+                    Some((35, "Verifying it's you didn't complete")),
                 ),
                 (
                     Some((
                         FrameType::Error,
                         json!({"message":"approval_stale/transient"}),
                     )),
-                    Some((35, "wasn't answered")),
+                    Some((35, "Verifying it's you didn't complete")),
                 ),
                 (
                     Some((
                         FrameType::Error,
                         json!({"code":"approval_declined/permanent"}),
                     )),
-                    Some((35, "was declined")),
+                    Some((35, "You declined Verify it's you")),
                 ),
                 (
                     Some((FrameType::Error, json!({"code":"recover:refused/explicit"}))),

@@ -28,7 +28,8 @@ const PLAN_DATE_ACCOUNT_CHANGES: [(&str, &str, &str, bool); 5] = [
 mod remote_watch {
     use super::*;
     use crate::federation::{
-        validate_remote_watch_row, RemoteWatchApplyMode, RemoteWatchApplyResult, RemoteWatchRow,
+        validate_remote_watch_row, RemoteHomeSuccess, RemoteRecordWrite, RemoteWatchApplyMode,
+        RemoteWatchApplyResult, RemoteWatchRow,
     };
 
     fn row(id: &str) -> RemoteWatchRow {
@@ -354,7 +355,7 @@ mod remote_watch {
         assert_eq!(AuditOp::LoginSharingSet.as_str(), "login_sharing_set");
         assert_eq!(changes.len(), 2);
         assert_eq!(changes.last().unwrap().actor, "config:claustrum.jsonc");
-        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 2);
+        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 3);
         assert_eq!(audit_rows(&store, AuditOp::RemoteRemove).len(), 1);
         let audits = store.read_audit(None).unwrap();
         let writes = store.subscribe_writes();
@@ -401,7 +402,7 @@ mod remote_watch {
             .unwrap();
         assert_eq!(
             store.reconcile_vault_sharing_audited(&members).unwrap(),
-            (2, 0)
+            (3, 0)
         );
     }
 
@@ -1205,6 +1206,169 @@ mod remote_watch {
         assert!(!writes.has_changed().unwrap());
         assert!(store.list_remote_records().unwrap().is_empty());
         assert!(store.read_audit(None).unwrap().is_empty());
+    }
+
+    fn chatgpt_row(id: &str, person: Option<&str>) -> RemoteWatchRow {
+        let mut input = row(id);
+        input.refresh_adapter = Some("openai".into());
+        input.identity.account_id = Some("workspace-synthetic-shared".into());
+        input.identity.person_id = person.map(str::to_owned);
+        input
+    }
+
+    fn listed_person(store: &EncryptedStore, id: &str) -> Option<String> {
+        let snapshot = store
+            .scoped_inventory_snapshot(
+                crate::store::ScopedInventoryCaller::Principal {
+                    kind: "reserved",
+                    id: "broca",
+                },
+                &crate::store::DeclaredGrantSet::empty(),
+                false,
+            )
+            .unwrap()
+            .unwrap()
+            .list;
+        let row = snapshot.rows.iter().find(|row| row.id == id).unwrap();
+        row.identity.as_ref().unwrap().person_id.clone()
+    }
+
+    fn grant_list(store: &EncryptedStore, id: &str) {
+        store
+            .create_read_grant_audited(
+                "reserved",
+                "broca",
+                SelectorKind::Exact,
+                id,
+                GrantOperation::List,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn shared_chatgpt_copies_store_and_list_the_person_their_home_sent() {
+        let (_root, store) = rig("watch-chatgpt-person", 253);
+        let seat = "chatgpt:openai";
+        let unknown = "chatgpt:openai:unknown";
+        let claude = "oauth:anthropic:claude";
+        let mut claude_row = row(claude);
+        claude_row.identity.person_id = Some("person-synthetic-claude".into());
+        let mut rows = vec![
+            chatgpt_row(seat, Some("person-synthetic-first")),
+            chatgpt_row(unknown, None),
+            claude_row,
+        ];
+        rows.sort_by(|left, right| left.credential_id.cmp(&right.credential_id));
+        assert_eq!(full(&store, &rows).inserted, 3);
+        for id in [seat, unknown, claude] {
+            grant_list(&store, id);
+        }
+        assert_eq!(
+            get(&store, seat).identity.person_id.as_deref(),
+            Some("person-synthetic-first")
+        );
+        assert_eq!(
+            listed_person(&store, seat).as_deref(),
+            Some("person-synthetic-first")
+        );
+        // A copy whose home sent no person id has none.
+        assert_eq!(get(&store, unknown).identity.person_id, None);
+        assert_eq!(listed_person(&store, unknown), None);
+        // Claude's person UUID never becomes part of a copy.
+        assert_eq!(get(&store, claude).identity.person_id, None);
+        assert_eq!(listed_person(&store, claude), None);
+
+        // An unchanged snapshot is not a change, so the stored person compares equal.
+        assert_eq!(full(&store, &rows), RemoteWatchApplyResult::default());
+
+        let moved = rows
+            .iter_mut()
+            .find(|row| row.credential_id == seat)
+            .unwrap();
+        moved.identity.person_id = Some("person-synthetic-relogin".into());
+        assert_eq!(full(&store, &rows).updated, 1);
+        assert_eq!(
+            listed_person(&store, seat).as_deref(),
+            Some("person-synthetic-relogin")
+        );
+
+        let forgotten = rows
+            .iter_mut()
+            .find(|row| row.credential_id == seat)
+            .unwrap();
+        forgotten.identity.person_id = None;
+        assert_eq!(full(&store, &rows).updated, 1);
+        assert_eq!(listed_person(&store, seat), None);
+    }
+
+    #[test]
+    fn a_malformed_home_person_id_is_dropped_and_the_copy_kept() {
+        let (_root, store) = rig("watch-chatgpt-malformed-person", 254);
+        let mut input = chatgpt_row("chatgpt:openai", Some("person/with/slashes"));
+        validate_remote_watch_row(HOME, &input).unwrap();
+        assert_eq!(full(&store, std::slice::from_ref(&input)).inserted, 1);
+        assert_eq!(get(&store, "chatgpt:openai").identity.person_id, None);
+        // keep_valid_home_person_id, which runs on a received snapshot row before
+        // validation, drops the malformed value so the row still applies.
+        crate::federation::keep_valid_home_person_id(&mut input);
+        assert_eq!(input.identity.person_id, None);
+        let mut valid = chatgpt_row("chatgpt:openai", Some("person-synthetic-first"));
+        crate::federation::keep_valid_home_person_id(&mut valid);
+        assert_eq!(
+            valid.identity.person_id.as_deref(),
+            Some("person-synthetic-first")
+        );
+    }
+
+    #[test]
+    fn a_token_read_keeps_the_copy_person_until_the_account_changes() {
+        let (_root, store) = rig("watch-chatgpt-person-read", 255);
+        let id = "chatgpt:openai";
+        let input = chatgpt_row(id, Some("person-synthetic-first"));
+        assert_eq!(full(&store, std::slice::from_ref(&input)).inserted, 1);
+        let incarnation = get(&store, id).incarnation;
+        let mut success = RemoteHomeSuccess {
+            home_version: input.home_version,
+            refresh_adapter: input.refresh_adapter.clone(),
+            detected_plan: input.detected_plan.clone(),
+            identity: RecordIdentity {
+                person_id: None,
+                ..input.identity.clone()
+            },
+            recheck_pending: false,
+        };
+        // The first read only moves the state to active; the person survives it.
+        assert_eq!(
+            store
+                .remote_record_apply_success(id, &incarnation, &success)
+                .unwrap(),
+            RemoteRecordWrite::Changed
+        );
+        assert_eq!(
+            get(&store, id).identity.person_id.as_deref(),
+            Some("person-synthetic-first")
+        );
+        // A token reply never carries the person, which alone is not a change.
+        assert_eq!(
+            store
+                .remote_record_apply_success(id, &incarnation, &success)
+                .unwrap(),
+            RemoteRecordWrite::Unchanged
+        );
+        success.identity.account_id = Some("workspace-synthetic-other".into());
+        assert_eq!(
+            store
+                .remote_record_apply_success(id, &incarnation, &success)
+                .unwrap(),
+            RemoteRecordWrite::Changed
+        );
+        let stored = get(&store, id);
+        assert_eq!(
+            stored.identity.account_id.as_deref(),
+            Some("workspace-synthetic-other")
+        );
+        assert_eq!(stored.identity.person_id, None);
     }
 }
 
@@ -2099,6 +2263,49 @@ fn set_category_providers_and_plan_write_the_remote_tables_for_a_remote_id() {
         Err(StoreOpError::NotFound)
     ));
     assert_eq!(store.verify_audit_chain().unwrap(), None);
+}
+
+#[test]
+fn remote_chatgpt_scoped_rows_keep_account_but_omit_person() {
+    let (_root, store) = rig("remote-chatgpt-person", 207);
+    let mut remote = new_remote("chatgpt:openai");
+    remote.refresh_adapter = Some("openai".into());
+    remote.identity.account_id = Some("workspace-synthetic-remote".into());
+    remote.identity.person_id = Some("person-synthetic-remote".into());
+    store.remote_add_audited(&remote).unwrap();
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "broca",
+            SelectorKind::Exact,
+            "chatgpt:openai",
+            GrantOperation::List,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let snapshot = store
+        .scoped_inventory_snapshot(
+            crate::store::ScopedInventoryCaller::Principal {
+                kind: "reserved",
+                id: "broca",
+            },
+            &crate::store::DeclaredGrantSet::empty(),
+            false,
+        )
+        .unwrap()
+        .unwrap()
+        .list;
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|row| row.id == "chatgpt:openai")
+        .unwrap();
+    let identity = row.identity.as_ref().unwrap();
+    assert_eq!(
+        identity.account_id.as_deref(),
+        Some("workspace-synthetic-remote")
+    );
+    assert_eq!(identity.person_id, None);
 }
 
 #[test]
@@ -3885,7 +4092,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 77);
+    assert_eq!(newest_migration_version(), 79);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),
@@ -4020,9 +4227,9 @@ fn sharing_reconcile_noop_does_not_signal_or_change_audit_or_generation() {
     }];
     for (wanted, expected) in [
         (&[][..], (0, 0)),
-        (&members[..], (2, 0)),
+        (&members[..], (3, 0)),
         (&members[..], (0, 0)),
-        (&[][..], (0, 2)),
+        (&[][..], (0, 3)),
         (&[][..], (0, 0)),
     ] {
         let grants = store.list_member_grants().unwrap();
@@ -4065,15 +4272,18 @@ fn sharing_reconcile_noop_does_not_signal_or_change_audit_or_generation() {
 fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
     use crate::federation::VaultSharingMember;
     let (_root, store) = rig("sharing-one-change", 244);
-    // The operator owns remote_read, so only the secret_use grant is switch-owned.
-    store
-        .create_member_grant_audited(
-            HOME,
+    // The operator owns the previous grant set, leaving only connector remote_read to reconcile.
+    for (operation, selector) in [
+        (
             MemberGrantOperation::RemoteRead,
-            &MemberGrantSelector::Category("llm-provider".into()),
-            "operator-pair",
-        )
-        .unwrap();
+            MemberGrantSelector::Category("llm-provider".into()),
+        ),
+        (MemberGrantOperation::SecretUse, MemberGrantSelector::None),
+    ] {
+        store
+            .create_member_grant_audited(HOME, operation, &selector, "operator-pair")
+            .unwrap();
+    }
     let members = [VaultSharingMember {
         member_id: HOME.into(),
         pairing_id: "pair-one".into(),
@@ -4097,13 +4307,28 @@ fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
         assert_eq!(audit.last().unwrap().op, op.as_str());
         assert_eq!(audit.last().unwrap().actor, "vault");
         assert_eq!(store.verify_audit_chain().unwrap(), None);
+        let grants = store.list_member_grants().unwrap();
+        let connector = grants.iter().find(|grant| {
+            grant.operation == MemberGrantOperation::RemoteRead
+                && grant.selector == MemberGrantSelector::Category("connector".into())
+        });
+        if op == AuditOp::MemberGrantCreate {
+            let connector = connector.expect("connector grant was not reconciled");
+            assert_eq!(connector.member_id, HOME);
+            assert_eq!(connector.pairing_id, "pair-one");
+            assert_eq!(
+                connector.source,
+                crate::federation::MemberGrantSource::SharingSwitch
+            );
+        } else {
+            assert!(connector.is_none());
+        }
     }
     let remaining = store.list_member_grants().unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(
-        remaining[0].source,
-        crate::federation::MemberGrantSource::Operator
-    );
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining
+        .iter()
+        .all(|grant| grant.source == crate::federation::MemberGrantSource::Operator));
 }
 
 #[test]
@@ -4146,7 +4371,7 @@ fn sharing_reconcile_rolls_back_every_grant_and_audit_on_panic_or_second_audit_f
             assert_eq!(writes, 1);
         } else {
             let trigger = if replacing {
-                "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_revoke' AND (SELECT count(*) FROM member_grants) = 0 BEGIN SELECT RAISE(ABORT, 'second revoke audit failed'); END;"
+                "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_revoke' AND (SELECT count(*) FROM member_grants) = 1 BEGIN SELECT RAISE(ABORT, 'second revoke audit failed'); END;"
             } else {
                 "CREATE TRIGGER fail_second_sharing_audit BEFORE INSERT ON audit_log WHEN NEW.op = 'member_grant_create' AND (SELECT count(*) FROM member_grants) = 2 BEGIN SELECT RAISE(ABORT, 'second grant audit failed'); END;"
             };

@@ -35,9 +35,12 @@ pub mod operator_admission;
 #[cfg(all(not(test), feature = "test-support"))]
 #[path = "../tests/support/operator_confirmation.rs"]
 pub mod operator_confirmation;
+#[cfg(test)]
+#[path = "../tests/support/phone_sample_pin.rs"]
+mod phone_sample_pin;
 mod plan_warnings;
 #[cfg(test)]
-#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+#[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 pub mod secret_phone;
 pub mod secret_use;

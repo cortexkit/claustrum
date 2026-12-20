@@ -309,6 +309,7 @@ fn local_key(store: &EncryptedStore) -> String {
         credential_id: ID.into(),
         this_computer_only: true,
         incarnation: None,
+        items: None,
     };
     apply(store, mark, "manage-fixture", ApprovalContext::Exempt).unwrap();
     local_incarnation(store, ID)

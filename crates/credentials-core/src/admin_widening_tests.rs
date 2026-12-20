@@ -29,6 +29,130 @@ fn op(name: &str, mut fields: Value) -> AdminOpBody {
 }
 
 #[test]
+fn only_the_v2_mark_and_clearing_can_prompt_for_this_computer_only() {
+    let setter = |v: u32, value: bool| {
+        op(
+            "set_this_computer_only",
+            json!({"v": v, "credential_id": KEY, "this_computer_only": value}),
+        )
+    };
+    assert_eq!(setter(1, true).widening_class(), WideningClass::Never);
+    assert_eq!(setter(2, true).widening_class(), WideningClass::Conditional);
+    assert_eq!(
+        setter(1, false).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(
+        setter(2, false).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(setter(2, true).keeps_only_here(), Some(KEY));
+    assert_eq!(setter(1, true).keeps_only_here(), None);
+    assert_eq!(setter(2, false).keeps_only_here(), None);
+    // Only setting the mark with v2 takes a reviewed set.
+    let items = json!([{"item_id": "a".repeat(32), "version": 1}]);
+    let with_items = |v: u32, value: bool| {
+        op(
+            "set_this_computer_only",
+            json!({"v": v, "credential_id": KEY, "this_computer_only": value, "items": items}),
+        )
+    };
+    assert!(with_items(2, true).validate_sync_items().is_ok());
+    assert!(with_items(2, false).validate_sync_items().is_err());
+    assert!(!with_items(1, true).has_valid_schema_version());
+    assert!(with_items(2, true).has_valid_schema_version());
+    // A key with no live sync items keeps the mark local and needs no confirmation.
+    let (_dir, store) = rig();
+    store.create(KEY, &api_record()).unwrap();
+    assert!(store
+        .plan_admin_widening(&setter(2, true), &[])
+        .effects
+        .is_empty());
+}
+
+#[test]
+fn the_secret_setter_prompts_to_clear_a_mark_but_not_to_mark_a_never_synced_secret() {
+    let setter = |name: &str, value: bool| {
+        op(
+            "secret_set_this_computer_only",
+            json!({"v": 1, "name": name, "this_computer_only": value}),
+        )
+    };
+    assert_eq!(
+        setter("plain", true).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(
+        setter("plain", false).widening_class(),
+        WideningClass::Conditional
+    );
+    assert_eq!(
+        setter("plain", true).keeps_secret_only_here(),
+        Some("plain")
+    );
+    assert_eq!(setter("plain", false).keeps_secret_only_here(), None);
+    assert_eq!(setter("plain", true).keeps_only_here(), None);
+    // Only setting the mark takes a reviewed set.
+    let items = json!([{"item_id": "a".repeat(32), "version": 1}]);
+    let with_items = |value: bool| {
+        op(
+            "secret_set_this_computer_only",
+            json!({"v": 1, "name": "plain", "this_computer_only": value, "items": items}),
+        )
+    };
+    assert!(with_items(true).validate_sync_items().is_ok());
+    assert!(with_items(false).validate_sync_items().is_err());
+
+    let (_dir, store) = rig();
+    put_secret(&store, "plain", false);
+    put_secret(&store, MARKED_SECRET, true);
+    // No live sync items: marking stays local and needs no confirmation.
+    assert!(store
+        .plan_admin_widening(&setter("plain", true), &[])
+        .effects
+        .is_empty());
+    // Clearing an unmarked secret changes nothing; clearing a marked one lets it sync.
+    assert!(store
+        .plan_admin_widening(&setter("plain", false), &[])
+        .effects
+        .is_empty());
+    let plan = store.plan_admin_widening(&setter(MARKED_SECRET, false), &[]);
+    assert_eq!(plan.effects.len(), 1);
+}
+
+const MARKED_SECRET: &str = "marked-fixture";
+
+fn put_secret(store: &EncryptedStore, name: &str, this_computer_only: bool) {
+    use base64::Engine as _;
+    let material = crate::agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+        b"fixture".to_vec(),
+    ));
+    let put = crate::agent_secret::SecretPut {
+        name: name.into(),
+        kind: "agent_api_key".into(),
+        host: Some("x.test".into()),
+        path_prefix: None,
+        location: Some("authorization_bearer".into()),
+        origin: None,
+        rules: None,
+        origins: None,
+        program: None,
+        r#use: None,
+        targets: None,
+        material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(crate::agent_secret::deposit_plaintext(&material).expose()),
+    };
+    store
+        .secret_put_approved(
+            &put,
+            "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+            this_computer_only,
+        )
+        .unwrap();
+}
+
+#[test]
 fn approval_preview_serialization_blanks_all_secret_material() {
     let payload = b"payload sentinel";
     let record = crate::VaultRecord::new_oauth(
@@ -183,10 +307,11 @@ fn every_admin_variant_matches_the_widening_table() {
     store
         .record_safety_raises(crate::settings::SafetySettings::STRICT)
         .unwrap();
+    put_secret(&store, MARKED_SECRET, true);
     let rows = [
         (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
         (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move set_charge_basis"),
-        (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set"),
+        (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set secret_set_this_computer_only"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
@@ -245,6 +370,11 @@ fn every_admin_variant_matches_the_widening_table() {
                 }
                 "set_charge_basis" => fields["charge_basis"] = json!("subscription_included"),
                 "set_this_computer_only" => fields["this_computer_only"] = json!(true),
+                // Clearing a marked secret's mark lets it sync, which always prompts.
+                "secret_set_this_computer_only" => {
+                    fields["name"] = json!(MARKED_SECRET);
+                    fields["this_computer_only"] = json!(false);
+                }
                 "store" | "store_with_media_choice" => fields["mode"] = json!({"kind": "create"}),
                 "secret_home_set" => fields["home"] = json!("self"),
                 "recovery.passkey_phone_request" | "recovery.passkey_phone_status" => {

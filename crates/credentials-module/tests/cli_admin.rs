@@ -9992,6 +9992,77 @@ fn secret_put_and_delete_accept_the_name_as_a_flag() {
 }
 
 #[test]
+fn secret_this_computer_only_marks_on_put_or_later_and_list_shows_the_mark() {
+    let vault = GrantCliVault::new("secret-this-computer-only");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
+    let put = |name: &str, marked: bool| {
+        let mut args = vec![
+            "secret",
+            "put",
+            name,
+            "--kind",
+            "api-key",
+            "--host",
+            "x.test",
+            "--material-file",
+            file.to_str().unwrap(),
+        ];
+        if marked {
+            args.push("--this-computer-only");
+        }
+        let output = vault.run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    put("marked-key", true);
+    put("plain-key", false);
+    let listed = |name: &str| {
+        let list = vault.run(&["secret", "list"]);
+        assert!(list.status.success());
+        String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .to_owned()
+    };
+    assert!(listed("marked-key").ends_with("  (this computer only)"));
+    assert!(!listed("plain-key").contains("this computer only"));
+
+    // A secret that never synced is marked without a confirmation.
+    let mark = vault.run(&["secret", "this-computer-only", "--name", "plain-key"]);
+    assert!(
+        mark.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mark.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&mark.stdout).trim(),
+        "secret plain-key: this_computer_only=true"
+    );
+    assert!(listed("plain-key").ends_with("  (this computer only)"));
+
+    // A local program never syncs, so the CLI refuses the flag before reading material.
+    let local = vault.run(&[
+        "secret",
+        "put",
+        "sudo-key",
+        "--kind",
+        "local-program",
+        "--program",
+        "sudo",
+        "--target",
+        "root",
+        "--this-computer-only",
+    ]);
+    assert!(!local.status.success());
+    assert!(String::from_utf8_lossy(&local.stderr).contains("does not apply to a local program"));
+}
+
+#[test]
 fn secret_put_refuses_a_material_file_that_is_not_0600_or_is_malformed_without_naming_its_content()
 {
     let vault = GrantCliVault::new("secret-put-file-rules");
@@ -10907,8 +10978,17 @@ fn drive_anthropic_oauth_login(
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    while let Ok(line) = rx.try_recv() {
-        output.push_str(&line);
+    // The child has exited, but the reader thread may not have forwarded its last
+    // lines yet. Drain until the reader hangs up at end of output, not until the
+    // channel is momentarily empty, or the final "logged in" line can be lost.
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) => output.push_str(&line),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("login output did not end after exit; output so far: {output}")
+            }
+        }
     }
     let stderr = stderr_thread.join().unwrap();
     let combined = output + &stderr;
@@ -11442,7 +11522,7 @@ fn member_list_shows_sources_and_revoke_refuses_switch_grants() {
         text.lines()
             .filter(|line| line.contains("source sharing_switch"))
             .count(),
-        2,
+        3,
         "{text}"
     );
     assert_eq!(
@@ -11454,6 +11534,7 @@ fn member_list_shows_sources_and_revoke_refuses_switch_grants() {
     );
     for (operation, selector) in [
         ("remote_read", vec!["--category", "llm-provider"]),
+        ("remote_read", vec!["--category", "connector"]),
         ("secret_use", vec![]),
     ] {
         let mut args = vec![

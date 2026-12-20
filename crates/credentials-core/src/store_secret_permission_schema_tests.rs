@@ -71,7 +71,7 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     EncryptedStore::migrate(&db).unwrap();
     assert_eq!(snapshot(), before);
     db.with_conn(|conn| {
-        assert_eq!(read_schema_version(conn)?, 77);
+        assert_eq!(read_schema_version(conn)?, 79);
         assert_eq!(
             rows(conn, "SELECT mode FROM secret_permission_state")?,
             [vec![Value::Text("forwarded".into())]]

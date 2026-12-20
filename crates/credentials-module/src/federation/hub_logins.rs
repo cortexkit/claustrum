@@ -2,7 +2,9 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use credentials_core::{
-    federation::{validate_remote_watch_row, RemoteHomeState, RemoteWatchRow},
+    federation::{
+        keep_valid_home_person_id, validate_remote_watch_row, RemoteHomeState, RemoteWatchRow,
+    },
     hub_counters::HubGeneration,
     kem,
     plan_detection::DetectedPlan,
@@ -142,6 +144,7 @@ pub(super) fn decode_rows(
             home_version: login.home_version,
             condition: None,
         };
+        keep_valid_home_person_id(&mut row);
         let result = login
             .condition
             .map(decode_condition)

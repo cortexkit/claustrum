@@ -32,6 +32,9 @@ mod charge_basis_connectors_samples;
 #[path = "this_computer_only_admin.rs"]
 mod this_computer_only_admin;
 
+#[path = "this_computer_only_desktop_samples.rs"]
+mod this_computer_only_desktop_samples;
+
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
@@ -56,7 +59,7 @@ fn historical_status_projection(result: &mut Value) {
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 const ID: &str = "apikey:operator-fixture";
-const SEED: u8 = 89;
+pub(super) const SEED: u8 = 89;
 const DESKTOP: &str = "alfonso-desktop";
 
 pub(super) struct Rig {
@@ -240,6 +243,18 @@ impl Rig {
     pub(super) async fn bind_desktop(&self) {
         self.bind(EPOCH, Principal::Direct, Some(DESKTOP), None)
             .await;
+    }
+
+    pub(super) async fn bind_basal(&self) {
+        self.bind(
+            EPOCH,
+            Principal::Reserved {
+                module_id: "basal".into(),
+            },
+            None,
+            None,
+        )
+        .await;
     }
 
     pub(super) async fn request(&self, method: &str, params: Value) -> Frame {
@@ -1015,6 +1030,44 @@ async fn operator_op_agent_secret_put_does_not_echo_material_in_debug_or_errors(
         "permanent",
         "The operation parameters are invalid.",
     );
+}
+
+#[tokio::test]
+async fn operator_op_applies_agent_secret_put_v3_like_v2() {
+    let rig = Rig::new(vec![]);
+    rig.bind_desktop().await;
+    let audit = rig.store.read_audit(None).unwrap();
+    // admin.secret_put v3 (a marked create) is dispatched like v2, so a body the
+    // apply refuses gets the refusal v2 gets, rather than `operator_op_not_allowed`.
+    // The desktop samples record a successful marked create.
+    let v2 = json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key",
+        "host":"x.test","location":"authorization_bearer","material_b64url":"inert"});
+    let expected: Value =
+        serde_json::from_slice(&rig.request(OP_OPERATOR_OP, v2.clone()).await.body).unwrap();
+    assert!(
+        expected["result"]["error"]["code"].is_string(),
+        "{expected}"
+    );
+    assert_ne!(
+        expected["result"]["error"]["code"],
+        "operator_op_not_allowed"
+    );
+    for mark in [Some(true), None] {
+        let mut body = v2.clone();
+        body["v"] = json!(3);
+        if let Some(mark) = mark {
+            body["this_computer_only"] = json!(mark);
+        }
+        let reply: Value =
+            serde_json::from_slice(&rig.request(OP_OPERATOR_OP, body).await.body).unwrap();
+        assert_eq!(reply, expected);
+    }
+    let secrets: i64 = rig
+        .db()
+        .query_row("SELECT count(*) FROM agent_secrets", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(secrets, 0);
+    assert_eq!(rig.store.read_audit(None).unwrap(), audit);
 }
 
 async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {

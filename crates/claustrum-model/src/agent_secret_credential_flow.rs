@@ -7,6 +7,8 @@ use serde_json::json;
 
 pub const FLOW_CREDENTIAL_STATEMENT_TAG: &[u8] = b"ck-secret-flow-credential-statement/v1";
 pub const FLOW_CONNECT_STATEMENT_TAG: &[u8] = b"ck-secret-flow-connect-statement/v1";
+pub const FLOW_CREDENTIAL_STATEMENT_FLEET_TAG: &[u8] = b"ck-secret-flow-credential-statement/v2";
+pub const FLOW_CONNECT_STATEMENT_FLEET_TAG: &[u8] = b"ck-secret-flow-connect-statement/v2";
 
 /// Selector requests reserve the credential and connect tags as flow ids.
 /// Name-form requests keep their existing tag checks.
@@ -15,7 +17,13 @@ pub fn validate_credential_flow_id(
     has_selector: bool,
 ) -> Result<(), ValidationError> {
     if has_selector
-        && [FLOW_CREDENTIAL_STATEMENT_TAG, FLOW_CONNECT_STATEMENT_TAG].contains(&flow_id.as_bytes())
+        && [
+            FLOW_CREDENTIAL_STATEMENT_TAG,
+            FLOW_CONNECT_STATEMENT_TAG,
+            FLOW_CREDENTIAL_STATEMENT_FLEET_TAG,
+            FLOW_CONNECT_STATEMENT_FLEET_TAG,
+        ]
+        .contains(&flow_id.as_bytes())
     {
         return Err(ValidationError::InvalidParams);
     }
@@ -28,10 +36,12 @@ pub enum FlowCredentialSelector<'a> {
     Credential {
         id: &'a str,
         incarnation: &'a str,
+        fleet: bool,
     },
     Connect {
         provider: &'a str,
         connect_ref: &'a str,
+        fleet: bool,
     },
 }
 
@@ -68,19 +78,34 @@ pub fn credential_flow_approval_statement(
         return Err(InvalidParams);
     }
 
-    let (tag, key, subject) = match selector {
-        FlowCredentialSelector::Credential { id, incarnation } => (
-            FLOW_CREDENTIAL_STATEMENT_TAG,
+    let (tag, key, subject, fleet) = match selector {
+        FlowCredentialSelector::Credential {
+            id,
+            incarnation,
+            fleet,
+        } => (
+            if fleet {
+                FLOW_CREDENTIAL_STATEMENT_FLEET_TAG
+            } else {
+                FLOW_CREDENTIAL_STATEMENT_TAG
+            },
             "credential",
             json!({"id": id, "incarnation": incarnation, "name": name}),
+            fleet,
         ),
         FlowCredentialSelector::Connect {
             provider,
             connect_ref,
+            fleet,
         } => (
-            FLOW_CONNECT_STATEMENT_TAG,
+            if fleet {
+                FLOW_CONNECT_STATEMENT_FLEET_TAG
+            } else {
+                FLOW_CONNECT_STATEMENT_TAG
+            },
             "connect",
             json!({"connect_ref": connect_ref, "name": name, "provider": provider}),
+            fleet,
         ),
     };
     let tag = std::str::from_utf8(tag).map_err(|_| InvalidParams)?;
@@ -99,6 +124,9 @@ pub fn credential_flow_approval_statement(
         "v": tag,
     });
     statement[key] = subject;
+    if fleet {
+        statement["mode"] = json!("fleet");
+    }
     // The keys are fixed ASCII and the only numbers are exact integers, so sorted
     // keys and serde_json's compact string escaping produce RFC 8785 bytes.
     statement.sort_all_objects();
@@ -122,10 +150,12 @@ mod tests {
     const CRED: FlowCredentialSelector<'_> = FlowCredentialSelector::Credential {
         id: "tokenkey:appstoreconnect:release",
         incarnation: INCARNATION,
+        fleet: false,
     };
     const CONNECT: FlowCredentialSelector<'_> = FlowCredentialSelector::Connect {
         provider: "appstoreconnect",
         connect_ref: "card:crash.1",
+        fleet: false,
     };
 
     fn flow(flow_id: &str) -> FlowIdentity {
@@ -208,6 +238,8 @@ mod tests {
         for tag in [
             "ck-secret-flow-credential-statement/v1",
             "ck-secret-flow-connect-statement/v1",
+            "ck-secret-flow-credential-statement/v2",
+            "ck-secret-flow-connect-statement/v2",
         ] {
             let flow = flow(tag);
             let err = ValidationError::InvalidParams;

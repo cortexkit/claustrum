@@ -1,4 +1,5 @@
-//! Google-family login wire helpers shared by the offline CLI.
+//! Google-family login wire helpers shared by the CLI and the vault daemon's
+//! desktop sign-in.
 //!
 //! Gemini CLI and Antigravity use public installed-app clients. This module keeps
 //! those provider-specific constants together with the Code Assist project

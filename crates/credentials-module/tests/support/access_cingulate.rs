@@ -175,6 +175,9 @@ fn page(cursor: i64, records: Vec<Value>) -> Reply {
 
 const MIGRATION_MACHINE: &str = "0000000000000000000000000000000a";
 const MIGRATION_FLEET: &str = "0000000000000000000000000000000f";
+const MIGRATION_MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
+const SAMPLE_MACHINE: &str = "0000000000000000000000000000000b";
+const SAMPLE_MEMBER: &str = MIGRATION_MEMBER;
 
 fn fleet_agent_catalog(capabilities: &[&str]) -> Vec<Value> {
     vec![json!({"module_id":"cingulate", "capabilities":{"provides":capabilities}})]
@@ -217,6 +220,13 @@ fn seed_review_key(f: &Fixture) {
 
 fn fleet_agent_card_seed(f: &Fixture) {
     seed_review_key(f);
+    f.rig
+        .store
+        .set_federation_self_member_audited(
+            MIGRATION_MEMBER,
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
     f.rig.db().execute_batch(&format!(
         "UPDATE secret_permission_state SET mode='fleet';
          INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','{MIGRATION_FLEET}',0);"
@@ -256,9 +266,13 @@ fn review_key_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now
 }
 
 fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
+    fleet_use_reply_on_machine(f, MIGRATION_MACHINE, params, now)
+}
+
+fn fleet_use_reply_on_machine(f: &Fixture, machine: &str, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_on_machine(
         &f.rig.store,
-        Some(MIGRATION_MACHINE),
+        Some(machine),
         Some(&subc_protocol::Principal::Reserved {
             module_id: "aft".into(),
         }),
@@ -269,6 +283,33 @@ fn fleet_use_reply(f: &Fixture, params: &Value, now: i64) -> Value {
         panic!("expected a secret.use reply");
     };
     reply
+}
+
+fn assert_distinct_computer_ids(statement: &[u8], machine: &Value) {
+    let statement: Value = serde_json::from_slice(statement).unwrap();
+    let member = statement["member_id"].as_str().unwrap();
+    assert_ne!(
+        member.strip_prefix("fed-computer:").unwrap(),
+        machine.as_str().unwrap(),
+        "recorded machine id matches the federation member suffix"
+    );
+}
+
+fn assert_no_fleet_use_rows(db: &rusqlite::Connection) {
+    for table in [
+        "secret_agent_cards",
+        "secret_prepared_records",
+        "secret_filed_requests",
+        "secret_pending_requests",
+        "secret_head_stamps",
+    ] {
+        let rows: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0, "unexpected rows in {table}");
+    }
 }
 
 async fn fleet_agent_card_pass(f: &Fixture, ack: &mut Option<i64>) {
@@ -613,7 +654,11 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
     let head = fleet_agent_card_head("H", 1);
     let child = |scope, kind| {
         let mut attributes = ScopeAttributes::new();
-        attributes.on_behalf_of_agent = Some("review-agent".into());
+        if kind == ScopeKind::Worker {
+            attributes.on_behalf_of_agent = Some("review-agent".into());
+        } else {
+            attributes.agent_id = Some("review-agent".into());
+        }
         ScopeStamp::new(owner.clone(), scope, 1, kind)
             .with_parent(Some(ScopeParent::new(owner.clone(), "H", 1)))
             .with_parent_state(Some(ParentState::Linked))

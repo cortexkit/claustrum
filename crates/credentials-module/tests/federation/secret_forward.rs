@@ -43,8 +43,8 @@ use serde_json::{json, Value};
 use subc_protocol::Principal;
 
 use crate::support::{
-    catalogue_kind, production_catalogue, HomeStore, Ledger, OpKind, Reply, Responder,
-    SharedCallosumStandIn, TwoVaults, VaultFixture, FAKE_ADAPTERS, TARGET_MODULE,
+    answer_on_test_runtime, catalogue_kind, production_catalogue, HomeStore, Ledger, OpKind, Reply,
+    Responder, SharedCallosumStandIn, TwoVaults, VaultFixture, FAKE_ADAPTERS, TARGET_MODULE,
 };
 
 #[path = "secret_lifecycle.rs"]
@@ -324,13 +324,15 @@ struct HomeLine {
 
 impl HomeLine {
     fn responder(self) -> Responder {
+        let test_runtime = tokio::runtime::Handle::current();
         Responder(Arc::new(move |params: Value| {
             let line = self.clone();
-            Box::pin(async move { line.answer(params).await })
+            let test_runtime = test_runtime.clone();
+            Box::pin(async move { line.answer(&test_runtime, params).await })
         }))
     }
 
-    async fn answer(&self, mut params: Value) -> Reply {
+    async fn answer(&self, test_runtime: &tokio::runtime::Handle, mut params: Value) -> Reply {
         let step = self
             .script
             .lock()
@@ -339,14 +341,14 @@ impl HomeLine {
             .unwrap_or(Step::Forward);
         let aad = params["aad"].as_str().unwrap_or_default().to_string();
         match step {
-            Step::Forward => self.serve(OP_SECRET_USE, &params).await,
+            Step::Forward => self.serve(test_runtime, OP_SECRET_USE, &params).await,
             Step::AlterAtHome(field) => {
                 params["aad"] = json!(alter_aad(&aad, field));
-                self.serve(OP_SECRET_USE, &params).await
+                self.serve(test_runtime, OP_SECRET_USE, &params).await
             }
             Step::AlterNamePresenceAtHome => {
                 params["aad"] = json!(toggle_aad_name(&aad));
-                self.serve(OP_SECRET_USE, &params).await
+                self.serve(test_runtime, OP_SECRET_USE, &params).await
             }
             Step::SealedOver(field) => Reply::Ok(sealed_reply(
                 &self.home_pem,
@@ -373,24 +375,38 @@ impl HomeLine {
         }
     }
 
-    async fn serve(&self, method: &str, params: &Value) -> Reply {
+    /// A's answer to `method` as the attested member, computed on `test_runtime`, the
+    /// runtime of the test that installed the handler (see [`answer_on_test_runtime`]).
+    async fn serve(
+        &self,
+        test_runtime: &tokio::runtime::Handle,
+        method: &'static str,
+        params: &Value,
+    ) -> Reply {
         let home = self.home.upgrade().expect("the serving home is running");
-        match home.serve(&self.member, method, params).await {
-            HomeAnswer::Reply(body) => Reply::Ok(body),
-            HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
-        }
+        let member = self.member.clone();
+        let params = params.clone();
+        answer_on_test_runtime(test_runtime, async move {
+            match home.serve(&member, method, &params).await {
+                HomeAnswer::Reply(body) => Reply::Ok(body),
+                HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
+            }
+        })
+        .await
     }
 }
 
 /// Route `method` calls on `callosum` to `home` as the attested `member`.
 fn route_to_home(callosum: &SharedCallosumStandIn, method: &'static str, line: &HomeLine) {
     let line = line.clone();
+    let test_runtime = tokio::runtime::Handle::current();
     callosum.answer(
         TARGET_MODULE,
         method,
         Reply::Handler(Responder(Arc::new(move |params: Value| {
             let line = line.clone();
-            Box::pin(async move { line.serve(method, &params).await })
+            let test_runtime = test_runtime.clone();
+            Box::pin(async move { line.serve(&test_runtime, method, &params).await })
         }))),
     );
 }
@@ -1147,6 +1163,7 @@ async fn flow_entry_release_remote_revoke_commits_locally_before_forward_and_ret
     let handler = Arc::clone(&offline);
     let home = Arc::downgrade(&rig.home);
     let member = rig.requester();
+    let test_runtime = tokio::runtime::Handle::current();
     rig.vaults.callosum.answer(
         TARGET_MODULE,
         OP_SECRET_REVOKE_FLOW_GRANTS,
@@ -1154,19 +1171,24 @@ async fn flow_entry_release_remote_revoke_commits_locally_before_forward_and_ret
             let offline = handler.load(Ordering::SeqCst);
             let home = home.clone();
             let member = member.clone();
+            let test_runtime = test_runtime.clone();
             Box::pin(async move {
                 if offline {
                     return Reply::RouteRefusal("unknown_method".into());
                 }
-                match home
-                    .upgrade()
-                    .unwrap()
-                    .serve(&member, OP_SECRET_REVOKE_FLOW_GRANTS, &params)
-                    .await
-                {
-                    HomeAnswer::Reply(reply) => Reply::Ok(reply),
-                    HomeAnswer::InvalidParams(_) => Reply::RouteRefusal("invalid_params".into()),
-                }
+                let home = home.upgrade().unwrap();
+                answer_on_test_runtime(&test_runtime, async move {
+                    match home
+                        .serve(&member, OP_SECRET_REVOKE_FLOW_GRANTS, &params)
+                        .await
+                    {
+                        HomeAnswer::Reply(reply) => Reply::Ok(reply),
+                        HomeAnswer::InvalidParams(_) => {
+                            Reply::RouteRefusal("invalid_params".into())
+                        }
+                    }
+                })
+                .await
             })
         }))),
     );

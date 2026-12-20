@@ -434,7 +434,7 @@ fn a_saved_key_row_signs_the_destination_bytes_of_the_published_vector() {
 }
 
 #[tokio::test]
-async fn a_connection_item_keeps_todays_statement_in_both_modes_and_needs_connect_unbound() {
+async fn a_connection_item_marks_only_fleet_mode_and_needs_connect_when_unbound() {
     let call = call("anthropic", "/v1");
     let selector = provider("anthropic", Some("new-key"));
     let statement = |reply: &Value| -> Value {
@@ -448,13 +448,18 @@ async fn a_connection_item_keeps_todays_statement_in_both_modes_and_needs_connec
         statement
     };
     let (_forwarded_root, forwarded) = setup("forwarded-flow-connection");
-    let today = ask_entry(&forwarded, &call, &selector, true, NOW).unwrap();
+    let reply = ask_entry(&forwarded, &call, &selector, true, NOW).unwrap();
+    let mut expected = statement(&reply);
+    assert_eq!(expected["v"], "ck-secret-flow-connect-statement/v1");
+    assert!(expected.get("mode").is_none());
+    expected["v"] = json!("ck-secret-flow-connect-statement/v2");
+    expected["mode"] = json!("fleet");
 
     let (_root, store) = fleet_setup("fleet-flow-connection");
     for declared in [true, false] {
         let reply = ask_entry(&store, &call, &selector, declared, NOW).unwrap();
         assert_eq!(reply["status"], "approval_required");
-        assert_eq!(statement(&reply), statement(&today));
+        assert_eq!(statement(&reply), expected);
     }
     let reply = ask_entry(&store, &call, &selector, true, NOW).unwrap();
     approve(&store, &reply);

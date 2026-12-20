@@ -571,7 +571,7 @@ impl std::fmt::Display for CliError {
             CliError::Approval(ApprovalRefusal::Stale) => f.write_str("refused: approval_stale"),
             CliError::Approval(ApprovalRefusal::RequiresVault) => f.write_str(
                 "refused: approval_requires_vault: this change gives something new access and needs \
-                 this computer's check; start the vault module and run the command again",
+                 you to verify it's you; start the vault module and run the command again",
             ),
         }
     }
@@ -827,7 +827,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             return (
                 cli_support::secret_cli::flag_spec(subcommand)
                     .map_or(&[][..], |(values, _)| values),
-                &[],
+                cli_support::secret_cli::bool_flags(subcommand),
             )
         }
         "ssh-key" if subcommand == "allow" => return (&["--target"], &[]),
@@ -1271,7 +1271,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      usage: ck auth <verb> [flags]\n\
      \n\
      verbs:\n\
-           login               OAuth incl. MCP/Slack, keys; picker also enrolls gateways\n\
+           login               OAuth and keys; picker also enrolls gateways\n\
        logout              stop serving (picker with no flags at a terminal)\n\
         remove              delete a credential on every computer that syncs it\n\
          status              vault health, applied settings, recovery and inventory\n\
@@ -1606,7 +1606,11 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              Vault-native first-party login — mints an INDEPENDENT credential the vault\n\
-             solely custodies (no dual-custody rotation race).\n\
+              solely custodies (no dual-custody rotation race).\n\
+              \n\
+              For --provider mcp, the vault uses the CortexKit client document when\n\
+              the server advertises support for client documents. Otherwise it uses\n\
+              dynamic registration if the server offers it.\n\
              \n\
              Anthropic, OpenAI, xAI and Google-family browser OAuth ask where you will\n\
              approve before showing the URL. On this computer, a CLI-local loopback\n\
@@ -2022,12 +2026,13 @@ fn help_verb(verb: &str) -> String {
                If the id's service contains -gw-, no defaults are inherited and\n\
                --provider-id is a usage error; use ck auth set-providers instead.\n\
                Use ck auth login to add a provider key, with a check where available.\n\
-               When replacing a key used by automations, confirm on the computer to\n\
-               keep them working. Without that check, they need fresh approval.\n\
+               When replacing a key used by automations, verify it's you on this computer\n\
+               to keep them working. Without that check, they need fresh approval.\n\
                Replacing a synced key changes it on all your computers. Resolve different\n\
                 live values first. The CLI reads the latest set without an extra flag.\n\
-                --this-computer-only marks the key in the same write; it refuses if\n\
-                this vault owns a sync item. Replacing a key keeps any existing mark.\n\
+                --this-computer-only marks the key in the same write. On a synced\n\
+                key it keeps the value here and deletes it from your other computers.\n\
+                Replacing a key keeps any existing mark.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\
@@ -2873,12 +2878,19 @@ fn attach_cli_sync_review(
         op,
         AdminOpBody::Remove { .. } | AdminOpBody::SecretDelete { .. }
     );
+    let keeps_only_here = op.keeps_only_here().is_some() || op.keeps_secret_only_here().is_some();
     if let Some((domain, id, items)) = op.sync_change_target() {
         if items.is_none() {
             *items = read(domain, id)?;
             if items.is_some() && !*warned {
-                let action = if removes { "removes" } else { "replaces" };
-                eprintln!("This change {action} the value on all your computers.");
+                if keeps_only_here {
+                    eprintln!(
+                        "This change keeps the value on this computer and deletes it from your other computers."
+                    );
+                } else {
+                    let action = if removes { "removes" } else { "replaces" };
+                    eprintln!("This change {action} the value on all your computers.");
+                }
                 *warned = true;
             }
         }

@@ -84,6 +84,9 @@ mod operator_confirmation;
 #[path = "../tests/support/operator_op.rs"]
 mod operator_op_tests;
 mod org_learner;
+#[cfg(test)]
+#[path = "../tests/support/phone_sample_pin.rs"]
+mod phone_sample_pin;
 mod plan_warnings;
 mod plugin_reads;
 mod policy_token;
@@ -98,7 +101,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 #[cfg(test)]
-#[path = "../tests/fixtures/secret-fleet-readers-v1/check.rs"]
+#[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 mod secret_phone;
 mod secret_switch_preflight;
@@ -272,6 +275,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     (
         "secret.revoke_flow_grants",
         "Stop an automation's use of secrets",
+    ),
+    (
+        "secret.flow_install_status",
+        "Check an automation's secret approvals",
     ),
     ("permissions.list", "List who can use sign-ins and keys"),
     ("connectors.list", "Show sign-ins and keys"),
@@ -2716,10 +2723,12 @@ async fn dispatch_request(
         };
     }
     // Sender admission precedes even phone/member parameter preflight.
-    if method
-        .as_ref()
-        .is_some_and(|r| matches!(r.method.as_str(), "secret.use" | "secret.ssh_sign"))
-        && !matches!(caller, federation::RouteCaller::Principal(_))
+    if method.as_ref().is_some_and(|r| {
+        matches!(
+            r.method.as_str(),
+            "secret.use" | "secret.ssh_sign" | "secret.flow_install_status"
+        )
+    }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
@@ -3328,6 +3337,32 @@ async fn serve_read_request(
         method if plugin_reads::is_op(method) => {
             return plugin_reads::serve(header, writer, surface, admin, method, &request.params)
                 .await;
+        }
+        "secret.flow_install_status" => {
+            let store = Arc::clone(surface.store());
+            match blocking_task(move || {
+                secret_use::serve_flow_install_status(
+                    &store,
+                    principal.as_ref(),
+                    &request.params,
+                    || chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .await?
+            {
+                secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
+                secret_use::UseAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid flow install status parameters",
+                    )
+                    .await;
+                }
+            }
         }
         method @ ("secret.use"
         | "secret.ssh_sign"
@@ -4212,6 +4247,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "installation-repositories/v1".to_owned(),
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
+            "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
         ],
@@ -4446,6 +4482,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "federation.manifest_watch".into(), description: Some("Follow changes to a paired computer's bot command list.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.flow_install_status".into(), description: Some("Check which secret approvals an automation has received on this vault.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.list".into(), description: Some("List which modules and plugins may use each sign-in, key or secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "github.installations".into(), description: Some("List the GitHub App installations connected to this account.".into()), kind: ManagementOperationKind::Query },
@@ -5115,6 +5152,7 @@ mod tests {
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
                 "flow-install-grants/v1",
+                "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
             ]
@@ -5187,6 +5225,7 @@ mod tests {
             "federation.manifest_watch",
             "secret.request_flow_approval",
             "secret.revoke_flow_grants",
+            "secret.flow_install_status",
             "permissions.list",
             "permissions.revoke",
             OP_OPERATOR_OP,
@@ -5206,6 +5245,7 @@ mod tests {
                     | connect_describe::OP
                     | "secret.list"
                     | "secret.home"
+                    | "secret.flow_install_status"
                     | "permissions.list"
                     | "manifest.latest"
                     | "manifest.watch"
@@ -5378,6 +5418,10 @@ mod tests {
             (
                 "secret.revoke_flow_grants",
                 "Stop an automation's use of secrets",
+            ),
+            (
+                "secret.flow_install_status",
+                "Check an automation's secret approvals",
             ),
             ("permissions.list", "List who can use sign-ins and keys"),
             ("connectors.list", "Show sign-ins and keys"),
@@ -11292,11 +11336,11 @@ mod tests {
                     .store()
                     .reconcile_vault_sharing_audited(&wanted)
                     .unwrap(),
-                if enabled { (2, 0) } else { (0, 0) }
+                if enabled { (3, 0) } else { (0, 0) }
             );
             assert_eq!(
                 surface.store().list_member_grants().unwrap().len(),
-                if enabled { 2 } else { 0 }
+                if enabled { 3 } else { 0 }
             );
             drop((surface, admin, poll));
         }
@@ -23613,14 +23657,26 @@ mod tests {
 
         let (surface, store, _db, _root) = tmp_surface_with_store(21);
 
-        // A faithful OpenAI access-token JWT carrying the nested claim path
-        // "https://api.openai.com/auth"."chatgpt_account_id" = "acct-e2e-7". Unsigned
-        // (claims decoding never verifies the signature; transport is the trust anchor).
-        let access_jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.\
-             eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC1lMmUtNyJ9fQ.\
-             sig";
+        // A faithful OpenAI access-token JWT carrying the nested workspace and person
+        // claims. Unsigned because claim decoding does not verify signatures; this test
+        // exercises identity delivered by the provider's authenticated HTTPS response.
+        let access_jwt = {
+            use base64::Engine as _;
+            let claims = serde_json::json!({
+                "sub": "different-top-level-subject",
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": "person-e2e-7",
+                    "user_id": "person-e2e-7",
+                    "chatgpt_account_id": "acct-e2e-7",
+                    "chatgpt_account_user_id": "person-e2e-7__acct-e2e-7"
+                }
+            });
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(claims.to_string().as_bytes());
+            format!("e30.{payload}.sig")
+        };
         let oauth = OAuthCredential {
-            access_token: access_jwt.to_string().into(),
+            access_token: access_jwt.clone().into(),
             refresh_token: "ref".to_string().into(),
             // Far-future expiry so the record is not stale and `get` serves it as-is
             // (no refresh, no network) — isolating the account_id surfacing.
@@ -23672,6 +23728,11 @@ mod tests {
             Some("acct-e2e-7"),
             "get must surface the ChatGPT account id parsed from the served access token"
         );
+        assert_eq!(
+            result.person_id.as_deref(),
+            Some("person-e2e-7"),
+            "get must surface the person from that same access token"
+        );
 
         let got_apikey = surface
             .get(
@@ -23690,6 +23751,90 @@ mod tests {
             apikey_result.account_id, None,
             "a record with no account-claim provider must not carry an account_id"
         );
+        assert_eq!(apikey_result.person_id, None);
+    }
+
+    /// A refresh commits a new access token before the read returns it. The person must
+    /// come from that new token, not from the sealed identity carried across refresh.
+    #[tokio::test]
+    async fn chatgpt_refresh_serves_the_new_tokens_person_id() {
+        use credentials_core::oauth::OAuthCredential;
+        use credentials_core::refresh_adapters::{
+            fixture::FixtureTransport, openai::OpenAiAdapter, HttpResponse,
+        };
+
+        let jwt = |person: &str| {
+            use base64::Engine as _;
+            let claims = serde_json::json!({
+                "https://api.openai.com/auth": {
+                    "chatgpt_user_id": person,
+                    "user_id": person,
+                    "chatgpt_account_id": "acct-refresh-synthetic",
+                    "chatgpt_account_user_id": format!("{person}__acct-refresh-synthetic")
+                }
+            });
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(claims.to_string().as_bytes());
+            format!("e30.{payload}.sig")
+        };
+        let (_surface, store, _db, _root) = tmp_surface_with_store(23);
+        let old_access = jwt("person-before-refresh");
+        let old = VaultRecord::new_oauth(
+            "test",
+            "openai",
+            OAuthCredential {
+                access_token: old_access.clone().into(),
+                refresh_token: "synthetic-refresh".to_string().into(),
+                expires_at_ms: Some(0),
+                token_url: "https://auth.openai.com/oauth/token".to_string(),
+                client_id: Some("app_x".to_string()),
+                client_secret: None,
+                scopes: Vec::new(),
+            },
+            old_access.into_bytes(),
+        );
+        store.create("chatgpt:openai", &old).unwrap();
+        let handle = credentials_core::store::mint_handle().unwrap();
+        store
+            .put_handle_hash(
+                &handle.hash,
+                "chatgpt:openai",
+                AuditCtx::admin(AuditOp::MintHandle),
+            )
+            .unwrap();
+        let new_access = jwt("person-after-refresh");
+        let http = Arc::new(FixtureTransport::new(vec![Ok(HttpResponse {
+            status: 200,
+            body: serde_json::to_vec(&serde_json::json!({
+                "access_token": new_access,
+                "refresh_token": "synthetic-rotated-refresh",
+                "expires_in": 86_400
+            }))
+            .unwrap(),
+        })]));
+        let engine = Arc::new(RefreshEngine::new(
+            Arc::clone(&store),
+            vec![Arc::new(OpenAiAdapter::new())],
+            http.clone(),
+        ));
+        let surface = ReadSurface::new(engine, FetchLimiter::new(Caps::default()));
+        let outcome = surface
+            .get(
+                1,
+                &read_surface::GetParams {
+                    handle: handle.raw.clone(),
+                    min_ttl_ms: None,
+                    force_refresh: true,
+                },
+            )
+            .await;
+        let read_surface::GetOutcome::Ok(result) = outcome else {
+            panic!("ChatGPT refresh must serve the replacement token");
+        };
+        assert_eq!(result.record_version, 2);
+        assert_eq!(result.account_id.as_deref(), Some("acct-refresh-synthetic"));
+        assert_eq!(result.person_id.as_deref(), Some("person-after-refresh"));
+        assert_eq!(http.requests().len(), 1);
     }
 
     /// End-to-end: `get` serves stored login-time identity (email + org_name +
@@ -24148,6 +24293,10 @@ mod tests {
     ///             status and a fixed reason; never any header, response body or error text
     ///   warn!     skipped declaration: module id and digest from the daemon's bind attestation, fixed reasons and indices; never entry values, grants_json or request fields
     ///   warn!     declaration persistence failure: module id and digest from the daemon's bind attestation and fixed text; never entry values, grants_json or request fields
+    ///   info!     reserved module bind attestation, once per module and outcome: module
+    ///             id, the attested claim, first-party flag and origin, whether a
+    ///             declaration was present and whether it was admitted; never the
+    ///             declaration body, its digest or any token
     ///   warn!     invalid settings references: module id, approved generation and
     ///             fixed text only; never reference values
     ///   warn!     settings reference persistence failure: module id and approved
@@ -24195,6 +24344,7 @@ mod tests {
     /// GitHub repository access warns on a malformed outbound request (code and
     /// status only) or a rejected clone token (code, installation id, validated
     /// repository name only). Neither site includes the relay body or token.
+    /// MCP login warns on client document drift with only the received SHA-256.
     ///
     /// The count makes a new site impossible to add without editing this test, which puts
     /// the question in front of whoever does it. The count alone cannot see what an
@@ -24313,7 +24463,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 58, 0),
+            (3, 4, 1, 60, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24334,6 +24484,13 @@ mod tests {
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
         }
+        assert_eq!(
+            output_site_arguments(login_daemon, &shapes),
+            vec![(
+                "warn".into(),
+                "%received_sha256, \"MCP client document changed unexpectedly\"".into(),
+            )]
+        );
         assert_eq!(
             output_site_arguments(recovery_create, &shapes),
             vec![(
@@ -24367,7 +24524,6 @@ mod tests {
             )]
         );
         for (source, marker) in [
-            (login_daemon, "fn complete_claimed("),
             (login_shared, "fn probe_api_key("),
             (operator_admission, "fn execute_operator_op("),
         ] {

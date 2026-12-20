@@ -483,3 +483,191 @@ fn shared_grant_coverage_requires_member_pairing_operation_and_selector() {
         remote_read_grant_covers(store, &[categorical], MEMBER, PAIRING, "oauth:login").is_err()
     );
 }
+
+const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
+const WORKSPACE: &str = "workspace-synthetic-shared";
+
+/// A ChatGPT sign-in whose access token names `person` the way OpenAI's claims do.
+fn chatgpt_login(person: Option<&str>) -> VaultRecord {
+    use base64::Engine as _;
+    let mut auth = json!({"chatgpt_account_id": WORKSPACE});
+    if let Some(person) = person {
+        auth["chatgpt_user_id"] = json!(person);
+        auth["user_id"] = json!(person);
+    }
+    let claims = json!({"https://api.openai.com/auth": auth, "exp": 4_102_444_800_i64});
+    let body =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+    let access = format!("e30.{body}.sig");
+    VaultRecord::new_oauth(
+        "test",
+        "openai",
+        OAuthCredential {
+            access_token: access.clone().into(),
+            refresh_token: "synthetic-chatgpt-refresh".to_string().into(),
+            expires_at_ms: Some(4_102_444_800_000),
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            scopes: vec![],
+        },
+        access.into_bytes(),
+    )
+    .with_identity(RecordIdentity {
+        account_id: Some(WORKSPACE.into()),
+        ..Default::default()
+    })
+}
+
+/// Decode snapshot `logins` exactly as a receiving vault does, returning the accepted
+/// rows and the ids of rows it refused.
+fn receive(logins: Value) -> (Vec<RemoteWatchRow>, Vec<String>) {
+    let logins: Vec<crate::federation::hub_logins::Login> = serde_json::from_value(logins).unwrap();
+    let snapshot = crate::federation::hub_logins::decode_rows(HOME, logins, |_, _| {}).unwrap();
+    (snapshot.rows, snapshot.retained_ids)
+}
+
+/// The person id a scoped listing on `store` shows for `id`, after granting `list`.
+fn listed_person(store: &EncryptedStore, id: &str) -> Option<String> {
+    use credentials_core::store::{
+        DeclaredGrantSet, GrantOperation, ScopedInventoryCaller, SelectorKind,
+    };
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "person-reader",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::List,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let list = store
+        .scoped_inventory_snapshot(
+            ScopedInventoryCaller::Principal {
+                kind: "reserved",
+                id: "person-reader",
+            },
+            &DeclaredGrantSet::empty(),
+            false,
+        )
+        .unwrap()
+        .unwrap()
+        .list;
+    let row = list.rows.into_iter().find(|row| row.id == id).unwrap();
+    row.identity.unwrap().person_id
+}
+
+#[test]
+fn a_shared_chatgpt_copy_carries_the_person_its_home_lists() {
+    const SEAT: &str = "chatgpt:openai";
+    const UNKNOWN: &str = "chatgpt:openai:unknown";
+    let (_home_root, home, _) = rig();
+    let home_store = home.engine.store();
+    home_store
+        .create(SEAT, &chatgpt_login(Some("person-synthetic-first")))
+        .unwrap();
+    home_store.create(UNKNOWN, &chatgpt_login(None)).unwrap();
+    for id in [SEAT, UNKNOWN] {
+        grant(
+            home_store,
+            MEMBER,
+            PAIRING,
+            MemberGrantSelector::Exact(id.into()),
+        );
+    }
+    let rows = home.remote_watch_projection(MEMBER, PAIRING).unwrap();
+    let wire = remote_watch_logins_wire(&rows);
+    assert_eq!(
+        wire[0]["identity"],
+        json!({"account_id": WORKSPACE, "person_id": "person-synthetic-first"})
+    );
+    assert_eq!(wire[1]["identity"], json!({"account_id": WORKSPACE}));
+    // The per-read token reply keeps its identity shape: the person travels only on
+    // the shared-login list.
+    assert_eq!(
+        serde_json::to_value(FederatedIdentity::from(&rows[0].identity)).unwrap(),
+        json!({"account_id": WORKSPACE})
+    );
+
+    let (received, refused) = receive(Value::Array(wire));
+    assert!(refused.is_empty());
+    let (_member_root, member, _) = rig();
+    let member_store = member.engine.store();
+    assert_eq!(
+        member_store
+            .remote_watch_apply_audited(
+                HOME,
+                PAIRING,
+                &received,
+                credentials_core::federation::RemoteWatchApplyMode::Full,
+                &refused,
+            )
+            .unwrap()
+            .inserted,
+        2
+    );
+    assert_eq!(
+        listed_person(member_store, SEAT).as_deref(),
+        Some("person-synthetic-first")
+    );
+    assert_eq!(listed_person(member_store, UNKNOWN), None);
+}
+
+#[test]
+fn a_shared_login_list_without_person_ids_still_decodes() {
+    // An older home sends identity without the member at all.
+    let (rows, refused) = receive(json!([{
+        "credential_id": "chatgpt:openai", "state": "active", "refresh_adapter": "openai",
+        "identity": {"account_id": WORKSPACE}, "categories": [], "provider_ids": [],
+        "detected_plan": null, "home_version": 3,
+    }]));
+    assert!(refused.is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].identity.account_id.as_deref(), Some(WORKSPACE));
+    assert_eq!(rows[0].identity.person_id, None);
+}
+
+#[test]
+fn a_malformed_home_person_id_is_dropped_but_the_copy_kept() {
+    let login = |id: &str, adapter: &str, person: &str| {
+        json!({
+            "credential_id": id, "state": "active", "refresh_adapter": adapter,
+            "identity": {"account_id": WORKSPACE, "person_id": person}, "categories": [],
+            "provider_ids": [], "detected_plan": null, "home_version": 3,
+        })
+    };
+    let (rows, refused) = receive(json!([
+        // A control character would otherwise make the whole row invalid.
+        login("chatgpt:openai:control", "openai", "person\nsynthetic"),
+        login("chatgpt:openai:slash", "openai", "person/synthetic"),
+        login("chatgpt:openai:valid", "openai", "person-synthetic-first"),
+        login(
+            "oauth:anthropic:claude",
+            "anthropic",
+            "person-synthetic-claude"
+        ),
+    ]));
+    assert!(refused.is_empty(), "refused {refused:?}");
+    let persons: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.credential_id.as_str(),
+                row.identity.person_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        persons,
+        [
+            ("chatgpt:openai:control", None),
+            ("chatgpt:openai:slash", None),
+            ("chatgpt:openai:valid", Some("person-synthetic-first")),
+            ("oauth:anthropic:claude", None),
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row.identity.account_id.as_deref(), Some(WORKSPACE));
+    }
+}

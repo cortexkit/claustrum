@@ -177,7 +177,8 @@
               ],
               "status": {
                 "state": "ok"
-              }
+              },
+              "this_computer_only": true
             },
             {
               "added_at_ms": 1704067200000,

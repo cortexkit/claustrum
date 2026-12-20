@@ -562,6 +562,29 @@ pub type ResponderFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Re
 #[derive(Clone)]
 pub struct Responder(pub Arc<dyn Fn(Value) -> ResponderFuture + Send + Sync>);
 
+/// Compute a [`Responder`]'s reply on `test_runtime`, the runtime of the test that
+/// installed the handler, and wait for it from the stand-in.
+///
+/// The stand-in calls handlers on its own real-time runtime. A home bounds each op
+/// with a 1.5 s budget on Tokio's clock, so a home answering there spends that budget
+/// in wall time, and a loaded machine can run it out mid-op and get
+/// `home_unavailable`. Run on the test's runtime, the home's budget follows the test's
+/// clock: on a paused runtime it moves only when the test advances time, like the
+/// requester's own budget.
+///
+/// Capture `test_runtime` with `tokio::runtime::Handle::current()` where the test
+/// installs the handler, not inside the handler, which runs on the stand-in.
+///
+/// If `answer` panics, or the test's runtime shuts down (the test ended) before it
+/// finishes, the request is left unanswered ([`Reply::Stall`]), as a handler that
+/// never answers leaves it.
+pub async fn answer_on_test_runtime(
+    test_runtime: &tokio::runtime::Handle,
+    answer: impl std::future::Future<Output = Reply> + Send + 'static,
+) -> Reply {
+    test_runtime.spawn(answer).await.unwrap_or(Reply::Stall)
+}
+
 #[derive(Clone)]
 pub struct HomeWatchRelay {
     home: Arc<claustrum_module_probe::federation::HomeVault>,
@@ -1372,6 +1395,22 @@ async fn serve_one(
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    // Decide whether this open is held or gated before recording it, as
+                    // `serve_one` does for requests: a test that waits for the open in the
+                    // ledger and then holds or gates the same target must not change how
+                    // the open it just saw is answered.
+                    let (held, gate) = {
+                        let mut state = state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let held = state.held_opens.get(&target).cloned();
+                        let gate = if held.is_none() {
+                            state.gated_opens.remove(&target)
+                        } else {
+                            None
+                        };
+                        (held, gate)
+                    };
                     push(
                         &ledger,
                         Ledger::RouteOpen {
@@ -1384,7 +1423,6 @@ async fn serve_one(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .harnesses
                         .push(harness.clone());
-                    let held = state.lock().unwrap().held_opens.get(&target).cloned();
                     if let Some(held) = held {
                         hold_reply(
                             held,
@@ -1396,7 +1434,6 @@ async fn serve_one(
                         );
                         continue;
                     }
-                    let gate = state.lock().unwrap().gated_opens.remove(&target);
                     if let Some(gate) = gate {
                         gate.note_arrival();
                         assert!(matches!(gate.released().await, Some(Reply::Ok(_))));
@@ -1462,6 +1499,20 @@ async fn serve_one(
             method: method.clone(),
         };
         let params = body.get("params").cloned().unwrap_or(Value::Null);
+        // Choose the reply before recording the request. A test that waits for a
+        // request in the ledger and then scripts a new answer for the same method
+        // (say, a watch reopen that should stall) must not change the answer to the
+        // request it just saw: that request was already answered with the old script.
+        let reply = {
+            let state = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .replies
+                .get(&(target, method.clone()))
+                .cloned()
+                .or_else(|| callosum_lookup_reply(&state, &method))
+        };
         push(
             &ledger,
             Ledger::Request {
@@ -1475,16 +1526,6 @@ async fn serve_one(
             let stray = error_frame(u64::MAX, &code, "uncorrelated refusal");
             let _ = write_frame(&mut *writer.lock().await, &stray).await;
         }
-        let reply = {
-            let state = state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state
-                .replies
-                .get(&(target, method.clone()))
-                .cloned()
-                .or_else(|| callosum_lookup_reply(&state, &method))
-        };
         let Some(reply) = reply else {
             push(
                 &ledger,

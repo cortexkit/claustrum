@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 pub const MAX_KEY_CONNECT_REF_BYTES: usize = 128;
 // THRESHOLD: maximum byte length of a single scope entry.
 pub const TOKEN_SCOPE_MAX_ENTRY_BYTES: usize = 512;
+pub(super) const MODE_CHANGED: &str = "mode_changed";
 
 pub fn valid_connect_ref(reference: &str) -> bool {
     (1..=MAX_KEY_CONNECT_REF_BYTES).contains(&reference.len())
@@ -34,6 +35,7 @@ pub enum EntryFlowError {
     EntryChoiceRequired(Vec<EntryChoice>),
     GrantConflict,
     CredentialReplaced,
+    ModeChanged,
     InvalidRequest,
     CredentialUnavailable,
     ScopeInvalid,
@@ -61,6 +63,14 @@ impl From<ValidationError> for EntryFlowError {
 }
 
 impl EntryFlowError {
+    pub(super) fn approval_item_code(&self) -> Option<&'static str> {
+        match self {
+            Self::ModeChanged => Some(MODE_CHANGED),
+            Self::Secret(SecretError::ApprovalInvalid) => Some("approval_invalid"),
+            _ => None,
+        }
+    }
+
     pub(super) fn release_refusal_detail(&self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
@@ -90,6 +100,7 @@ impl EntryFlowError {
             }
             Self::GrantConflict => "grant_conflict",
             Self::CredentialReplaced => "credential_replaced",
+            Self::ModeChanged => MODE_CHANGED,
             Self::InvalidRequest => "invalid_request",
             Self::ScopeInvalid => "scope_invalid",
             Self::CredentialUnavailable | Self::RateLimited => {

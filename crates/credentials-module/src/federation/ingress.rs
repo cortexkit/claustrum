@@ -832,11 +832,14 @@ struct ClearConditionParams {
     record_version: u64,
 }
 
-/// Peer vaults receive the combined account id, not its separate UUID fields.
+/// Peer vaults receive the combined account id, not its separate UUID fields. The only
+/// person id that travels is a ChatGPT login's, and only on shared-login snapshot rows.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct FederatedIdentity<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     account_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -847,8 +850,24 @@ impl<'a> From<&'a RecordIdentity> for FederatedIdentity<'a> {
     fn from(identity: &'a RecordIdentity) -> Self {
         Self {
             account_id: identity.account_id.as_deref(),
+            person_id: None,
             email: identity.email.as_deref(),
             org_name: identity.org_name.as_deref(),
+        }
+    }
+}
+
+impl<'a> FederatedIdentity<'a> {
+    /// A snapshot row's identity: the token-reply identity plus a ChatGPT login's
+    /// person id, held to the same rule a receiver applies. Older receivers accept the
+    /// member (their identity decoder already knows `person_id`) and do not store it.
+    fn for_watch_row(row: &'a RemoteWatchRow) -> Self {
+        Self {
+            person_id: row.identity.person_id.as_deref().filter(|person| {
+                row.refresh_adapter.as_deref() == Some("openai")
+                    && credentials_core::oauth_login::is_valid_chatgpt_person_id(person)
+            }),
+            ..Self::from(&row.identity)
         }
     }
 }
@@ -884,7 +903,7 @@ pub fn remote_watch_logins_wire(rows: &[RemoteWatchRow]) -> Vec<Value> {
                 "credential_id": row.credential_id,
                 "state": row.state,
                 "refresh_adapter": row.refresh_adapter,
-                "identity": FederatedIdentity::from(&row.identity),
+                "identity": FederatedIdentity::for_watch_row(row),
                 "categories": row.categories,
                 "provider_ids": row.provider_ids.as_deref().unwrap_or_default(),
                 "detected_plan": row.detected_plan,
@@ -911,8 +930,7 @@ pub fn remote_watch_lists_equal(left: &[RemoteWatchRow], right: &[RemoteWatchRow
             left.credential_id == right.credential_id
                 && left.state == right.state
                 && left.refresh_adapter == right.refresh_adapter
-                && FederatedIdentity::from(&left.identity)
-                    == FederatedIdentity::from(&right.identity)
+                && FederatedIdentity::for_watch_row(left) == FederatedIdentity::for_watch_row(right)
                 && left.categories == right.categories
                 && left.provider_ids == right.provider_ids
                 && left.condition == right.condition

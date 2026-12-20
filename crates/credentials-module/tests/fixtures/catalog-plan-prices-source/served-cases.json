@@ -109,11 +109,17 @@
         "rate.output",
         "rate.cache_read",
         "rate.cache_write",
+        "rate.<role>.window.<name>",
         "rate.reasoning",
         "rate.input_audio",
         "rate.cached_input_audio",
         "rate.output_audio",
         "rate.input_image",
+        "rate.cached_input_image",
+        "rate.input_video",
+        "rate.cached_input_video",
+        "rate.input_video.per_second",
+        "rate.standby.per_second",
         "rate.output_image",
         "rate.output_video",
         "rate.output_image.per_image.resolution.<value>",
@@ -190,12 +196,35 @@
         {
           "auth_method": "apikey",
           "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "brave",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "note": "Brave applies a free $5 credit to the account every month; its Search API page says it uses prepaid credits, not subscriptions.",
+            "quote": "Prepaid — buy credits upfront and draw them down as you use the API.",
+            "ref": "https://api-dashboard.search.brave.com/documentation/pricing"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
           "established_at_ms": 1797206400000,
           "provider_id": "cerebras",
           "review_by_ms": 1802390400000,
           "source": {
             "quote": "Self-serve pay-as-you-go with free $5 credit to start",
             "ref": "https://www.cerebras.ai/pricing"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "subscription_included",
+          "established_at_ms": 1797552000000,
+          "provider_id": "cline-pass",
+          "review_by_ms": 1802736000000,
+          "source": {
+            "quote": "ClinePass is a flat monthly subscription, so you are not charged the individual API prices below.",
+            "ref": "https://docs.cline.bot/getting-started/clinepass"
           }
         },
         {
@@ -212,12 +241,36 @@
         {
           "auth_method": "apikey",
           "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "cohere",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "note": "Cohere's free, rate-limited Trial API keys are not billed; this default prices calls at the pay-as-you-go rates of a Production key.",
+            "quote": "API calls made from a Production key will be billed on a pay-as-you-go basis.",
+            "ref": "https://cohere.com/pricing"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
           "established_at_ms": 1797206400000,
           "provider_id": "deepseek",
           "review_by_ms": 1802390400000,
           "source": {
             "quote": "We bill model usage based on the total number of input and output tokens by the model.",
             "ref": "https://api-docs.deepseek.com/quick_start/pricing/"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "exa",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "note": "The annual Growth plan is paid upfront as prepaid credits, which requests draw down at the same per-request rates.",
+            "quote": "Exa charges per request, at the rates below.",
+            "ref": "https://exa.ai/docs/pricing"
           }
         },
         {
@@ -256,6 +309,39 @@
         },
         {
           "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797552000000,
+          "provider_id": "inception",
+          "review_by_ms": 1802736000000,
+          "source": {
+            "quote": "Input Price (1M Tokens) | Cached Input Price (1M Tokens) | Output Price (1M Tokens)",
+            "ref": "https://docs.inceptionlabs.ai/get-started/models"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "jina",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "quote": "The easiest way to access all of our products. Top-up tokens as you go.",
+            "ref": "https://jina.ai/pricing"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "kagi",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "quote": "The Kagi Search API is priced at $12 per 1,000 queries ($0.012 per search). You can add funds to your API balance from the API Billing panel.",
+            "ref": "https://help.kagi.com/kagi/api/api-portal.html"
+          }
+        },
+        {
+          "auth_method": "apikey",
           "basis": "subscription_included",
           "established_at_ms": 1797206400000,
           "provider_id": "kimi-code-plan-global",
@@ -264,6 +350,17 @@
             "note": "The Kimi Code membership API key uses the plan quota, not the metered Moonshot API.",
             "quote": "Kimi Code is the developer-focused AI coding service within Kimi membership benefits, provided together with a Kimi membership subscription and sharing the same quota.",
             "ref": "https://www.kimi.com/code/docs/en/kimi-code/membership.html"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797552000000,
+          "provider_id": "meta",
+          "review_by_ms": 1802736000000,
+          "source": {
+            "quote": "Use our models with pay-as-you-go billing on Meta Model API",
+            "ref": "https://dev.meta.ai/docs/pricing-rate-limits"
           }
         },
         {
@@ -292,6 +389,17 @@
         {
           "auth_method": "apikey",
           "basis": "metered_api",
+          "established_at_ms": 1797552000000,
+          "provider_id": "opencode",
+          "review_by_ms": 1802736000000,
+          "source": {
+            "quote": "We support a pay-as-you-go model. Below are the prices per 1M tokens.",
+            "ref": "https://opencode.ai/docs/zen"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
           "established_at_ms": 1797206400000,
           "provider_id": "openrouter",
           "review_by_ms": 1802390400000,
@@ -303,12 +411,46 @@
         {
           "auth_method": "apikey",
           "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "parallel",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "note": "Eligible organizations also receive $5 in free credits each month; usage beyond that is billed at standard rates (https://docs.parallel.ai/resources/changelog).",
+            "quote": "Add to the prepaid credit balance by charging the organization's default payment method, or its first saved card if no default is set.",
+            "ref": "https://docs.parallel.ai/service-api/balance/add-to-balance"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "perplexity",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "quote": "API credits are purchased separately from Perplexity Pro and Max subscriptions. A subscription does not include API credits and is not required to use the API.",
+            "ref": "https://docs.perplexity.ai/docs/getting-started/projects"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
           "established_at_ms": 1797206400000,
           "provider_id": "typesafe",
           "review_by_ms": 1802390400000,
           "source": {
             "quote": "You pay per input token. Output tokens are free.",
             "ref": "https://docs.typesafe.ai/models"
+          }
+        },
+        {
+          "auth_method": "apikey",
+          "basis": "metered_api",
+          "established_at_ms": 1797465600000,
+          "provider_id": "voyage",
+          "review_by_ms": 1802649600000,
+          "source": {
+            "quote": "Voyage model pricing is usage-based, with charges billed to the account linked to the API key used for access.",
+            "ref": "https://docs.voyageai.com/docs/pricing"
           }
         },
         {

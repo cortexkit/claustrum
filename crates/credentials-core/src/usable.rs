@@ -387,7 +387,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             unservable_identity: unservable_identity || invalid_account_id || invalid_email,
             account_id,
             person_id: if claude_identity {
-                record.identity.person_id
+                crate::provider_identity::wire_person_id(record.identity.person_id)
             } else {
                 None
             },

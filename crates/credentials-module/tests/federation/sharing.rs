@@ -138,7 +138,7 @@ impl Drop for Rig {
 }
 
 #[tokio::test]
-async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
+async fn switch_on_writes_sharing_grants_and_prepares_transfer_key_once() {
     let mut rig = Rig::new("sharing-on", snapshot("empty")).await;
     rig.start().await;
     assert!(rig.home.store.meta(VAULT_TRANSFER_ID).is_err());
@@ -148,15 +148,17 @@ async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
             .await,
         1
     );
-    rig.grants(2).await;
+    rig.grants(3).await;
     let grants = rig.home.store.list_member_grants().unwrap();
-    assert_eq!(grants[0].operation, MemberGrantOperation::RemoteRead);
-    assert_eq!(
-        grants[0].selector,
-        MemberGrantSelector::Category("llm-provider".into())
-    );
-    assert_eq!(grants[1].operation, MemberGrantOperation::SecretUse);
-    assert_eq!(grants[1].selector, MemberGrantSelector::None);
+    for (grant, category) in grants.iter().zip(["connector", "llm-provider"]) {
+        assert_eq!(grant.operation, MemberGrantOperation::RemoteRead);
+        assert_eq!(
+            grant.selector,
+            MemberGrantSelector::Category(category.into())
+        );
+    }
+    assert_eq!(grants[2].operation, MemberGrantOperation::SecretUse);
+    assert_eq!(grants[2].selector, MemberGrantSelector::None);
     for grant in &grants {
         assert_eq!(grant.member_id, MEMBER);
         assert_eq!(grant.pairing_id, "11111111-2222-4333-8444-555555555555:3");
@@ -168,7 +170,7 @@ async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
         .iter()
         .filter(|entry| entry.op == "member_grant_create")
         .collect();
-    assert_eq!(switches.len(), 2);
+    assert_eq!(switches.len(), 3);
     assert!(switches.iter().all(|entry| entry.actor == "vault"));
     // A second off/on cycle must retain the key and announce grant, not rotate them.
     rig.callosum.watch_snapshot(Some(snapshot("empty"))).await;
@@ -176,7 +178,7 @@ async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
     rig.callosum
         .watch_snapshot(Some(snapshot("all_classes")))
         .await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert_eq!(rig.home.store.get(VAULT_TRANSFER_ID).unwrap(), key);
     assert_eq!(
         rig.home
@@ -213,7 +215,7 @@ async fn switch_on_writes_both_grants_and_prepares_transfer_key_once() {
 async fn revokes(name: &str, next: Value) {
     let mut rig = Rig::new(name, snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     rig.callosum.watch_snapshot(Some(next)).await;
     rig.grants(0).await;
     let audit = rig.home.store.read_audit(None).unwrap();
@@ -222,7 +224,7 @@ async fn revokes(name: &str, next: Value) {
             .iter()
             .filter(|entry| entry.op == "member_grant_revoke" && entry.actor == "vault")
             .count(),
-        2
+        3
     );
 }
 
@@ -242,7 +244,7 @@ async fn device_removal_revokes() {
 async fn re_pair_revokes_and_new_pairing_can_share_again() {
     let mut rig = Rig::new("sharing-repair", snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let mut next = snapshot("all_classes");
     next["devices"][0]["pairing_id"] = json!("new-pairing");
     next["devices"][0]["shares"][2]["enabled"] = json!(false);
@@ -250,7 +252,7 @@ async fn re_pair_revokes_and_new_pairing_can_share_again() {
     rig.grants(0).await;
     next["devices"][0]["shares"][2]["enabled"] = json!(true);
     rig.callosum.watch_snapshot(Some(next)).await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert!(rig
         .home
         .store
@@ -283,8 +285,13 @@ async fn operator_rows_are_never_replaced_or_revoked() {
         .unwrap();
     let operator = rig.home.store.list_member_grants().unwrap();
     rig.start().await;
-    rig.grants(2).await;
-    assert_eq!(rig.home.store.list_member_grants().unwrap()[0], operator[0]);
+    rig.grants(3).await;
+    assert!(rig
+        .home
+        .store
+        .list_member_grants()
+        .unwrap()
+        .contains(&operator[0]));
     rig.callosum.watch_snapshot(Some(snapshot("empty"))).await;
     rig.grants(1).await;
     assert_eq!(rig.home.store.list_member_grants().unwrap(), operator);
@@ -294,7 +301,7 @@ async fn operator_rows_are_never_replaced_or_revoked() {
 async fn undecodable_watch_snapshot_changes_nothing() {
     let mut rig = Rig::new("sharing-undecodable", snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let before = rig.home.store.list_member_grants().unwrap();
     let audit = rig.home.store.read_audit(None).unwrap();
     let reread = Held::new();
@@ -313,7 +320,7 @@ async fn undecodable_watch_snapshot_changes_nothing() {
 async fn unreachable_callosum_changes_nothing() {
     let mut rig = Rig::new("sharing-unreachable", snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let before = rig.home.store.list_member_grants().unwrap();
     let audit = rig.home.store.read_audit(None).unwrap();
     let failed_read = Held::new();
@@ -355,16 +362,26 @@ async fn second_grant_audit_failure_rolls_back_the_daemon_snapshot() {
         .execute_batch("DROP TRIGGER fail_second_sharing_audit")
         .unwrap();
     retry.release(Reply::Ok(snapshot("all_classes")));
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert_eq!(rig.home.store.verify_audit_chain().unwrap(), None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watch_reopen_rereads_on_stream_end_route_close_and_daemon_loss() {
+    use claustrum_module_probe::federation::sharing::{
+        run_with_retry_timing_for_test, RetryTimingForTest,
+    };
+
     for close in ["stream_end", "route_close", "daemon_eof", "daemon_goodbye"] {
         let mut rig = Rig::new(&format!("sharing-reopen-{close}"), snapshot("all_classes")).await;
-        rig.start().await;
-        rig.grants(2).await;
+        let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
+        rig.task = Some(tokio::spawn(run_with_retry_timing_for_test(
+            Arc::clone(&rig.home.store),
+            rig.vault.outbound.clone(),
+            timing,
+        )));
+        wait_until(|| rig.callosum.saw_method(WATCH)).await;
+        rig.grants(3).await;
         rig.callosum
             .answer(TARGET_MODULE, READ, Reply::Ok(snapshot("empty")));
         // No initial watch notice can perform the revocation: only the reopen read can.
@@ -381,6 +398,16 @@ async fn watch_reopen_rereads_on_stream_end_route_close_and_daemon_loss() {
             }
             _ => wait_for_signal(rig.callosum.close_connections(close == "daemon_goodbye")).await,
         }
+        // The reopen's backoff and the stalled reopened watch's setup budget both run
+        // on the paused clock. The reread starts only once the test moves time past
+        // the backoff, and the stalled watch is never given up and reread again, so
+        // the read count below is exact however slowly the machine runs.
+        assert!(matches!(
+            wait_for_signal(retries.recv()).await,
+            Some(RetryTimingForTest::Sleeping(_))
+        ));
+        assert_eq!(method_count(&rig, READ), 1);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
         rig.grants(0).await;
         wait_until(|| {
             rig.callosum
@@ -454,7 +481,7 @@ fn malformed_snapshots_are_not_partial_or_empty_inventories() {
 async fn changed_pairing_with_enabled_switch_replaces_only_switch_pairings() {
     let mut rig = Rig::new("sharing-new-pair-enabled", snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let mut next = snapshot("all_classes");
     next["devices"][0]["pairing_id"] = json!("next-pairing");
     rig.callosum.watch_snapshot(Some(next)).await;
@@ -467,7 +494,7 @@ async fn changed_pairing_with_enabled_switch_replaces_only_switch_pairings() {
             .all(|grant| grant.pairing_id == "next-pairing")
     })
     .await;
-    assert_eq!(rig.home.store.list_member_grants().unwrap().len(), 2);
+    assert_eq!(rig.home.store.list_member_grants().unwrap().len(), 3);
     assert_eq!(
         rig.home
             .store
@@ -476,7 +503,7 @@ async fn changed_pairing_with_enabled_switch_replaces_only_switch_pairings() {
             .iter()
             .filter(|entry| entry.op == "member_grant_revoke")
             .count(),
-        2
+        3
     );
 }
 
@@ -496,7 +523,7 @@ async fn extra_device_identity_and_share_fields_still_reconcile() {
     next["self"]["future_identity"] = json!(true);
     next["devices"][0]["shares"][2]["future_share"] = json!(true);
     rig.callosum.watch_snapshot(Some(next.clone())).await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert!(rig
         .home
         .store
@@ -513,7 +540,7 @@ async fn extra_device_identity_and_share_fields_still_reconcile() {
 async fn unknown_device_class_gets_no_grants_and_other_devices_still_reconcile() {
     let mut rig = Rig::new("sharing-unknown-class", snapshot("all_classes")).await;
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let mut next = snapshot("all_classes");
     next["devices"][0]["class"] = json!("future-tablet");
     next["devices"][1]["class"] = json!("computer");
@@ -525,7 +552,7 @@ async fn unknown_device_class_gets_no_grants_and_other_devices_still_reconcile()
     rig.callosum.watch_snapshot(Some(next)).await;
     wait_until(|| {
         let grants = rig.home.store.list_member_grants().unwrap();
-        grants.len() == 2 && grants.iter().all(|grant| grant.member_id == other)
+        grants.len() == 3 && grants.iter().all(|grant| grant.member_id == other)
     })
     .await;
     let audit = rig.home.store.read_audit(None).unwrap();
@@ -534,14 +561,14 @@ async fn unknown_device_class_gets_no_grants_and_other_devices_still_reconcile()
             .iter()
             .filter(|entry| entry.op == "member_grant_revoke")
             .count(),
-        2
+        3
     );
     assert_eq!(
         audit
             .iter()
             .filter(|entry| entry.op == "member_grant_create")
             .count(),
-        4
+        6
     );
 }
 
@@ -571,7 +598,7 @@ async fn fleet_tombstones_persist_from_the_existing_watch_but_local_unpair_does_
         .fleet_epoch_commit(minted.epoch, &minted.mint_id)
         .unwrap();
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let status = rig.home.store.fleet_epoch_status().unwrap();
     rig.callosum.watch_snapshot(Some(snapshot("empty"))).await;
     rig.grants(0).await;
@@ -588,7 +615,7 @@ async fn fleet_tombstones_persist_from_the_existing_watch_but_local_unpair_does_
     let mut removed = snapshot("all_classes");
     removed["tombstones"] = tombstone.clone();
     rig.callosum.watch_snapshot(Some(removed)).await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     wait_until(|| {
         rig.home
             .store
@@ -616,7 +643,7 @@ async fn fleet_tombstones_persist_from_the_existing_watch_but_local_unpair_does_
     rig.callosum
         .watch_snapshot(Some(snapshot("all_classes")))
         .await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert_eq!(
         rig.home
             .store
@@ -651,7 +678,7 @@ async fn fleet_removal_retries_after_a_failed_write_on_a_quiet_watch() {
     changed["tombstones"] =
         json!([{"fingerprint":&MEMBER[13..],"removal_id":"opaque:account-removal"}]);
     rig.callosum.watch_snapshot(Some(changed)).await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     let removal_count = || {
         rig.home
             .store
@@ -691,7 +718,7 @@ async fn fleet_removal_write_failure_does_not_block_sharing_and_retries_on_next_
     changed["tombstones"] =
         json!([{"fingerprint":&MEMBER[13..],"removal_id":"opaque:account-removal"}]);
     rig.callosum.watch_snapshot(Some(changed.clone())).await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert!(!rig
         .home
         .store
@@ -1135,7 +1162,7 @@ async fn a_coalesced_off_on_rereads_the_roster_and_restores_the_switch_grants() 
         .set_login_sharing_audited(true, "test")
         .unwrap();
     rig.start().await;
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert_eq!(method_count(&rig, READ), 1);
     // No await between the two changes, so the reconciler sees one coalesced write
     // notice and the setting where it started. Callosum sends nothing unsolicited.
@@ -1150,7 +1177,7 @@ async fn a_coalesced_off_on_rereads_the_roster_and_restores_the_switch_grants() 
         .store
         .set_login_sharing_audited(true, "test")
         .unwrap());
-    rig.grants(2).await;
+    rig.grants(3).await;
     assert_eq!(method_count(&rig, READ), 2);
 }
 
@@ -1161,7 +1188,7 @@ async fn a_roster_reaches_hub_workers_only_after_it_validates_and_its_grants_com
     let rig = Rig::new("sharing-publish-order", snapshot("all_classes")).await;
     let paired = &MEMBER["fed-computer:".len()..];
     let (published, task) = record_published(&rig);
-    rig.grants(2).await;
+    rig.grants(3).await;
     let showed = |fingerprint: &str| {
         published
             .lock()

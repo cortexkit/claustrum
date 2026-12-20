@@ -76,6 +76,8 @@ pub enum WideningEffect {
         names: Vec<String>,
         credential_id: Option<String>,
     },
+    /// Keep a key on this computer only and delete it from the other computers.
+    KeepOnlyHere(String),
     Incomplete {
         op: &'static str,
         ids: BTreeSet<String>,
@@ -124,6 +126,9 @@ enum Classification<'a> {
 
 enum Predicate<'a> {
     ClearThisComputerOnly(&'a str),
+    KeepOnlyHere(&'a str),
+    ClearSecretThisComputerOnly(&'a str),
+    KeepSecretOnlyHere(&'a str),
     ChargeAllowance {
         id: &'a str,
         incarnation: Option<&'a str>,
@@ -281,6 +286,12 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
         SetThisComputerOnly {
+            v: crate::admin_ops::ADMIN_OP_SCHEMA_V2,
+            credential_id,
+            this_computer_only: true,
+            ..
+        } => Conditional(Predicate::KeepOnlyHere(credential_id)),
+        SetThisComputerOnly {
             this_computer_only: true,
             ..
         } => Never,
@@ -289,6 +300,16 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
             this_computer_only: false,
             ..
         } => Conditional(Predicate::ClearThisComputerOnly(credential_id)),
+        SecretSetThisComputerOnly {
+            name,
+            this_computer_only: true,
+            ..
+        } => Conditional(Predicate::KeepSecretOnlyHere(name)),
+        SecretSetThisComputerOnly {
+            name,
+            this_computer_only: false,
+            ..
+        } => Conditional(Predicate::ClearSecretThisComputerOnly(name)),
         SetChargeBasis {
             credential_id,
             charge_basis,
@@ -557,6 +578,7 @@ impl AdminOpBody {
             | SetPlan { .. }
             | SetChargeBasis { .. }
             | SetThisComputerOnly { .. }
+            | SecretSetThisComputerOnly { .. }
             | ClearCondition { .. }
             | SyncResolve { .. }
             | SyncClearCondition { .. }

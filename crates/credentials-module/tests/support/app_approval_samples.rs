@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use support::{wait_for_signal, Reply, SharedCallosumStandIn};
 
 const FP: &str = "11223344556677889900112233445566";
-const ROUTE: &str = "fed-app:11223344556677889900112233445566";
+pub(super) const ROUTE: &str = "fed-app:11223344556677889900112233445566";
 const MEMBER: &str = "fed-computer:22222222222222222222222222222222";
 const PAIRING: &str = "app-pair-fixture";
 const ROSTER: &str = "callosum.paired_devices_read";
@@ -80,13 +80,21 @@ fn signed_bytes(bytes: &[u8]) -> Value {
         "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())})
 }
 
-struct Fixture {
-    rig: Rig,
+pub(super) struct Fixture {
+    pub(super) rig: Rig,
     stand: SharedCallosumStandIn,
     _root: TestTempDir,
 }
 
 impl Fixture {
+    pub(super) async fn with_approval_key() -> (Self, SigningKey) {
+        let fixture = Self::new().await;
+        let key = signer();
+        let public = key.verifying_key().to_encoded_point(false);
+        fixture.answer_roster(roster(Some(&digest(public.as_bytes())), PAIRING));
+        (fixture, key)
+    }
+
     async fn new() -> Self {
         let (_, store, db_path, root) = tmp_surface_with_store(STORE_SEED);
         let rig = Rig::from_store(store, db_path, root, vec![]);
@@ -140,7 +148,13 @@ impl Fixture {
             .answer(support::TARGET_MODULE, ROSTER, Reply::Ok(body));
     }
 
-    async fn send(&self, method: &str, params: &Value, now: i64, expect: FrameType) -> Value {
+    pub(super) async fn send(
+        &self,
+        method: &str,
+        params: &Value,
+        now: i64,
+        expect: FrameType,
+    ) -> Value {
         let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
         let frame = wait_for_signal(self.rig.request(method, params.clone())).await;
         BROKER_ACTION_TEST_CLOCK_MS.set(prev);

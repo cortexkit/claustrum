@@ -56,13 +56,4 @@ from a fixed counter, the clock is fixed at `at_ms`, the vault's master key and 
 phone's two keys come from fixed seeds, and P-256 signatures are deterministic (RFC 6979), so
 every recording gives the same bytes.
 
-## Regenerating
-
-From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
-
-```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum phone_fleet_connect_samples_are_pinned
-```
-
-Without the environment variable, the same test records the cases again, checks each reply,
-and compares both files byte for byte.
+Superseded by [connect-flow-v2](../connect-flow-v2/README.md) for fleet vaults; the home case is unchanged.

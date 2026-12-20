@@ -6,7 +6,6 @@ use crate::agent_secret::{
     FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
-use crate::store::flow_entries::EntryFlowError;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_providers::catalog::PROVIDER_CATALOG;
 use serde_json::{json, Value};
@@ -466,9 +465,7 @@ impl EncryptedStore {
                         }
                         Err(error) => {
                             // Keep the existing whole-reply domain errors for a single entry.
-                            if single_entry
-                                && error != EntryFlowError::Secret(SecretError::ApprovalInvalid)
-                            {
+                            if single_entry && error.approval_item_code().is_none() {
                                 if fleet {
                                     tx.execute_batch("RELEASE secret_fleet_envelope")?;
                                 }
@@ -585,12 +582,10 @@ impl EncryptedStore {
                         now,
                     )? {
                         Ok(checked) => DesktopPreview::Summary(checked.summary()),
-                        Err(EntryFlowError::Secret(SecretError::ApprovalInvalid)) => {
-                            DesktopPreview::Reply(json!({
-                                "results":[{"request_id":item.request_id,"outcome":"refused","code":"approval_invalid"}]
-                            }))
-                        }
-                        Err(error) => DesktopPreview::Reply(error.body()),
+                        Err(error) => DesktopPreview::Reply(match error.approval_item_code() {
+                            Some(code) => refused_all(&envelope, code),
+                            None => error.body(),
+                        }),
                     },
                 ));
             }

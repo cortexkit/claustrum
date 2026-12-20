@@ -5395,28 +5395,35 @@ incarnation, and the request also pins the material fingerprint privately. A
 signed catalog location require a fresh request.
 See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
-A `cred` statement (`ck-secret-flow-credential-statement/v1`) signs the exact
-`credential` object `{id,incarnation,name}`; a `connect` statement
-(`ck-secret-flow-connect-statement/v1`) signs `{connect_ref,name,provider}` in
-`connect` instead. Both are canonical JSON, with `durations:["version"]` and
+A `cred` statement signs the exact `credential` object `{id,incarnation,name}`;
+a `connect` statement signs `{connect_ref,name,provider}` in `connect` instead.
+Both are canonical JSON, with `durations:["version"]` and
 `use:{host,location,methods,path_prefix}` for the single requested host. The
 fingerprint is not signed. The approval envelope must name the request id and
-hash of those exact bytes. These two tags are reserved as flow ids only on
+hash of those exact bytes. All four tags below are reserved as flow ids only on
 selector-form requests. At run time, `secret.use` can select an entry grant by
 its pinned credential id, whether the approval request used `provider` or `credential`.
 A paired phone or desktop can include both statement types and ordinary flow secret
-statements in one signed `secret.approve` envelope. A refusal in a multi-item
-envelope uses the entry's error code in the item's result and does not stop
-approval of other valid items.
+statements in one signed `secret.approve` envelope where the vault supports those
+items. A vault that has not switched can refuse an item without stopping approval
+of other valid items. A fleet vault applies all items in an envelope or none.
 
-These two statements carry no `mode` member. A device picks its signing key from the
-vault's mode, which `secret.home` reports, never from the statement. On a vault that
-has not switched, the vault verifies the envelope against the device's registered
-approval key. On a vault in `fleet` mode, it verifies against the device's Connected
-Devices consent key from the fleet key book. A fleet vault files only `connect`
-statements: a saved key comes back as a signed grant row, and a credential statement
-filed before the switch is refused as superseded. See the
-[phone fleet connection samples](../crates/credentials-module/tests/fixtures/phone-fleet-connect-v1/README.md).
+A vault that has not switched writes `ck-secret-flow-connect-statement/v1` and
+`ck-secret-flow-credential-statement/v1`, with no `mode` member. A fleet vault
+writes `ck-secret-flow-connect-statement/v2` for a new connection and
+`ck-secret-flow-credential-statement/v2` when the `connect_ref` already has a
+live binding. The v2 statements add `"mode":"fleet"` to the corresponding v1
+members. A saved key requested without a live binding comes back as a signed
+grant row on a fleet vault.
+
+A vault that has not switched verifies an envelope against the device's
+registered approval key and refuses v2 items with `mode_changed`. A fleet vault
+verifies v2 envelopes against the device's Connected Devices consent key from
+the fleet key book. The local trusted Desktop can commit an unsigned v2 envelope
+under the existing fleet confirmation rules. After the switch, pending v1
+connection statements are superseded and refused with `mode_changed`; pending v1
+credential statements keep their existing superseded refusal. See the
+[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2/README.md).
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks

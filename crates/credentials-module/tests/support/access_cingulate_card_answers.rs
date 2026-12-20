@@ -13,6 +13,8 @@ use credentials_core::{
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 
+#[path = "connect_flow_v2_samples.rs"]
+mod connect_flow_v2_samples;
 #[path = "access_cingulate_fleet_local.rs"]
 mod fleet_local;
 #[path = "access_cingulate_phone_samples.rs"]
@@ -65,6 +67,20 @@ fn alternative(body: &Value, index: usize) -> (String, Vec<u8>, Vec<u8>) {
 fn container(body: &Value, index: usize, key: &SigningKey) -> Vec<u8> {
     let (_, record, payload) = alternative(body, index);
     sign_filed_grant(&record, &payload, key)
+}
+
+/// Keep the counted signer's fingerprint but replace its signature with another key's.
+fn with_wrong_signature(genuine: &[u8], other: &[u8]) -> Vec<u8> {
+    let signature = |bytes: &[u8]| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["signature"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    std::str::from_utf8(genuine)
+        .unwrap()
+        .replace(&signature(genuine), &signature(other))
+        .into_bytes()
 }
 
 fn card_id(body: &Value) -> String {
@@ -392,18 +408,8 @@ async fn fleet_card_answer_refused_by_the_guard_voids_the_choice_and_refiles() {
     let card = card_id(&body);
     let (chosen, _, _) = alternative(&body, 0);
     let genuine = container(&body, 0, &t.device);
-    // Keep the device's signer name but carry another key's signature.
     let other = container(&body, 0, &device_key(77));
-    let signature = |bytes: &[u8]| {
-        serde_json::from_slice::<Value>(bytes).unwrap()["signature"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let forged = String::from_utf8(genuine.clone())
-        .unwrap()
-        .replace(&signature(&genuine), &signature(&other))
-        .into_bytes();
+    let forged = with_wrong_signature(&genuine, &other);
 
     t.feed(vec![grant_answer(&card, &chosen, &forged)]).await;
     assert_eq!(t.count("SELECT count(*) FROM secret_pending_answers"), 1);

@@ -66,6 +66,8 @@ status, and whether that call filed a fresh card.
 
 ## flow-requests.json
 
+The fleet connection cases are superseded by [connect-flow-v2](../connect-flow-v2/README.md).
+
 `secret.request_flow_approval` for Automations
 (`flow_request_reader_samples_from_real_handlers`). Each case names the vault's mode.
 

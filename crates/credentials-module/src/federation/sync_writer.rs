@@ -670,8 +670,11 @@ impl Worker {
     /// Run one sync round. Returns why the next round should start at once, or `None`
     /// when the round left nothing to do.
     async fn reconcile(&mut self) -> Result<Option<RunAgain>, SyncError> {
+        // The hub may clone a receiver that has not seen earlier reconnects.
+        // Mark the current generation seen so restore detects only in-round changes.
+        let mut connections = self.hub.connection_changes();
+        connections.borrow_and_update();
         self.record_delivery().await?;
-        let connections = self.hub.connection_changes();
         if self.progress.reset_pending {
             let store = Arc::clone(&self.store);
             store_work(move || store.sync_recovery_token(true))
@@ -1467,19 +1470,27 @@ mod tests {
         }
 
         async fn send_from_b(&self, items: serde_json::Value, held: serde_json::Value) {
-            let list = json!({"kind":"list","generation":"1","items":items,"notes":[],
+            let data = self.list_from_b(HubGeneration::FIRST, items, held);
+            put(&self.remote, &format!("{B}.{A}"), &data).await.unwrap();
+        }
+
+        fn list_from_b(
+            &self,
+            generation: HubGeneration,
+            items: serde_json::Value,
+            held: serde_json::Value,
+        ) -> Vec<u8> {
+            let list = json!({"kind":"list","generation":generation.get().to_string(),"items":items,"notes":[],
                 "for_you":{"floor":"0","held":held,"deleted":[],"notes_done":[],"regressed":[]}});
-            let data = self
-                .a_peer
+            self.a_peer
                 .seal_for(
                     B,
                     &self.b_peer.public.key_id(),
-                    HubGeneration::FIRST,
+                    generation,
                     &serde_json::to_vec(&list).unwrap(),
                     &self.b_pem,
                 )
-                .unwrap();
-            put(&self.remote, &format!("{B}.{A}"), &data).await.unwrap();
+                .unwrap()
         }
 
         async fn outgoing(&self) -> Option<HubEntry> {
@@ -2088,6 +2099,7 @@ mod tests {
             generation_samples: usize,
             reads: BTreeMap<String, usize>,
             writes: BTreeMap<String, usize>,
+            reconnect_on_read: Option<String>,
         }
 
         impl Counts {
@@ -2098,13 +2110,24 @@ mod tests {
             }
         }
 
-        /// Passes every call through to a stand-in hub client and counts it.
+        /// Counts calls to a stand-in hub client, using the same receiver cloning
+        /// behavior as the live hub rather than subscribing again for each round.
         struct Counting {
             inner: StandInClient,
+            connections: watch::Receiver<u64>,
             counts: Arc<Mutex<Counts>>,
         }
 
         impl Counting {
+            fn new(inner: StandInClient, counts: Arc<Mutex<Counts>>) -> Self {
+                let connections = inner.connection_changes();
+                Self {
+                    inner,
+                    connections,
+                    counts,
+                }
+            }
+
             fn wrote(&self, key: &str) {
                 *self
                     .counts
@@ -2124,7 +2147,7 @@ mod tests {
 
             fn connection_changes(&self) -> watch::Receiver<u64> {
                 self.counts.lock().unwrap().generation_samples += 1;
-                self.inner.connection_changes()
+                self.connections.clone()
             }
 
             async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
@@ -2132,15 +2155,23 @@ mod tests {
             }
 
             async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
-                let over_limit = {
+                let (over_limit, reconnect) = {
                     let mut counts = self.counts.lock().unwrap();
                     *counts.reads.entry(key.into()).or_default() += 1;
-                    counts.rounds() > PARK_AFTER_ROUNDS
+                    let reconnect = counts.reconnect_on_read.as_deref() == Some(key);
+                    if reconnect {
+                        counts.reconnect_on_read = None;
+                    }
+                    (counts.rounds() > PARK_AFTER_ROUNDS, reconnect)
                 };
                 if over_limit {
                     std::future::pending::<()>().await;
                 }
-                self.inner.entry(bucket, key).await
+                let entry = self.inner.entry(bucket, key).await?;
+                if reconnect {
+                    self.inner.replace_connection();
+                }
+                Ok(entry)
             }
 
             async fn create(&self, bucket: &str, key: &str, value: Vec<u8>) -> Result<u64, HubError> {
@@ -2186,6 +2217,10 @@ mod tests {
             /// `hold_live_events`, writes made after the watch opens stay queued on the
             /// hub until `release_live_events`.
             async fn start(dir: &TestTempDir, hold_live_events: bool) -> Self {
+                Self::start_with(Lifecycle::new(dir).await, hold_live_events)
+            }
+
+            fn start_with(fixture: Lifecycle, hold_live_events: bool) -> Self {
                 let Lifecycle {
                     mut worker,
                     stand_in,
@@ -2194,14 +2229,11 @@ mod tests {
                     b,
                     a_pem,
                     ..
-                } = Lifecycle::new(dir).await;
+                } = fixture;
                 let store = Arc::clone(&worker.store);
                 let client = stand_in.client(A);
                 let counts = Arc::<Mutex<Counts>>::default();
-                worker.hub = Arc::new(Counting {
-                    inner: client.clone(),
-                    counts: Arc::clone(&counts),
-                });
+                worker.hub = Arc::new(Counting::new(client.clone(), Arc::clone(&counts)));
                 if hold_live_events {
                     stand_in.pause_delivery(SYNC_BUCKET);
                 }
@@ -2329,6 +2361,80 @@ mod tests {
                 HubOperation::Put
             );
             rig.stop().await;
+        }
+
+        fn peer_item() -> serde_json::Value {
+            json!([{"item_id":"44444444444444444444444444444444","owner":B,
+                "name":{"domain":"credential","id":"opaque:received"},"version":1,"created_at_ms":10,
+                "value":{"kind":"opaque","payload":"b3du","provider_ids":[]}}])
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_pre_round_reconnect_does_not_block_a_peer_item_removal() {
+            let dir = TestTempDir::new("hub-sync-reconnect-removal");
+            let fixture = Lifecycle::new(&dir).await;
+            fixture.send_from_b(peer_item(), json!([])).await;
+            let removal = fixture.list_from_b(HubGeneration::new(2).unwrap(), json!([]), json!([]));
+            let remote = fixture.remote.clone();
+            let rig = Rig::start_with(fixture, true);
+            let status = || {
+                rig.store
+                    .sync_status()
+                    .unwrap()
+                    .peers
+                    .into_iter()
+                    .find(|peer| peer.fingerprint == FP)
+                    .unwrap()
+            };
+
+            rig.settle().await;
+            assert!(rig.store.get("opaque:received").is_ok());
+            assert_eq!(status().last_applied.as_deref(), Some("1"));
+
+            // The old watch cannot deliver the removal. The new connection's
+            // watch replays it while each round clones the same unseen receiver.
+            rig.client.replace_connection();
+            put(&remote, &format!("{B}.{A}"), &removal).await.unwrap();
+            rig.settle().await;
+            let peer = status();
+            assert_eq!(peer.last_applied.as_deref(), Some("2"));
+            assert_eq!(peer.last_read.as_deref(), Some("2"));
+            assert_eq!(peer.bound, Some(true));
+            assert!(matches!(
+                rig.store.get("opaque:received"),
+                Err(StoreOpError::NotFound)
+            ));
+
+            let rounds = rig.rounds();
+            assert!(rounds <= PARK_AFTER_ROUNDS, "the worker did not settle");
+            let reads = rig.all_reads();
+            rig.release_live_events();
+            rig.settle().await;
+            assert_eq!(rig.rounds(), rounds);
+            assert_eq!(rig.all_reads(), reads);
+            rig.stop().await;
+        }
+
+        #[tokio::test]
+        async fn an_in_round_reconnect_refuses_stale_sync_writes() {
+            let dir = TestTempDir::new("hub-sync-reconnect-in-round");
+            let mut fixture = Lifecycle::new(&dir).await;
+            fixture.send_from_b(peer_item(), json!([])).await;
+            let counts = Arc::new(Mutex::new(Counts {
+                reconnect_on_read: Some(format!("{B}.{A}")),
+                ..Counts::default()
+            }));
+            fixture.worker.hub = Arc::new(Counting::new(fixture.stand_in.client(A), counts));
+
+            assert_eq!(
+                fixture.worker.reconcile().await.unwrap(),
+                Some(RunAgain::RestoreViewsOrConnectionMoved)
+            );
+            assert!(fixture.outgoing().await.is_none());
+            assert!(matches!(
+                fixture.worker.store.get("opaque:received"),
+                Err(StoreOpError::NotFound)
+            ));
         }
 
         #[tokio::test(start_paused = true)]

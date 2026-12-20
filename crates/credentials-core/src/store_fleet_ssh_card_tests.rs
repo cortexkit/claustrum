@@ -2,6 +2,7 @@
 //! its settlement through the local answer paths, and Approvals' recorded fleet statement
 //! samples replayed byte for byte.
 
+use super::{prepare, sql_i64, ssh_destination, CardSubject, FleetRecordTransaction};
 use crate::agent_secret::{
     self, ApprovalEnvelope, ApprovalItem, AskingScope, LocalUse, SecretSender, SecretSshSign,
     SecretUse, SshUserauth, UseTarget,
@@ -143,7 +144,7 @@ fn ssh_call_to(port: u16, seed: u8) -> SecretSshSign {
         scope: asking(),
         worker_parent: None,
         coverage: "scope".into(),
-        agent_id: None,
+        agent_id: Some("agent-A".into()),
         local_use: LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
             "target":{"user":"alice","host":"127.0.0.1","port":port},
             "command":"ssh alice@127.0.0.1","workdir":"/home/alice"}))
@@ -512,27 +513,84 @@ fn recorded_fleet_samples_are_the_pinned_approvals_corpus() {
 }
 
 #[test]
-fn recorded_ssh_and_sudo_filings_and_phone_answers_replay_byte_for_byte() {
-    // SSH: the vault files Approvals' recorded statement and accepts the phone's `once`.
-    let (_root, store) = setup("fleet-ssh-recorded", SSH_MACHINE);
-    assert_eq!(sign(&store), approval_required());
+fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
+    let (_root, store) = setup("fleet-ssh-agentless-preparation", SSH_MACHINE);
+    let mut call = ssh_call().as_secret_use();
+    call.agent_id = None;
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
     let filing = recorded_json("local-v2-ssh-filing.json");
-    let item = &filing["params"]["secret_use"]["items"][0];
-    let bytes = adopt_request_id(&store, item["request_id"].as_str().unwrap());
+    let bytes = decoded(&filing["params"]["secret_use"]["items"][0]["statement_b64url"]);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    let before = count(&store, "SELECT count(*) FROM audit_log");
+    let outcome = store
+        .fenced_write(|tx| {
+            prepare(
+                tx,
+                &FleetRecordTransaction::for_read(tx, &store),
+                &guard,
+                None,
+                &call.scope,
+                &call,
+                CardSubject::SshKey {
+                    incarnation: KEY_INCARNATION,
+                    fingerprint: statement["key"]["fingerprint"].as_str().unwrap(),
+                },
+                NOW,
+            )
+        })
+        .unwrap();
+    assert_eq!(outcome, Err(agent_secret::SecretError::NotFound));
+    assert_eq!(count(&store, "SELECT count(*) FROM secret_agent_cards"), 0);
     assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        String::from_utf8(decoded(&item["statement_b64url"])).unwrap()
+        count(&store, "SELECT count(*) FROM secret_filed_requests"),
+        0
     );
-    let body = file_with_approvals(&store, item["request_id"].as_str().unwrap(), "el_1");
-    assert_eq!(body["kind"], "secret_use");
-    assert!(body.get("grant").is_none());
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM secret_prepared_records"),
+        0
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM audit_log"), before);
+}
+
+#[test]
+fn recorded_agentless_ssh_filing_and_phone_answer_replay_byte_for_byte() {
+    let (_root, store) = setup("fleet-ssh-recorded", SSH_MACHINE);
+    // Load the historical card as already prepared; current callers cannot produce it.
+    let body = pinned_json("local-v2-ssh-filing.json")["params"].clone();
+    let item = &body["secret_use"]["items"][0];
+    let id = item["request_id"].as_str().unwrap();
+    let bytes = decoded(&item["statement_b64url"]);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement.get("agent_id"), Some(&Value::Null));
+    let expiry = statement["request_expires_at_ms"].as_i64().unwrap();
+    let fingerprint = statement["key"]["fingerprint"].as_str().unwrap();
+    let scope = asking();
+    store.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO secret_filed_requests (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
+             VALUES (?1,?2,?3,?4,'fleet',?5)",
+            rusqlite::params![id, bytes, sha256_hex_of_bytes(&bytes), expiry, ssh_destination(KEY, KEY_INCARNATION, fingerprint)],
+        )?;
+        tx.execute(
+            "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,secret_name,incarnation,
+                 asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'scope',?10,?11,1)",
+            rusqlite::params![id, FLEET, SSH_MACHINE, KEY, KEY_INCARNATION, scope.owner, scope.kind,
+                scope.scope_ref, sql_i64(scope.epoch)?, serde_json::to_vec(&body).unwrap(), expiry],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(open_card(&store), (id.into(), bytes));
+    assert_eq!(file_with_approvals(&store, id, "el_1"), body);
     let answer = recorded_json("local-v2-ssh-requester-get.json")["reply"]["result"].clone();
     assert_eq!(answer["answered_choice_id"], "allow");
     feed_and_settle(&store, SSH_MACHINE, answer);
     assert_signed(&sign(&store));
     assert_eq!(sign(&store), approval_required());
+}
 
-    // Sudo: the same local-only card kind, answered `allow` the same way.
+#[test]
+fn recorded_sudo_filing_and_phone_answer_replay_byte_for_byte() {
     let (_root, store) = setup("fleet-sudo-recorded", SUDO_MACHINE);
     seed_sudo(&store);
     assert_eq!(use_sudo(&store), None);

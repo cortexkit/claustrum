@@ -19,6 +19,108 @@ fn worker(scope: &str, epoch: u64) -> ScopeStamp {
         .with_attributes(attributes)
 }
 
+fn seed_site_login(f: &Fixture) {
+    use credentials_core::{
+        agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
+        secret::Secret,
+    };
+    f.rig
+        .store
+        .secret_put_audited(
+            &SecretPut {
+                name: "review-login".into(),
+                kind: "site_login".into(),
+                host: None,
+                path_prefix: None,
+                location: None,
+                origin: Some("https://x.test".into()),
+                rules: None,
+                origins: None,
+                program: None,
+                r#use: None,
+                targets: None,
+                material_b64url: BASE64_URL_SAFE_NO_PAD.encode(
+                    deposit_plaintext(&SecretMaterial::SiteLogin {
+                        username: Secret::new("alice".into()),
+                        password: Secret::new("fixture-password".into()),
+                        otpauth: None,
+                    })
+                    .expose(),
+                ),
+            },
+            "fixture",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn fleet_secret_use_refuses_agentless_api_key_sudo_and_site_login_without_filing() {
+    use credentials_core::agent_secret::SecretError;
+
+    let mut t = Answers::new().await;
+    seed_sudo(&t.f);
+    seed_site_login(&t.f);
+    let head = fleet_agent_card_head("H", 1);
+    let worker = worker("W", 1);
+    let cases = [
+        ("api key", "aft", review_key_params(&worker, "scope")),
+        ("sudo", "aft", sudo_params(&head, "printf fixture")),
+        (
+            "site login",
+            "cerebellum",
+            json!({"name":"review-login", "stamp":head, "target":{"origin":"https://x.test"}}),
+        ),
+    ];
+    let call = |t: &Answers, caller: &str, params: &Value| {
+        let crate::secret_use::UseAnswer::Reply(reply) = crate::secret_use::serve_on_machine(
+            &t.f.rig.store,
+            Some(MIGRATION_MACHINE),
+            Some(&Principal::Reserved {
+                module_id: caller.into(),
+            }),
+            params,
+            || t.now,
+        ) else {
+            panic!("expected a secret.use reply");
+        };
+        reply
+    };
+
+    for (kind, caller, params) in &cases {
+        let mut agentless = params.clone();
+        agentless["stamp"]["attributes"] = json!({});
+        let filings = t.filings();
+        let audits = t.count("SELECT count(*) FROM audit_log");
+        assert_eq!(
+            call(&t, caller, &agentless),
+            SecretError::NotFound.body(),
+            "{kind}"
+        );
+        agentless["name"] = json!("absent");
+        assert_eq!(
+            call(&t, caller, &agentless),
+            SecretError::NotFound.body(),
+            "absent {kind}"
+        );
+        assert_eq!(t.count("SELECT count(*) FROM audit_log"), audits, "{kind}");
+        assert_no_fleet_use_rows(&t.f.rig.db());
+        t.pass().await;
+        assert_eq!(t.filings(), filings, "{kind}");
+    }
+
+    // The API key worker has only on_behalf_of_agent, not agent_id.
+    for (kind, caller, params) in &cases {
+        let filings = t.filings();
+        assert_eq!(
+            call(&t, caller, params),
+            json!({"status":"approval_required"}),
+            "{kind}"
+        );
+        t.pass().await;
+        assert_eq!(t.filings(), filings + 1, "{kind}");
+    }
+}
+
 async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> {
     let signed = envelope(body, duration, t.now, &t.fingerprint(), &t.device);
     // A local-only card is answered `allow`; its signed envelope names the duration.
@@ -71,6 +173,34 @@ async fn session_grant_serves_only_its_request_scope_and_epoch() {
         review_key_use(&t.f, fleet_agent_card_head("H", 3), "scope", t.now + 1)["status"],
         "released"
     );
+}
+
+#[tokio::test]
+async fn fleet_secret_use_refuses_agentless_scope_even_with_a_live_local_grant() {
+    use credentials_core::agent_secret::SecretError;
+
+    let mut t = Answers::new().await;
+    let head = fleet_agent_card_head("H", 1);
+    let mut agentless = head.clone();
+    agentless.attributes.agent_id = None;
+    for duration in ["once", "session"] {
+        let card = t.file(&head, "scope", t.now).await;
+        settle_local(&mut t, &card, duration).await;
+        let filings = t.filings();
+        let audits = t.count("SELECT count(*) FROM audit_log");
+        assert_eq!(
+            review_key_use(&t.f, &agentless, "scope", t.now),
+            SecretError::NotFound.body()
+        );
+        assert_eq!(t.count("SELECT count(*) FROM audit_log"), audits);
+        t.pass().await;
+        assert_eq!(t.filings(), filings);
+        assert_eq!(
+            review_key_use(&t.f, &head, "scope", t.now)["status"],
+            "released"
+        );
+        t.now += 1;
+    }
 }
 
 #[tokio::test]

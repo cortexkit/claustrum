@@ -235,7 +235,7 @@ fn local_scope(
         store.record_secret_use_refusal(SecretSender::Aft, Some(name), "unmapped");
         return Err(UseAnswer::Reply(SecretError::NotFound.body()));
     };
-    Ok((scope, parent, stamp_agent(stamp)))
+    Ok((scope, parent, stamp_agent(&stamp).map(str::to_owned)))
 }
 
 fn parse_local_use(
@@ -328,11 +328,17 @@ pub fn serve_ssh_sign_on_machine(
     if !aft(principal) {
         return UseAnswer::Reply(SecretError::NotFound.body());
     }
+    let stamp = match admit_agent_stamp(store, params) {
+        Ok(stamp) => stamp,
+        Err(answer) => return answer,
+    };
     let call = match parse_ssh_sign(store, params) {
         Ok(call) => call,
         Err(answer) => return answer,
     };
-    let asking = machine.and_then(|_| card_asking(params, &call.scope));
+    let asking = machine
+        .zip(stamp)
+        .map(|(_, stamp)| card_asking(stamp, &call.scope));
     let signed = match machine.zip(asking.as_ref()) {
         Some((machine, asking)) => store.secret_ssh_sign_on_machine(&call, machine, asking, clock),
         None => store.secret_ssh_sign(&call, clock),
@@ -348,9 +354,8 @@ pub fn serve_ssh_sign_on_machine(
 
 /// The scope a local fleet card names: the caller's own stamp, even when an ephemeral
 /// scope maps to its parent head (`mapped`) for approvals.
-fn card_asking(params: &Value, mapped: &AskingScope) -> Option<AskingScope> {
-    let stamp = decode_stamp(params.get("stamp")?.clone()).ok()?;
-    Some(AskingScope {
+fn card_asking(stamp: ScopeStamp, mapped: &AskingScope) -> AskingScope {
+    AskingScope {
         owner: owner(&stamp.owner),
         kind: if stamp.kind == ScopeKind::Ephemeral {
             "ephemeral".into()
@@ -359,7 +364,7 @@ fn card_asking(params: &Value, mapped: &AskingScope) -> Option<AskingScope> {
         },
         scope_ref: stamp.scope_ref,
         epoch: stamp.scope_epoch,
-    })
+    }
 }
 
 pub fn serve_ssh_sign_forwarded<E>(
@@ -446,12 +451,35 @@ pub(crate) fn decode_stamp(value: Value) -> Result<ScopeStamp, StampError> {
     Ok(stamp)
 }
 
-pub(crate) fn stamp_agent(stamp: ScopeStamp) -> Option<String> {
+pub(crate) fn stamp_agent(stamp: &ScopeStamp) -> Option<&str> {
     if stamp.kind == ScopeKind::Worker {
-        stamp.attributes.on_behalf_of_agent
+        stamp.attributes.on_behalf_of_agent.as_deref()
     } else {
-        stamp.attributes.agent_id
+        stamp.attributes.agent_id.as_deref()
     }
+}
+
+fn admit_agent_stamp(
+    store: &EncryptedStore,
+    params: &Value,
+) -> Result<Option<ScopeStamp>, UseAnswer> {
+    // Let each endpoint handle malformed stamps and flow stamps as before.
+    let stamp = params
+        .get("stamp")
+        .and_then(|v| decode_stamp(v.clone()).ok());
+    if let Some(stamp) = &stamp {
+        if stamp.attributes.flow_id.is_none()
+            && stamp_agent(stamp).is_none()
+            && store
+                .secret_permissions_fleet()
+                .map_err(|_| UseAnswer::Reply(SecretError::StoreError.body()))?
+        {
+            // Refuse before observing the scope or looking up the secret, even if a
+            // local grant would match the scope alone.
+            return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+        }
+    }
+    Ok(stamp)
 }
 
 fn asking(stamp: &ScopeStamp) -> Option<(AskingScope, Option<AskingScope>)> {
@@ -501,24 +529,18 @@ fn asking(stamp: &ScopeStamp) -> Option<(AskingScope, Option<AskingScope>)> {
 /// and ends at the next daemon restart.
 const PREFRONTAL_OWNER: &str = "reserved:prefrontal";
 
-fn observe_head_stamp(
-    store: &EncryptedStore,
-    params: &Value,
-) -> Result<Option<ScopeStamp>, SecretError> {
-    let Some(stamp) = params
-        .get("stamp")
-        .and_then(|v| decode_stamp(v.clone()).ok())
-    else {
-        return Ok(None);
+fn observe_head_stamp(store: &EncryptedStore, stamp: &ScopeStamp) -> Result<(), SecretError> {
+    // The vault could switch to fleet mode after admitting a forwarded-mode call.
+    if stamp_agent(stamp).is_none() {
+        return Ok(());
+    }
+    let Some((scope, parent)) = asking(stamp) else {
+        return Ok(());
     };
-    let Some((scope, parent)) = asking(&stamp) else {
-        return Ok(None);
+    let Some(identity) = fleet_stamp(stamp, &scope, parent.as_ref()) else {
+        return Ok(());
     };
-    let Some(identity) = fleet_stamp(&stamp, &scope, parent.as_ref()) else {
-        return Ok(None);
-    };
-    store.record_secret_head_stamp(identity)?;
-    Ok(Some(stamp))
+    store.record_secret_head_stamp(identity)
 }
 
 fn fleet_stamp<'a>(
@@ -575,11 +597,16 @@ pub fn serve_on_machine(
         }
         _ => return UseAnswer::Reply(SecretError::NotFound.body()),
     };
-    // Record local observations before the target, grant or approval can refuse use.
-    let stamp = match observe_head_stamp(store, params) {
+    let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
-        Err(error) => return UseAnswer::Reply(error.body()),
+        Err(answer) => return answer,
     };
+    // Record admitted local observations even if the target or grant later refuses use.
+    if let Some(stamp) = &stamp {
+        if let Err(error) = observe_head_stamp(store, stamp) {
+            return UseAnswer::Reply(error.body());
+        }
+    }
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
         Err(answer) => return answer,
@@ -754,7 +781,7 @@ fn parse_use(
         coverage: params.coverage,
         // Worker attribution names its head for display, without inheriting the
         // head's identity or changing the scope to which approval is bound.
-        agent_id: stamp_agent(stamp),
+        agent_id: stamp_agent(&stamp).map(str::to_owned),
         target,
     };
     match params.name {

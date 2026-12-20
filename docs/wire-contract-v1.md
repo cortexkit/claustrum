@@ -5145,9 +5145,10 @@ only site logins; basal receives both kinds.
 
 There is **no Fonso name parameter**. A sender holds no trusted human-readable name for
 a Fonso, and the approval statement is signed, so the vault names the Fonso only by the
-stamp's `attributes.agent_id`. Showing a person-readable name for the Fonso is the
-approval card's job (Cingulate's), not the vault's. A request that still carries
-`display_name` is refused with `invalid_params` as an unknown key.
+stamp's `attributes.agent_id`, or `attributes.on_behalf_of_agent` for a Worker. Showing
+a person-readable name for the Fonso is the approval card's job (Cingulate's), not the
+vault's. A request that still carries `display_name` is refused with `invalid_params` as
+an unknown key.
 
 **Stamp grammar**, from subc-protocol's `ScopeStamp` (`crates/subc-protocol/src/scope.rs`
 in the subconscious repository, at the version locked in `Cargo.lock`):
@@ -5208,14 +5209,15 @@ The same call with `coverage` and `port` omitted is equivalent:
 {"name":"key","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7,"kind":"head","attributes":{"agent_id":"agent-A"},"owner_authorized":true},"target":{"scheme":"https","host":"x.test","path":"/repos/a/issues/1"}}
 ```
 
-A login asked for by a Worker whose parent is a live Head:
+A forwarded-mode login request from a Worker whose parent is a live Head. In fleet mode,
+the Worker must name the agent in `attributes.on_behalf_of_agent`:
 
 <!-- golden:use.request.site_login -->
 ```json
 {"name":"login","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"W","scope_epoch":7,"kind":"worker","parent":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7},"parent_state":"linked","attributes":{"agent_id":"agent-A"},"owner_authorized":true},"target":{"origin":"https://x.test"}}
 ```
 
-**Replies.** Exactly one of three success shapes, as a `Response` result:
+**Replies.** Release and approval replies are `Response` results:
 
 API key released to AFT, `{status: "released", kind: "agent_api_key", key_b64url,
 location}`; `location` tells AFT where to put the key and took no part in matching:
@@ -5234,7 +5236,7 @@ seed. The seed itself never leaves the vault.
 {"status":"released","kind":"site_login","username":"alice","password":"correct horse","totp":"123456"}
 ```
 
-No live grant covers the call, `{status: "approval_required", request_id,
+In forwarded mode, when no live grant covers the call: `{status: "approval_required", request_id,
 statement_b64url, expires_at_ms}`. The sender shows nothing from it to the model; the
 statement goes to the approval card, and the sender retries `secret.use` after the phone
 answers. `approval_required` does not mean any phone can currently approve: it is returned
@@ -5247,11 +5249,18 @@ whatever its path.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0","expires_at_ms":1700000600000}
 ```
 
+In fleet mode, an eligible call with no live grant replies exactly
+`{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
+`expires_at_ms`. The vault files the card itself through `consent.request` as
+`reserved:claustrum`; callers never receive or file a fleet statement. A fleet call
+whose stamp names no agent is refused `not_found`.
+
 **Ordered checks and refusals.** Checking stops at the first failure.
 
 | Step | Condition | Answer |
 |---|---|---|
 | 1 | caller is not AFT or Cerebellum | uniform `not_found` |
+| 1 (fleet) | a decoded agent-call stamp names no agent | uniform `not_found` |
 | 2 | name, coverage value or target grammar invalid; unknown or missing key; malformed stamp | `invalid_params` Error frame |
 | 2 | a name or other length over its limit | `limit_exceeded` (`context_overflow`) |
 | 3 | the stamp maps to nothing, or lacks a field the mapping needs | uniform `not_found` |
@@ -5280,7 +5289,7 @@ are read. Basal's `secret.use` is flow-only: a stamp without the flow attributes
 uniform `not_found` too, never an asking scope, so basal can never reach a Fonso grant.
 The reverse holds as well — a flow grant never satisfies `reserved:aft` or
 `reserved:cerebellum`, whose `secret.use` keeps its closed key set and its
-`approval_required` reply byte for byte.
+mode-specific `approval_required` reply.
 
 #### The flow identity object
 
@@ -6306,9 +6315,10 @@ even an empty string.
 ```
 
 The signature above is a 64-byte framing placeholder. Tests verify a real signature
-over the exact packet. Without a grant, the reply has the same four members as
-`use.result.approval_required`, with a `ck-secret-local-use-statement/v1` statement
-carrying the vault-authored key identity and fingerprint, not a secret name.
+over the exact packet. In forwarded mode, without a grant, the reply has the same
+four members as `use.result.approval_required`, with a `ck-secret-local-use-statement/v1`
+statement carrying the vault-authored key identity and fingerprint, not a secret name.
+Fleet mode uses the status-only reply and agent attribution rule described for `secret.use`.
 
 Every `ck-secret-local-use-statement/v1` statement carries `agent_id`: a string
 when the scope names a Fonso, or `null` otherwise. Sudo statements carry

@@ -1,7 +1,8 @@
-//! OAuth for MCP servers with pinned or discovered metadata and dynamic client registration.
+//! OAuth for MCP servers with pinned or discovered metadata, using registration or a client document.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer};
+use sha2::{Digest, Sha256};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
@@ -18,6 +19,12 @@ pub const ADAPTER_NAME: &str = "hosted-mcp";
 pub const GENERIC_ADAPTER_NAME: &str = "mcp";
 pub const GENERIC_DEFAULT_ID: &str = "oauth:mcp";
 pub const LOOPBACK_REDIRECT: &str = "http://127.0.0.1:0/callback";
+
+const CLIENT_DOCUMENT_URL: &str = "https://account.cortexkit.io/oauth/mcp-client-v1.json";
+const CLIENT_DOCUMENT_SHA256: &str =
+    "c28dacd943ed40d19ac135dd636e09b886c55042909484c42d1e139bbf93d4ec";
+// THRESHOLD: bound the entire response before checking the pinned document bytes.
+const MAX_CLIENT_DOCUMENT_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -363,12 +370,12 @@ pub async fn register(
         ));
     }
     register_client(
-        discovery::Discovered {
+        discovery::AuthorizationEndpoints {
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
-            register: metadata.registration_endpoint,
             scope: (!profile.scopes.is_empty()).then(|| profile.scopes.join(" ")),
         },
+        &metadata.registration_endpoint,
         profile.resource.to_owned(),
         profile.client_auth,
         false,
@@ -382,6 +389,8 @@ pub async fn register(
 pub enum GenericLoginError {
     Discovery(DiscoveryError),
     Registration(LoginError),
+    DocumentUnavailable,
+    DocumentChanged { received_sha256: String },
 }
 
 impl std::fmt::Display for GenericLoginError {
@@ -389,32 +398,74 @@ impl std::fmt::Display for GenericLoginError {
         match self {
             Self::Discovery(error) => write!(f, "{}: {error}", error.code()),
             Self::Registration(error) => error.fmt(f),
+            Self::DocumentUnavailable => f.write_str("MCP client document could not be fetched"),
+            Self::DocumentChanged { .. } => f.write_str("MCP client document changed"),
         }
     }
 }
 
-pub async fn register_generic(
+pub async fn prepare_generic(
     resource: &Resource,
     redirect_uri: String,
     http: &dyn HttpTransport,
 ) -> Result<Registration, GenericLoginError> {
-    let endpoints = discovery::discover(resource, http)
+    let (endpoints, client) = discovery::discover(resource, http)
         .await
         .map_err(GenericLoginError::Discovery)?;
-    register_client(
-        endpoints,
-        resource.as_str().into(),
-        ClientAuth::Public,
-        true,
-        redirect_uri,
-        http,
-    )
-    .await
-    .map_err(GenericLoginError::Registration)
+    let resource = resource.as_str().into();
+    match client {
+        discovery::ClientSelection::Document => {
+            verify_client_document(http).await?;
+            Ok(Registration {
+                authorize_url: endpoints.authorize,
+                token_url: endpoints.token,
+                client_id: CLIENT_DOCUMENT_URL.into(),
+                redirect_uri,
+                client_auth: ClientAuth::Public,
+                client_secret: None,
+                resource,
+                scope: endpoints.scope,
+            })
+        }
+        discovery::ClientSelection::Dynamic(register) => register_client(
+            endpoints,
+            &register,
+            resource,
+            ClientAuth::Public,
+            true,
+            redirect_uri,
+            http,
+        )
+        .await
+        .map_err(GenericLoginError::Registration),
+    }
+}
+
+async fn verify_client_document(http: &dyn HttpTransport) -> Result<(), GenericLoginError> {
+    let response = http
+        .get_bounded(
+            CLIENT_DOCUMENT_URL,
+            &[("Accept", "application/json")],
+            MAX_CLIENT_DOCUMENT_BYTES,
+        )
+        .await
+        .map_err(|_| GenericLoginError::DocumentUnavailable)?;
+    if response.status != 200 {
+        return Err(GenericLoginError::DocumentUnavailable);
+    }
+    let body = response
+        .body
+        .ok_or(GenericLoginError::DocumentUnavailable)?;
+    let received_sha256 = format!("{:x}", Sha256::digest(body));
+    if received_sha256 != CLIENT_DOCUMENT_SHA256 {
+        return Err(GenericLoginError::DocumentChanged { received_sha256 });
+    }
+    Ok(())
 }
 
 async fn register_client(
-    endpoints: discovery::Discovered,
+    endpoints: discovery::AuthorizationEndpoints,
+    registration_endpoint: &str,
     resource: String,
     client_auth: ClientAuth,
     keep_public_secret: bool,
@@ -434,7 +485,7 @@ async fn register_client(
     }
     let response = http
         .post(
-            &endpoints.register,
+            registration_endpoint,
             &[("Accept", "application/json")],
             "application/json",
             body.to_string().into_bytes(),
@@ -712,6 +763,22 @@ mod tests {
     use super::*;
     use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn mcp_client_document_body_accepts_4096_bytes_and_refuses_4097() {
+        // A body at the byte cap reaches digest verification, where it fails the pin.
+        let http = FixtureTransport::ok(200, vec![b' '; 4096]);
+        assert!(matches!(
+            verify_client_document(&http).await,
+            Err(GenericLoginError::DocumentChanged { .. })
+        ));
+
+        let http = FixtureTransport::ok(200, vec![b' '; 4097]);
+        assert!(matches!(
+            verify_client_document(&http).await,
+            Err(GenericLoginError::DocumentUnavailable)
+        ));
+    }
 
     #[tokio::test]
     async fn hosted_mcp_public_refresh_never_sends_a_stored_secret() {

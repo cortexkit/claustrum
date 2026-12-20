@@ -107,6 +107,21 @@
         }
       ]
     },
+    "start_document_client": {
+      "description": "On replacement, use the hosted client document when the server advertises document support.",
+      "method": "login.start",
+      "params": {
+        "provider": "mcp",
+        "replace": true,
+        "resource": "https://mcp.example.test/team/mcp"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"result\":{\"mode\":\"loopback\",\"session\":\"02020202020202020202020202020202\",\"url\":\"https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000\"}}",
+          "frame": "Response"
+        }
+      ]
+    },
     "start_explicit_id": {
       "description": "Start browser sign-in with an explicit credential id.",
       "method": "login.start",
@@ -139,6 +154,27 @@
       "method": "login.watch",
       "params": {
         "session": "00000000000000000000000000000000"
+      },
+      "replies": [
+        {
+          "body_utf8": "{\"event\":\"waiting\"}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "{\"event\":\"done\",\"id\":\"oauth:mcp:mcp.example.test\",\"identity\":{},\"notes\":[]}",
+          "frame": "StreamData"
+        },
+        {
+          "body_utf8": "",
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    "watch_document_client": {
+      "description": "The fake issuer completes sign-in and the watch returns the stored credential id.",
+      "method": "login.watch",
+      "params": {
+        "session": "02020202020202020202020202020202"
       },
       "replies": [
         {

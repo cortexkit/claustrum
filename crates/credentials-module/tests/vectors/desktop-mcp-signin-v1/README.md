@@ -7,10 +7,12 @@ get the daemon's UTF-8 body bytes, without reserializing the body as JSON.
 
 | Case | What it shows |
 | --- | --- |
-| `start_default_id` | `login.start` with `provider: "mcp"`, a `resource`, and no `id` returns a loopback browser URL. |
+| `start_default_id` | `login.start` with `provider: "mcp"`, a `resource`, and no `id` returns a loopback browser URL with a dynamically registered client. |
 | `watch_default_id` | Sign-in completes under `oauth:mcp:mcp.example.test`, derived from the resource host. The start response itself carries a session id, not a credential id. |
 | `start_explicit_id` | `login.start` with a different resource on the same host and an explicit `id` also returns a loopback browser URL. |
 | `watch_explicit_id` | Sign-in completes under the requested `oauth:mcp:personal` id. |
+| `start_document_client` | A replacement discovers document support and uses the CortexKit client document URL as `client_id` without registration. |
+| `watch_document_client` | The document-client sign-in replaces the original credential under the same id. |
 | `describe_stored_resources` | `connect.describe` reports two exact URLs on one host. The signed-in `/team/mcp` is connected; `/other/mcp` is not. The generic MCP provider row has no provider-wide `connected` flag. |
 | `describe_refuse_invalid_resource` | `connect.describe` returns an `invalid_params` Error frame for a non-loopback HTTP address in `resources`. |
 | `watch_connector_version` | `connectors.watch` announces the initial version without sending any rows. |
@@ -20,8 +22,9 @@ get the daemon's UTF-8 body bytes, without reserializing the body as JSON.
 | `refuse_resource_for_other_provider` | Supplying `resource` for `openai` returns `invalid_params`. |
 
 The recorder uses the desktop login test rig and an in-memory HTTPS transport
-for MCP discovery, dynamic client registration and token exchange. Discovery
-hosts, clients, codes and tokens are synthetic; no provider or browser is contacted.
+for MCP discovery, dynamic client registration, the hosted client document and
+token exchange. The document reply contains the frozen v1 bytes. Discovery hosts,
+registered clients, codes and tokens are synthetic; no provider or browser is contacted.
 The vault binds its normal loopback listener, but the recorder supplies the
 synthetic authorization code and live state through `login.complete`, then
 captures `login.watch`. It verifies each stored resource before asking

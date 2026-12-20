@@ -275,6 +275,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         "secret.revoke_flow_grants",
         "Stop an automation's use of secrets",
     ),
+    (
+        "secret.flow_install_status",
+        "Check an automation's secret approvals",
+    ),
     ("permissions.list", "List who can use sign-ins and keys"),
     ("connectors.list", "Show sign-ins and keys"),
     (
@@ -2718,10 +2722,12 @@ async fn dispatch_request(
         };
     }
     // Sender admission precedes even phone/member parameter preflight.
-    if method
-        .as_ref()
-        .is_some_and(|r| matches!(r.method.as_str(), "secret.use" | "secret.ssh_sign"))
-        && !matches!(caller, federation::RouteCaller::Principal(_))
+    if method.as_ref().is_some_and(|r| {
+        matches!(
+            r.method.as_str(),
+            "secret.use" | "secret.ssh_sign" | "secret.flow_install_status"
+        )
+    }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
@@ -3322,6 +3328,32 @@ async fn serve_read_request(
         method if plugin_reads::is_op(method) => {
             return plugin_reads::serve(header, writer, surface, admin, method, &request.params)
                 .await;
+        }
+        "secret.flow_install_status" => {
+            let store = Arc::clone(surface.store());
+            match blocking_task(move || {
+                secret_use::serve_flow_install_status(
+                    &store,
+                    principal.as_ref(),
+                    &request.params,
+                    || chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .await?
+            {
+                secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
+                secret_use::UseAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid flow install status parameters",
+                    )
+                    .await;
+                }
+            }
         }
         method @ ("secret.use"
         | "secret.ssh_sign"
@@ -4206,6 +4238,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "installation-repositories/v1".to_owned(),
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
+            "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
         ],
@@ -4440,6 +4473,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "federation.manifest_watch".into(), description: Some("Follow changes to a paired computer's bot command list.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.flow_install_status".into(), description: Some("Check which secret approvals an automation has received on this vault.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.list".into(), description: Some("List which modules and plugins may use each sign-in, key or secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "github.installations".into(), description: Some("List the GitHub App installations connected to this account.".into()), kind: ManagementOperationKind::Query },
@@ -5109,6 +5143,7 @@ mod tests {
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
                 "flow-install-grants/v1",
+                "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
             ]
@@ -5181,6 +5216,7 @@ mod tests {
             "federation.manifest_watch",
             "secret.request_flow_approval",
             "secret.revoke_flow_grants",
+            "secret.flow_install_status",
             "permissions.list",
             "permissions.revoke",
             OP_OPERATOR_OP,
@@ -5200,6 +5236,7 @@ mod tests {
                     | connect_describe::OP
                     | "secret.list"
                     | "secret.home"
+                    | "secret.flow_install_status"
                     | "permissions.list"
                     | "manifest.latest"
                     | "manifest.watch"
@@ -5372,6 +5409,10 @@ mod tests {
             (
                 "secret.revoke_flow_grants",
                 "Stop an automation's use of secrets",
+            ),
+            (
+                "secret.flow_install_status",
+                "Check an automation's secret approvals",
             ),
             ("permissions.list", "List who can use sign-ins and keys"),
             ("connectors.list", "Show sign-ins and keys"),

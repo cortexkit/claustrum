@@ -16,7 +16,7 @@ use crate::store::fleet_records::{
 };
 
 /// An accepted flow row that still has effect on this computer.
-pub(super) struct AppliedFlowRow {
+pub(crate) struct AppliedFlowRow {
     pub record_id: String,
     pub flow: FlowIdentity,
     pub binding_name: String,
@@ -37,7 +37,7 @@ fn in_force(grant: &AcceptedGrant, machine: Option<&str>, now: u64) -> bool {
 /// superseded, not removed or locally narrowed, and still in force. A held row (its
 /// destination changed) still counts; it is the record the binding's next preparation
 /// replaces.
-pub(super) fn applied_flow_rows(
+pub(crate) fn applied_flow_rows(
     tx: &FleetRecordTransaction<'_, '_>,
     machine: Option<&str>,
     install_id: Option<&str>,

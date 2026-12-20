@@ -244,6 +244,18 @@ impl Rig {
             .await;
     }
 
+    pub(super) async fn bind_basal(&self) {
+        self.bind(
+            EPOCH,
+            Principal::Reserved {
+                module_id: "basal".into(),
+            },
+            None,
+            None,
+        )
+        .await;
+    }
+
     pub(super) async fn request(&self, method: &str, params: Value) -> Frame {
         let (control, _) = mpsc::channel(1);
         let (route, mut replies) = mpsc::channel(1);

@@ -115,6 +115,7 @@ enum Refusal {
     Exists,
     IdInUse,
     McpDiscovery(mcp::DiscoveryError),
+    McpClientDocumentChanged,
     ProviderUnknown,
     ProviderUnsupported,
     UseKeyCreate,
@@ -158,6 +159,11 @@ impl Refusal {
                     "message": error.to_string(),
                 }}))
             }
+            Self::McpClientDocumentChanged => (
+                "mcp_client_document_changed",
+                "permanent",
+                "The CortexKit client document changed unexpectedly.",
+            ),
             Self::ProviderUnknown => (
                 "login_provider_unknown",
                 "permanent",
@@ -1367,6 +1373,19 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     })
 }
 
+fn mcp_start_refusal(error: mcp::GenericLoginError) -> Refusal {
+    match error {
+        mcp::GenericLoginError::Discovery(error) => Refusal::McpDiscovery(error),
+        mcp::GenericLoginError::Registration(_) | mcp::GenericLoginError::DocumentUnavailable => {
+            Refusal::StartFailed
+        }
+        mcp::GenericLoginError::DocumentChanged { received_sha256 } => {
+            tracing::warn!(%received_sha256, "MCP client document changed unexpectedly");
+            Refusal::McpClientDocumentChanged
+        }
+    }
+}
+
 async fn start(
     params: Value,
     admin: &Arc<AdminSurface>,
@@ -1541,10 +1560,7 @@ async fn start(
                     biased;
                     _ = abort.changed() => return Err(Refusal::Retired),
                     _ = clock.sleep_until(clock.now() + LOGIN_START_LIMIT) => return Err(Refusal::StartFailed),
-                     result = login_shared::plan_mcp_login_wire(wire, mcp_target, Some(addr), &pkce.challenge, &state, http.as_ref()) => result.map_err(|error| match error {
-                         mcp::GenericLoginError::Discovery(error) => Refusal::McpDiscovery(error),
-                         mcp::GenericLoginError::Registration(_) => Refusal::StartFailed,
-                     })?,
+                    result = login_shared::plan_mcp_login_wire(wire, mcp_target, Some(addr), &pkce.challenge, &state, http.as_ref()) => result.map_err(mcp_start_refusal)?,
                 };
                 let browser = Browser {
                     wire: *wire,

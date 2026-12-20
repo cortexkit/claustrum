@@ -169,6 +169,51 @@ fn normalize_login_progress(stdout: &str, endpoint: &str) -> String {
         + "\n"
 }
 
+#[test]
+fn mcp_cli_refuses_a_changed_client_document_and_names_its_digest() {
+    const RESOURCE: &str = "https://server.example.test/team/mcp";
+    const ISSUER: &str = "https://issuer.example.test";
+    const AUTHORIZE: &str = "https://issuer.example.test/authorize";
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("mcp-cli-changed-document", &inputs);
+    let case = Case {
+        name: "changed client document".into(),
+        provider: "mcp".into(),
+        id: "oauth:mcp:server.example.test".into(),
+        device: false,
+        browser: None,
+        key: None,
+        account_id: None,
+        replies: vec![
+            json!({"method":"POST","url":RESOURCE,"status":401,"body":null}),
+            json!({"method":"GET","url":"https://server.example.test/.well-known/oauth-protected-resource/team/mcp","status":200,
+                   "body":{"resource":RESOURCE,"authorization_servers":[ISSUER]}}),
+            json!({"method":"GET","url":format!("{ISSUER}/.well-known/oauth-authorization-server"),"status":200,"body":{
+                "issuer":ISSUER,"authorization_endpoint":AUTHORIZE,"token_endpoint":format!("{ISSUER}/token"),
+                "code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":true}}),
+            json!({"method":"GET","url":"https://account.cortexkit.io/oauth/mcp-client-v1.json","status":200,"body":{}}),
+        ],
+    };
+    let output = vault
+        .login_command(&case, inputs.wall_ms)
+        .args([
+            "--resource",
+            RESOURCE,
+            "--approve-on",
+            "other",
+            "--browser",
+            "show",
+        ])
+        .output()
+        .expect("run ck-auth login");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("The CortexKit client file changed unexpectedly (received SHA-256: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a); sign-in refused."), "{stderr}");
+    assert!(!String::from_utf8(output.stdout)
+        .unwrap()
+        .contains(AUTHORIZE));
+}
+
 fn pin_own_client_samples(directory: &str, human: &[u8], success: &[u8], refusal: &[u8]) {
     use sha2::{Digest, Sha256};
 

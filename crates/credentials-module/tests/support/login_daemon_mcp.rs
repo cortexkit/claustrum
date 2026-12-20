@@ -157,6 +157,42 @@ pub(super) fn sign_in_replies(issuer: &str, client_id: &str, refresh: &str) -> [
     ]
 }
 
+pub(super) const CLIENT_DOCUMENT_URL: &str =
+    "https://account.cortexkit.io/oauth/mcp-client-v1.json";
+
+pub(super) fn client_document_reply() -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        body: include_bytes!("../../../claustrum-providers/tests/fixtures/mcp-client-v1.json")
+            .to_vec(),
+    }
+}
+
+pub(super) fn document_discovery_replies(
+    resource: &str,
+    issuer: &str,
+    offer_dcr: bool,
+) -> [HttpResponse; 3] {
+    let mut metadata = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/discovered-authorization"),
+        "token_endpoint": format!("{issuer}/discovered-token"),
+        "code_challenge_methods_supported": ["S256"],
+        "client_id_metadata_document_supported": true,
+    });
+    if offer_dcr {
+        metadata["registration_endpoint"] = json!(format!("{issuer}/discovered-registration"));
+    }
+    [
+        provider_reply(401, json!(null)),
+        provider_reply(
+            200,
+            json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["read"]}),
+        ),
+        provider_reply(200, metadata),
+    ]
+}
+
 fn params(raw: &[u8]) -> BTreeMap<String, String> {
     reqwest::Url::parse("http://127.0.0.1/")
         .map(|mut url| {
@@ -192,6 +228,206 @@ async fn finish_sign_in(rig: &Rig, start: Value, credential_id: &str) -> reqwest
     .await;
     watch_end(&mut watch, 41).await;
     authorize
+}
+
+const DOCUMENT_RESOURCE: &str = "https://mcp.example.test/team/mcp?instance=example";
+const DOCUMENT_ISSUER: &str = "https://issuer.example.test";
+
+fn document_transport(
+    responses: impl IntoIterator<Item = Result<HttpResponse, RefreshError>>,
+) -> Arc<FixtureTransport> {
+    Arc::new(FixtureTransport::new(
+        document_discovery_replies(DOCUMENT_RESOURCE, DOCUMENT_ISSUER, true)
+            .into_iter()
+            .map(Ok)
+            .chain(responses)
+            .collect(),
+    ))
+}
+
+#[tokio::test]
+async fn generic_mcp_document_start_and_refresh_use_the_public_document_client() {
+    let refresh_token = "fixture-document-refresh";
+    let http = document_transport([
+        Ok(client_document_reply()),
+        Ok(provider_reply(
+            200,
+            json!({
+                "access_token":"fixture-document-access", "refresh_token":refresh_token, "expires_in":3456
+            }),
+        )),
+        Ok(provider_reply(
+            200,
+            json!({"access_token":"fixture-refreshed-access","expires_in":3600}),
+        )),
+    ]);
+    let rig = rig(TestHooks {
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let credential_id = "oauth:mcp:mcp.example.test";
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+    )
+    .await;
+    assert_eq!(start["mode"], "loopback", "{start}");
+    let authorize = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
+    let query = params(authorize.query().unwrap().as_bytes());
+    assert_eq!(query["client_id"], CLIENT_DOCUMENT_URL);
+    assert_eq!(query["resource"], DOCUMENT_RESOURCE);
+    assert_eq!(query["code_challenge_method"], "S256");
+    let before_browser = http.requests();
+    assert_eq!(before_browser.len(), 4);
+    assert_eq!(before_browser[3].method, "GET");
+    assert_eq!(before_browser[3].url, CLIENT_DOCUMENT_URL);
+    assert!(before_browser[3].body.is_empty());
+
+    finish_sign_in(&rig, start, credential_id).await;
+    let record = rig.store.get(credential_id).unwrap();
+    assert_eq!(record.resource.as_deref(), Some(DOCUMENT_RESOURCE));
+    let oauth = record.oauth.unwrap();
+    assert_eq!(oauth.client_id.as_deref(), Some(CLIENT_DOCUMENT_URL));
+    assert!(oauth.client_secret.is_none());
+    let token_url = format!("{DOCUMENT_ISSUER}/discovered-token");
+    assert_eq!(oauth.token_url, token_url);
+
+    let engine = RefreshEngine::new(
+        rig.store.clone(),
+        registered_refresh_adapters(Default::default()),
+        http.clone(),
+    );
+    let refreshed = engine
+        .get_with_refresh_status(credential_id, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        refreshed.record.oauth.unwrap().access_token.expose(),
+        "fixture-refreshed-access"
+    );
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 6);
+    for request in &requests[4..] {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, token_url);
+        assert!(!request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+        let body = params(&request.body);
+        assert_eq!(body["client_id"], CLIENT_DOCUMENT_URL);
+        assert_eq!(body["resource"], DOCUMENT_RESOURCE);
+        assert!(!body.contains_key("client_secret"));
+    }
+    let exchange = params(&requests[4].body);
+    assert_eq!(exchange["grant_type"], "authorization_code");
+    assert_eq!(exchange["redirect_uri"], query["redirect_uri"]);
+    assert_eq!(
+        URL_SAFE_NO_PAD.encode(Sha256::digest(exchange["code_verifier"].as_bytes())),
+        query["code_challenge"]
+    );
+    let refresh = params(&requests[5].body);
+    assert_eq!(refresh["grant_type"], "refresh_token");
+    assert_eq!(refresh["refresh_token"], refresh_token);
+}
+
+#[tokio::test]
+async fn generic_mcp_document_hash_mismatch_refuses_permanently() {
+    let mut changed = client_document_reply();
+    // Whitespace alone must refuse: the pin covers bytes, not JSON values.
+    changed.body.push(b'\n');
+    assert_document_start_refuses(Ok(changed), "mcp_client_document_changed", "permanent").await;
+}
+
+#[tokio::test]
+async fn generic_mcp_document_fetch_failures_refuse_transiently() {
+    for failure in [
+        Err(RefreshError::Transport("fixture request timed out".into())),
+        Ok(provider_reply(302, json!({}))),
+        Ok(provider_reply(404, json!({}))),
+        Ok(provider_reply(503, json!({}))),
+    ] {
+        assert_document_start_refuses(failure, "login_start_failed", "transient").await;
+    }
+}
+
+#[tokio::test]
+async fn generic_mcp_document_server_refusals_do_not_retry_with_registration() {
+    for (denied_at_authorize, reason) in [(true, "provider_denied"), (false, "provider_error")] {
+        let http = document_transport(
+            [Ok(client_document_reply())].into_iter().chain(
+                (!denied_at_authorize)
+                    .then(|| Ok(provider_reply(400, json!({"error":"invalid_client"})))),
+            ),
+        );
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        let start = call(
+            &rig,
+            "login.start",
+            json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+        )
+        .await;
+        assert_eq!(start["mode"], "loopback", "{start}");
+        let session = id(&start);
+        let state = browser_state(&start);
+        let mut watch = watch_waiting(&rig, session, 41).await;
+        let callback = if denied_at_authorize {
+            format!("error=invalid_client&state={state}")
+        } else {
+            format!("fixture-code#{state}")
+        };
+        assert_eq!(
+            call(
+                &rig,
+                "login.complete",
+                json!({"session":session,"callback":callback})
+            )
+            .await,
+            json!({})
+        );
+        watch_event(&mut watch, 41, failure(reason)).await;
+        watch_end(&mut watch, 41).await;
+        assert_eq!(rig.routes.3.registry().active, 0);
+        assert!(rig.store.get("oauth:mcp:mcp.example.test").is_err());
+        assert_eq!(
+            http.requests().len(),
+            if denied_at_authorize { 4 } else { 5 }
+        );
+    }
+}
+
+async fn assert_document_start_refuses(
+    response: Result<HttpResponse, RefreshError>,
+    code: &str,
+    class: &str,
+) {
+    let http = document_transport([response]);
+    let rig = rig(TestHooks {
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let reply = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], code, "{reply}");
+    assert_eq!(reply["error"]["class"], class, "{reply}");
+    assert!(reply.get("url").is_none());
+    assert_no_session(&rig);
+    let requests = http.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].method, "GET");
+    assert_eq!(requests[3].url, CLIENT_DOCUMENT_URL);
 }
 
 #[tokio::test]

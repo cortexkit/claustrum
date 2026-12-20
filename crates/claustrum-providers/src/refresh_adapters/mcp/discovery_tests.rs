@@ -18,13 +18,14 @@ type Expected = (
     bool,
     Result<OAuthDiscoveryResponse, RefreshError>,
 );
+type Discovery = (AuthorizationEndpoints, ClientSelection);
 
 impl Replay {
     fn new(responses: Vec<Expected>) -> Self {
         Self(Mutex::new(responses.into()))
     }
 
-    async fn run(self, resource: &str) -> Result<Discovered, DiscoveryError> {
+    async fn run(self, resource: &str) -> Result<Discovery, DiscoveryError> {
         let result = discover(&Resource::parse(resource.into()).unwrap(), &self).await;
         assert!(self.0.into_inner().unwrap().is_empty());
         result
@@ -91,7 +92,7 @@ fn json_reply(value: Value) -> OAuthDiscoveryResponse {
     reply(200, value.to_string().as_bytes())
 }
 
-async fn discover_metadata(value: Value) -> Result<Discovered, DiscoveryError> {
+async fn discover_metadata(value: Value) -> Result<Discovery, DiscoveryError> {
     Replay::new(vec![
         (MCP, true, Ok(reply(401, b""))),
         (PRM_PATH, false, Ok(protected(MCP))),
@@ -200,13 +201,36 @@ async fn mcp_discovery_rejects_mismatched_issuer() {
 }
 
 #[tokio::test]
-async fn mcp_discovery_requires_registration() {
+async fn mcp_discovery_refuses_when_no_client_is_advertised() {
     let mut doc = metadata(ISSUER);
     doc.as_object_mut().unwrap().remove("registration_endpoint");
     assert_eq!(
         discover_metadata(doc).await.err(),
         Some(DiscoveryError::RegistrationUnsupported)
     );
+}
+
+#[tokio::test]
+async fn mcp_discovery_prefers_document_and_uses_dcr_only_when_not_supported() {
+    let mut doc = metadata(ISSUER);
+    doc["client_id_metadata_document_supported"] = json!(false);
+    let (_, client) = discover_metadata(doc.clone()).await.unwrap();
+    assert_eq!(
+        client,
+        ClientSelection::Dynamic(doc["registration_endpoint"].as_str().unwrap().into())
+    );
+
+    doc["client_id_metadata_document_supported"] = json!(true);
+    let (_, client) = discover_metadata(doc.clone()).await.unwrap();
+    assert_eq!(
+        client,
+        ClientSelection::Document,
+        "document wins when both are offered"
+    );
+
+    doc.as_object_mut().unwrap().remove("registration_endpoint");
+    let (_, client) = discover_metadata(doc).await.unwrap();
+    assert_eq!(client, ClientSelection::Document, "DCR need not be offered");
 }
 
 #[tokio::test]
@@ -298,7 +322,7 @@ async fn mcp_discovery_checks_path_then_root_and_uses_resource_scopes() {
     .run(MCP)
     .await
     .unwrap();
-    assert_eq!(result.scope.as_deref(), Some("one two"));
+    assert_eq!(result.0.scope.as_deref(), Some("one two"));
 }
 
 #[tokio::test]
@@ -316,7 +340,7 @@ async fn mcp_discovery_uses_origin_without_a_resource_document() {
     .run(MCP)
     .await
     .unwrap();
-    assert!(result.scope.is_none());
+    assert!(result.0.scope.is_none());
 }
 
 #[tokio::test]
@@ -351,7 +375,7 @@ async fn mcp_discovery_replays_recorded_public_challenges_and_metadata() {
                 ))
                 .to_vec(),
             );
-            let result = Replay::new(vec![
+            let (endpoints, client) = Replay::new(vec![
                 (concat!("https://", $host, "/mcp"), true, Ok(probe)),
                 (
                     concat!(
@@ -387,8 +411,13 @@ async fn mcp_discovery_replays_recorded_public_challenges_and_metadata() {
             .run(concat!("https://", $host, "/mcp"))
             .await
             .unwrap();
-            assert_eq!(result.register, concat!("https://", $host, "/register"));
-            assert_eq!(result.scope.as_deref(), Some($scope));
+            assert_eq!(client, ClientSelection::Document);
+            assert_eq!(
+                endpoints.authorize,
+                concat!("https://", $host, "/authorize")
+            );
+            assert_eq!(endpoints.token, concat!("https://", $host, "/token"));
+            assert_eq!(endpoints.scope.as_deref(), Some($scope));
         }};
     }
     fixtures!("notion", "mcp.notion.com", "default");

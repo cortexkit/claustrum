@@ -40,7 +40,7 @@ impl std::fmt::Display for DiscoveryError {
         f.write_str(match self {
             Self::AddressRefused => "MCP server or discovery address is not allowed",
             Self::RegistrationUnsupported => {
-                "MCP authorization server does not advertise dynamic client registration"
+                "MCP authorization server does not advertise a client document or dynamic registration"
             }
             Self::PkceUnsupported => "MCP authorization server does not advertise PKCE S256",
             Self::InvalidMetadata => "MCP discovery returned invalid or mismatched metadata",
@@ -138,20 +138,27 @@ struct AuthorizationServer {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: Option<String>,
+    #[serde(default)]
+    client_id_metadata_document_supported: bool,
     code_challenge_methods_supported: Option<Vec<String>>,
 }
 
-pub(super) struct Discovered {
+pub(super) struct AuthorizationEndpoints {
     pub authorize: String,
     pub token: String,
-    pub register: String,
     pub scope: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ClientSelection {
+    Document,
+    Dynamic(String),
 }
 
 pub(super) async fn discover(
     resource: &Resource,
     http: &dyn HttpTransport,
-) -> Result<Discovered, DiscoveryError> {
+) -> Result<(AuthorizationEndpoints, ClientSelection), DiscoveryError> {
     let probe = fetch(http, resource, resource.url.clone(), true).await?;
     let challenge = match probe.response.status {
         401 => bearer_challenge(&probe.authenticate)?,
@@ -212,35 +219,34 @@ pub(super) async fn discover(
     if metadata.issuer != issuer {
         return Err(DiscoveryError::InvalidMetadata);
     }
-    let register = metadata
-        .registration_endpoint
-        .ok_or(DiscoveryError::RegistrationUnsupported)?;
-    for endpoint in [
-        &metadata.authorization_endpoint,
-        &metadata.token_endpoint,
-        &register,
-    ] {
-        resource.endpoint(endpoint)?;
+    let client = match (
+        metadata.client_id_metadata_document_supported,
+        metadata.registration_endpoint,
+    ) {
+        (true, _) => ClientSelection::Document,
+        (false, Some(register)) => ClientSelection::Dynamic(register),
+        (false, None) => return Err(DiscoveryError::RegistrationUnsupported),
+    };
+    let authorize_url = resource.endpoint(&metadata.authorization_endpoint)?;
+    resource.endpoint(&metadata.token_endpoint)?;
+    if let ClientSelection::Dynamic(register) = &client {
+        resource.endpoint(register)?;
     }
     // The authorize URL may supply routing parameters, but must not supply a
     // second value for a parameter that binds this particular sign-in.
-    if resource
-        .endpoint(&metadata.authorization_endpoint)?
-        .query_pairs()
-        .any(|(key, _)| {
-            matches!(
-                key.as_ref(),
-                "client_id"
-                    | "response_type"
-                    | "redirect_uri"
-                    | "scope"
-                    | "code_challenge"
-                    | "code_challenge_method"
-                    | "state"
-                    | "resource"
-            )
-        })
-    {
+    if authorize_url.query_pairs().any(|(key, _)| {
+        matches!(
+            key.as_ref(),
+            "client_id"
+                | "response_type"
+                | "redirect_uri"
+                | "scope"
+                | "code_challenge"
+                | "code_challenge_method"
+                | "state"
+                | "resource"
+        )
+    }) {
         return Err(DiscoveryError::InvalidMetadata);
     }
     if !metadata
@@ -249,12 +255,14 @@ pub(super) async fn discover(
     {
         return Err(DiscoveryError::PkceUnsupported);
     }
-    Ok(Discovered {
-        authorize: metadata.authorization_endpoint,
-        token: metadata.token_endpoint,
-        register,
-        scope,
-    })
+    Ok((
+        AuthorizationEndpoints {
+            authorize: metadata.authorization_endpoint,
+            token: metadata.token_endpoint,
+            scope,
+        },
+        client,
+    ))
 }
 
 async fn well_known<T: DeserializeOwned>(

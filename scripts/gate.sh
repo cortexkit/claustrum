@@ -210,7 +210,13 @@ stream and pass the arm without ever seeing it skip."
   fi
 
   local out
-  out="$("$@" 2>&1)" || { printf '%s\n' "$out"; fail "$label"; }
+  if [[ "${WINDOWS_CARGO_TEST_PROGRESS:-}" == 1 ]]; then
+    # Keep fd 3 out of Cargo and its descendants. The foreground pipeline drains
+    # the usual capture, and pipefail preserves a nonzero Cargo exit.
+    { out="$("$@" 2>&1 3>&- | windows_cargo_test_progress)"; } 3>&1
+  else
+    out="$("$@" 2>&1)"
+  fi || { printf '%s\n' "$out"; fail "$label"; }
   printf '%s\n' "$out" | grep -E '^test result:' || true
   if [[ "$out" == *SKIPPING* ]]; then
     printf '%s\n' "$out" | grep 'SKIPPING' >&2

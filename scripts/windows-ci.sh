@@ -55,7 +55,8 @@ windows_ci() {
   run_check "Clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
   run_check "Clippy (conformance seams)" cargo clippy --locked --workspace --all-targets \
     --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
-  run_expect 1 "Test" cargo test --locked --workspace --all-targets
+  WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
+    run_expect 1 "Test" cargo test --locked --workspace --all-targets
   run_check "Client without transport" windows_client_without_transport
   run_expect 4 "Windows operator filesystem workflows" timeout 600 \
     cargo test --locked -p credentials-module --features windows-runtime-test-seam \
@@ -65,6 +66,41 @@ windows_ci() {
   run_expect 3 "Security-conformance suite (crash-safety seams)" \
     cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
     --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
+}
+
+# Rebuild Cargo/libtest notices from their metadata, not from whole output lines:
+# executable directories and test output belong only in the usual captured log.
+windows_cargo_test_progress() {
+  local LC_ALL=C line clean binary='' running=0 failure_dump=0
+  local sgr=$'\033''\[[0-9;]*m'
+  local start='^[[:blank:]]*Running[[:blank:]]+[^[:cntrl:]]+\.rs[[:blank:]]+\(([^[:cntrl:]]*[/\\])?([a-zA-Z0-9_-]+(\.exe)?)\)$'
+  local suite='^running [0-9]+ tests?$'
+  local slow='^test ([a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)*) has been running for over ([0-9]+) seconds$'
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%s\n' "$line" || return
+    # Once libtest dumps captured output for a failure, Cargo stops at that binary.
+    # Do not mistake lines in a panic's output for live progress.
+    [[ "$failure_dump" == 0 ]] || continue
+    clean="${line%$'\r'}"
+    while [[ "$clean" =~ $sgr ]]; do
+      clean="${clean/"${BASH_REMATCH[0]}"/}"
+    done
+    if [[ "$clean" == failures: || "$clean" == 'failures (time limit exceeded):' ]]; then
+      failure_dump=1
+    elif [[ "$clean" =~ $start ]]; then
+      binary="${BASH_REMATCH[2]}"
+      running=0
+      printf '  [test progress] running %s\n' "$binary" >&3
+    elif [[ -n "$binary" && "$clean" =~ $suite ]]; then
+      running=1
+    elif [[ "$clean" == 'test result:'* ]]; then
+      running=0
+    elif [[ "$running" == 1 && "$clean" =~ $slow ]]; then
+      printf '  [test progress] %s: %s running for over %s seconds\n' \
+        "$binary" "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" >&3
+    fi
+  done
 }
 
 windows_git_check() {

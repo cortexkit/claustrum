@@ -312,14 +312,19 @@ fn recorded_fleet_flow_approval_replies_match_the_fixture() {
     assert_eq!(rig.count("secret_pending_requests"), 0);
 
     let mut recorded: Vec<Value> = serde_json::from_str(FIXTURE).unwrap();
-    assert_eq!(serde_json::to_string_pretty(&recorded).unwrap() + "\n", FIXTURE);
+    assert_eq!(
+        serde_json::to_string_pretty(&recorded).unwrap() + "\n",
+        FIXTURE
+    );
     let connection = recorded
         .iter_mut()
         .find(|case| case["case"] == "saved-key-plus-connection")
         .unwrap()
         .pointer_mut("/calls/1/reply/statement_b64url")
         .unwrap();
-    let bytes = URL_SAFE_NO_PAD.decode(connection.as_str().unwrap()).unwrap();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(connection.as_str().unwrap())
+        .unwrap();
     let mut statement: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(statement["v"], "ck-secret-flow-connect-statement/v1");
     assert!(statement.get("mode").is_none());

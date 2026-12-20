@@ -833,6 +833,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
+name = "cortexkit-rich-ui-syntax"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e82e05be85534be746c3892f13dae65a6cb266a8656af95619fcc2e9eccf94b5"
+dependencies = [
+ "pulldown-cmark",
+]
+
+[[package]]
 name = "cortexkit-role-agent-data"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -840,6 +849,59 @@ checksum = "7a856462102fc3267c9289c2e1acdff3889c008bfd4d4cc1faa55435300b702d"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cortexkit-role-budget"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "546bcf32868ff48741c5703d7a6b121b4e634f5f099d90fc350b4723a8be1bfb"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cortexkit-role-llm-runner"
+version = "0.10.48"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45cfad52716042333886cefee48c0fe5436da7ab5f6202907401311a76fcef4b"
+dependencies = [
+ "cortexkit-rich-ui-syntax",
+ "cortexkit-role-budget",
+ "cortexkit-role-tool-provider",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "cortexkit-role-tool-display"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03f1774077c4c419b0b188d78d31d34b4ff734f9125c14dfeb39550e9267a1c2"
+dependencies = [
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "subc-protocol",
+ "url",
+]
+
+[[package]]
+name = "cortexkit-role-tool-provider"
+version = "0.15.39"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "914c4ae9b0e10836dbdbfb2639bead858651204dfae5e3bbf6c4c1c9c5885c3a"
+dependencies = [
+ "cortexkit-bus-naming",
+ "cortexkit-role-tool-display",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "sha2",
+ "subc-protocol",
 ]
 
 [[package]]
@@ -912,6 +974,7 @@ dependencies = [
  "cortexkit-lease",
  "cortexkit-paths",
  "cortexkit-role-agent-data",
+ "cortexkit-role-llm-runner",
  "cortexkit-store",
  "cortexkit-store-types",
  "cortexkit-test-support",
@@ -964,6 +1027,7 @@ dependencies = [
  "cortexkit-log",
  "cortexkit-log-manifest",
  "cortexkit-role-agent-data",
+ "cortexkit-role-llm-runner",
  "cortexkit-store",
  "cortexkit-test-support",
  "credentials-core",
@@ -2377,6 +2441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "278e9268c93b9e498a2da46c34d90ba93a3255eb99009646398f34bc73ab36eb"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3520,6 +3595,12 @@ name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

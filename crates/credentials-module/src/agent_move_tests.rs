@@ -1,5 +1,6 @@
 use super::*;
 use cortexkit_role_agent_data::{errors::allowed_refusals, Op};
+use cortexkit_role_llm_runner::{session_ref, SessionIdentity};
 use credentials_core::store::agent_moves::fixtures;
 use std::collections::BTreeMap;
 
@@ -13,6 +14,7 @@ struct OfflineDoor(Mutex<DoorData>);
 struct DoorData {
     admitted: BTreeMap<String, String>,
     cuts: BTreeMap<String, BTreeMap<String, String>>,
+    read_requests: Vec<Value>,
     fail_cover_once: bool,
 }
 
@@ -68,6 +70,7 @@ impl Door for OfflineDoor {
             }
             "session.read" => {
                 assert_eq!(params["fromOffset"], 0);
+                data.read_requests.push(params.clone());
                 let bytes = if let Some(cut) = params["cutId"].as_str() {
                     data.cuts
                         .get(cut)
@@ -199,6 +202,11 @@ async fn agent_move_offline_copied_stores_and_recorded_client_samples() {
         let mut run = async |side, store, op, cut, extra| {
             record(&mut samples, &door, side, store, op, cut, extra).await
         };
+        let expected_session = session_ref(&SessionIdentity {
+            runner: "claustrum",
+            harness: "agent",
+            session: &format!("{}:{cut}", fixtures::AGENT),
+        });
         run("source", &source, Op::Describe, cut, json!({})).await;
         run("source", &source, Op::Busy, cut, json!({})).await;
         let prepare = run("source", &source, Op::Prepare, cut, json!({})).await;
@@ -206,8 +214,23 @@ async fn agent_move_offline_copied_stores_and_recorded_client_samples() {
             prepare["result"]["items"].as_array().unwrap().len(),
             usize::from(app)
         );
+        if app {
+            assert_eq!(
+                prepare["result"]["items"][0]["sessionRef"],
+                expected_session
+            );
+            assert!(door
+                .0
+                .lock()
+                .unwrap()
+                .admitted
+                .contains_key(&expected_session));
+        }
         if abort != Some(false) {
-            run("source", &source, Op::Export, cut, json!({})).await;
+            let export = run("source", &source, Op::Export, cut, json!({})).await;
+            if app {
+                assert_eq!(export["result"]["items"][0]["sessionRef"], expected_session);
+            }
             door.seal(cut);
         }
         let receiving = if archive { RESTORE } else { cut };
@@ -236,12 +259,25 @@ async fn agent_move_offline_copied_stores_and_recorded_client_samples() {
                     ["refs"][0]["state"],
                 "at_cut"
             );
+            door.0.lock().unwrap().read_requests.clear();
             let imported = run("receiver", &target, Op::Import, receiving, restore.clone()).await;
+            {
+                let data = door.0.lock().unwrap();
+                let [read] = data.read_requests.as_slice() else {
+                    panic!("expected one session.read during import");
+                };
+                assert_eq!(read["sessionRef"], expected_session);
+                assert_eq!(read["cutId"], receiving);
+            }
             assert_eq!(
                 imported["result"]["items"].as_array().unwrap().len(),
                 usize::from(app)
             );
             if app {
+                assert_eq!(
+                    imported["result"]["items"][0]["sessionRef"],
+                    expected_session
+                );
                 assert_eq!(
                     imported["result"]["items"][0]["digest"],
                     prepare["result"]["items"][0]["digest"]

@@ -369,6 +369,23 @@ fn agent_move_empty_receiver_reserves_only_the_agent_and_abort_preserves_release
 }
 
 #[test]
+fn agent_move_diverged_with_no_stream_checks_for_a_local_app() {
+    let (_dir, target) = rig("agent-move-diverged-no-stream", 18);
+    let request = request(Op::Diverged, RETURN, AGENT, json!({}));
+    assert_eq!(
+        target.agent_move_diverged(&request, &[]).unwrap()["refs"][0]["state"],
+        "at_cut"
+    );
+
+    provision(&target, "agent-move", AGENT, 20);
+    assert_eq!(
+        target.agent_move_diverged(&request, &[]).unwrap()["refs"][0]["state"],
+        "advanced"
+    );
+    assert!(target.github_app_present(20).unwrap());
+}
+
+#[test]
 fn agent_move_divergence_uses_app_content_and_not_local_ids_or_times() {
     let (_source_dir, source) = rig("agent-move-diverged-source", 11);
     let (_target_dir, target) = rig("agent-move-diverged-target", 12);

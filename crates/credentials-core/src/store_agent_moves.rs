@@ -35,6 +35,7 @@ use cortexkit_role_agent_data::{
     step::Step,
     Op,
 };
+use cortexkit_role_llm_runner::SessionIdentity;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -153,10 +154,14 @@ pub fn validate_request(request: &Request) -> Result<(), ErrorBody> {
     Ok(())
 }
 
-/// A per-agent store has no runner session to reuse. Its own door stream is
-/// named by the agent and the cut that originally wrote it, including archives.
-pub fn session_ref(agent: &str, cut: &str) -> String {
-    sha256_hex_of_bytes(format!("claustrum-agent:{agent}:{cut}").as_bytes())[..32].into()
+/// A vault stream uses the shared session identity, scoped to the agent and
+/// the source cut. Restoring an archive keeps the original stream name.
+pub fn session_ref(agent: &str, source_cut: &str) -> String {
+    cortexkit_role_llm_runner::session_ref(&SessionIdentity {
+        runner: "claustrum",
+        harness: "agent",
+        session: &format!("{agent}:{source_cut}"),
+    })
 }
 
 fn prepare_item(item: &ItemBytes, cut: &str) -> Value {

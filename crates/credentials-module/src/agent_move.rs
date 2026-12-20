@@ -286,6 +286,8 @@ async fn execute(
                 }
             }
             let cut = r.cut_id.as_str();
+            // Archive import names the original stream, but reads it from the restore's cut.
+            // The role does not allow sourceCutId on diverged.
             let stream_cut = r.source_cut_id.as_ref().map_or(cut, |id| id.as_str());
             let mut items = Vec::new();
             for entry in r.refs.as_slice() {

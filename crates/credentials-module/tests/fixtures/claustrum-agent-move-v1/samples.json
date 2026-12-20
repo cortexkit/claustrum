@@ -59,13 +59,13 @@
           "external": [],
           "items": [
             {
-              "digest": "1370ed62719c29021d996956a7771611e06e38c7763df1c1a50187afc58773f3",
+              "digest": "9c2953b83c6e417dda41b84f5764a0f3106b66444aa57e63b434f6edd5eeba2e",
               "endOffset": 3831,
               "format": "claustrum-agent/1",
               "frozen": true,
               "ref": "agent_f1f2f3f4f5f6f7f8",
               "ref_kind": "agent",
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
               "stream": "reserved:claustrum"
             }
           ]
@@ -91,7 +91,7 @@
           "items": [
             {
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -139,9 +139,9 @@
         "result": {
           "items": [
             {
-              "digest": "1370ed62719c29021d996956a7771611e06e38c7763df1c1a50187afc58773f3",
+              "digest": "9c2953b83c6e417dda41b84f5764a0f3106b66444aa57e63b434f6edd5eeba2e",
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -297,13 +297,13 @@
           "external": [],
           "items": [
             {
-              "digest": "e41c0c6c66100f29978aca85ad71667a3cf138aa0c536bed8867dac94887087c",
+              "digest": "7737f05c9ce4c9e873be6e447354523e59b2423d1dc152b9c7e005fc13ff030a",
               "endOffset": 3831,
               "format": "claustrum-agent/1",
               "frozen": true,
               "ref": "agent_f1f2f3f4f5f6f7f8",
               "ref_kind": "agent",
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
               "stream": "reserved:claustrum"
             }
           ]
@@ -460,13 +460,13 @@
           "external": [],
           "items": [
             {
-              "digest": "e14e52730d673cd296df95f6a701ec4f1f83a3976475472956022c309dfc2da1",
+              "digest": "42e1636eaf500293ed60875787a17274ab871fb645f8ad35c193ccdda8cc4fec",
               "endOffset": 3831,
               "format": "claustrum-agent/1",
               "frozen": true,
               "ref": "agent_f1f2f3f4f5f6f7f8",
               "ref_kind": "agent",
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
               "stream": "reserved:claustrum"
             }
           ]
@@ -492,7 +492,7 @@
           "items": [
             {
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -561,9 +561,9 @@
         "result": {
           "items": [
             {
-              "digest": "e14e52730d673cd296df95f6a701ec4f1f83a3976475472956022c309dfc2da1",
+              "digest": "42e1636eaf500293ed60875787a17274ab871fb645f8ad35c193ccdda8cc4fec",
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -703,13 +703,13 @@
           "external": [],
           "items": [
             {
-              "digest": "68b24818b69d432f45794d513435592f9e076a55dd2c4ef8b087ae8b1a351c7b",
+              "digest": "14cc474a903f8acae32dbc81f7a7d6a10845f7e086345daa8a779fcf89d04393",
               "endOffset": 3831,
               "format": "claustrum-agent/1",
               "frozen": true,
               "ref": "agent_f1f2f3f4f5f6f7f8",
               "ref_kind": "agent",
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
               "stream": "reserved:claustrum"
             }
           ]
@@ -735,7 +735,7 @@
           "items": [
             {
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -783,9 +783,9 @@
         "result": {
           "items": [
             {
-              "digest": "68b24818b69d432f45794d513435592f9e076a55dd2c4ef8b087ae8b1a351c7b",
+              "digest": "14cc474a903f8acae32dbc81f7a7d6a10845f7e086345daa8a779fcf89d04393",
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -1165,13 +1165,13 @@
           "external": [],
           "items": [
             {
-              "digest": "97ac31d9290beef5f82cacea0be8dc914363d36448f58f4bb05b5a16a01ae289",
+              "digest": "6c1c62bcb765730ece8c593db3b5bbd17d02d4b96f3ffa96807aee30af786282",
               "endOffset": 3831,
               "format": "claustrum-agent/1",
               "frozen": true,
               "ref": "agent_f1f2f3f4f5f6f7f8",
               "ref_kind": "agent",
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
               "stream": "reserved:claustrum"
             }
           ]
@@ -1197,7 +1197,7 @@
           "items": [
             {
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }
@@ -1266,12 +1266,12 @@
         "result": {
           "items": [
             {
-              "digest": "97ac31d9290beef5f82cacea0be8dc914363d36448f58f4bb05b5a16a01ae289",
+              "digest": "6c1c62bcb765730ece8c593db3b5bbd17d02d4b96f3ffa96807aee30af786282",
               "dropped": {
                 "fleet_key_unavailable": 1
               },
               "endOffset": 3831,
-              "sessionRef": "2b1a70f3dcdb6bd2b60a8bc92a004ff5"
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
             }
           ]
         }

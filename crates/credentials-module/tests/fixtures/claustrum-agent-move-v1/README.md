@@ -12,6 +12,13 @@ The test checks that import returns the prepare digest before comparing the
 recordings with those random digest fields normalized. Sample digests are the
 actual digests from the recorded run, not placeholders.
 
+The recorded `sessionRef` values use the shared runner helper with runner
+`claustrum`, harness `agent` and session `<agent_id>:<source cutId>`. The test
+checks the unnormalized references against that helper for regular and archive
+flows. Archive `import` names the source stream using `sourceCutId` but reads
+it under the restore's `cutId`. Archive `diverged` omits `sourceCutId` because
+the role does not accept it there.
+
 Regenerate on Linux with:
 
 ```sh

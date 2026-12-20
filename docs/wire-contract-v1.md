@@ -9267,8 +9267,10 @@ App produces no stream. A creation, pending installation or staged webhook
 rotation makes the Fonso busy.
 
 `prepare` freezes the Fonso and admits the `reserved:claustrum` stream to
-Backup and Restore under the first 32 lowercase hex characters of
-SHA-256(`claustrum-agent:{agent}:{cut}`). `export` confirms coverage to the cut.
+Backup and Restore. Its `sessionRef` uses `cortexkit-role-llm-runner` 0.10.48's
+shared `session_ref(&SessionIdentity { … })` helper, with runner `claustrum`,
+harness `agent`, and session `<agent_id>:<source cutId>`. For a regular move,
+the source cut is `cutId`. `export` confirms coverage to the cut.
 The format `claustrum-agent/1` starts with `ck-claustrum-agent/1` and a line
 feed, followed by one canonical JSON envelope. The fleet epoch seals the App
 record and its webhook companion, if any, in vault domain
@@ -9286,10 +9288,17 @@ standalone vault, the computer that serves forwarded secret requests, or any
 vault whose secret permission mode is `fleet`. Otherwise import refuses `participant_failed`
 with reason `bot_tokens_not_served_here` before the claim changes. A move with
 no App is unaffected. A missing epoch refuses `unavailable` on a move. A
-restore with `sourceCutId` that lacks the archived epoch succeeds with
-`dropped: {"fleet_key_unavailable": 1}`; that Fonso restores without its App.
-An unreadable format refuses `incompatible_version`. Divergence compares App
-id and key digest, not vault-local row metadata.
+restore from an archive derives the stream's `sessionRef` from `sourceCutId`
+but sends the restore's current `cutId` on `session.read`. If the archived epoch
+is unavailable, import succeeds with `dropped: {"fleet_key_unavailable": 1}`;
+that Fonso restores without its App. An unreadable format refuses
+`incompatible_version`. Divergence compares App id and key digest, not
+vault-local row metadata. The role accepts `sourceCutId` only on archive
+`import`, `activate` and `abort`, not on `diverged`. An archive `diverged`
+request therefore cannot identify the original cut's vault stream. With no
+visible stream, `diverged` reports `advanced` if a local App exists and `at_cut`
+otherwise. Import still checks for conflicts with the archived App before
+staging it.
 
 `release` on the source removes the App and companion, revokes their grants
 and drops cached policy tokens. Its durable tombstone returns `enforced: true`

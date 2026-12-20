@@ -34,6 +34,7 @@ requires_core = "0.24.123"
 # e2e tests and read the push-envelope spec for scripts/check-inbound-contracts.sh.
 [workspace.dependencies]
 cortexkit-test-support = "0.1.0"
+cortexkit-role-llm-runner = "=0.10.48"
 subc-protocol = "0.40.6"
 subc-transport = "0.20.0"
 subc-os = { version = ">=0.1.62", features = ["tokio"] }

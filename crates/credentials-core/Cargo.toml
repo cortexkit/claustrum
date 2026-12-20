@@ -94,6 +94,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_jcs = "0.2"
 cortexkit-role-agent-data = "=0.5.1"
+cortexkit-role-llm-runner = { workspace = true }
 subc-jsonc = { workspace = true }
 subc-config = { workspace = true }
 aft-secret-rules = { workspace = true }

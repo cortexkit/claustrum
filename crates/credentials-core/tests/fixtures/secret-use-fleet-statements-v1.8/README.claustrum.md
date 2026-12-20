@@ -1,8 +1,8 @@
 # Claustrum fixture notes
 
-Source: Approvals (Cingulate), tag `secret-use-fleet-statements-v1.7`, commit
-`d03e62a`, `SHA256SUMS` SHA-256
-`273c45ebd787a007e73b3ae5d700499d70a5d3daf10942c8719be5e876e83d71`.
+Source: Approvals (Cingulate), tag `secret-use-fleet-statements-v1.8`, commit
+`6894a4c`, `SHA256SUMS` SHA-256
+`5770fc10c64b54efdab6ead3985192f1909011601b3f6c35e3d3c2657c9ef49f`.
 The upstream README, manifest and JSON files are copied byte for byte.
 
 The `agent_id: null` statements are transport fixtures only. Claustrum rejects

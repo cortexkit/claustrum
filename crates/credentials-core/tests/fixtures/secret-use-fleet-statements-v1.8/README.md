@@ -36,8 +36,8 @@ machine id and falls back to `Unknown computer ‹33333333›`.
 - `v4-filing.json`, `v4-get.json`, `local-v2-filing.json` and
   `local-v2-get.json`: accepted filings and their served computer names.
 - `local-v2-ssh-filing.json` and `local-v2-ssh-get.json`: an SSH signing statement
-  with `durations: ["once"]`, rendered like the v1 SSH card plus
-  `secretUse.computer`.
+  with `durations: ["once"]`, naming Fonso agent `Cedar` and rendered like the
+  v1 SSH card plus `secretUse.computer`.
 - `v4-answer.json` and `local-v2-answer.json`: paired phone answers for agent-secret
   `session` and local sudo `once`; both use the consent-key fingerprint and
   exact duration-based expiry. The corresponding `*-requester-get.json` files
@@ -159,9 +159,8 @@ unchanged.
 ## Changes since the `secret-use-fleet-statements-v1.5` tag
 
 To be tagged `secret-use-fleet-statements-v1.6`. A present `agent_id: null`
-means there is no Fonso agent to name (for example, an AFT call proxied from a
-shell without an agent id). The vault files the card and the subject is shown as
-Credential Vault without `subject.agentId`. An absent `agent_id` remains
+means there is no Fonso agent to name. These defensive samples show the subject
+as Credential Vault without `subject.agentId`. An absent `agent_id` remains
 unreadable; it is not equivalent to null.
 
 Added:
@@ -197,6 +196,15 @@ Re-recorded with `durations: ["once"]` and a signed paired-phone `once` allow:
 - `null-agent-local-v2-ssh-requester-get.json`
 
 Added `local-v2-ssh-fleet-durations-refusal.json`. Updated `README.md` and
+`SHA256SUMS`.
+
+## Changes since the `secret-use-fleet-statements-v1.7` tag
+
+To be tagged `secret-use-fleet-statements-v1.8`. The six `local-v2-ssh-*`
+filing, get, answer, requester-get, filing-refusals and fleet-durations-refusal
+files now name the calling Fonso, the normal case for vault-filed fleet cards.
+Only `null-agent-*` files carry a null statement agent; they are defensive
+samples, Decline-only in the apps, and no live route files them. Updated
 `SHA256SUMS`.
 
 ## Changes since the `secret-use-fleet-statements-v1.4` tag

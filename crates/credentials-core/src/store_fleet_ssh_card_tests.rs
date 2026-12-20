@@ -27,10 +27,10 @@ const FLEET: &str = "0000000000000000000000000000000f";
 const KEY: &str = "signing:local-use-vector";
 const KEY_INCARNATION: &str = "000000000000000000000000000000cd";
 const SUDO_INCARNATION: &str = "000000000000000000000000000000ab";
-const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.7";
+const SAMPLES: &str = "tests/fixtures/secret-use-fleet-statements-v1.8";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals (Cingulate) published it with
-/// the `secret-use-fleet-statements-v1.7` tag (commit `d03e62a`).
-const SUMS_SHA256: &str = "273c45ebd787a007e73b3ae5d700499d70a5d3daf10942c8719be5e876e83d71";
+/// the `secret-use-fleet-statements-v1.8` tag (commit `6894a4c`).
+const SUMS_SHA256: &str = "5770fc10c64b54efdab6ead3985192f1909011601b3f6c35e3d3c2657c9ef49f";
 
 fn recorded(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -728,7 +728,6 @@ fn load_agentless_card(store: &EncryptedStore, body: &Value, read: &Value) {
 #[test]
 fn recorded_agentless_cards_are_transport_only() {
     for (name, suffix, once) in [
-        ("local-v2-ssh", "answer", true),
         ("null-agent-local-v2-ssh", "allow", true),
         ("null-agent-v4", "allow", true),
         ("null-agent-local-v2-sudo", "allow", false),
@@ -775,6 +774,25 @@ fn recorded_agentless_cards_are_transport_only() {
     let (_root, store) = LocalDesktop::AgentSecret.vault("null-agent-v4-decline");
     load_agentless_card(&store, &body, &read);
     assert_settlement(&store, SSH_MACHINE, read, None);
+}
+
+#[test]
+fn recorded_ssh_filing_and_phone_answer_replay_byte_for_byte() {
+    let (_root, store) = setup("fleet-ssh-recorded", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    let (_, bytes) = open_card(&store);
+    let statement: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(statement["agent_id"], "agent-A");
+    let body = file_sample(&store, "local-v2-ssh");
+    let answer = recorded_allow("local-v2-ssh", "answer", &body);
+    let filing = pinned_json("local-v2-ssh-filing.json");
+    assert_eq!(
+        answer["elicitation_id"],
+        filing["reply"]["result"]["elicitation_id"]
+    );
+    assert_settlement(&store, SSH_MACHINE, answer, Some("once"));
+    assert_signed(&sign(&store));
+    assert_eq!(sign(&store), approval_required());
 }
 
 #[test]

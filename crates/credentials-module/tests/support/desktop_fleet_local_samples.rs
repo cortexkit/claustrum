@@ -13,7 +13,7 @@ use rusqlite::params;
 use subc_protocol::{error_codes::OPERATOR_DECLINED, Frame, FrameType};
 use tokio::sync::mpsc;
 
-const SET: &str = "desktop-fleet-local-v1";
+const SET: &str = "desktop-fleet-local-v1.1";
 const NOW: i64 = 1_766_000_000_000;
 const INCARNATION: &str = "d35c0000000000000000000000000001";
 
@@ -106,9 +106,7 @@ fn cingulate_call(method: &str, params: &Value) -> Value {
 async fn file_card(t: &mut Answers, stamp: &ScopeStamp, serial: u8, kind: &str) -> (Value, Value) {
     let params = review_key_params(stamp, "scope");
     let filings = t.filings();
-    let reply = with_fixed_ids(u128::from(serial) << 16, || {
-        fleet_use_reply(&t.f, &params, NOW)
-    });
+    let reply = with_fixed_ids(u128::from(serial) << 16, || t.use_reply(&params, NOW));
     assert_eq!(reply, json!({"status":"approval_required"}));
     pin_request_id(&t.f.rig, &stamp.scope_ref, serial);
     t.pass().await;
@@ -204,12 +202,12 @@ fn last_feed(t: &Answers, expected: Value) -> Value {
 #[tokio::test]
 async fn desktop_fleet_local_samples_are_pinned() {
     BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
-    let mut t = Answers::new().await;
+    let mut t = Answers::with_machine(SAMPLE_MACHINE).await;
     let rig = Arc::clone(&t.f.rig);
     pin_secret_incarnation(&rig);
     rig.store
         .set_federation_self_member_audited(
-            &format!("fed-computer:{MIGRATION_MACHINE}"),
+            SAMPLE_MEMBER,
             AuditCtx::admin(AuditOp::FederationSelfSet),
         )
         .unwrap();
@@ -221,18 +219,25 @@ async fn desktop_fleet_local_samples_are_pinned() {
     let home = subc
         .call_without_confirm(&rig, "secret.home", &json!({}))
         .await;
+    let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
     assert_eq!(
         home["reply"],
         json!({"result":{"home":true, "home_member_id":null, "mode":"fleet",
-        "desktop_approval":{"mode":"confirm","device_fingerprint":MIGRATION_MACHINE}}})
+        "desktop_approval":{"mode":"confirm","device_fingerprint":fingerprint}}})
     );
 
     let (head, filed) = file_card(&mut t, &fleet_agent_card_head("H", 1), 1, "grant").await;
+    let (_, record, _) = alternative(&head, 0);
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_distinct_computer_ids(
+        &decoded(&head["grant"]["local_statement_b64url"]),
+        &record["computers"][0],
+    );
     let decline = subc.approve(&rig, &head, "once", false).await;
     let once = subc.approve(&rig, &head, "once", true).await;
     assert_eq!(decline["request"], once["request"]);
     let use_params = &filed["use"]["request"]["params"];
-    let mut released = fleet_use_reply(&t.f, use_params, NOW);
+    let mut released = t.use_reply(use_params, NOW);
     assert_eq!(released["status"], "released");
     // The test checks delivery of the synthetic key, but the recording keeps no secret material.
     let material = released
@@ -319,8 +324,9 @@ fn vault_after(rig: &Rig, request_id: &str) -> Value {
 }
 
 fn desktop_params(card: &Value, duration: &str) -> Value {
+    let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
     json!({"envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(unsigned_envelope(card, duration, NOW,
-        MIGRATION_MACHINE)), "card_ref":card_id(card)})
+        fingerprint)), "card_ref":card_id(card)})
 }
 
 /// A scripted peer for the SubC registration control lane, not an operator presence provider.

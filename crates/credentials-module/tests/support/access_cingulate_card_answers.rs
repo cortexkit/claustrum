@@ -153,6 +153,7 @@ fn envelope(
 
 struct Answers {
     f: Fixture,
+    machine: &'static str,
     guard: FleetRecordGuard,
     device: SigningKey,
     now: i64,
@@ -162,6 +163,10 @@ struct Answers {
 
 impl Answers {
     async fn new() -> Self {
+        Self::with_machine(MIGRATION_MACHINE).await
+    }
+
+    async fn with_machine(machine: &'static str) -> Self {
         let f = Fixture::new().await;
         fleet_agent_card_seed(&f);
         // The vault has switched and caught up, so the guard settles secret grants.
@@ -189,7 +194,8 @@ impl Answers {
         }
         let answers = Self {
             f,
-            guard: FleetRecordGuard::new(MIGRATION_MACHINE.into()),
+            machine,
+            guard: FleetRecordGuard::new(machine.into()),
             device: device_key(9),
             now: wall_now_ms(),
             ack: Some(0),
@@ -238,9 +244,16 @@ impl Answers {
 
     /// File the card for one `secret.use` and return the body sent to Approvals.
     async fn file(&mut self, stamp: impl serde::Serialize, coverage: &str, at: i64) -> Value {
-        fleet_agent_card_use(&self.f, stamp, coverage, at);
+        assert_eq!(
+            self.use_reply(&review_key_params(stamp, coverage), at),
+            json!({"status":"approval_required"})
+        );
         self.pass().await;
         self.f.requests(FILINGS).last().cloned().unwrap()
+    }
+
+    fn use_reply(&self, params: &Value, at: i64) -> Value {
+        fleet_use_reply_on_machine(&self.f, self.machine, params, at)
     }
 
     async fn feed(&mut self, records: Vec<Value>) {

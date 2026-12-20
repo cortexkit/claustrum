@@ -6,7 +6,7 @@
 //! - every grant removal and secret delete call before and after the switch, with the
 //!   revoke records the removals hand to Connected Devices for signing.
 //!
-//! `tests/fixtures/secret-fleet-readers-v1/README.md` describes each file.
+//! `tests/fixtures/secret-fleet-readers-v1.1/README.md` describes each file.
 
 use super::*;
 use crate::{OP_ADMIN_OP, OP_OPERATOR_OP};
@@ -211,10 +211,14 @@ impl Answers {
             .rig
             .store
             .set_federation_self_member_audited(
-                &format!("fed-computer:{MIGRATION_MACHINE}"),
+                SAMPLE_MEMBER,
                 AuditCtx::admin(AuditOp::FederationSelfSet),
             )
             .unwrap();
+    }
+
+    fn sample_review_use(&self, stamp: impl serde::Serialize, at: i64) -> Value {
+        self.use_reply(&review_key_params(stamp, "scope"), at)
     }
 
     /// A `secret.use` reply for a call made before the switch: the vault forwards for
@@ -228,7 +232,7 @@ impl Answers {
                 .unwrap()
         };
         set_mode("forwarded");
-        let reply = review_key_use(&self.f, stamp, "scope", self.now);
+        let reply = self.sample_review_use(stamp, self.now);
         set_mode("fleet");
         assert_eq!(reply["status"], "approval_required", "{reply}");
         reply
@@ -248,7 +252,7 @@ fn approve_case(case: &str, statements: &[&Filed], params: &Value, reply: &Value
 /// through its real `secret.use` handler and card filing pass.
 #[tokio::test]
 async fn secret_approve_reader_samples_from_real_handlers() {
-    let mut t = Answers::new().await;
+    let mut t = Answers::with_machine(SAMPLE_MACHINE).await;
     t.set_self_member();
     seed_sudo(&t.f);
     let fp = t.fingerprint();
@@ -260,10 +264,7 @@ async fn secret_approve_reader_samples_from_real_handlers() {
     let params = approve_params(&[&filed], "once", t.now, &fp, &t.device);
     let reply = t.approve(&params).await;
     assert_eq!(reply, granted(&[&filed]));
-    assert_eq!(
-        review_key_use(&t.f, &worker, "scope", t.now)["status"],
-        "released"
-    );
+    assert_eq!(t.sample_review_use(&worker, t.now)["status"], "released");
     cases.push(approve_case("once-granted", &[&filed], &params, &reply));
 
     // A head's card answered with its local choice `session`.
@@ -272,10 +273,7 @@ async fn secret_approve_reader_samples_from_real_handlers() {
     let params = approve_params(&[&filed], "session", t.now, &fp, &t.device);
     let reply = t.approve(&params).await;
     assert_eq!(reply, granted(&[&filed]));
-    assert_eq!(
-        review_key_use(&t.f, &head, "scope", t.now)["status"],
-        "released"
-    );
+    assert_eq!(t.sample_review_use(&head, t.now)["status"], "released");
     cases.push(approve_case("session-granted", &[&filed], &params, &reply));
 
     // A well-formed signature the vault rejects: the envelope names the paired device, but
@@ -286,7 +284,7 @@ async fn secret_approve_reader_samples_from_real_handlers() {
     let reply = t.approve(&params).await;
     assert_eq!(reply["error"]["code"], "approval_invalid", "{reply}");
     assert_eq!(
-        review_key_use(&t.f, &worker, "scope", t.now)["status"],
+        t.sample_review_use(&worker, t.now)["status"],
         "approval_required"
     );
     cases.push(approve_case(
@@ -298,10 +296,7 @@ async fn secret_approve_reader_samples_from_real_handlers() {
 
     // A local program is granted only `once`.
     let sudo = sudo_params(fleet_agent_card_head("H4", 1), "printf fixture");
-    assert_eq!(
-        fleet_use_reply(&t.f, &sudo, t.now)["status"],
-        "approval_required"
-    );
+    assert_eq!(t.use_reply(&sudo, t.now)["status"], "approval_required");
     t.pass().await;
     let program = Filed::card(&t.f.requests(FILINGS).pop().unwrap());
     let params = approve_params(&[&program], "session", t.now, &fp, &t.device);
@@ -422,7 +417,7 @@ async fn secret_approve_reader_samples_from_real_handlers() {
         &reply,
     ));
     assert_eq!(
-        review_key_use(&t.f, &worker, "scope", t.now)["status"],
+        t.sample_review_use(&worker, t.now)["status"],
         "approval_required"
     );
 
@@ -445,7 +440,7 @@ impl Answers {
             .unwrap();
         let open = self.card_active(card);
         let filed = self.filings();
-        let used = review_key_use(&self.f, stamp, "scope", self.now + 1);
+        let used = self.sample_review_use(stamp, self.now + 1);
         self.pass().await;
         json!({"card_open":open, "use":used["status"], "fresh_card":self.filings() > filed})
     }
@@ -455,7 +450,7 @@ impl Answers {
 /// and `session`, a decline, and answers the vault voids.
 #[tokio::test]
 async fn approvals_feed_answer_reader_samples_from_real_handlers() {
-    let mut t = Answers::new().await;
+    let mut t = Answers::with_machine(SAMPLE_MACHINE).await;
     t.set_self_member();
     let fp = t.fingerprint();
     let mut cases = Vec::new();
@@ -472,6 +467,12 @@ async fn approvals_feed_answer_reader_samples_from_real_handlers() {
 
     let head = fleet_agent_card_head("H3", 1);
     let body = t.file(&head, "scope", t.now).await;
+    let (_, record, _) = alternative(&body, 0);
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_distinct_computer_ids(
+        &decoded(&body["grant"]["local_statement_b64url"]),
+        &record["computers"][0],
+    );
     let signed = envelope(&body, "session", t.now, &fp, &t.device);
     let answer = local_answer(&card_id(&body), "session", &signed);
     t.feed(vec![answer.clone()]).await;
@@ -557,7 +558,7 @@ async fn removal_vault(f: &Fixture, home: Option<&str>) {
     f.rig
         .store
         .set_federation_self_member_audited(
-            &format!("fed-computer:{MIGRATION_MACHINE}"),
+            SAMPLE_MEMBER,
             AuditCtx::admin(AuditOp::FederationSelfSet),
         )
         .unwrap();
@@ -780,7 +781,7 @@ async fn removal_and_delete_reader_samples_from_real_handlers() {
 
     // After the switch, on a vault that was not the home: three fleet grants applied from
     // record-backed card answers, one per removal call.
-    let mut t = Answers::new().await;
+    let mut t = Answers::with_machine(SAMPLE_MACHINE).await;
     removal_vault(&t.f, Some(HOME)).await;
     let mut fleet: Vec<String> = Vec::new();
     // A fleet grant follows its agent, so each removal's grant belongs to its own agent.
@@ -812,13 +813,11 @@ async fn removal_and_delete_reader_samples_from_real_handlers() {
 
     // The removals wait as revoke records for Connected Devices to sign and deliver.
     let store = &t.f.rig.store;
-    store
-        .prepare_local_fleet_revokes(MIGRATION_MACHINE)
-        .unwrap();
+    store.prepare_local_fleet_revokes(SAMPLE_MACHINE).unwrap();
     let mut records = Vec::new();
     let mut after = String::new();
     while let Some(pending) = store
-        .next_local_fleet_revoke(MIGRATION_MACHINE, &after)
+        .next_local_fleet_revoke(SAMPLE_MACHINE, &after)
         .unwrap()
     {
         records.push(json!({"record_id":pending.record_id, "record_b64url":b64(&pending.record)}));
@@ -827,12 +826,13 @@ async fn removal_and_delete_reader_samples_from_real_handlers() {
     assert_eq!(records.len(), 3);
     for record in &records {
         let decoded: Value = serde_json::from_slice(&decoded(&record["record_b64url"])).unwrap();
-        assert_eq!(
-            decoded["computers"],
-            json!([MIGRATION_MACHINE]),
-            "{decoded}"
-        );
+        assert_eq!(decoded["computers"], json!([SAMPLE_MACHINE]), "{decoded}");
     }
+    let revoke: Value = serde_json::from_slice(&decoded(&records[0]["record_b64url"])).unwrap();
+    assert_distinct_computer_ids(
+        &decoded(&calls[3]["steps"][0]["reply"]["statement_b64url"]),
+        &revoke["computers"][0],
+    );
     vaults.push(json!({"vault":"fleet-not-home", "calls":calls, "revoke_records":records}));
 
     crate::secret_fleet_samples::pin("removals.json", &Value::Array(vaults), &[MATERIAL]);

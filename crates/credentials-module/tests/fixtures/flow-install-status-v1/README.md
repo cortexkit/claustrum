@@ -1,0 +1,19 @@
+# Flow install status samples, v1
+
+These are status replies from the real handlers on a fleet vault:
+
+- `empty`: no request has been filed for this identity.
+- `pending`: the saved-key preparation and v2 connection request are filed but unanswered.
+- `partial`: the connection is granted; the fleet guard refused a bad signature, so the saved-key preparation is still pending.
+- `all-granted`: the guard accepted the saved-key record and the connection grant is present.
+- `ended`: an active preparation is past its delivery deadline and cannot be granted.
+- `same-name-different-kinds`: an ended connection request and a granted saved-key record share a name but appear as separate items.
+- `request-cleaned-up`: housekeeping removed the ended connection request; the saved-key grant still appears.
+- `not-basal`: a direct route gets the uniform `not_found` refusal.
+
+`flow_install_status_samples_are_pinned` compares both `cases.json` and `SHA256SUMS`
+byte for byte. To regenerate from the handlers:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum flow_install_status_samples_are_pinned
+```

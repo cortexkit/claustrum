@@ -5283,8 +5283,8 @@ basal's stamp carries — `flow_id`, `flow_version`, `flow_code_hash` and `flow_
 not an asking scope. All four arrive together and only with `flow_id`. `flow_code_hash` is
 core's stored hash: 64 lowercase hex, compared byte for byte and never recomputed here.
 
-Basal is the only caller of `secret.request_flow_approval`, `secret.revoke_flow_grants` and
-a flow-run `secret.use`; every other caller gets the uniform `not_found` before its params
+Basal is the only caller of `secret.request_flow_approval`, `secret.revoke_flow_grants`,
+`secret.flow_install_status` and a flow-run `secret.use`; every other caller gets the uniform `not_found` before its params
 are read. Basal's `secret.use` is flow-only: a stamp without the flow attributes is that
 uniform `not_found` too, never an asking scope, so basal can never reach a Fonso grant.
 The reverse holds as well — a flow grant never satisfies `reserved:aft` or
@@ -5591,6 +5591,50 @@ last run finished. Deleting a secret also deletes its flow grants and its pendin
 requests. The vault never expires an older version's grants when a newer one is granted, so
 a still-running old version is not cut off; only an explicit revoke or a delete removes a
 grant.
+
+#### `secret.flow_install_status`
+
+A vault advertising `secret-flow-install-status/v1` serves this query on the local vault
+only. It is never forwarded or federated. Only `reserved:basal` can call it; other callers
+get uniform `not_found` before parameter validation. The read takes one snapshot and does
+not write state or audit rows.
+
+The request has exactly these three required fields, with the same grammar as the
+corresponding flow identity fields. Any other shape or value is `invalid_params`:
+
+```json
+{"flow_install_id":"install-A","flow_version":7,"flow_code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+The result is `{"items":[…]}`, one item per distinct `(kind, name)` the vault still holds
+for that exact install id, version and code hash. An unknown identity returns `{"items":[]}`.
+Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
+`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
+`request_id` if the row deciding its state carries that id. A granted entry has no request id,
+so the member is omitted. Items sort by kind, then id (no id first), then name. If more
+than 64 distinct pairs match, the vault returns `limit_exceeded` (`context_overflow`), not
+a truncated list.
+
+Each pair gets the first applicable state:
+
+- `granted`: a current fleet record was accepted by the fleet guard, or an entry grant row
+  exists. A revoked or superseded fleet record does not count as a current grant.
+- `pending`: no current grant, but an active, uncancelled prepared record is still within
+  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
+  unexpired (`now < request_expires_at_ms`). A refused fleet signature does not end an
+  otherwise deliverable preparation: a valid answer can still arrive.
+- `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
+  revocation, or consumption without a grant. Older rows do not override a better state.
+
+After Approve, Automations polls the local vault and matches the reply against the complete
+set of `(kind, name)` pairs it filed for the card. An expected pair missing from a reply
+counts as `ended`: housekeeping may already have removed the request. Turn on the flow only
+when every expected pair is `granted`. On any expected `ended`, or if the card's deadline passes
+with an expected pair still `pending`, treat the install as declined and call
+`secret.revoke_flow_grants`. The vault never hears a device's decline of a v2 entry; the card's
+own decline is still the signal to treat the install as declined.
+
+See the pinned [flow install status samples](../crates/credentials-module/tests/fixtures/flow-install-status-v1/README.md).
 
 #### Listing a flow grant
 

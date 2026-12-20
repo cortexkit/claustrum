@@ -63,6 +63,14 @@ struct RevokeParams {
     flow_version: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallStatusParams {
+    flow_install_id: String,
+    flow_version: u64,
+    flow_code_hash: String,
+}
+
 fn admitted(principal: Option<&Principal>) -> bool {
     matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
 }
@@ -452,6 +460,40 @@ fn parse_use(store: &EncryptedStore, params: &Value) -> Result<FlowUse, UseAnswe
     }
 }
 
+pub fn serve_install_status(
+    store: &EncryptedStore,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl FnOnce() -> i64,
+) -> UseAnswer {
+    if !admitted(principal) {
+        return UseAnswer::Reply(SecretError::NotFound.body());
+    }
+    let Ok(parsed) = InstallStatusParams::deserialize(params) else {
+        return UseAnswer::InvalidParams;
+    };
+    if !valid_install_id(&parsed.flow_install_id)
+        || !(1..=MAX_SECRET_JSON_INTEGER).contains(&parsed.flow_version)
+        || parsed.flow_code_hash.len() != 64
+        || !parsed
+            .flow_code_hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return UseAnswer::InvalidParams;
+    }
+    UseAnswer::Reply(
+        store
+            .flow_install_status(
+                &parsed.flow_install_id,
+                parsed.flow_version,
+                &parsed.flow_code_hash,
+                clock,
+            )
+            .unwrap_or_else(|error| error.body()),
+    )
+}
+
 pub fn serve_revoke(
     store: &Arc<EncryptedStore>,
     principal: Option<&Principal>,
@@ -516,11 +558,7 @@ fn parse_revoke(store: &EncryptedStore, params: &Value) -> Result<RevokeParams, 
 fn checked_revoke_params(params: &Value) -> Result<RevokeParams, ValidationError> {
     let parsed: RevokeParams =
         serde_json::from_value(params.clone()).map_err(|_| ValidationError::InvalidParams)?;
-    if !(1..=256).contains(&parsed.flow_install_id.len())
-        || !parsed
-            .flow_install_id
-            .bytes()
-            .all(|b| (0x20..=0x7e).contains(&b))
+    if !valid_install_id(&parsed.flow_install_id)
         || parsed
             .flow_version
             .is_some_and(|v| !(1..=MAX_SECRET_JSON_INTEGER).contains(&v))
@@ -536,4 +574,8 @@ fn checked_revoke_params(params: &Value) -> Result<RevokeParams, ValidationError
         return Err(ValidationError::InvalidParams);
     }
     Ok(parsed)
+}
+
+fn valid_install_id(id: &str) -> bool {
+    (1..=256).contains(&id.len()) && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }

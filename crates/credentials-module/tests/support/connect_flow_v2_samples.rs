@@ -9,6 +9,9 @@ use credentials_core::{fleet_record_guard::with_fixed_ids, CredentialKind, Vault
 use rusqlite::OptionalExtension;
 use subc_protocol::FrameType;
 
+#[path = "flow_install_status_samples.rs"]
+mod flow_install_status_samples;
+
 const SET: &str = "connect-flow-v2";
 const NOW: i64 = 1_800_000_000_000;
 const MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
@@ -72,6 +75,10 @@ async fn register(rig: &Rig) -> Value {
 
 /// `secret.request_flow_approval` as Automations sends it.
 fn flow_ask(rig: &Rig, request: &Value) -> Value {
+    flow_ask_at(rig, request, NOW)
+}
+
+fn flow_ask_at(rig: &Rig, request: &Value, now: i64) -> Value {
     let UseAnswer::Reply(reply) = serve_flow_approval_on_machine(
         &rig.store,
         Some(MIGRATION_MACHINE),
@@ -79,7 +86,7 @@ fn flow_ask(rig: &Rig, request: &Value) -> Value {
             module_id: "basal".into(),
         }),
         request,
-        || NOW,
+        || now,
     ) else {
         panic!("expected a flow request reply");
     };
@@ -572,10 +579,27 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
         json!({"id":saved_key_id(), "incarnation":incarnation, "name":"openai"})
     );
     let (name, vault, approval) = if fleet {
+        let query = json!({"flow_install_id":"install-A", "flow_version":7,
+            "flow_code_hash":"0123456789abcdef".repeat(4)});
+        let before = flow_install_status_samples::status(&rig, &query, NOW);
+        assert_eq!(
+            before["items"],
+            json!([
+                {"kind":"connect", "name":"openai", "state":"granted"},
+                {"kind":"credential", "name":"openai", "state":"pending", "request_id":id(&bound)}
+            ])
+        );
         let approval =
             approve_phone(&rig, &bound, &fingerprint, key, grant_reply(id(&bound))).await;
         assert_eq!(approval["vault_after"]["request_consumed"], true);
         assert_eq!(approval["vault_after"]["flow_entry_grants"], 1);
+        let after = flow_install_status_samples::status(&rig, &query, NOW);
+        assert_eq!(
+            after["items"],
+            json!([
+                {"kind":"credential", "name":"openai", "state":"granted"}
+            ])
+        );
         ("fleet-bound-credential-v2-granted", "fleet", approval)
     } else {
         (

@@ -22,7 +22,7 @@ pub(crate) use flow::{is_local_entry_call, revoke_only_local_entries, strip_forw
 pub use flow::{
     serve_approval_forwarded as serve_flow_approval_forwarded,
     serve_approval_on_machine as serve_flow_approval_on_machine,
-    serve_revoke as serve_revoke_flow_grants,
+    serve_install_status as serve_flow_install_status, serve_revoke as serve_revoke_flow_grants,
     serve_revoke_forwarded as serve_revoke_flow_grants_forwarded,
 };
 

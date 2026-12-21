@@ -1435,10 +1435,10 @@ mod connectors_contract {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn bind_attestation_logs_once_per_module_and_outcome_without_the_declaration() {
+    async fn bind_attestation_logs_each_change_per_module_and_claim_without_the_declaration() {
         use subc_protocol::peer::{CallerAttestation, CallerClaim, CallerOrigin};
         const CHILD: &str = "CK_BIND_ATTESTATION_LOG_CAPTURE_CHILD";
-        const TEST: &str = "tests::connectors_contract::bind_attestation_logs_once_per_module_and_outcome_without_the_declaration";
+        const TEST: &str = "tests::connectors_contract::bind_attestation_logs_each_change_per_module_and_claim_without_the_declaration";
         if std::env::var(CHILD).as_deref() != Ok("1") {
             // A child process gives the process-wide log memory and tracing callsite a clean start.
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1545,29 +1545,32 @@ mod connectors_contract {
             )
         };
         use CallerClaim::{Brokered, Own};
-        // Each new outcome is logged on its first bind and never again, even when an
-        // earlier outcome comes back after a different one. The first five binds each
-        // differ from an earlier one in exactly one logged field, so leaving any of
-        // claim, first_party, declaration or admitted out of the once-key would
-        // silence one of them.
+        // A bind is logged when it differs from the module's previous bind with the same
+        // claim, and a repeat is not. Consecutive changes below differ in one logged
+        // field where possible, so leaving first_party, declaration or admitted out of
+        // the comparison would silence one of them.
         for (module, claim, first_party, digest, expected) in [
-            // The base outcome.
+            // The first bind.
             ("attested-a", Own, false, PRESENT, Some(line("attested-a", "own", false, "present", false))),
-            // Differs from the base only in first_party.
-            ("attested-a", Own, true, PARTIAL, Some(line("attested-a", "own", true, "present", false))),
-            // Differs from the one above only in admitted.
-            ("attested-a", Own, true, PRESENT, Some(line("attested-a", "own", true, "present", true))),
-            // Differs from the base only in claim.
-            ("attested-a", Brokered, false, PRESENT, Some(line("attested-a", "brokered", false, "present", false))),
-            // Differs from the base only in declaration.
-            ("attested-a", Own, false, ABSENT, Some(line("attested-a", "own", false, "absent", false))),
-            // Repeats, in a different order, log nothing.
-            ("attested-a", Own, true, PRESENT, None),
+            // The same again logs nothing.
             ("attested-a", Own, false, PRESENT, None),
+            // Only first_party changes.
+            ("attested-a", Own, true, PARTIAL, Some(line("attested-a", "own", true, "present", false))),
+            // Only admitted changes.
+            ("attested-a", Own, true, PRESENT, Some(line("attested-a", "own", true, "present", true))),
+            // A brokered bind between two own binds is that claim's first, and it
+            // does not make the next own bind look like a change.
+            ("attested-a", Brokered, false, PRESENT, Some(line("attested-a", "brokered", false, "present", false))),
+            ("attested-a", Own, true, PRESENT, None),
             ("attested-a", Brokered, false, PRESENT, None),
-            ("attested-a", Own, true, PARTIAL, None),
-            ("attested-a", Own, false, ABSENT, None),
-            // The same outcome for another module is that module's first.
+            // The module restarts: unmarked first, then marked. Both were seen before,
+            // and both are logged again.
+            ("attested-a", Own, false, ABSENT, Some(line("attested-a", "own", false, "absent", false))),
+            ("attested-a", Own, true, PRESENT, Some(line("attested-a", "own", true, "present", true))),
+            // Only declaration changes.
+            ("attested-a", Own, false, ABSENT, Some(line("attested-a", "own", false, "absent", false))),
+            ("attested-a", Own, false, PRESENT, Some(line("attested-a", "own", false, "present", false))),
+            // Another module has its own memory.
             ("attested-b", Own, false, PRESENT, Some(line("attested-b", "own", false, "present", false))),
         ] {
             let admitted = claim == Own && first_party && digest == PRESENT;

@@ -465,23 +465,25 @@ fn declaration_warn_once(module: &str, digest: Option<&str>, reasons: &impl std:
     }
 }
 
-/// Log once, for each reserved module, every distinct way its bind attestation was
-/// judged, so an operator can tell why the module's declared grants did or did not
-/// arrive on this computer: a claim other than `own`, a caller the daemon does not
-/// count as first party, no declaration in the attestation, or a refusal after those
-/// checks. The line carries only the attestation's claim, first-party flag, origin,
-/// whether a declaration was present, and whether it was admitted; never the
-/// declaration body, its digest or any token. Like `declaration_warn_once`, the
-/// memory is keyed by the daemon-stamped module id, and each module adds at most one
-/// key per combination of a few fixed values.
-fn bind_attestation_info_once(
+/// Log how a reserved module's bind attestation was judged whenever that differs from
+/// the module's previous bind with the same claim, so the last line always describes
+/// the current state. An operator can then tell why the module's declared grants did or
+/// did not arrive on this computer: a claim other than `own`, a caller the daemon does
+/// not count as first party, no declaration in the attestation, or a refusal after those
+/// checks. A module that restarts binds unmarked first and marked later, each time, so
+/// logging an outcome only once would hide whether the later bind happened. Claims are
+/// compared separately because a module's own and brokered binds normally interleave.
+/// The line carries only the attestation's claim, first-party flag, origin, whether a
+/// declaration was present, and whether it was admitted; never the declaration body, its
+/// digest or any token. The memory holds one entry per daemon-stamped module id and claim.
+fn bind_attestation_info_on_change(
     module: &str,
     caller: Option<&subc_protocol::peer::CallerAttestation>,
     admitted: bool,
 ) {
     use subc_protocol::peer::{CallerClaim, CallerOrigin};
-    type OutcomeKeys = Mutex<HashSet<(String, &'static str, bool, bool, bool)>>;
-    static LOGGED: OnceLock<OutcomeKeys> = OnceLock::new();
+    type LastOutcomes = Mutex<HashMap<(String, &'static str), (bool, bool, bool)>>;
+    static LAST: OnceLock<LastOutcomes> = OnceLock::new();
     let claim = caller.map_or("absent", |caller| match caller.claim {
         CallerClaim::Own => "own",
         CallerClaim::Brokered => "brokered",
@@ -496,11 +498,13 @@ fn bind_attestation_info_once(
     });
     let first_party = caller.is_some_and(|caller| caller.first_party);
     let declared = caller.is_some_and(|caller| caller.declaration.is_some());
-    if LOGGED
+    let outcome = (first_party, declared, admitted);
+    if LAST
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert((module.to_owned(), claim, first_party, declared, admitted))
+        .insert((module.to_owned(), claim), outcome)
+        != Some(outcome)
     {
         let declaration = if declared { "present" } else { "absent" };
         tracing::info!(
@@ -937,7 +941,7 @@ impl AdminSurface {
             return DeclaredGrantSet::empty();
         };
         let admitted = self.admit_reserved_declaration(module_id, principal, harness, caller);
-        bind_attestation_info_once(module_id, caller, admitted.is_some());
+        bind_attestation_info_on_change(module_id, caller, admitted.is_some());
         admitted.unwrap_or_else(DeclaredGrantSet::empty)
     }
 

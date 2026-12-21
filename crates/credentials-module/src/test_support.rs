@@ -57,3 +57,19 @@ where
         std::panic::resume_unwind(panic);
     }
 }
+
+/// Encode the synthetic phone sender's additional authenticated data independently of the vault parser.
+pub(crate) fn key_deposit_aad(params: &serde_json::Value) -> String {
+    let aad = [
+        "connect_ref",
+        "deposit_id",
+        "label",
+        "member_id",
+        "provider",
+    ]
+    .into_iter()
+    .filter_map(|key| params.get(key).map(|value| format!("\"{key}\":{value}")))
+    .collect::<Vec<_>>()
+    .join(",");
+    format!("{{{aad}}}")
+}

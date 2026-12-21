@@ -227,7 +227,7 @@ fn assert_secret_reply_matches(id: &str, reply: &serde_json::Value) {
     );
 }
 
-fn sc_hex(bytes: &[u8]) -> String {
+pub(super) fn sc_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

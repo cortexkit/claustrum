@@ -11734,6 +11734,9 @@ reference but writes no binding. Without a reference there is no binding.
 The [connect card media samples](../crates/credentials-module/tests/fixtures/connect-media-v1/README.md)
 show `media` alongside `connect_ref` at `"ask"`: keeping and dropping the default
 group in a key session, creating a token key, and refusing `media: null`.
+The [labelled connection samples](../crates/credentials-module/tests/fixtures/login-connect-label-v1/README.md)
+show how Desktop sign-in and phone deposit add a second key to an unbound connection
+without replacing the provider's default key.
 
 The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
 desktop). A start, including a replacement, discovers pinned authorization-server

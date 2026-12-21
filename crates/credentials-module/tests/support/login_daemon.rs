@@ -431,6 +431,15 @@ fn assert_no_session(rig: &Rig) {
 }
 
 fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
+    approve_named_connect(rig, provider, "review-key", reference);
+}
+
+fn approve_named_connect(
+    rig: &Rig,
+    provider: &str,
+    name: &str,
+    reference: &str,
+) -> credentials_core::agent_secret::FlowIdentity {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use credentials_core::agent_secret::{
         ApprovalEnvelope, ApprovalItem, FlowIdentity, SecretFlowApproval, UseTarget,
@@ -455,16 +464,17 @@ fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
     store
         .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
+    let flow = FlowIdentity {
+        flow_id: "release watcher".into(),
+        version: 3,
+        code_hash: "0a".repeat(32),
+        install_id: "install-one".into(),
+    };
     let requested = store
         .request_entry_flow_approval(
             &SecretFlowApproval {
-                name: "review-key".into(),
-                flow: FlowIdentity {
-                    flow_id: "release watcher".into(),
-                    version: 3,
-                    code_hash: "0a".repeat(32),
-                    install_id: "install-one".into(),
-                },
+                name: name.into(),
+                flow: flow.clone(),
                 target: UseTarget::ApiKey {
                     scheme: "https".into(),
                     query: None,
@@ -510,6 +520,7 @@ fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
     };
     let approved = store.commit_desktop_approval(plan, || now).unwrap();
     assert_eq!(approved["results"][0]["outcome"], "granted");
+    flow
 }
 
 #[tokio::test]

@@ -1,0 +1,482 @@
+{
+  "steps": [
+    {
+      "method": "login.providers",
+      "params": {},
+      "reply": {
+        "body": {
+          "result": {
+            "providers": [
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "OpenAI (API Key)",
+                "id": "apikey:openai",
+                "mode": "key",
+                "provider": "openai"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "id": "apikey:openai",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.watch",
+      "params": {
+        "session": "00000000000000000000000000000000"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "apikey:openai",
+            "identity": {},
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    {
+      "method": "login.complete",
+      "params": {
+        "key": "<api-key>",
+        "session": "00000000000000000000000000000000"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "connect.describe",
+      "params": {
+        "providers": [
+          "openai"
+        ]
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "providers": {
+              "openai": {
+                "connected": true,
+                "display_name": "OpenAI (API Key)",
+                "mode": "key"
+              }
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "pending"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "pending"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "exists",
+              "message": "A credential already exists for this id."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "pending"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai",
+        "provider": "openai",
+        "replace": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "pending"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:work",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "02020202020202020202020202020202"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.watch",
+      "params": {
+        "session": "02020202020202020202020202020202"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "apikey:openai:work",
+            "identity": {},
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    {
+      "method": "login.complete",
+      "params": {
+        "key": "<api-key>",
+        "session": "02020202020202020202020202020202"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "bound": true,
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "granted"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "connectors.list",
+      "params": {},
+      "reply": {
+        "body": {
+          "result": {
+            "computer": "fed-computer:00000000000000000000000000000011",
+            "rows": [
+              {
+                "added_at_ms": 1755000000000,
+                "category": "ai_models",
+                "fusiform_provider_id": "openai",
+                "groups": [
+                  "llm-provider",
+                  "media-provider"
+                ],
+                "id": "apikey:openai",
+                "incarnation": "00000000000000000000000000000001",
+                "kind": "api_key",
+                "name": "OpenAI",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                }
+              },
+              {
+                "added_at_ms": 1755000000000,
+                "category": "ai_models",
+                "fusiform_provider_id": "openai",
+                "groups": [
+                  "llm-provider",
+                  "media-provider"
+                ],
+                "id": "apikey:openai:work",
+                "incarnation": "00000000000000000000000000000002",
+                "kind": "api_key",
+                "label": "work",
+                "name": "OpenAI",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                }
+              }
+            ],
+            "version": "<version>",
+            "watch": true
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:extra",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "03030303030303030303030303030303"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.watch",
+      "params": {
+        "session": "03030303030303030303030303030303"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "apikey:openai:extra",
+            "identity": {},
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    {
+      "method": "login.complete",
+      "params": {
+        "key": "<api-key>",
+        "session": "03030303030303030303030303030303"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "bound": true,
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "granted"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ],
+  "v": "ck-login-connect-label-samples/v1"
+}

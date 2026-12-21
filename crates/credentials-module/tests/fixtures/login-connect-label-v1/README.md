@@ -10,9 +10,9 @@ existing key. The default `apikey:openai` is then saved without a reference.
 `bound` member. The status calls use the automation's `reserved:basal` route.
 
 - `login-connect-label.json` starts with an excerpt of `login.providers`:
-  only the OpenAI API-key entry. The Desktop sends `login.start` with the
-  reference but no id. OpenAI defaults to browser sign-in without an id, and a
-  reference is only valid in key mode, so the vault returns `invalid_params`.
+  only the OpenAI API-key entry. A `login.start` with the reference but no id
+  returns `invalid_params`: without an id OpenAI starts a browser sign-in, and a
+  reference is only valid in key mode. Always send the id.
   With the explicit default id and `replace: false` it returns `exists`; with
   `replace: true` and the reference it returns `invalid_params`. The status is
   unchanged after each refusal. Starting `apikey:openai:work` with the same

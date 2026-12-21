@@ -503,6 +503,7 @@ async fn catalog_trust_enforcement_remembers_a_withdrawal_across_a_restart_and_a
         assert!(!vault.derived());
         if only_a_listing_saw_it {
             vault.trust_file(None);
+            vault.restart();
         }
         assert_eq!(poll(vault.store(), old_status(), old_prices()).await.0, withdrawn);
         if !only_a_listing_saw_it {
@@ -566,4 +567,154 @@ async fn catalog_trust_compatibility_after_a_verified_period_and_a_restart_needs
     vault.restart();
     assert_eq!(poll(vault.store(), old_status(), outage()).await.0, Ok(()));
     assert!(vault.derived());
+}
+
+/// The trust reader's scoped surface over this store.
+fn scoped(store: &Arc<EncryptedStore>) -> (ReadSurface, crate::federation::ingress::ScopedCaller) {
+    let http = Arc::new(crate::test_support::NoHttp);
+    let engine = Arc::new(RefreshEngine::new(Arc::clone(store), Vec::new(), http));
+    let surface = ReadSurface::new(engine, FetchLimiter::new(Caps::default()));
+    assert!(surface.watches.charge_basis_clock.set(Box::new(|| NOW_MS)).is_ok());
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(reserved("trust-reader")));
+    (surface, caller)
+}
+
+fn connector_answer(store: &Arc<EncryptedStore>) -> bool {
+    let (listing, _) = crate::connectors::list(store, NOW_MS).unwrap();
+    listing["rows"][0].get("charge_basis").is_some()
+}
+
+async fn saved_vault(name: &str) -> RestartedVault {
+    let vault = RestartedVault::new(name);
+    grant_for(vault.store(), "trust-reader", METHOD, GrantOperation::Read);
+    vault.trust_file(Some("verified-file.json"));
+    let status = Ok(trust("verified-status.json"));
+    assert_eq!(poll(vault.store(), status, Ok(prices("verified.json"))).await.0, Ok(()));
+    assert!(vault.derived());
+    vault
+}
+
+#[tokio::test]
+async fn catalog_trust_enforcement_stores_a_withdrawal_at_its_first_sighting() {
+    /// Whether the reader still returned an answer from the catalog.
+    type Reader = fn(&Arc<EncryptedStore>) -> bool;
+    let readers: [(&str, Reader); 6] = [
+        ("connector list", connector_answer),
+        ("status", |store| store.trusted_catalog_copy().unwrap().is_some()),
+        ("inventory", |store| store.charge_basis_inventory().unwrap().catalog.is_some()),
+        ("scoped list", |store| {
+            let (surface, caller) = scoped(store);
+            let params = ListScopedParams { enrollment_token: None };
+            surface.list_scoped(&caller, &params).unwrap().credentials[0].charge_basis.is_some()
+        }),
+        ("scoped watch", |store| {
+            let (surface, caller) = scoped(store);
+            let params = ListScopedParams { enrollment_token: None };
+            surface.watch_scoped_with_expiry(&caller, &params).unwrap();
+            false
+        }),
+        ("poller", |store| !store.recheck_catalog_trust().0.withdrawn()),
+    ];
+    for (name, answers) in readers {
+        let mut vault = saved_vault("catalog-trust-first-sighting").await;
+        // In a new process this reader is the first and only one to see the withdrawal.
+        vault.restart();
+        let file = vault.root.join("fusiform/catalog-trust.json");
+        std::fs::write(&file, trust_bytes("withdrawn-file.json")).unwrap();
+        let mut writes = vault.store().subscribe_writes();
+        assert!(!answers(vault.store()), "{name}");
+        assert!(vault.store().catalog_copy_stamp().unwrap().unwrap().withdrawn(), "{name}");
+        assert!(writes.has_changed().unwrap(), "{name} wakes watches");
+
+        // Seeing the same withdrawal again neither writes nor wakes anyone.
+        writes.borrow_and_update();
+        assert!(!answers(vault.store()), "{name}");
+        assert!(vault.store().recheck_catalog_trust().0.withdrawn());
+        assert!(poll(vault.store(), outage(), outage()).await.0.is_err());
+        assert!(!writes.has_changed().unwrap(), "{name} wakes watches once");
+
+        std::fs::remove_file(&file).unwrap();
+        vault.restart();
+        let old_status = Ok(legacy(trust("verified-status.json")));
+        let old_prices = Ok(legacy(prices("verified.json")));
+        assert_eq!(
+            poll(vault.store(), old_status, old_prices).await,
+            (Err("Model Catalog withdrew its data"), vec!["catalog.status"]),
+            "{name}"
+        );
+        assert!(!vault.derived(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn catalog_trust_enforcement_writes_once_while_replies_and_the_file_disagree() {
+    let mut vault = saved_vault("catalog-trust-stale-file").await;
+    let withdrawn = Err("Model Catalog withdrew its data");
+    let refused = || withdrawal(trust("withdrawn-catalog-get.json"));
+    assert_eq!(poll(vault.store(), refused(), outage()).await.0, withdrawn);
+    // The file still names the period that was withdrawn, which doesn't confirm it.
+    for restart in [false, true] {
+        if restart {
+            vault.restart();
+        }
+        let writes = vault.store().subscribe_writes();
+        for _ in 0..2 {
+            assert_eq!(poll(vault.store(), refused(), outage()).await.0, withdrawn);
+            assert!(poll(vault.store(), outage(), outage()).await.0.is_err());
+            assert!(!vault.derived());
+        }
+        assert!(!writes.has_changed().unwrap());
+        assert!(vault.store().catalog_copy_stamp().unwrap().unwrap().withdrawn());
+    }
+    // Status naming that same period as verified does, and prices are fetched again.
+    let status = || Ok(trust("verified-status.json"));
+    assert_eq!(poll(vault.store(), status(), outage()).await.0, Err("plan.prices unavailable"));
+    assert!(vault.store().catalog_copy_stamp().unwrap().is_none());
+    assert!(!vault.derived());
+    assert_eq!(poll(vault.store(), status(), Ok(prices("verified.json"))).await.0, Ok(()));
+    assert!(vault.derived());
+}
+
+#[tokio::test]
+async fn catalog_trust_enforcement_keeps_newer_prices_when_an_old_sighting_is_stored_late() {
+    let vault = saved_vault("catalog-trust-late-sighting").await;
+    let store = vault.store();
+    // A reader sees the withdrawal but is overtaken before it can store it.
+    vault.trust_file(Some("withdrawn-file.json"));
+    vault.trust_file(Some("recovered-file.json"));
+    let status = Ok(trust("recovered-status.json"));
+    assert_eq!(poll(store, status, Ok(prices("recovered.json"))).await.0, Ok(()));
+    store.record_catalog_withdrawal().unwrap();
+    assert!(vault.derived());
+
+    // Overtaken by the new period but not by its prices, only the old copy goes.
+    vault.trust_file(Some("withdrawn-file.json"));
+    vault.trust_file(Some("restored-file-after.json"));
+    store.record_catalog_withdrawal().unwrap();
+    assert!(store.catalog_copy_stamp().unwrap().is_none());
+    assert!(!vault.derived());
+}
+
+#[tokio::test]
+async fn catalog_trust_enforcement_lets_concurrent_readers_store_one_withdrawal() {
+    let vault = saved_vault("catalog-trust-concurrent").await;
+    let file = vault.root.join("fusiform/catalog-trust.json");
+    std::fs::write(file, trust_bytes("withdrawn-file.json")).unwrap();
+    // Odd readers may still reuse the check made before the withdrawal.
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for reader in 0..8 {
+            let (start, store) = (&start, vault.store());
+            scope.spawn(move || {
+                start.wait();
+                if reader % 2 == 0 {
+                    store.recheck_catalog_trust();
+                }
+                assert!(!connector_answer(store) || reader % 2 == 1);
+                store.recheck_catalog_trust();
+                assert!(!connector_answer(store));
+            });
+        }
+    });
+    assert!(vault.store().catalog_copy_stamp().unwrap().unwrap().withdrawn());
 }

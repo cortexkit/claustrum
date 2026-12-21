@@ -6,7 +6,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 use credentials_core::{
     catalog_trust::TrustFile,
     charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines},
-    store::EncryptedStore,
+    store::{EncryptedStore, StoreOpError},
 };
 use fusiform_protocol::{CatalogTrustState, CatalogTrustStatus};
 use serde::Deserialize;
@@ -333,17 +333,21 @@ const TRUST_CHANGED: &str = "catalog trust changed during the read";
 const TRUST_NOT_RECORDED: &str = "could not record the catalog trust state";
 const INVALID_PRICES: &str = "invalid plan.prices reply";
 
-/// Read the trust file off the async runtime.
+/// Read the trust file off the async runtime. A withdrawal found there is stored too.
 async fn recheck_trust(store: &Arc<EncryptedStore>) -> Result<(TrustFile, u64), &'static str> {
     let store = Arc::clone(store);
-    tokio::task::spawn_blocking(move || store.catalog_trust().recheck())
+    tokio::task::spawn_blocking(move || store.recheck_catalog_trust())
         .await
         .map_err(|_| "catalog trust check did not finish")
 }
 
-/// Stop using the saved copy, and record the withdrawal so it cannot come back.
+/// Stop using the saved copy because a reply said it was withdrawn.
 fn withdraw(store: &EncryptedStore) -> &'static str {
-    match store.withdraw_catalog_copy() {
+    withdrawal_reason(store.withdraw_catalog_copy())
+}
+
+fn withdrawal_reason(recorded: Result<(), StoreOpError>) -> &'static str {
+    match recorded {
         Ok(()) => WITHDRAWN,
         Err(_) => "could not record the catalog withdrawal",
     }
@@ -408,11 +412,17 @@ where
         TrustFile::Missing => None,
         TrustFile::Unreadable => return Err("catalog trust file unreadable"),
         TrustFile::Trust(trust) if trust.state == CatalogTrustState::Withdrawn => {
-            return Err(withdraw(store))
+            return Err(withdrawal_reason(store.record_catalog_withdrawal()))
         }
         TrustFile::Trust(trust) => {
             let verified = trust.state == CatalogTrustState::Verified;
-            if saved.is_some() && (!trust_seen || (verified && was_withdrawn)) {
+            // A file that still names the withdrawn period may be out of date. Only
+            // status can confirm that one again.
+            let lifted = verified
+                && saved
+                    .as_ref()
+                    .is_some_and(|s| s.withdrawn() && s.trust_id.as_ref() != Some(&trust.id));
+            if saved.is_some() && (!trust_seen || lifted) {
                 store
                     .record_catalog_trust(verified, generation)
                     .map_err(|_| TRUST_NOT_RECORDED)?;
@@ -445,9 +455,8 @@ where
 
     if trust_id.is_none() {
         if was_withdrawn || store.catalog_trust().revoked() {
-            // An older service can't lift a withdrawal it knows nothing about. Record it
-            // again in case only a listing saw it before the file disappeared.
-            return Err(withdraw(store));
+            // An older service can't lift a withdrawal it knows nothing about.
+            return Err(withdrawal_reason(store.record_catalog_withdrawal()));
         }
         if !trust_seen && store.catalog_trust().accept_legacy_service(generation) {
             store.wake_catalog_readers();
@@ -466,9 +475,16 @@ where
                 || saved.trust_id.as_deref() != trust_id
                 || now_ms().saturating_sub(saved.fetched_at_ms) > CATALOG_COPY_REFRESH_LIMIT_MS
         }) {
-        let reply = call("plan.prices", json!({}))
-            .await
-            .map_err(|error| call_failed(store, &error, "plan.prices unavailable"))?;
+        let reply = call("plan.prices", json!({})).await.map_err(|error| {
+            if was_withdrawn && trust_id.is_some() && !error.withdrawn() {
+                // Status just confirmed this trust period, so the withdrawal is over
+                // even though prices must wait. If recording that fails, the next
+                // poll reaches the same point.
+                store.catalog_trust().note_trust_period(true);
+                let _ = store.record_catalog_trust(true, generation);
+            }
+            call_failed(store, &error, "plan.prices unavailable")
+        })?;
         let reply_trust_id = decode_trust_id(&reply)?;
         match (trust_id, reply_trust_id.as_deref()) {
             (None, Some(_)) => return Err(trust_without_file(store, false)),
@@ -502,7 +518,8 @@ where
 }
 
 /// Follow the trust file between polls. A change wakes the inventory watches, whose
-/// rows may lose or regain catalog answers, and asks for a poll at once.
+/// rows may lose or regain catalog answers, and asks for a poll at once. For a
+/// withdrawal, replacing the saved copy is what wakes them.
 pub(crate) async fn follow_trust(store: &Arc<EncryptedStore>, changed: &Notify) {
     let mut cadence = tokio::time::interval(TRUST_FILE_INTERVAL);
     cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -515,11 +532,12 @@ pub(crate) async fn follow_trust(store: &Arc<EncryptedStore>, changed: &Notify) 
         if last.as_ref() == Some(&file) {
             continue;
         }
-        if file.withdrawn() && store.withdraw_catalog_copy().is_err() {
+        if !file.withdrawn() {
+            store.wake_catalog_readers();
+        } else if store.record_catalog_withdrawal().is_err() {
             // Readers already refuse the copy. Try to record this again at the next check.
             continue;
         }
-        store.wake_catalog_readers();
         // The poller makes its first poll at startup without being asked.
         if last.replace(file).is_some() {
             changed.notify_one();

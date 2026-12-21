@@ -52,14 +52,7 @@ impl TrustFile {
     }
 
     pub fn withdrawn(&self) -> bool {
-        self.state() == Some(CatalogTrustState::Withdrawn)
-    }
-
-    fn state(&self) -> Option<CatalogTrustState> {
-        match self {
-            Self::Trust(trust) => Some(trust.state),
-            Self::Missing | Self::Unreadable => None,
-        }
+        matches!(self, Self::Trust(trust) if trust.state == CatalogTrustState::Withdrawn)
     }
 }
 
@@ -83,6 +76,14 @@ struct State {
     /// A withdrawal is the last thing Model Catalog said, so an older service may not
     /// take over. Only a verified trust period ends this.
     revoked: bool,
+    /// The last trust period the file called verified.
+    verified_id: Option<String>,
+    /// The trust period that the last withdrawal ended, if this process saw it.
+    withdrawn_id: Option<String>,
+    /// Counts withdrawals. Seeing the same one again does not add to it.
+    withdrawals: u64,
+    /// The value of `withdrawals` that the store last recorded.
+    recorded: u64,
     /// Changes whenever a reply already in flight must no longer be saved.
     generation: u64,
 }
@@ -98,6 +99,10 @@ impl State {
 
     fn withdraw(&mut self) {
         self.note_trust_period();
+        if !(self.withdrawn && self.revoked) {
+            self.withdrawals += 1;
+            self.withdrawn_id = self.verified_id.clone();
+        }
         self.withdrawn = true;
         self.revoked = true;
         self.generation += 1;
@@ -106,6 +111,16 @@ impl State {
             *result = None;
         }
     }
+}
+
+/// A withdrawal that the stored row does not show yet.
+pub(crate) struct UnrecordedWithdrawal {
+    number: u64,
+    /// The trust period that ended, if known.
+    pub(crate) trust_id: Option<String>,
+    /// False if a verified trust period has followed since. The old copy must still go,
+    /// but the withdrawal itself is over.
+    pub(crate) in_force: bool,
 }
 
 fn reusable(started: Instant, now: Instant) -> bool {
@@ -123,7 +138,8 @@ impl CatalogTrustGate {
     }
 
     /// Read the file now, whatever is cached, and return the generation that a reply
-    /// requested after this read belongs to. Blocks on file I/O.
+    /// requested after this read belongs to. Blocks on file I/O. A withdrawal found here
+    /// is only remembered in memory; `EncryptedStore::recheck_catalog_trust` also stores it.
     pub fn recheck(&self) -> (TrustFile, u64) {
         loop {
             // The age counts from before the read, so a slow read can't extend it.
@@ -141,10 +157,16 @@ impl CatalogTrustGate {
                 // Only a Model Catalog with trust periods writes the file at all.
                 state.note_trust_period();
             }
-            match file.state() {
-                Some(CatalogTrustState::Withdrawn) => state.withdraw(),
-                Some(CatalogTrustState::Verified) => state.revoked = false,
-                Some(CatalogTrustState::FirstReleasePending) | None => {}
+            match &file {
+                TrustFile::Trust(trust) if trust.state == CatalogTrustState::Verified => {
+                    // A file that still names the withdrawn period may be out of date.
+                    if state.withdrawn_id.as_ref() != Some(&trust.id) {
+                        state.revoked = false;
+                    }
+                    state.verified_id = Some(trust.id.clone());
+                }
+                file if file.withdrawn() => state.withdraw(),
+                _ => {}
             }
             let reuse = !file.withdrawn() && file != TrustFile::Unreadable;
             state.checked = Some((started, reuse.then(|| file.clone())));
@@ -163,7 +185,7 @@ impl CatalogTrustGate {
 
     /// Whether a saved copy read under `held` may be used now. May block on file I/O,
     /// so call it without the store's lock and off the async runtime.
-    pub fn permits(&self, held: Option<&str>) -> bool {
+    pub(crate) fn permits(&self, held: Option<&str>) -> bool {
         let file = self.current();
         let state = self.state();
         !state.withdrawn
@@ -180,11 +202,14 @@ impl CatalogTrustGate {
         state.withdrawn || (held.is_none() && state.modern)
     }
 
-    /// Record a trust period reported by a reply while the file is missing, and whether
-    /// that reply says it is verified. Returns whether this ended legacy use.
+    /// Record a trust period reported by a reply, and whether that reply says it is
+    /// verified, which ends a withdrawal. Returns whether this ended legacy use.
     pub fn note_trust_period(&self, verified: bool) -> bool {
         let mut state = self.state();
-        state.revoked &= !verified;
+        if verified {
+            state.revoked = false;
+            state.withdrawn_id = None;
+        }
         state.note_trust_period()
     }
 
@@ -211,6 +236,19 @@ impl CatalogTrustGate {
         self.state().withdraw();
     }
 
+    pub(crate) fn unrecorded_withdrawal(&self) -> Option<UnrecordedWithdrawal> {
+        let state = self.state();
+        (state.withdrawn && state.recorded != state.withdrawals).then(|| UnrecordedWithdrawal {
+            number: state.withdrawals,
+            trust_id: state.withdrawn_id.clone(),
+            in_force: state.revoked,
+        })
+    }
+
+    pub(crate) fn withdrawal_recorded(&self, withdrawal: &UnrecordedWithdrawal) {
+        self.state().recorded = withdrawal.number;
+    }
+
     /// The copy saved for `generation` is now the stored one. Returns whether that
     /// made a withheld copy usable after the write already woke its readers.
     pub(crate) fn accept_saved_copy(&self, held: Option<&str>, generation: u64) -> bool {
@@ -220,7 +258,10 @@ impl CatalogTrustGate {
         }
         let withheld = state.withdrawn || (held.is_none() && !state.legacy);
         state.withdrawn = false;
-        if held.is_none() {
+        if held.is_some() {
+            state.revoked = false;
+            state.withdrawn_id = None;
+        } else {
             // Only a Model Catalog without trust periods sends prices without an id.
             state.legacy = true;
             state.modern = false;

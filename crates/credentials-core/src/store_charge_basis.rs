@@ -89,13 +89,13 @@ struct SavedCatalogRef<'a> {
 /// leaves a row with no claims, so that a restart still knows about it.
 const VERIFIED: &str = "verified";
 const WITHDRAWN: &str = "withdrawn";
-const WITHDRAWN_ROW: &str = r#"{"plans":[],"methods":[],"trust_state":"withdrawn"}"#;
 
 /// What identifies the saved copy, read without decoding its claims.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CatalogCopyStamp {
     pub rates_version: u64,
     pub fetched_at_ms: u64,
+    /// The trust period of the copy, or the one a recorded withdrawal ended.
     pub trust_id: Option<String>,
     /// The trust state recorded with this row, if any.
     pub trust_state: Option<String>,
@@ -357,12 +357,30 @@ impl EncryptedStore {
         self.writes.send_replace(());
     }
 
-    /// Drop catalog claims that may not be used now. Reads the trust file, so call it
-    /// after the store's read has ended.
+    /// Whether a copy read under `held` may be used now. A withdrawal found here is
+    /// stored before this returns, because the file may be gone after a restart. Reads
+    /// the trust file and may write, so call it after the store's read has ended.
+    fn may_use_catalog(&self, held: Option<&str>) -> bool {
+        let permitted = self.catalog_trust.permits(held);
+        // The copy is withheld even if this fails; the next reader or poll tries again.
+        let _ = self.record_catalog_withdrawal();
+        permitted
+    }
+
+    /// Drop catalog claims that may not be used now. Call it after the store's read has
+    /// ended.
     pub(super) fn withhold_untrusted_catalog(&self, inventory: &mut ChargeBasisInventory) {
         inventory
             .catalog
-            .take_if(|copy| !self.catalog_trust.permits(copy.trust_id.as_deref()));
+            .take_if(|copy| !self.may_use_catalog(copy.trust_id.as_deref()));
+    }
+
+    /// Read the trust file now, and store a withdrawal found there before returning.
+    /// See [`CatalogTrustGate::recheck`] for the result.
+    pub fn recheck_catalog_trust(&self) -> (TrustFile, u64) {
+        let checked = self.catalog_trust.recheck();
+        let _ = self.record_catalog_withdrawal();
+        checked
     }
 
     pub fn confirm_catalog_copy(&self, rates_version: u64, trust_id: Option<&str>, now_ms: u64) {
@@ -433,26 +451,69 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
-    /// The stored copy if it may be used now. Reads the trust file.
+    /// The stored copy if it may be used now. Reads the trust file and stores a
+    /// withdrawal found there.
     pub fn trusted_catalog_copy(&self) -> Result<Option<CatalogCopy>, StoreOpError> {
         Ok(self
             .catalog_copy()?
-            .filter(|copy| self.catalog_trust.permits(copy.trust_id.as_deref())))
+            .filter(|copy| self.may_use_catalog(copy.trust_id.as_deref())))
     }
 
-    /// Withdraw the stored copy at once and replace it with a record of the withdrawal,
-    /// so that neither a restored trust file nor a restart can bring it back.
+    fn lock_catalog_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.catalog_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Withdraw the stored copy because a reply said so.
     pub fn withdraw_catalog_copy(&self) -> Result<(), StoreOpError> {
         self.catalog_trust.withdraw();
+        self.record_catalog_withdrawal()
+    }
+
+    /// If a withdrawal has been seen but not stored yet, replace the saved copy with a
+    /// record of it, so that neither a restored trust file nor a restart can bring the
+    /// copy back. Writes once per withdrawal.
+    pub fn record_catalog_withdrawal(&self) -> Result<(), StoreOpError> {
+        if self.catalog_trust.unrecorded_withdrawal().is_none() {
+            return Ok(());
+        }
+        let _writes = self.lock_catalog_writes();
+        // Another caller may have stored it, or saved newer prices, while this one waited.
+        let Some(withdrawal) = self.catalog_trust.unrecorded_withdrawal() else {
+            return Ok(());
+        };
         self.fenced_write(|tx| {
+            if !withdrawal.in_force {
+                tx.execute("DELETE FROM catalog_charge_basis_copy", [])?;
+                return Ok(());
+            }
+            let (state, old_id): (Option<String>, Option<String>) = tx
+                .query_row(
+                    "SELECT json_extract(timelines_json, '$.trust_state'), \
+                     json_extract(timelines_json, '$.trust_id') \
+                     FROM catalog_charge_basis_copy WHERE singleton = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let trust_id = withdrawal.trust_id.as_ref().or(old_id.as_ref());
+            if state.as_deref() == Some(WITHDRAWN) && trust_id == old_id.as_ref() {
+                return Ok(());
+            }
+            let row = serde_json::json!({
+                "plans": [], "methods": [], "trust_id": trust_id, "trust_state": WITHDRAWN,
+            });
             tx.execute(
                 "INSERT INTO catalog_charge_basis_copy VALUES (1, 0, 0, ?1) \
                  ON CONFLICT(singleton) DO UPDATE SET rates_version = 0, fetched_at_ms = 0, \
-                 timelines_json = excluded.timelines_json \
-                 WHERE timelines_json <> excluded.timelines_json",
-                [WITHDRAWN_ROW],
-            )
+                 timelines_json = excluded.timelines_json",
+                [row.to_string()],
+            )?;
+            Ok(())
         })?;
+        self.catalog_trust.withdrawal_recorded(&withdrawal);
         Ok(())
     }
 
@@ -464,11 +525,12 @@ impl EncryptedStore {
         verified: bool,
         generation: u64,
     ) -> Result<(), StoreOpError> {
+        let _writes = self.lock_catalog_writes();
         self.fenced_write(|tx| {
             if self.catalog_trust.generation() != generation {
                 return Ok(());
             }
-            if verified {
+            if verified && !self.catalog_trust.revoked() {
                 tx.execute(
                     "DELETE FROM catalog_charge_basis_copy \
                      WHERE json_extract(timelines_json, '$.trust_state') = ?1",
@@ -509,6 +571,7 @@ impl EncryptedStore {
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
         let fetched_at_ms = i64::try_from(copy.fetched_at_ms)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
+        let _writes = self.lock_catalog_writes();
         let saved = self.fenced_write(|tx| {
             if self.catalog_trust.generation() != generation {
                 return Ok(false);

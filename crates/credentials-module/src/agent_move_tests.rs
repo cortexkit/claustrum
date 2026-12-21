@@ -5,6 +5,9 @@ use cortexkit_role_llm_runner::{session_ref, SessionIdentity};
 use credentials_core::store::agent_moves::fixtures;
 use std::collections::BTreeMap;
 
+#[path = "agent_move_recordings.rs"]
+mod recordings;
+
 const RESTORE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ARCHIVE: &str = "cccccccccccccccccccccccccccccccc";
 

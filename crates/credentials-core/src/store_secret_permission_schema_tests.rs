@@ -1,4 +1,7 @@
-use super::{migrate_through_for_test, read_schema_version, REMOTE_PERSON_ID_SCHEMA_VERSION};
+use super::{
+    migrate_through_for_test, newest_migration_version, read_schema_version, EncryptedStore,
+    REMOTE_PERSON_ID_SCHEMA_VERSION,
+};
 use crate::test_support::TestTempDir;
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use rusqlite::{types::Value, Connection};
@@ -23,6 +26,34 @@ fn rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<Vec<Value>>> {
     let count = stmt.column_count();
     let rows = stmt.query_map([], |row| (0..count).map(|index| row.get(index)).collect())?;
     rows.collect()
+}
+
+fn assert_legacy_grant_defaults(conn: &Connection, version: u32) -> rusqlite::Result<()> {
+    assert_eq!(read_schema_version(conn)?, version);
+    assert_eq!(
+        rows(conn, "SELECT mode FROM secret_permission_state")?,
+        [vec![Value::Text("forwarded".into())]]
+    );
+    assert_eq!(
+        rows(
+            conn,
+            "SELECT session_epoch, settlement_destination FROM secret_grants"
+        )?,
+        [vec![Value::Null, Value::Null]]
+    );
+    assert_eq!(
+        rows(
+            conn,
+            "SELECT registration_generation FROM fleet_counted_device_keys"
+        )?,
+        [vec![Value::Integer(0)]]
+    );
+    assert!(rows(
+        conn,
+        "SELECT * FROM settings WHERE name = 'secret_permissions'"
+    )?
+    .is_empty());
+    Ok(())
 }
 
 #[test]
@@ -70,31 +101,32 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
     migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
     assert_eq!(snapshot(), before);
+    db.with_conn(|conn| assert_legacy_grant_defaults(conn, 79))
+        .unwrap();
+
+    EncryptedStore::migrate(&db).unwrap();
+    EncryptedStore::migrate(&db).unwrap();
+    let mut expected = before;
+    let unproved = Value::Text("legacy_unproved".into());
+    let [_, flow_grants, entry_grants, _, _, intents, _] = expected.as_mut_slice() else {
+        panic!("expected one snapshot per legacy table");
+    };
+    for row in flow_grants.iter_mut().chain(entry_grants) {
+        row.push(unproved.clone());
+    }
+    intents[0].extend([
+        Value::Text("local".into()),
+        Value::Text(r#"["machine"]"#.into()),
+        Value::Null,
+        Value::Null,
+    ]);
+    assert_eq!(snapshot(), expected);
     db.with_conn(|conn| {
-        assert_eq!(read_schema_version(conn)?, 79);
+        assert_legacy_grant_defaults(conn, newest_migration_version())?;
         assert_eq!(
-            rows(conn, "SELECT mode FROM secret_permission_state")?,
-            [vec![Value::Text("forwarded".into())]]
+            rows(conn, "SELECT provenance FROM secret_grants")?,
+            [vec![unproved]]
         );
-        assert_eq!(
-            rows(
-                conn,
-                "SELECT session_epoch, settlement_destination FROM secret_grants"
-            )?,
-            [vec![Value::Null, Value::Null]]
-        );
-        assert_eq!(
-            rows(
-                conn,
-                "SELECT registration_generation FROM fleet_counted_device_keys"
-            )?,
-            [vec![Value::Integer(0)]]
-        );
-        assert!(rows(
-            conn,
-            "SELECT * FROM settings WHERE name = 'secret_permissions'"
-        )?
-        .is_empty());
         Ok(())
     })
     .unwrap();
@@ -147,22 +179,24 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     };
     let before = tables();
     migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
-    let added: Vec<_> = tables()
-        .into_iter()
+    let at_79 = tables();
+    let added: Vec<_> = at_79
+        .iter()
         .filter(|name| !before.contains(name))
+        .map(String::as_str)
         .collect();
     assert_eq!(added, TABLES.map(|(table, _)| table));
-    db.with_conn(|conn| {
+    let check_shapes = |conn: &Connection, with_provenance: bool| {
         let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
         for (table, expected) in TABLES {
+            let mut expected = expected.split_whitespace().collect::<Vec<_>>();
+            if with_provenance && table.starts_with("retired_") {
+                expected.push("provenance");
+            }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            assert_eq!(
-                actual,
-                expected.split_whitespace().collect::<Vec<_>>(),
-                "{table}"
-            );
+            assert_eq!(actual, expected, "{table}");
             assert_eq!(
                 rows(conn, &format!("SELECT * FROM {table}"))?,
                 initial_rows(table),
@@ -183,13 +217,43 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                     })?
                     .collect()
             };
-            assert_eq!(
-                describe(table.to_owned())?,
-                describe(format!("retired_{table}"))?,
-                "{table}"
-            );
+            let live = describe(table.to_owned())?;
+            assert_eq!(live, describe(format!("retired_{table}"))?, "{table}");
+            if with_provenance {
+                assert_eq!(
+                    live.last().unwrap(),
+                    &[
+                        Value::Text("provenance".into()),
+                        Value::Text("TEXT".into()),
+                        Value::Integer(1),
+                        Value::Text("'legacy_unproved'".into()),
+                        Value::Integer(0),
+                    ],
+                    "{table}"
+                );
+            }
         }
         Ok(())
+    };
+    db.with_conn(|conn| check_shapes(conn, false)).unwrap();
+
+    EncryptedStore::migrate(&db).unwrap();
+    let expected_current: std::collections::BTreeSet<_> = at_79
+        .into_iter()
+        .chain(
+            [
+                "first_verified_fleet",
+                "grant_revoke_applications",
+                "grant_revoke_confirmations",
+                "grant_revoke_narrowed_pairs",
+            ]
+            .map(str::to_owned),
+        )
+        .collect();
+    assert_eq!(tables(), expected_current.into_iter().collect::<Vec<_>>());
+    db.with_conn(|conn| {
+        assert_eq!(read_schema_version(conn)?, newest_migration_version());
+        check_shapes(conn, true)
     })
     .unwrap();
 }
@@ -197,8 +261,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
 #[test]
 fn migration_77_constraints_keep_new_state_separate_from_live_grants() {
     let (_dir, db) = rig("constraints");
-    migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
+    EncryptedStore::migrate(&db).unwrap();
     db.with_conn(|conn| {
+        assert_eq!(read_schema_version(conn)?, newest_migration_version());
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              INSERT INTO fleet_local_revoke_intents

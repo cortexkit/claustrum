@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use cingulate_grant::GrantPayload;
 use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record, Revoke};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
@@ -50,7 +52,7 @@ fn grant_revocation_migration_keeps_legacy_intent_bytes_rowids_and_queue_behavio
              VALUES ('fleet.current', ?1, 0), ('federation.self_member', ?2, 0)",
             params![FLEET_A, MEMBER],
         )?;
-            // Adopting a fleet checks its stored membership without opening the fleet key.
+        // Adopting a fleet checks its stored membership without opening the fleet key.
         tx.execute(
             "INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
              VALUES (?1, 1, x'00', ?2, json_array(?2), 'current', 1)",
@@ -90,20 +92,34 @@ fn grant_revocation_migration_keeps_legacy_intent_bytes_rowids_and_queue_behavio
                 "INSERT INTO fleet_local_revoke_intents
                    (rowid, record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
                     record, record_digest) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![rowid as i64, id(rowid), id(pair), key, fleet, machine, rowid as i64 + 1,
-                        state, record, digest],
+                params![
+                    rowid as i64,
+                    id(rowid),
+                    id(pair),
+                    key,
+                    fleet,
+                    machine,
+                    rowid as i64 + 1,
+                    state,
+                    record,
+                    digest,
+                ],
             )?;
         }
         tx.execute("INSERT INTO fleet_local_removals VALUES (?1, 'row')", [id(3)])?;
         fleet_records::pause_adopted_fleet(tx, FLEET_C, FLEET_A)
-    }).unwrap();
+    })
+    .unwrap();
 
     let snapshot = || {
         store
             .with_raw_conn(|conn| {
-                rows(conn,
-        "SELECT rowid, record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
-                record, record_digest FROM fleet_local_revoke_intents ORDER BY rowid")
+                rows(
+                    conn,
+                    "SELECT rowid, record_id, grant_id, row_key, fleet_id, machine_id,
+                            issued_at_ms, state, record, record_digest
+                     FROM fleet_local_revoke_intents ORDER BY rowid",
+                )
             })
             .unwrap()
     };
@@ -120,7 +136,7 @@ fn grant_revocation_migration_keeps_legacy_intent_bytes_rowids_and_queue_behavio
             let migrated = rows(
                 conn,
                 "SELECT kind, computers, accepted_record_digest, refusal_cause
-             FROM fleet_local_revoke_intents ORDER BY rowid",
+                 FROM fleet_local_revoke_intents ORDER BY rowid",
             )?;
             for (i, row) in migrated.iter().enumerate() {
                 let expected_scope = if i < 2 {
@@ -221,11 +237,14 @@ fn grant_revocation_migration_seeds_exact_verified_rows_and_recovery_retains_bin
 
     EncryptedStore::migrate(&store.store).unwrap();
     let mapping = || {
-        store.with_raw_conn(|conn| {
-        let mut stmt = conn.prepare("SELECT grant_id, row_key, fleet_id FROM first_verified_fleet")?;
-        let bindings = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        bindings.collect::<rusqlite::Result<std::collections::BTreeSet<(String, String, String)>>>()
-    }).unwrap()
+        store
+            .with_raw_conn(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT grant_id, row_key, fleet_id FROM first_verified_fleet")?;
+                let bindings = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                bindings.collect::<rusqlite::Result<BTreeSet<(String, String, String)>>>()
+            })
+            .unwrap()
     };
     let expected = [
         (shared.clone(), shared_row.clone(), FLEET_B.into()),
@@ -244,10 +263,18 @@ fn grant_revocation_migration_seeds_exact_verified_rows_and_recovery_retains_bin
              VALUES ('box_fixture','review','claustrum','fleet:fixture',12,?1,?2,?3,?1,'not_found',13,1,?1)",
             params![FLEET_B, shared, shared_row],
         )?;
-        tx.execute("INSERT INTO grant_revoke_confirmations VALUES ('box_fixture','review',1,'publication',x'0102')", [])?;
-        tx.execute("INSERT INTO grant_revoke_narrowed_pairs VALUES ('box_fixture','review',?1,?2,?3)", params![FLEET_B, shared, shared_row])?;
+        tx.execute(
+            "INSERT INTO grant_revoke_confirmations
+             VALUES ('box_fixture','review',1,'publication',x'0102')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO grant_revoke_narrowed_pairs VALUES ('box_fixture','review',?1,?2,?3)",
+            params![FLEET_B, shared, shared_row],
+        )?;
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     let retained = || {
         store
             .with_raw_conn(|conn| {
@@ -291,53 +318,125 @@ fn grant_revocation_migration_rolls_back_schema_and_seed_on_bad_stored_payload()
         })
         .unwrap();
     assert!(EncryptedStore::migrate(&store.store).is_err());
-    store.with_raw_conn(|conn| {
-        assert_eq!(super::read_schema_version(conn)?, REMOTE_PERSON_ID_SCHEMA_VERSION);
-        assert!(rows(conn, "SELECT name FROM sqlite_schema WHERE name IN ('first_verified_fleet', 'grant_revoke_applications')")?.is_empty());
-        assert!(rows(conn, "SELECT name FROM pragma_table_info('read_grants') WHERE name = 'provenance'")?.is_empty());
-        assert_eq!(rows(conn, "SELECT name FROM sqlite_schema WHERE name = 'fleet_local_revoke_intents_open_pair'")?.len(), 1);
-        Ok(())
-    }).unwrap();
+    store
+        .with_raw_conn(|conn| {
+            assert_eq!(
+                super::read_schema_version(conn)?,
+                REMOTE_PERSON_ID_SCHEMA_VERSION
+            );
+            assert!(rows(
+                conn,
+                "SELECT name FROM sqlite_schema
+                 WHERE name IN ('first_verified_fleet', 'grant_revoke_applications')",
+            )?
+            .is_empty());
+            assert!(rows(
+                conn,
+                "SELECT name FROM pragma_table_info('read_grants') WHERE name = 'provenance'",
+            )?
+            .is_empty());
+            assert_eq!(
+                rows(
+                    conn,
+                    "SELECT name FROM sqlite_schema
+                     WHERE name = 'fleet_local_revoke_intents_open_pair'",
+                )?
+                .len(),
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
 fn grant_revocation_migration_pins_columns_and_queue_uniqueness() {
     let (_dir, store) = rig("grant-revocation-schema");
     EncryptedStore::migrate(&store.store).unwrap();
-    store.with_raw_conn(|conn| {
-        for (table, expected) in [
-            ("grant_revoke_applications", "account revoke_id target_module target_grant_id requested_at_ms reported_granted_at_ms reviewed_fleet_id reviewed_grant_id reviewed_row_key device_checked bound_fleet_id computers outcome applied_at_ms intent_record_id intent_fleet_id intent_issued_at_ms suppression suppression_fleet_id fleet_error recovery_finalized"),
-            ("grant_revoke_confirmations", "account revoke_id generation publish_id confirmation"),
-            ("grant_revoke_narrowed_pairs", "account revoke_id fleet_id grant_id row_key"),
-            ("first_verified_fleet", "grant_id row_key fleet_id"),
-            ("fleet_local_revoke_intents", "record_id grant_id row_key fleet_id machine_id issued_at_ms state record record_digest kind computers accepted_record_digest refusal_cause"),
-        ] {
-            let mut query = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
-            let actual: Vec<String> = query.query_map([table], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            assert_eq!(actual, expected.split_whitespace().collect::<Vec<_>>(), "{table}");
-            assert!(rows(conn, &format!("SELECT * FROM {table}"))?.is_empty());
-        }
-        for table in ["read_grants", "secret_grants", "secret_flow_grants", "flow_entry_grants", "fleet_accepted_grants",
-                      "retired_secret_grants", "retired_secret_flow_grants", "retired_flow_entry_grants"] {
-            assert_eq!(conn.query_row(
-                "SELECT type, [notnull], dflt_value FROM pragma_table_info(?1) WHERE name = 'provenance'", [table],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?)),
-            )?, ("TEXT".into(), true, "'legacy_unproved'".into()), "{table}");
-        }
-        Ok(())
-    }).unwrap();
+    store
+        .with_raw_conn(|conn| {
+            for (table, expected) in [
+                (
+                    "grant_revoke_applications",
+                    "account revoke_id target_module target_grant_id requested_at_ms
+                     reported_granted_at_ms reviewed_fleet_id reviewed_grant_id reviewed_row_key
+                     device_checked bound_fleet_id computers outcome applied_at_ms intent_record_id
+                     intent_fleet_id intent_issued_at_ms suppression suppression_fleet_id
+                     fleet_error recovery_finalized",
+                ),
+                (
+                    "grant_revoke_confirmations",
+                    "account revoke_id generation publish_id confirmation",
+                ),
+                (
+                    "grant_revoke_narrowed_pairs",
+                    "account revoke_id fleet_id grant_id row_key",
+                ),
+                ("first_verified_fleet", "grant_id row_key fleet_id"),
+                (
+                    "fleet_local_revoke_intents",
+                    "record_id grant_id row_key fleet_id machine_id issued_at_ms state record
+                     record_digest kind computers accepted_record_digest refusal_cause",
+                ),
+            ] {
+                let mut query =
+                    conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+                let actual = query
+                    .query_map([table], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(
+                    actual,
+                    expected.split_whitespace().collect::<Vec<_>>(),
+                    "{table}"
+                );
+                assert!(rows(conn, &format!("SELECT * FROM {table}"))?.is_empty());
+            }
+            for table in [
+                "read_grants",
+                "secret_grants",
+                "secret_flow_grants",
+                "flow_entry_grants",
+                "fleet_accepted_grants",
+                "retired_secret_grants",
+                "retired_secret_flow_grants",
+                "retired_flow_entry_grants",
+            ] {
+                let actual = conn.query_row(
+                    "SELECT type, [notnull], dflt_value
+                     FROM pragma_table_info(?1) WHERE name = 'provenance'",
+                    [table],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )?;
+                assert_eq!(
+                    actual,
+                    ("TEXT".into(), true, "'legacy_unproved'".into()),
+                    "{table}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
 
     store.fenced_write(|tx| {
-        let queue = |id, fleet, kind, row: Option<&str>, state| tx.execute(
-            "INSERT INTO fleet_local_revoke_intents
-               (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
-                record, record_digest, kind, computers)
-             VALUES (?1, 'grant', ?2, ?3, ?4, 1, ?5, x'01', 'digest', ?6, json_array(?4))",
-            params![id, row, fleet, MACHINE, state, kind],
-        );
-        let unique = |result| assert!(matches!(result, Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error { extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE, .. }, _
-        ))));
+        let queue = |id, fleet, kind, row: Option<&str>, state| {
+            tx.execute(
+                "INSERT INTO fleet_local_revoke_intents
+                   (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
+                    record, record_digest, kind, computers)
+                 VALUES (?1, 'grant', ?2, ?3, ?4, 1, ?5, x'01', 'digest', ?6, json_array(?4))",
+                params![id, row, fleet, MACHINE, state, kind],
+            )
+        };
+        let unique = |result| {
+            assert!(matches!(result, Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE));
+        };
         queue("local", FLEET_A, "local", Some("row"), "signed")?;
         unique(queue("local-duplicate", FLEET_B, "local", Some("row"), "unsent"));
         queue("review-A", FLEET_A, "reviewed", Some("row"), "unsent")?;
@@ -355,7 +454,12 @@ fn grant_revocation_migration_pins_columns_and_queue_uniqueness() {
              INSERT INTO grant_revoke_confirmations VALUES ('box_first','same',1,'publication',x'01');
              INSERT INTO grant_revoke_confirmations VALUES ('box_first','same',2,'next-publication',x'02');",
         )?;
-        unique(tx.execute("INSERT INTO grant_revoke_confirmations VALUES ('box_second','same',1,'publication',x'01')", []));
+        unique(tx.execute(
+            "INSERT INTO grant_revoke_confirmations
+             VALUES ('box_second','same',1,'publication',x'01')",
+            [],
+        ));
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
 }

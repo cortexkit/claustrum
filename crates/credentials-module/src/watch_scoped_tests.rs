@@ -230,6 +230,74 @@ mod scoped_watch {
     }
 
     #[tokio::test]
+    async fn scoped_xai_hosts_distinguish_keys_from_logins() {
+        for remote in [false, true] {
+            let rig = Rig::new();
+            rig.bind(1, reserved("xai-reader"));
+            let key_hosts = json!(["api.grok.com", "api.x.ai"]);
+            let login_hosts = json!(["api.x.ai"]);
+            let cases = [
+                ("apikey:xai", None, &key_hosts),
+                ("apikey:xai:work", None, &key_hosts),
+                ("oauth:xai", Some("xai"), &login_hosts),
+                ("oauth:xai:work", Some("xai"), &login_hosts),
+            ];
+            for (id, adapter, _) in cases {
+                if remote {
+                    rig.store
+                        .remote_add_audited(&credentials_core::federation::NewRemoteRecord {
+                            credential_id: id.into(),
+                            home_member: "fed-computer:aa11bb22cc33dd44ee55ff6600112233".into(),
+                            refresh_adapter: adapter.map(str::to_owned),
+                            detected_plan: None,
+                            identity: Default::default(),
+                            home_version: 3,
+                            categories: Vec::new(),
+                            provider_ids: Vec::new(),
+                        })
+                        .unwrap();
+                } else {
+                    let record = if let Some(adapter) = adapter {
+                        let mut record = roster_oauth_record();
+                        record.refresh_adapter = Some(adapter.into());
+                        record
+                    } else {
+                        VaultRecord::new_static(
+                            CredentialKind::ApiKey, "test", b"fixture-key".to_vec(), None,
+                        )
+                    };
+                    rig.store.create(id, &record).unwrap();
+                    grant_for(&rig.store, "xai-reader", id, GrantOperation::Read);
+                }
+                rig.grant("xai-reader", id);
+            }
+
+            let list = scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+            let rows = list["result"]["credentials"].as_array().unwrap();
+            assert_eq!(rows.len(), cases.len());
+            for (id, adapter, hosts) in cases {
+                let row = rows.iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(&row["hosts"], hosts, "list {id} (remote: {remote})");
+                if !remote {
+                    let get = scoped_route_request(
+                        &rig.surface, &rig.admin, 1, OP_GET_SCOPED, json!({"credential_id": id}),
+                    )
+                    .await;
+                    let get = &get["result"];
+                    assert_eq!(get["credential_id"], id);
+                    assert_eq!(&get["hosts"], hosts, "get {id}");
+                    if adapter.is_some() {
+                        assert!(get.get("auth").is_none());
+                        assert!(get.get("invalid_key").is_none());
+                    } else {
+                        assert_eq!(get["auth"], json!({"header": "authorization", "scheme": "bearer"}));
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn watch_scoped_refusal_backpressure_does_not_block_control() {
         for params in [json!({}), json!({"unknown_param":true})] {
             let mut rig = Rig::new();

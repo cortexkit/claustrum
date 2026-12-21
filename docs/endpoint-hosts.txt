@@ -294,7 +294,7 @@ crates/claustrum-providers/src/catalog/rows/models.rs INLINE_036 huggingface.co
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_037 docs.api.nvidia.com
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_038 build.nvidia.com
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_039 integrate.api.nvidia.com
-crates/claustrum-providers/src/catalog/rows/models.rs INLINE_040 docs.x.ai
+crates/claustrum-providers/src/catalog/rows/models.rs INLINE_040 docs.grok.com
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_041 console.x.ai
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_042 api.x.ai
 crates/claustrum-providers/src/catalog/rows/models.rs INLINE_043 developers.openai.com

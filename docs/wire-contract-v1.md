@@ -860,6 +860,11 @@ Company AI gateway credentials below). The three top-level fields are served tog
   vault never evaluates this evidence. `invalid_key: null` means the descriptor is
   known but no invalid-key observation is recorded.
 
+xAI API-key records (`apikey:xai` and labeled variants) allow `api.grok.com` and
+`api.x.ai`; see the [Grok developer quickstart](https://docs.grok.com/developers/quickstart).
+Key validation still uses `https://api.x.ai/v1/models`. The additional host is not
+allowed for xAI OAuth tokens.
+
 Login records with the following refresh adapters carry `hosts` alone, without
 `auth` or `invalid_key`. The lookup uses the refresh adapter, not the credential id.
 

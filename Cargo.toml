@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client"]
+# A private copy of an unpublished release; see the dependency below.
+exclude = [".cortexkit/internal-docs/contract-ref/fusiform-protocol-0.110.0-private-2/fusiform-protocol"]
 
 [workspace.metadata.release]
 requires_core = "0.24.123"
@@ -41,6 +43,14 @@ subc-config = "0.2.8"
 # The control-plane request bodies (`route.open` carries the consumer identity).
 # Same release family as subc-protocol, which subc-client-rs pins it alongside.
 subc-control = "0.49.0"
+
+# Model Catalog's trust file format and its rules for using saved data. This version is
+# not published yet and the copy is not in git. Before this repository is released or a
+# build of it is installed anywhere, name the crates.io release here and remove the
+# `exclude` above.
+# Default features stay off: they turn on serde_json's `arbitrary_precision` for the
+# whole build, which changes how the policy and manifest readers see non-integers.
+fusiform-protocol = { version = "=0.110.0", path = ".cortexkit/internal-docs/contract-ref/fusiform-protocol-0.110.0-private-2/fusiform-protocol", default-features = false }
 
 cortexkit-store = "0.5.6"
 # 0.1.4: `durable_replace`, the crash-durable replace every temp-then-rename publish

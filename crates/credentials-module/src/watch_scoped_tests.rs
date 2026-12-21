@@ -5,6 +5,10 @@ mod scoped_watch {
     use subc_protocol::{AdmissionClass, FLAG_SUBSCRIPTION};
     include!("list_scoped_vectors_tests.rs");
     include!("../tests/support/charge_basis_scoped_samples.rs");
+    mod catalog_trust_samples {
+        use super::*;
+        include!("../tests/support/catalog_trust_samples.rs");
+    }
     mod allowance_samples {
         use super::*;
         include!("../tests/support/charge_allowance_scoped_samples.rs");

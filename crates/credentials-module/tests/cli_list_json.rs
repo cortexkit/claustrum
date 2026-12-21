@@ -377,12 +377,24 @@ fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
         store
             .save_catalog_copy(&CatalogCopy {
                 rates_version: 7,
+                trust_id: None,
                 fetched_at_ms: 25,
                 timelines: CatalogTimelines::new(vec![claim("plus")], vec![claim("apikey")])
                     .unwrap(),
             })
             .unwrap();
     }
+    let trust_file = vault.root.join("fusiform").join("catalog-trust.json");
+    std::fs::create_dir_all(trust_file.parent().unwrap()).unwrap();
+    let write_trust = |state: &str, since_ms: u64| {
+        let trust = json!({
+            "format":"cortexkit-catalog-trust/v1", "state":state,
+            "id":"0123456789abcdef0123456789abcdef", "since_ms":since_ms,
+            "key_list_seq":0, "reason":"",
+        });
+        std::fs::write(&trust_file, trust.to_string()).unwrap();
+    };
+    write_trust("verified", 0);
     let list = status(&["list", "--json"]);
     let listed: Value = serde_json::from_slice(&list).unwrap();
     assert_eq!(
@@ -420,6 +432,34 @@ fn charge_basis_sample_cli_list_is_recorded_from_the_real_offline_binary() {
     let cleared = rows.iter().find(|row| row["id"] == key_id).unwrap();
     assert_eq!(cleared["charge_basis_source"], "method");
     assert_eq!(cleared["charge_basis"], "subscription_included");
+
+    // Without the daemon, only the trust file can say that the saved claims may be used.
+    let set = vault.run(&["set-charge-basis", "--id", key_id, "--basis", "metered_api"]);
+    assert!(set.status.success());
+    let assert_withheld = |when: &str| {
+        let listed: Value = serde_json::from_slice(&status(&["list", "--json"])).unwrap();
+        for row in listed["credentials"].as_array().unwrap() {
+            let expected = (row["id"] == key_id).then_some("override");
+            assert_eq!(row["charge_basis_source"].as_str(), expected, "{when}");
+            assert_eq!(
+                row.get("charge_basis").is_some(),
+                expected.is_some(),
+                "{when}"
+            );
+        }
+        let report: Value = serde_json::from_slice(&status(&["status", "--json"])).unwrap();
+        assert!(report.get("catalog_copy_rates_version").is_none(), "{when}");
+    };
+    write_trust("verified", 1);
+    assert_withheld("another trust period");
+    write_trust("withdrawn", 0);
+    assert_withheld("withdrawn");
+    write_trust("first_release_pending", 0);
+    assert_withheld("first release pending");
+    std::fs::write(&trust_file, "{").unwrap();
+    assert_withheld("unreadable");
+    std::fs::remove_file(&trust_file).unwrap();
+    assert_withheld("missing");
 }
 
 #[test]

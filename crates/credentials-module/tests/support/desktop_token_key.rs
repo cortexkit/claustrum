@@ -86,6 +86,79 @@ fn connector<'a>(list: &'a Value, id: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn desktop_token_key_local_create_is_atomic() {
+    let rig = desktop().await;
+    super::commit_tests::start_sync(&rig.store);
+    let mut local = create_params();
+    local["this_computer_only"] = json!(true);
+    let mut cases = Vec::new();
+    for (field, value) in [
+        ("this_computer_only", json!(false)),
+        ("this_computer_only", Value::Null),
+        ("this_computer_only", json!("true")),
+        ("replace", json!(true)),
+        ("connect_ref", json!("fixture")),
+        ("items", json!([])),
+        ("provider", json!("other")),
+    ] {
+        let mut bad = local.clone();
+        bad[field] = value;
+        let reply = refused(&rig, bad.clone(), "invalid_params", None).await;
+        bad["fields"] = json!("<synthetic fields>");
+        cases.push(json!({"params":bad,"reply":reply}));
+    }
+    for (label, id) in [
+        (None, ID),
+        (Some("release"), "tokenkey:appstoreconnect:release"),
+    ] {
+        let mut params = local.clone();
+        if let Some(label) = label {
+            params["label"] = json!(label);
+        }
+        let (incarnation, reply) = created(&rig, params.clone(), id).await;
+        let list = snapshot(&rig).2;
+        let row = connector(&list, id);
+        assert_eq!(row["incarnation"], incarnation);
+        assert_eq!(row["this_computer_only"], true);
+        assert!(row.get("sync").is_none());
+        assert!(rig
+            .store
+            .sync_items_for("credential", id)
+            .unwrap()
+            .is_none());
+        let duplicate = refused(&rig, params.clone(), "exists", None).await;
+        params["fields"] = json!("<synthetic fields>");
+        cases.push(json!({"params":params,"reply":reply,"duplicate":duplicate}));
+    }
+    let mut shared = create_params();
+    shared["label"] = json!("shared");
+    let id = "tokenkey:appstoreconnect:shared";
+    created(&rig, shared, id).await;
+    assert_eq!(
+        rig.store
+            .sync_items_for("credential", id)
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+    let capabilities = crate::manifest("claustrum", None).capabilities.unwrap();
+    assert!(capabilities
+        .provides
+        .iter()
+        .any(|s| s == "token-key-local-create/v1"));
+    let output = json!({"capabilities":{"provides":capabilities.provides},"cases":cases});
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/token-key-local-create-v1/cases.json");
+    let bytes = serde_json::to_string_pretty(&output).unwrap() + "\n";
+    assert!(!bytes.contains("PRIVATE KEY"));
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
+}
+
+#[tokio::test]
 async fn sync_change_sets_key_create_without_items_asks_for_an_update() {
     let rig = desktop().await;
     created(&rig, create_params(), ID).await;

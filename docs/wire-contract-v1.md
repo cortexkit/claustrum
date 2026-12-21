@@ -11953,11 +11953,19 @@ invalid names and a duplicate create.
 
 Like `apikey.create`, this mutation requires a local route with the daemon's
 `operator_app` stamp (§ 20). Send the closed object
-`{provider, label?, fields, connect_ref?, replace?, media?, items?}`. The label is 1–64
+`{provider, label?, fields, connect_ref?, replace?, media?, items?, this_computer_only?}`. The label is 1–64
 bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
 `A-Za-z0-9._:-`. It cannot be combined with `replace: true`; optional
 members cannot be `null`. `items` is valid only on replacement and is required
 when replacing a synced name.
+
+With `token-key-local-create/v1` in the vault's provided capabilities, a standalone
+App Store Connect creation can include `this_computer_only: true`. The vault sets
+and audits the mark before preparing any sync item, in the same transaction as
+the key. The success reply is unchanged. Check the mark on the returned incarnation
+in `connectors.list`. Omit the field for normal creation. `false`, `null`, another
+provider, a connection reference or replacement with this field gives
+`invalid_params` (permanent). Never retry a local-only save without the field.
 
 `fields` contains exactly the names advertised by `login.providers`. For App
 Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10

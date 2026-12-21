@@ -11,7 +11,7 @@ use super::{
     answer, applied, delivery::app_id, secret_delivery::is_secret_row, vocabulary_support,
     Evaluation, Vocabulary,
 };
-use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1_2};
+use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1, V1_1, V1_2};
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
 };
@@ -292,9 +292,13 @@ fn reservation_action_ids(row: &GrantRow) -> BTreeSet<String> {
     // Keep retired group definitions here so a signed action cancellation can
     // still release a reservation once it removes the group's last member.
     static HISTORICAL_GROUPS: LazyLock<Vocabulary> = LazyLock::new(|| Vocabulary::new(&[V1_2]));
+    potential_action_ids(row, &HISTORICAL_GROUPS)
+}
+
+fn potential_action_ids(row: &GrantRow, groups: &Vocabulary) -> BTreeSet<String> {
     let mut actions = action_ids(row);
     for group in &row.groups {
-        if let Some(group) = HISTORICAL_GROUPS.find_group(&group.id, &group.digest) {
+        if let Some(group) = groups.find_group(&group.id, &group.digest) {
             actions.extend(group.members.iter().map(|member| member.id.to_owned()));
         } else {
             // A whole-row or whole-grant removal can still clear an unknown group.
@@ -303,6 +307,43 @@ fn reservation_action_ids(row: &GrantRow) -> BTreeSet<String> {
         }
     }
     actions
+}
+
+/// A durable removal must still find an accepted pair while its display or authorization
+/// is temporarily unavailable. Only conclusive cancellation, replacement, expiry or
+/// local narrowing counts as absence here.
+pub(crate) fn effective_revoke_pairs(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    row_key: &str,
+    now: u64,
+) -> rusqlite::Result<Vec<AcceptedGrant>> {
+    if fleet.is_empty() {
+        return Ok(Vec::new());
+    }
+    static HISTORICAL_GROUPS: LazyLock<Vocabulary> =
+        LazyLock::new(|| Vocabulary::new(&[V1, V1_1, V1_2]));
+    let grants = tx.accepted_grants(fleet)?;
+    let mut survivors = surviving_actions_with(tx, fleet, &grants, now, |row| {
+        potential_action_ids(row, &HISTORICAL_GROUPS)
+    })?;
+    subtract_local_removals(tx, fleet, &mut survivors)?;
+    let Some(actions) = survivors.0.remove(row_key) else {
+        return Ok(Vec::new());
+    };
+    let candidates: BTreeSet<_> = actions.into_values().flatten().collect();
+    let replaced: BTreeSet<_> = replacements(&grants)
+        .into_keys()
+        .map(str::to_owned)
+        .collect();
+    Ok(grants
+        .into_iter()
+        .filter(|grant| {
+            grant.expires_at_ms.is_none_or(|end| now < end)
+                && !replaced.contains(&grant.key.id)
+                && candidates.contains(&grant.key.id)
+        })
+        .collect())
 }
 
 pub(super) fn subtract_local_removals(

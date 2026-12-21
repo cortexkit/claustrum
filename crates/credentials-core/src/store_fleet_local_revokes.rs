@@ -188,28 +188,104 @@ impl FleetRecordTransaction<'_, '_> {
             .query_row(
                 "UPDATE fleet_local_revoke_intents SET state = 'signed'
              WHERE record_id = ?1 AND record = ?2 AND state IN ('unsent', 'accepted')
-             RETURNING grant_id, row_key",
+             RETURNING grant_id, row_key, fleet_id, kind",
                 params![record_id, canonical],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
             )
             .optional()?;
-        match pair {
-            Some((grant_id, Some(row_key))) => {
-                self.tx.execute(
-                    "DELETE FROM fleet_local_removals WHERE grant_id = ?1 AND row_key = ?2",
-                    params![grant_id, row_key],
-                )?;
-            }
-            // The signed whole-grant revoke now cancels every row, so the local narrowing
-            // of each row is no longer needed.
-            Some((grant_id, None)) => {
-                self.tx.execute(
-                    "DELETE FROM fleet_local_removals WHERE grant_id = ?1",
-                    [grant_id],
-                )?;
-            }
-            None => {}
+        if let Some((grant_id, row_key, fleet, kind)) = pair {
+            // A signed intent can discharge its own narrowing, but cannot undo a
+            // different durable application of this pair in the intent's fleet.
+            self.tx.execute(
+                "DELETE FROM fleet_local_removals AS r
+                 WHERE r.grant_id = ?1 AND (?2 IS NULL OR r.row_key = ?2)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM grant_revoke_narrowed_pairs p
+                     JOIN grant_revoke_applications a USING (account, revoke_id)
+                     WHERE p.fleet_id = ?3 AND p.grant_id = r.grant_id AND p.row_key = r.row_key
+                     AND (?4 != 'reviewed' OR a.intent_record_id IS NOT ?5)
+                 )",
+                params![grant_id, row_key, fleet, kind, record_id],
+            )?;
         }
+        Ok(())
+    }
+
+    /// Queue a machine-only durable removal, reusing only an open local intent with
+    /// the identical scope. `false` means an incompatible intent occupies the slot.
+    pub(in crate::store) fn queue_durable_local_revoke(
+        &self,
+        fleet: &str,
+        grant_id: &str,
+        row_key: &str,
+        whole_grant: bool,
+        machine: &str,
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let cancel_row = (!whole_grant).then_some(row_key);
+        let occupied = self
+            .tx
+            .query_row(
+                "SELECT fleet_id, state, machine_id, computers FROM fleet_local_revoke_intents
+             WHERE kind = 'local' AND grant_id = ?1 AND row_key IS ?2 AND state != 'refused'
+             AND (row_key IS NOT NULL OR fleet_id = ?3)",
+                params![grant_id, cancel_row, fleet],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((existing_fleet, state, bound_machine, scope)) = occupied {
+            let same_scope = match (state.as_str(), bound_machine.as_deref(), scope.as_deref()) {
+                ("unbuilt", None, None) => true,
+                ("unsent" | "accepted", Some(bound), Some(scope)) => {
+                    bound == machine
+                        && serde_json::from_str::<Vec<String>>(scope)
+                            .is_ok_and(|computers| computers == [machine])
+                }
+                _ => false,
+            };
+            if existing_fleet != fleet || !same_scope {
+                return Ok(false);
+            }
+            return self
+                .narrow_durable_local_pair(grant_id, row_key)
+                .map(|()| true);
+        }
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let intent = Intent {
+            record_id: format!("{:032x}", u128::from_be_bytes(random)),
+            grant_id: grant_id.to_owned(),
+            row_key: cancel_row.map(str::to_owned),
+            issued_at_ms: now,
+        };
+        intent.insert(self.tx, fleet, Some(machine), &[row_key.to_owned()])?;
+        Ok(true)
+    }
+
+    pub(in crate::store) fn narrow_durable_local_pair(
+        &self,
+        grant_id: &str,
+        row_key: &str,
+    ) -> rusqlite::Result<()> {
+        self.tx.execute(
+            "INSERT INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)
+             ON CONFLICT(grant_id, row_key) DO NOTHING",
+            params![grant_id, row_key],
+        )?;
         Ok(())
     }
 
@@ -305,13 +381,17 @@ impl FleetRecordTransaction<'_, '_> {
         // A refused intent can outlive its removal. If the person revoked the pair
         // again, its newest intent owns the new removal.
         self.tx.execute(
-            "DELETE FROM fleet_local_removals WHERE (grant_id, row_key) IN (
+            "DELETE FROM fleet_local_removals AS r WHERE (r.grant_id, r.row_key) IN (
                  SELECT i.grant_id, i.row_key FROM fleet_local_revoke_intents i
                  WHERE i.machine_id != ?1 AND i.state != 'signed'
                  AND NOT EXISTS (SELECT 1 FROM fleet_local_revoke_intents newer
                      WHERE newer.grant_id = i.grant_id AND newer.row_key = i.row_key
                      AND newer.rowid > i.rowid)
-             )",
+              ) AND NOT EXISTS (
+                 SELECT 1 FROM grant_revoke_narrowed_pairs p
+                 JOIN fleet_accepted_grants g ON g.fleet_id = p.fleet_id AND g.grant_id = p.grant_id
+                 WHERE p.grant_id = r.grant_id AND p.row_key = r.row_key
+              )",
             [machine],
         )?;
         self.tx.execute(

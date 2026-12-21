@@ -43,6 +43,7 @@ pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
+pub(crate) use effect::effective_revoke_pairs;
 pub(crate) use flow_bindings::{applied_flow_rows, fleet_holds_connection_fence};
 pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
@@ -53,6 +54,7 @@ pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_agent_holder::VerifiedAgentStamp;
+pub(crate) use secret_delivery::is_secret_row;
 pub(crate) use secret_listing::{
     listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
     OwnSecretGrant,

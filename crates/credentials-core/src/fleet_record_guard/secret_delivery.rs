@@ -29,7 +29,7 @@ pub(super) fn is_secret(payload: &GrantPayload) -> bool {
     })
 }
 
-pub(super) fn is_secret_row(row: &GrantRow) -> bool {
+pub(crate) fn is_secret_row(row: &GrantRow) -> bool {
     matches!(row.subject["kind"].as_str(), Some("secret" | "credential"))
 }
 

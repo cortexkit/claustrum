@@ -1,0 +1,372 @@
+//! Fenced application of authenticated, durable `grant-revoke/v1` deliveries.
+
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde::Serialize;
+
+use super::{now_ms, sha256_hex_of_bytes, EncryptedStore, StoreOpError};
+use crate::{fleet_record_guard::fleet_permission_id, MODULE_ID};
+
+const ACTOR: &str = "reserved:cingulate";
+const MAX_REVOKE_ID_BYTES: usize = 64;
+
+/// A parsed request; the transport must authenticate its publisher and account before calling
+/// the store. A reviewed target is never interpreted as a local request.
+pub struct GrantRevokeRequest<'a> {
+    pub account: &'a str,
+    pub revoke_id: &'a str,
+    pub module: &'a str,
+    pub grant_id: &'a str,
+    pub granted_at_ms: Option<i64>,
+    pub requested_at_ms: i64,
+    pub device_checked: bool,
+    pub fleet: Option<ReviewedGrantRevoke<'a>>,
+}
+
+#[derive(Serialize)]
+pub struct ReviewedGrantRevoke<'a> {
+    pub grant_id: &'a str,
+    pub row_key: &'a str,
+    /// Only set when the authenticated request identifies the reviewed fleet.
+    pub fleet_id: Option<&'a str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GrantRevokeRejection {
+    Malformed,
+    MismatchedPair,
+    ReusedId,
+    FleetUnsupported,
+    StoreIntegrity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GrantRevokeApplication {
+    Confirmed(RevokeConfirmation),
+    /// Only the immutable request reservation has committed. The delivery must not be acked.
+    AwaitingMachine,
+    Rejected(GrantRevokeRejection),
+}
+
+#[derive(PartialEq, Eq)]
+pub struct RevokeConfirmation {
+    pub publish_id: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for RevokeConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RevokeConfirmation").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LocalRevoke {
+    Foreground(i64),
+    Durable(i64),
+}
+
+impl LocalRevoke {
+    pub(super) fn keeps(self, granted_at_ms: i64) -> bool {
+        matches!(self, Self::Durable(requested_at_ms) if granted_at_ms > requested_at_ms)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RevokeOutcome {
+    Revoked,
+    KeptRegranted,
+    NotFound,
+    CheckRequired,
+}
+
+impl RevokeOutcome {
+    fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Revoked,
+            Self::KeptRegranted,
+            Self::NotFound,
+            Self::CheckRequired,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.as_str() == value)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Revoked => "revoked",
+            Self::KeptRegranted => "kept_regranted",
+            Self::NotFound => "not_found",
+            Self::CheckRequired => "check_required",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ConfirmationBody<'a> {
+    revoke_id: &'a str,
+    grant_id: &'a str,
+    outcome: RevokeOutcome,
+    applied_at_ms: i64,
+}
+
+struct Reservation {
+    binding_matches: bool,
+    device_checked: bool,
+    outcome: Option<String>,
+}
+
+struct LocalMutation {
+    outcome: RevokeOutcome,
+    bound_fleet: Option<String>,
+}
+
+type LocalApplyResult = rusqlite::Result<Result<Option<LocalMutation>, GrantRevokeRejection>>;
+
+impl LocalMutation {
+    fn row(outcome: RevokeOutcome) -> Self {
+        Self {
+            outcome,
+            bound_fleet: None,
+        }
+    }
+}
+
+impl EncryptedStore {
+    /// Apply a local delivery or replay its last committed confirmation on the same account.
+    /// This does no I/O beyond the store; the caller owns publishing, receipt, and ack.
+    pub fn apply_local_grant_revoke(
+        &self,
+        request: &GrantRevokeRequest<'_>,
+        machine: Option<&str>,
+    ) -> Result<GrantRevokeApplication, StoreOpError> {
+        self.apply_local_grant_revoke_at(request, machine, now_ms)
+    }
+
+    fn apply_local_grant_revoke_at(
+        &self,
+        request: &GrantRevokeRequest<'_>,
+        machine: Option<&str>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<GrantRevokeApplication, StoreOpError> {
+        self.apply_with(request, clock, |tx, now, _device_checked| {
+            if let Some(row_key) = request.grant_id.strip_prefix("fleet:") {
+                return fleet::apply(self, tx, request, row_key, machine, now);
+            }
+            let outcome = super::store_agent_secrets::revoke_local_permission(
+                tx,
+                &self.audit_key,
+                request.grant_id,
+                ACTOR,
+                LocalRevoke::Durable(request.requested_at_ms),
+            )?;
+            Ok(Ok(Some(LocalMutation::row(outcome))))
+        })
+    }
+
+    fn apply_with(
+        &self,
+        request: &GrantRevokeRequest<'_>,
+        clock: impl FnOnce() -> i64,
+        apply: impl FnOnce(&Transaction<'_>, i64, bool) -> LocalApplyResult,
+    ) -> Result<GrantRevokeApplication, StoreOpError> {
+        use GrantRevokeApplication::{AwaitingMachine, Confirmed, Rejected};
+        use GrantRevokeRejection::{
+            FleetUnsupported, Malformed, MismatchedPair, ReusedId, StoreIntegrity,
+        };
+
+        if request.account.is_empty()
+            || request.revoke_id.is_empty()
+            || request.revoke_id.len() > MAX_REVOKE_ID_BYTES
+            || !request.revoke_id.is_ascii()
+        {
+            return Ok(Rejected(Malformed));
+        }
+        let for_vault = request.module == MODULE_ID;
+        if for_vault
+            && request
+                .fleet
+                .as_ref()
+                .is_some_and(|target| fleet_permission_id(target.row_key) != request.grant_id)
+        {
+            return Ok(Rejected(MismatchedPair));
+        }
+
+        let result = self.fenced_write_or_rollback(|tx| {
+            let existing = request.reservation(tx)?;
+            if existing.as_ref().is_some_and(|row| !row.binding_matches) {
+                return Ok(Err(ReusedId));
+            }
+            if for_vault && request.fleet.is_some() {
+                return Ok(Err(FleetUnsupported));
+            }
+            let device_checked =
+                request.device_checked || existing.as_ref().is_some_and(|row| row.device_checked);
+
+            let generation =
+                if let Some(outcome) = existing.as_ref().and_then(|row| row.outcome.as_deref()) {
+                    let Some(outcome) = RevokeOutcome::parse(outcome) else {
+                        return Ok(Err(StoreIntegrity));
+                    };
+                    let Some((generation, confirmation)) = request.latest_confirmation(tx)? else {
+                        return Ok(Err(StoreIntegrity));
+                    };
+                    if outcome != RevokeOutcome::CheckRequired || !device_checked {
+                        return Ok(Ok(Confirmed(confirmation)));
+                    }
+                    let Some(next) = generation.checked_add(1) else {
+                        return Ok(Err(StoreIntegrity));
+                    };
+                    next
+                } else {
+                    0
+                };
+
+            if existing.is_none() {
+                request.reserve(tx)?;
+            } else if device_checked && existing.is_some_and(|row| !row.device_checked) {
+                tx.execute(
+                    "UPDATE grant_revoke_applications SET device_checked = 1
+                     WHERE account = ?1 AND revoke_id = ?2",
+                    params![request.account, request.revoke_id],
+                )?;
+            }
+            let now = clock();
+            let mutation = if for_vault {
+                match apply(tx, now, device_checked)? {
+                    Ok(Some(mutation)) => mutation,
+                    Ok(None) => return Ok(Ok(AwaitingMachine)),
+                    Err(rejection) => return Ok(Err(rejection)),
+                }
+            } else {
+                LocalMutation::row(RevokeOutcome::NotFound)
+            };
+            request
+                .confirm(tx, mutation, now, generation)
+                .map(|body| Ok(Confirmed(body)))
+        })?;
+        Ok(result.unwrap_or_else(Rejected))
+    }
+}
+
+impl GrantRevokeRequest<'_> {
+    fn binding_params(&self) -> impl rusqlite::Params + '_ {
+        (
+            self.account,
+            self.revoke_id,
+            self.module,
+            self.grant_id,
+            self.requested_at_ms,
+            self.granted_at_ms,
+            self.fleet.as_ref().and_then(|target| target.fleet_id),
+            self.fleet.as_ref().map(|target| target.grant_id),
+            self.fleet.as_ref().map(|target| target.row_key),
+        )
+    }
+
+    fn reservation(&self, tx: &Transaction<'_>) -> rusqlite::Result<Option<Reservation>> {
+        tx.query_row(
+            "SELECT target_module = ?3 AND target_grant_id = ?4 AND requested_at_ms = ?5
+                    AND reported_granted_at_ms IS ?6 AND reviewed_fleet_id IS ?7
+                    AND reviewed_grant_id IS ?8 AND reviewed_row_key IS ?9,
+                    device_checked, outcome
+             FROM grant_revoke_applications WHERE account = ?1 AND revoke_id = ?2",
+            self.binding_params(),
+            |row| {
+                Ok(Reservation {
+                    binding_matches: row.get(0)?,
+                    device_checked: row.get(1)?,
+                    outcome: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    fn reserve(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute(
+            "INSERT INTO grant_revoke_applications
+             (account, revoke_id, target_module, target_grant_id, requested_at_ms,
+              reported_granted_at_ms, reviewed_fleet_id, reviewed_grant_id, reviewed_row_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            self.binding_params(),
+        )?;
+        if self.device_checked {
+            tx.execute(
+                "UPDATE grant_revoke_applications SET device_checked = 1
+                 WHERE account = ?1 AND revoke_id = ?2",
+                params![self.account, self.revoke_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn latest_confirmation(
+        &self,
+        tx: &Transaction<'_>,
+    ) -> rusqlite::Result<Option<(i64, RevokeConfirmation)>> {
+        tx.query_row(
+            "SELECT generation, publish_id, confirmation FROM grant_revoke_confirmations
+             WHERE account = ?1 AND revoke_id = ?2 ORDER BY generation DESC LIMIT 1",
+            params![self.account, self.revoke_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    RevokeConfirmation {
+                        publish_id: row.get(1)?,
+                        bytes: row.get(2)?,
+                    },
+                ))
+            },
+        )
+        .optional()
+    }
+
+    fn confirm(
+        &self,
+        tx: &Transaction<'_>,
+        mutation: LocalMutation,
+        applied_at_ms: i64,
+        generation: i64,
+    ) -> rusqlite::Result<RevokeConfirmation> {
+        let bytes = serde_json::to_vec(&ConfirmationBody {
+            revoke_id: self.revoke_id,
+            grant_id: self.grant_id,
+            outcome: mutation.outcome,
+            applied_at_ms,
+        })
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // The serialized tuple keeps opaque fields distinct, even if they contain separators.
+        let identity = serde_json::to_vec(&(
+            self.account,
+            self.revoke_id,
+            self.module,
+            self.grant_id,
+            self.requested_at_ms,
+            self.granted_at_ms,
+            &self.fleet,
+            &mutation.bound_fleet,
+            generation,
+        ))
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let publish_id = format!("grant-revoke-applied-v1:{}", sha256_hex_of_bytes(&identity));
+        tx.execute(
+            "UPDATE grant_revoke_applications SET outcome = ?3, applied_at_ms = ?4, bound_fleet_id = ?5
+             WHERE account = ?1 AND revoke_id = ?2",
+            params![self.account, self.revoke_id, mutation.outcome.as_str(), applied_at_ms, mutation.bound_fleet],
+        )?;
+        tx.execute(
+            "INSERT INTO grant_revoke_confirmations (account, revoke_id, generation, publish_id, confirmation)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.account, self.revoke_id, generation, publish_id, bytes],
+        )?;
+        Ok(RevokeConfirmation { publish_id, bytes })
+    }
+}
+
+#[path = "store_grant_revoke_fleet.rs"]
+mod fleet;
+
+#[cfg(test)]
+#[path = "store_grant_revoke_tests.rs"]
+mod tests;

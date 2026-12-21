@@ -356,13 +356,18 @@ pub(super) fn revoke(
     key: &[u8; 32],
     id: &str,
     actor: &str,
-) -> rusqlite::Result<Value> {
+    mode: super::super::grant_revoke::LocalRevoke,
+) -> rusqlite::Result<super::super::grant_revoke::RevokeOutcome> {
+    use super::super::grant_revoke::RevokeOutcome;
     let Some(grant) = visible_grants(tx)?
         .into_iter()
         .find(|grant| grant_id(grant) == id)
     else {
-        return Ok(json!({"outcome":"not_found"}));
+        return Ok(RevokeOutcome::NotFound);
     };
+    if mode.keeps(grant.created_at_ms) {
+        return Ok(RevokeOutcome::KeptRegranted);
+    }
     // Resolve the opaque id and remove the grant within the same transaction. The CLI
     // and provider share the deletion, audit record and grant-generation update.
     let changed = revoke_read_grant_audited_tx(
@@ -379,7 +384,11 @@ pub(super) fn revoke(
             alarm: None,
         },
     )?;
-    Ok(json!({"outcome":if changed > 0 {"revoked"} else {"not_found"}}))
+    Ok(if changed > 0 {
+        RevokeOutcome::Revoked
+    } else {
+        RevokeOutcome::NotFound
+    })
 }
 
 /// An enrolled holder's display name: its stored label, else the default for an
@@ -621,6 +630,107 @@ mod tests {
         assert_ne!(
             credential_permission_id(["reserved", "broca", "category", "llm-provider", "read"]),
             credential_permission_id(["reserved", "broca", "category", "llm-provider", "list"])
+        );
+    }
+
+    #[test]
+    fn grant_revoke_store_resolves_credential_time_and_preserves_structural_exclusions() {
+        use crate::store::grant_revoke::{GrantRevokeApplication, GrantRevokeRequest};
+
+        let (_root, store) = rig("grant-revoke-credential", 97);
+        let holder = "consumer";
+        let signing = "signing:never-listed";
+        let runtime = "apikey:changed-category";
+        let ordinary = "apikey:ordinary";
+        store.create(runtime, &api_record()).unwrap();
+        for selector in [signing, runtime, ordinary] {
+            store
+                .create_read_grant_audited(
+                    "reserved",
+                    holder,
+                    SelectorKind::Exact,
+                    selector,
+                    GrantOperation::Read,
+                    AuditCtx::admin(AuditOp::GrantCreate),
+                )
+                .unwrap();
+        }
+        let id =
+            |selector| credential_permission_id(["reserved", holder, "exact", selector, "read"]);
+        let runtime_id = id(runtime);
+        let list = store.secret_permissions_list(None, 100).unwrap();
+        assert!(list["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == runtime_id));
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO credential_categories(credential_id,category) VALUES (?1,?2)",
+                    rusqlite::params![runtime, MODULE_RUNTIME_CATEGORY],
+                )?;
+                conn.execute(
+                    "UPDATE read_grants SET created_at_ms = 100 WHERE principal_id = ?1",
+                    [holder],
+                )
+            })
+            .unwrap();
+
+        let delayed = |revoke_id: &str, grant_id: &str, requested_at_ms| {
+            let request = GrantRevokeRequest {
+                account: "box_11111111111111111111111111111111",
+                revoke_id,
+                module: crate::MODULE_ID,
+                grant_id,
+                granted_at_ms: Some(0),
+                requested_at_ms,
+                device_checked: false,
+                fleet: None,
+            };
+            let GrantRevokeApplication::Confirmed(confirmation) =
+                store.apply_local_grant_revoke(&request, None).unwrap()
+            else {
+                panic!("expected a confirmation");
+            };
+            serde_json::from_slice::<Value>(&confirmation.bytes).unwrap()["outcome"].clone()
+        };
+        let before = store.audit_tip().unwrap();
+        let generation = store.grants_generation().unwrap();
+        for (revoke, id) in [("signing", id(signing)), ("runtime", runtime_id)] {
+            assert_eq!(delayed(revoke, &id, 100), "not_found");
+            assert_eq!(
+                store
+                    .secret_permissions_revoke(&id, "operator", 100)
+                    .unwrap()["outcome"],
+                "not_found"
+            );
+        }
+        let ordinary_id = id(ordinary);
+        assert_eq!(delayed("keep", &ordinary_id, 99), "kept_regranted");
+        assert_eq!(store.audit_tip().unwrap(), before);
+        assert_eq!(store.grants_generation().unwrap(), generation);
+        assert_eq!(delayed("equal", &ordinary_id, 100), "revoked");
+        let removed = store.audit_tip().unwrap();
+        assert_ne!(removed, before);
+        assert_ne!(store.grants_generation().unwrap(), generation);
+        assert_eq!(delayed("equal", &ordinary_id, 100), "revoked");
+        assert_eq!(
+            store
+                .secret_permissions_revoke(&ordinary_id, "operator", 100)
+                .unwrap()["outcome"],
+            "not_found"
+        );
+        assert_eq!(store.audit_tip().unwrap(), removed);
+        assert_eq!(
+            store
+                .with_raw_conn(|conn| conn.query_row(
+                    "SELECT count(*) FROM read_grants WHERE principal_id = ?1",
+                    [holder],
+                    |row| row.get::<_, i64>(0),
+                ))
+                .unwrap(),
+            2
         );
     }
 

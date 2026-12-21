@@ -1426,21 +1426,68 @@ pub(super) fn revoke(
     actor: &str,
     now: i64,
 ) -> rusqlite::Result<Value> {
-    let row: Option<(String,String)> = tx.query_row("SELECT secret_name,incarnation FROM secret_grants WHERE grant_id=?1 AND (duration='permanent' OR expires_at_ms>?2)",rusqlite::params![id,now],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    let Some((name, incarnation)) = row else {
-        let flow: Option<(String, String, String, u64)> = tx
+    let outcome = revoke_local_permission(tx, key, id, actor, LocalRevoke::Foreground(now))?;
+    Ok(json!({"outcome":outcome}))
+}
+
+use super::super::grant_revoke::{LocalRevoke, RevokeOutcome};
+
+pub(in crate::store) fn revoke_local_permission(
+    tx: &rusqlite::Transaction<'_>,
+    key: &[u8; 32],
+    id: &str,
+    actor: &str,
+    mode: LocalRevoke,
+) -> rusqlite::Result<RevokeOutcome> {
+    let visible_at = match mode {
+        LocalRevoke::Foreground(now) => Some(now),
+        LocalRevoke::Durable(_) => None,
+    };
+    let row: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT secret_name, incarnation, granted_at_ms FROM secret_grants WHERE grant_id = ?1
+         AND (?2 IS NULL OR duration = 'permanent' OR expires_at_ms > ?2)",
+            rusqlite::params![id, visible_at],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((name, incarnation, granted_at_ms)) = row else {
+        let flow: Option<(String, String, String, u64, i64)> = tx
             .query_row(
-                "SELECT secret_name,incarnation,flow_id,flow_version FROM secret_flow_grants WHERE grant_id=?1",
+                "SELECT secret_name, incarnation, flow_id, flow_version, granted_at_ms
+                 FROM secret_flow_grants WHERE grant_id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, super::get_sql_uint(r, 3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        super::get_sql_uint(r, 3)?,
+                        r.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((name, incarnation, flow_id, flow_version)) = flow else {
-            if super::super::flow_entry_release::revoke_entry_grant(tx, key, id, actor)? {
-                return Ok(json!({"outcome":"revoked"}));
+        let Some((name, incarnation, flow_id, flow_version, granted_at_ms)) = flow else {
+            if let LocalRevoke::Durable(requested_at_ms) = mode {
+                let newer = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM flow_entry_grants
+                     WHERE grant_id = ?1 AND granted_at_ms > ?2)",
+                    rusqlite::params![id, requested_at_ms],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if newer {
+                    return Ok(RevokeOutcome::KeptRegranted);
+                }
             }
-            return credential_permissions::revoke(tx, key, id, actor);
+            if super::super::flow_entry_release::revoke_entry_grant(tx, key, id, actor)? {
+                return Ok(RevokeOutcome::Revoked);
+            }
+            return credential_permissions::revoke(tx, key, id, actor, mode);
         };
+        if mode.keeps(granted_at_ms) {
+            return Ok(RevokeOutcome::KeptRegranted);
+        }
         let flow_version = flow_version.to_string();
         tx.execute("DELETE FROM secret_flow_grants WHERE grant_id=?1", [id])?;
         phone::audit(
@@ -1456,8 +1503,11 @@ pub(super) fn revoke(
                 flow_version.as_bytes(),
             ],
         )?;
-        return Ok(json!({"outcome":"revoked"}));
+        return Ok(RevokeOutcome::Revoked);
     };
+    if mode.keeps(granted_at_ms) {
+        return Ok(RevokeOutcome::KeptRegranted);
+    }
     tx.execute("DELETE FROM secret_grants WHERE grant_id=?1", [id])?;
     phone::audit(
         tx,
@@ -1467,7 +1517,7 @@ pub(super) fn revoke(
         actor,
         &[id.as_bytes(), incarnation.as_bytes()],
     )?;
-    Ok(json!({"outcome":"revoked"}))
+    Ok(RevokeOutcome::Revoked)
 }
 #[cfg(test)]
 mod v2_approval_tests {

@@ -2046,6 +2046,8 @@ pub mod module_secrets;
 mod bot_grants_view;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+#[path = "store_grant_revoke.rs"]
+pub mod grant_revoke;
 pub use bot_grants_view::BotGrantsSnapshot;
 #[path = "store_fleet.rs"]
 mod fleet_store;

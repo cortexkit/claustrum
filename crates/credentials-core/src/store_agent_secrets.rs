@@ -26,6 +26,7 @@ pub(super) use phone::{DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING};
 #[path = "store_secret_approval.rs"]
 mod approval;
 pub(super) use approval::delete_synced_secret_rows_tx;
+pub(super) use approval::revoke_local_permission;
 #[path = "store_flow_entry_approval.rs"]
 mod entry_approval;
 #[path = "store_fleet_agent_cards.rs"]

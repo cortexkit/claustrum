@@ -18,18 +18,18 @@ use crate::store::{sha256_hex_of_bytes, sql_i64};
 const SECRET_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, scope_owner, scope_kind,
     scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id,
     card_ref, first_released, last_use_ms, asking_member_id, local_use, session_epoch,
-    settlement_destination";
+    settlement_destination, provenance";
 
 /// The columns `secret_flow_grants` and `retired_secret_flow_grants` share.
 const SECRET_FLOW_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, flow_id,
     flow_version, flow_code_hash, flow_install_id, methods, granted_at_ms, envelope_sha256,
-    card_ref, first_released, last_use_ms, asking_member_id";
+    card_ref, first_released, last_use_ms, asking_member_id, provenance";
 
 /// The columns `flow_entry_grants` and `retired_flow_entry_grants` share.
 const FLOW_ENTRY_GRANT_COLUMNS: &str = "grant_id, provider, name, flow_id, flow_version,
     flow_code_hash, flow_install_id, connect_ref, credential_id, incarnation, fingerprint,
     replaced, host, location, path_prefix, methods, granted_at_ms, envelope_sha256, card_ref,
-    first_released, last_use_ms";
+    first_released, last_use_ms, provenance";
 
 /// What the commit's data step changed, for the switch command to report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

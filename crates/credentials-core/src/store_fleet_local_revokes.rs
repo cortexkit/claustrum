@@ -138,10 +138,21 @@ impl Intent {
         };
         tx.execute(
             "INSERT INTO fleet_local_revoke_intents
-             (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record, record_digest)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![self.record_id, self.grant_id, self.row_key, fleet, machine,
-                sql_i64(self.issued_at_ms)?, state, record, digest],
+             (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record,
+              record_digest, computers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                     CASE WHEN ?5 IS NOT NULL THEN json_array(?5) END)",
+            params![
+                self.record_id,
+                self.grant_id,
+                self.row_key,
+                fleet,
+                machine,
+                sql_i64(self.issued_at_ms)?,
+                state,
+                record,
+                digest
+            ],
         )?;
         for row_key in rows {
             tx.execute(
@@ -217,7 +228,8 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<()> {
         let open: bool = self.tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fleet_local_revoke_intents
-             WHERE fleet_id = ?1 AND grant_id = ?2 AND row_key IS NULL AND state != 'refused')",
+             WHERE fleet_id = ?1 AND grant_id = ?2 AND row_key IS NULL
+               AND kind = 'local' AND state != 'refused')",
             params![fleet, grant_id],
             |row| row.get(0),
         )?;
@@ -285,7 +297,8 @@ impl FleetRecordTransaction<'_, '_> {
             let (record, digest) = intent.build(&fleet, machine)?;
             self.tx.execute(
                 "UPDATE fleet_local_revoke_intents SET machine_id = ?2, record = ?3,
-                 record_digest = ?4, state = 'unsent' WHERE record_id = ?1",
+                 record_digest = ?4, computers = json_array(?2), state = 'unsent'
+                 WHERE record_id = ?1",
                 params![intent.record_id, machine, record, digest],
             )?;
         }

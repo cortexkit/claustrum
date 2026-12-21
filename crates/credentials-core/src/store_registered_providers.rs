@@ -569,8 +569,8 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 79);
-        let after = snapshot(&store);
+        assert_eq!(newest_migration_version(), 80);
+        let mut after = snapshot(&store);
         assert_eq!(
             after.0.len(),
             before.0.len(),
@@ -598,7 +598,16 @@ mod tests {
                 "this-computer-only mark"
             );
         }
-        assert_eq!(after.1, before.1, "grant rows stay byte-identical");
+        for grant in &mut after.1 {
+            assert_eq!(
+                grant.pop(),
+                Some(rusqlite::types::Value::Text("legacy_unproved".into()))
+            );
+        }
+        assert_eq!(
+            after.1, before.1,
+            "original grant columns stay byte-identical"
+        );
         assert_eq!(after.2, before.2, "no audit row is added or changed");
         assert_eq!(after.3.len(), 1);
         assert_eq!(
@@ -952,7 +961,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 79);
+        assert_eq!(newest_migration_version(), 80);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

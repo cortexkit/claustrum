@@ -534,7 +534,8 @@ fn migration_51_preserves_every_grant_and_generation_in_a_schema_50_vault() {
                 ("category", "policy_token"),
             ] {
                 assert_constraint(conn.execute(
-                "INSERT INTO read_grants VALUES ('reserved', 'sql', ?1, 'selector', ?2, 123)",
+                "INSERT INTO read_grants (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms)
+                 VALUES ('reserved', 'sql', ?1, 'selector', ?2, 123)",
                 params![kind, op],
             ), &format!("{kind} {op}"));
             }

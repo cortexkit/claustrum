@@ -694,7 +694,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 79);
+    assert_eq!(newest_migration_version(), 80);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -738,6 +738,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "credential_orgs",
             "credential_token_ends",
             "declared_grant_sets",
+            "first_verified_fleet",
             "fleet_accepted_grants",
             "fleet_approver_key_removals",
             "fleet_counted_device_keys",
@@ -759,6 +760,9 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "flow_entry_grants",
             "flow_entry_requests",
             "grant_card_tombstones",
+            "grant_revoke_applications",
+            "grant_revoke_confirmations",
+            "grant_revoke_narrowed_pairs",
             "hub_login_homes",
             "hub_login_targets",
             "hub_manifest_high_water",
@@ -803,6 +807,14 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
                 }
             }
             "enrolled_consumers" => remove_initial_last_use(&mut after),
+            "read_grants" | "secret_grants" | "secret_flow_grants" => {
+                for row in &mut after {
+                    assert_eq!(
+                        row.pop(),
+                        Some(rusqlite::types::Value::Text("legacy_unproved".into()))
+                    );
+                }
+            }
             "settings" => remove_initial_answers_cursor(&mut after),
             _ => {}
         }

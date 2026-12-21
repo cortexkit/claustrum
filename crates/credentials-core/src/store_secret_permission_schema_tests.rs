@@ -1,4 +1,4 @@
-use super::{migrate_through_for_test, read_schema_version, EncryptedStore};
+use super::{migrate_through_for_test, read_schema_version, REMOTE_PERSON_ID_SCHEMA_VERSION};
 use crate::test_support::TestTempDir;
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use rusqlite::{types::Value, Connection};
@@ -67,8 +67,8 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
             .unwrap()
     };
     let before: Vec<_> = snapshot();
-    EncryptedStore::migrate(&db).unwrap();
-    EncryptedStore::migrate(&db).unwrap();
+    migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
+    migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
     assert_eq!(snapshot(), before);
     db.with_conn(|conn| {
         assert_eq!(read_schema_version(conn)?, 79);
@@ -146,7 +146,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         .unwrap()
     };
     let before = tables();
-    EncryptedStore::migrate(&db).unwrap();
+    migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
     let added: Vec<_> = tables()
         .into_iter()
         .filter(|name| !before.contains(name))
@@ -197,7 +197,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
 #[test]
 fn migration_77_constraints_keep_new_state_separate_from_live_grants() {
     let (_dir, db) = rig("constraints");
-    EncryptedStore::migrate(&db).unwrap();
+    migrate_through_for_test(&db, REMOTE_PERSON_ID_SCHEMA_VERSION).unwrap();
     db.with_conn(|conn| {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;

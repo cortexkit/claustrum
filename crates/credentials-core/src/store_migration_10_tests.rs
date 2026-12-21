@@ -1173,6 +1173,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
+    remove_grant_revocation_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1374,6 +1375,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
+        remove_grant_revocation_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1565,6 +1567,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    remove_grant_revocation_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1637,6 +1640,24 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 }
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn remove_grant_revocation_additions(tables: &mut TableRows) {
+    use rusqlite::types::Value;
+
+    for table in [
+        "first_verified_fleet",
+        "grant_revoke_applications",
+        "grant_revoke_confirmations",
+        "grant_revoke_narrowed_pairs",
+    ] {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
+    }
+    for table in ["read_grants", "secret_grants", "secret_flow_grants"] {
+        for row in tables.get_mut(table).unwrap() {
+            assert_eq!(row.pop(), Some(Value::Text("legacy_unproved".into())));
+        }
+    }
+}
 
 fn remove_secret_permission_additions(tables: &mut TableRows) {
     use super::secret_permission_schema_tests::{initial_rows, TABLES};
@@ -2653,6 +2674,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("card_ref", "TEXT", false, None, false),
                 column("first_released", "INTEGER", true, Some("0"), false),
                 column("last_use_ms", "INTEGER", false, None, false),
+                column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
             ],
         ),
         (
@@ -2791,6 +2813,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("local_use", "TEXT", false, None, false),
                 column("session_epoch", "INTEGER", false, None, false),
                 column("settlement_destination", "TEXT", false, None, false),
+                column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
             ],
         ),
         (

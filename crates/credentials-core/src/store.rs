@@ -104,6 +104,7 @@ const SECRET_PERMISSION_SCHEMA_VERSION: u32 = 77;
 const SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 78;
 /// Shared login copies store the ChatGPT person id their home sent.
 const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 79;
+const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 80;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{

@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "store_grant_revocation_migration.rs"]
+mod grant_revocation;
+
 pub(super) const MIGRATION_10_CONVERSION_TABLE: &[Migration10Conversion] = &[
     Migration10Conversion {
         principal_kind: "reserved",
@@ -1408,6 +1411,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::REMOTE_PERSON_ID_SCHEMA_VERSION,
         statements: "ALTER TABLE remote_records ADD COLUMN person_id TEXT;",
     },
+    Migration {
+        version: GRANT_REVOCATION_SCHEMA_VERSION,
+        statements: include_str!("grant_revocation.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.
@@ -2009,15 +2016,33 @@ impl EncryptedStore {
             apply_migration_10(store, &plan, audit_key.as_deref())?;
         }
 
-        // Every migration after 10 is declarative again, so the shared runner applies
-        // them through `target`; it skips any the store has already recorded.
+        // The shared runner skips versions the store has already recorded. Stop
+        // before grant revocation so the new tables and their first verified fleet
+        // entries commit together.
         let after_selector = MIGRATIONS
             .iter()
             .copied()
-            .filter(|m| m.version > SELECTOR_SCHEMA_VERSION && m.version <= target)
+            .filter(|m| {
+                m.version > SELECTOR_SCHEMA_VERSION
+                    && m.version < GRANT_REVOCATION_SCHEMA_VERSION
+                    && m.version <= target
+            })
             .collect::<Vec<_>>();
         if !after_selector.is_empty() {
             store.migrate(SCHEMA_NAMESPACE, &after_selector)?;
+        }
+        if target >= GRANT_REVOCATION_SCHEMA_VERSION {
+            if recorded < GRANT_REVOCATION_SCHEMA_VERSION {
+                grant_revocation::apply(store)?;
+            }
+            let later = MIGRATIONS
+                .iter()
+                .copied()
+                .filter(|m| m.version > GRANT_REVOCATION_SCHEMA_VERSION && m.version <= target)
+                .collect::<Vec<_>>();
+            if !later.is_empty() {
+                store.migrate(SCHEMA_NAMESPACE, &later)?;
+            }
         }
 
         configure_durability(store)

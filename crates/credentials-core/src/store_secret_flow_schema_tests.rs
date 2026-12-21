@@ -498,6 +498,9 @@ fn migration_30_keeps_every_secret_row_and_marks_it_local() {
         if table == "secret_grants" {
             expected.extend([SqlValue::Null, SqlValue::Null]);
         }
+        if matches!(table, "secret_grants" | "secret_flow_grants") {
+            expected.push(SqlValue::Text("legacy_unproved".into()));
+        }
         assert_eq!(after[0], expected, "{table}");
     }
     let listing = list_agent_secrets_read_only(&store_file(&root))

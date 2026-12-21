@@ -2717,7 +2717,8 @@ cache identity. JWTs are never persisted or logged.
 The enrollment pointer is the owner-only, no-follow regular file
 `~/.local/state/cortexkit/account/machine.json`. Its account/key id must be enrolled,
 and its public key and optional `vault_key_id` must agree with the highest live
-`signing:ck-account-machine:<n>` record. Missing, unsafe, malformed, unenrolled or
+`signing:ck-account-machine:<n>` record. The vault ignores members it doesn't use, so
+a newer `ck account` can add some. Missing, unsafe, malformed, unenrolled or
 mismatched state refuses `account_login_required`/`auth_required`: run
 `ck account login`. The file cannot grant signing authority or substitute another
 private key.

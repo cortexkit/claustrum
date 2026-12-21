@@ -1202,6 +1202,7 @@ async fn chatgpt_person_identity_v1_samples() {
         detected_plan: None,
         home_version: 4,
         condition: None,
+        resource: None,
     };
     copies
         .store
@@ -1437,6 +1438,7 @@ async fn a_shared_copy_with_an_empty_stored_person_omits_person_id() {
                 detected_plan: None,
                 home_version: 1,
                 condition: None,
+                resource: None,
             }],
             credentials_core::federation::RemoteWatchApplyMode::Full,
             &[],

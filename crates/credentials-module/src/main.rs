@@ -4925,6 +4925,7 @@ mod tests {
     include!("secret_flow_contract_tests.rs");
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
+    include!("../tests/support/shared_login_copies.rs");
     include!("federation/long_lived_remote_tests.rs");
     mod consumer_condition_tests {
         include!("../tests/fixtures/login_conditions_producer.rs");

@@ -104,6 +104,8 @@ const SECRET_PERMISSION_SCHEMA_VERSION: u32 = 77;
 const SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 78;
 /// Shared login copies store the ChatGPT person id their home sent.
 const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 79;
+/// Shared login copies store the exact MCP server address their home sent.
+pub const REMOTE_RESOURCE_SCHEMA_VERSION: u32 = 80;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -580,6 +582,9 @@ pub struct HomeWatchCandidate {
     pub identity: RecordIdentity,
     pub detected_plan: Option<crate::plan_detection::DetectedPlan>,
     pub condition: Option<Condition>,
+    /// The exact stored server address of a generic MCP login; `None` for every other
+    /// login, whose address a receiving vault derives from its own catalog.
+    pub resource: Option<String>,
     is_refreshable: bool,
 }
 

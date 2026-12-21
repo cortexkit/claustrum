@@ -1094,14 +1094,28 @@ for the same record: a nonempty array of exact receiving host names from this va
 gateway settings, catalog or registry, in served order. Otherwise the field is
 omitted, not null or `[]`. This applies equally to local and remote rows, including
 labeled ids. Like the descriptor, it is a read-time projection, never a stored
-routing fact; no remote descriptor is trusted or sent across federation.
+routing fact. A home sends no hosts and no descriptor. For a shared copy, the vault
+derives them itself, from its own catalog or, for a generic MCP login, from the server
+URL described next.
 
-For a local generic MCP login, `hosts` contains only the host of its sealed server
-URL. Local generic and built-in MCP login rows disclosed with read or list coverage
-also carry `resource`: the exact OAuth server resource URL, including its path.
-It is omitted on other credentials. `ck auth list --json` includes the same URL on
-local MCP rows. A resource change moves the `view` used by `auth.watch_scoped`;
-watch notices still carry only digests, so consumers re-list to read the URL.
+For a generic MCP login, `hosts` contains only the host of its server URL. Generic and
+built-in MCP login rows disclosed with read or list coverage also carry `resource`:
+the exact OAuth server resource URL, including its path. It is omitted on other
+credentials and on rows the caller can neither read nor list. A resource change moves
+the `view` used by `auth.watch_scoped`; watch notices still carry only digests, so
+consumers re-list to read the URL.
+
+A shared copy carries the same `resource` and `hosts` as the login on its home. The URL
+of a built-in MCP login comes from this vault's catalog. Only a generic MCP login
+itself knows its URL, so the home sends it on the [shared login list](#hub-login-lists)
+and this vault stores it with the copy after checking it. The copy omits both members
+while its URL is not known: when the home is too old to send it or sent an unusable one,
+or when the copy was added by hand with `ck auth remote add`, because the token reply
+that command uses names no server. The URL describes the login and grants nothing: the
+home still decides every token request, and an app must still compare the exact URL.
+
+`ck auth list --json` includes the same URL on local MCP rows. It lists no shared
+copies, so read a copy's URL from `credential.list_scoped` or `connectors.list`.
 
 Three additive fields are present on every current row:
 
@@ -2956,6 +2970,23 @@ Each login row contains:
 | `detected_plan` | The same detected-plan object as the token reply, or null. |
 | `home_version` | The home's record version. |
 | `condition` | When set, `{reason, since_ms, action_url?}`; otherwise omitted. The reporter is never sent. |
+| `resource` | The exact stored server URL of a generic MCP login (`refresh_adapter` `mcp`). Omitted, never null, on every other row, including built-in MCP logins, whose URL each vault has in its catalog. Homes older than this field omit it. |
+
+A member keeps `resource` byte for byte, and only on an `mcp` row whose value passes the
+same check as the URL of a local MCP sign-in: an absolute `https` URL, or `http` on a
+loopback address, without user info, fragment, whitespace or backslash. Any other
+`resource`, including `null` or a value that is not a string, is dropped without
+rejecting the row. The member logs the login id once, never the value, because a URL can
+name a workspace. A full snapshot is authoritative: a changed URL replaces the stored one
+and an absent one clears it to not known. A URL change alone triggers a snapshot, like
+the condition changes below.
+
+A copy made before its vault could store the URL gains it without pairing or signing in
+again. A home resends its list when it restarts, so updating the home is enough if the
+member is already up to date. If the home was updated first, the member already accepted a
+list whose URLs it ignored. Its store upgrade therefore marks every home for one more
+application of the list the hub currently holds, at the generation already accepted and
+under the same pairing, key and sharing checks as any other.
 
 Members ignore unknown login-row fields. A member keeps `identity.person_id` only on a
 ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
@@ -2987,11 +3018,12 @@ by `ck auth remote add` does not carry provider ids, so a hand-added copy starts
 without them and keeps its member-local set. Hand-added copies can forward condition
 mutations but do not display a condition from the home. Converting a watched copy to
 operator ownership removes its condition because it will not receive the home's clears.
+A converted copy keeps the `resource` it had, but no longer follows a later change.
 
 The member watches keys ending in `.{member_box}`. It normally applies only a
 generation greater than the last it committed for that home. Restoration after
-locally re-enabling sharing and insertion of previously blocked copies may use the
-same generation from a point read. A valid newer `ended` removes that home's
+locally re-enabling sharing or after the store upgrade described above, and insertion of
+previously blocked copies, may use the same generation from a point read. A valid newer `ended` removes that home's
 automatic copies, never operator copies. A missing key, delete, purge, bucket reset,
 hub outage, invalid value or failed open is not an `ended`. A snapshot itself grants
 no access: every `federation.remote_token` is checked by the home under the current
@@ -6648,7 +6680,7 @@ and the vault's health counts.
 | `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
 | `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
-| `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
+| `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login. A copy of a generic MCP login carries the URL its home sent. Omitted when unavailable, including on a copy whose URL is [not known](#hub-login-lists). |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
 | `scopes?` | Sorted granted OAuth scopes on a local Google Workspace or Slack sign-in. |

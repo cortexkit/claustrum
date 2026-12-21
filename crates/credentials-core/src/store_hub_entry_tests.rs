@@ -286,6 +286,7 @@ fn row(id: &str) -> RemoteWatchRow {
         detected_plan: None,
         home_version: 1,
         condition: None,
+        resource: None,
     }
 }
 

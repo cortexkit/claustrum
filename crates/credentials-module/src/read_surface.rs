@@ -773,6 +773,22 @@ struct ScopedKeyAuth {
 }
 
 impl ScopedDescriptor {
+    /// The descriptor of a login or key read by its id. A generic MCP login serves only
+    /// the host of its own server address, whether the login is local or a shared copy;
+    /// without a known address it serves none, because no catalog knows that server.
+    fn for_scoped_read(
+        credential_id: &str,
+        login_adapter: Option<&str>,
+        mcp_resource: Option<&str>,
+        gateway: Option<&credentials_core::StoredGatewaySettings>,
+        providers: &[credentials_core::store::RegisteredProvider],
+    ) -> Option<Self> {
+        if login_adapter == Some(credentials_core::refresh_adapters::mcp::GENERIC_ADAPTER_NAME) {
+            return mcp_resource_hosts(mcp_resource).map(|hosts| Self::Login { hosts });
+        }
+        Self::for_record(credential_id, login_adapter, gateway, providers, None)
+    }
+
     fn for_record(
         credential_id: &str,
         login_adapter: Option<&str>,
@@ -1741,17 +1757,35 @@ mod get_scoped_tests {
 
     #[test]
     fn remote_get_scoped_descriptor_comes_from_local_catalog() {
-        for (id, adapter, descriptor) in [
-            ("apikey:openai:remote", None, openai_descriptor()),
-            ("apikey:anthropic-gw-acme:remote", None, json!({})),
+        let address = "https://server.example.test/team/mcp";
+        for (id, adapter, resource, descriptor) in [
+            ("apikey:openai:remote", None, None, openai_descriptor()),
+            ("apikey:anthropic-gw-acme:remote", None, None, json!({})),
             (
                 "oauth:shared",
                 Some("anthropic"),
+                None,
+                json!({"hosts": ["api.anthropic.com"]}),
+            ),
+            (
+                "oauth:mcp:shared",
+                Some("mcp"),
+                Some(address),
+                json!({"hosts": ["server.example.test"]}),
+            ),
+            // The copy's home has not sent the address, or is too old to send it.
+            ("oauth:mcp:shared", Some("mcp"), None, json!({})),
+            // An address stored before the login changed adapters names no host.
+            (
+                "oauth:shared",
+                Some("anthropic"),
+                Some(address),
                 json!({"hosts": ["api.anthropic.com"]}),
             ),
         ] {
             let outcome = remote_get_outcome(
                 id,
+                resource,
                 crate::federation::RemoteAnswer::Served(crate::federation::RemoteGet {
                     payload: b"k".to_vec(),
                     expires_at_ms: None,
@@ -1944,6 +1978,7 @@ mod get_scoped_tests {
         );
         let remote = remote_get_outcome(
             id,
+            None,
             crate::federation::RemoteAnswer::Served(crate::federation::RemoteGet {
                 payload: b"k".to_vec(),
                 expires_at_ms: None,
@@ -4675,7 +4710,12 @@ impl ReadSurface {
                     return err(ReadError::NotFound);
                 }
                 let answer = self.remote.get(&record, params.min_ttl_ms).await;
-                return remote_get_outcome(&params.credential_id, answer, &providers);
+                return remote_get_outcome(
+                    &params.credential_id,
+                    record.resource.as_deref(),
+                    answer,
+                    &providers,
+                );
             }
             Ok(None) => {}
             Err(error) => return err(map_store_error(&error)),
@@ -4799,20 +4839,13 @@ impl ReadSurface {
                     } else {
                         None
                     };
-                let descriptor = if login_adapter
-                    == Some(credentials_core::refresh_adapters::mcp::GENERIC_ADAPTER_NAME)
-                {
-                    mcp_resource_hosts(record.resource.as_deref())
-                        .map(|hosts| ScopedDescriptor::Login { hosts })
-                } else {
-                    ScopedDescriptor::for_record(
-                        &params.credential_id,
-                        login_adapter,
-                        gateway.as_ref(),
-                        &providers,
-                        None,
-                    )
-                };
+                let descriptor = ScopedDescriptor::for_scoped_read(
+                    &params.credential_id,
+                    login_adapter,
+                    record.resource.as_deref(),
+                    gateway.as_ref(),
+                    &providers,
+                );
                 GetOutcome::Ok(GetResult {
                     payload: record.payload.into_inner().to_vec(),
                     expires_at_ms: record.expires_at_ms,
@@ -5594,9 +5627,12 @@ fn err(code: ReadError) -> GetOutcome {
 }
 
 /// A remote read's answer in the local `get_scoped` shape: a served token is the same
-/// `GetResult` a local read returns, with the caller's id echoed.
+/// `GetResult` a local read returns, with the caller's id echoed. The token reply names
+/// no server address, so a generic MCP copy's host comes from the address stored with
+/// the copy.
 fn remote_get_outcome(
     credential_id: &str,
+    mcp_resource: Option<&str>,
     answer: crate::federation::RemoteAnswer,
     providers: &[credentials_core::store::RegisteredProvider],
 ) -> GetOutcome {
@@ -5612,12 +5648,12 @@ fn remote_get_outcome(
             org_id: None,
             email: get.email,
             org_name: get.org_name,
-            scoped_descriptor: ScopedDescriptor::for_record(
+            scoped_descriptor: ScopedDescriptor::for_scoped_read(
                 credential_id,
                 get.refresh_adapter.as_deref(),
+                mcp_resource,
                 None,
                 providers,
-                None,
             )
             .map(Box::new),
         }),

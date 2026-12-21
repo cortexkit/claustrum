@@ -3126,14 +3126,11 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         "agent secrets must carry the this-computer-only mark"
     );
     assert!(
-        columns_of(&store, "remote_records").ends_with(&[column(
-            "person_id",
-            "TEXT",
-            false,
-            None,
-            false
-        )]),
-        "shared login copies may carry a person ID reported by their home"
+        columns_of(&store, "remote_records").ends_with(&[
+            column("person_id", "TEXT", false, None, false),
+            column("resource", "TEXT", false, None, false),
+        ]),
+        "shared login copies may carry a person ID and a server address reported by their home"
     );
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

@@ -28,8 +28,8 @@ fn record_state(state: crate::federation::RemoteHomeState) -> RecordState {
 
 /// The scoped-listing rows for every remote record `grants` reach, built from this
 /// vault's storage alone, exactly as the local listing builds a row: operations
-/// from the matching grants (deposit never lists), identity, adapter, auth method
-/// and plan disclosed only to `read` or `list`, categories, provider ids and the
+/// from the matching grants (deposit never lists), identity, adapter, MCP server
+/// address, auth method and plan disclosed only to `read` or `list`, categories, provider ids and the
 /// operator tier from this vault's own tables, `record_version` the last home
 /// version and `state` the last authoritative home state.
 fn scoped_remote_rows(
@@ -86,11 +86,9 @@ fn scoped_remote_rows(
         rows.push(ScopedListRow {
             github_app: None,
             scopes: None,
-            resource: refresh_adapter
-                .as_deref()
-                .and_then(|adapter| {
-                    crate::refresh_adapters::mcp::hosted_resource(&record.credential_id, adapter)
-                })
+            resource: record
+                .mcp_resource()
+                .filter(|_| disclose)
                 .map(str::to_owned),
             org_id: None,
             token_ends_at_ms: None,

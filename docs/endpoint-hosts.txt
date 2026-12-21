@@ -1382,6 +1382,14 @@ crates/credentials-module/src/config_gate_tests.rs INLINE_001 json-schema.org
 crates/credentials-module/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/credentials-module/src/connectors_tests.rs INLINE_002 gateway.example.com
 crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_001 api.openai.com
+crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_002 MCP.example.test:443
+crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_003 user@server.example.test
+crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_004 server.example.test
+crates/credentials-module/src/federation/home_watch_projection_tests.rs INLINE_005 server.example.test
+crates/credentials-module/src/federation/home_watch_projection_tests.rs MCP_ADDRESS MCP.example.test:443
+crates/credentials-module/src/federation/hub_home_writer_tests.rs ADDRESS server.example.test
+crates/credentials-module/src/federation/hub_member_watcher_tests.rs ADDRESS server.example.test
+crates/credentials-module/src/federation/hub_member_watcher_tests.rs INLINE_001 server.example.test
 crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_001 login.example.test
 crates/credentials-module/src/flow_approval_grant_replies_tests.rs INLINE_002 login.example.test
 crates/credentials-module/src/github_app_admin.rs GITHUB_APPS_BASE github.com
@@ -1418,3 +1426,5 @@ crates/credentials-module/src/secret_use_tests.rs INLINE_002 x.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_001 server.example.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_002 server.example.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_003 authorization.example.test
+crates/credentials-module/src/watch_scoped_tests.rs INLINE_004 server.example.test
+crates/credentials-module/src/watch_scoped_tests.rs INLINE_005 server.example.test

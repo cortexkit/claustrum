@@ -1474,6 +1474,7 @@ fn seed_home_watch(b: &Vault, home: &str, state: RemoteHomeState) -> RemoteRecor
                 detected_plan: None,
                 home_version: 17,
                 condition: None,
+                resource: None,
             }],
             RemoteWatchApplyMode::Full,
             &[],

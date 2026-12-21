@@ -523,7 +523,10 @@ pub(super) fn home_watch_candidates_from_conn(
         let is_refreshable = record.is_refreshable();
         let identity = crate::provider_identity::shared_login_identity(&id, &record);
         let condition = super::conditions::local_condition_conn(conn, &id, &incarnation)?;
+        let resource =
+            crate::refresh_adapters::mcp::generic_record_resource(&record).map(str::to_owned);
         candidates.push(HomeWatchCandidate {
+            resource,
             credential_id: id,
             state: RecordState::from_str(&state),
             record_version: version,

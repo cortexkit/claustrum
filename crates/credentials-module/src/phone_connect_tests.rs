@@ -1,3 +1,4 @@
+use crate::test_support::key_deposit_aad as sender_aad;
 use credentials_core::{
     catalog::PROVIDER_CATALOG,
     kem,
@@ -72,22 +73,6 @@ async fn register(rig: &Rig) -> (String, Vec<u8>) {
 fn outer(deposit: &str, provider: &str) -> Value {
     json!({"deposit_id":deposit,"member_id":SELF_MEMBER,"provider":provider,
         "enc_b64url":sc_b64(&[0; 32]),"ciphertext_b64url":"AA"})
-}
-
-fn sender_aad(params: &Value) -> String {
-    // Encode the sender's JSON independently of the store, including the optional members.
-    let aad = [
-        "connect_ref",
-        "deposit_id",
-        "label",
-        "member_id",
-        "provider",
-    ]
-    .into_iter()
-    .filter_map(|key| params.get(key).map(|value| format!("\"{key}\":{value}")))
-    .collect::<Vec<_>>()
-    .join(",");
-    format!("{{{aad}}}")
 }
 
 fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: &[u8]) -> Value {

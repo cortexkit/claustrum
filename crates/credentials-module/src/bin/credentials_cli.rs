@@ -41,7 +41,7 @@
 //!   revoke-grant --principal <id> --selector-kind <exact|category|audience> --selector <value>
 //!       --operation <operation>
 //!   grants
-//!   audit [--limit N] | verify-audit
+//!   audit [--limit N] | verify-audit [--store]
 //! ```
 //!
 //! Storage location is resolved the same way the daemon resolves it; for the CLI
@@ -97,9 +97,9 @@ use login_cli::{cmd_login, cmd_logout, login_id_is_valid};
 mod status_cli;
 
 use status_cli::{
-    cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit, format_ts_ms,
-    parse_inventory, print_store_behind_note, request_admin_status,
-    request_admin_status_with_schema,
+    cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit,
+    cmd_verify_audit_store, format_ts_ms, parse_inventory, print_store_behind_note,
+    request_admin_status, request_admin_status_with_schema,
 };
 
 #[cfg(test)]
@@ -202,6 +202,7 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
         Err(CliError::PolicyMigrationNotReady | CliError::SecretSwitchNotReady) => {
             ExitCode::FAILURE
         }
+        Err(CliError::Reported(code)) => code,
         Err(CliError::WithHint { error, hint }) => {
             let status = finish_with(Err(*error), print);
             print(&hint);
@@ -269,6 +270,8 @@ enum CliError {
     PolicyMigrationNotReady,
     /// A secrets switch dry run found the vault not ready; its report is already printed.
     SecretSwitchNotReady,
+    /// A command with independent results already printed each one.
+    Reported(ExitCode),
     Usage(String),
     OwnClient(credentials_core::own_client::Error),
     /// The daemon holds the lease. The payload says whether a route path EXISTS for
@@ -450,6 +453,7 @@ impl CliError {
 
     fn exit_code(&self) -> ExitCode {
         match self {
+            CliError::Reported(code) => *code,
             CliError::WithHint { error, .. } | CliError::RecoveryNotSaved(error) => {
                 error.exit_code()
             }
@@ -485,6 +489,7 @@ impl std::fmt::Display for CliError {
             CliError::SecretSwitchNotReady => {
                 f.write_str("this vault is not ready to switch secret permissions")
             }
+            CliError::Reported(_) => f.write_str("a reported check failed"),
             CliError::WithHint { error, hint } => write!(f, "{error}\n{hint}"),
             CliError::Usage(m) => write!(f, "{m}"),
             CliError::OwnClient(error) => write!(f, "{error}"),
@@ -716,6 +721,9 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         }
         return recovery_cli::cmd_recover(&globals, &options);
     }
+    if command == "verify-audit" && options.has_flag("--store") {
+        return cmd_verify_audit_store(&globals);
+    }
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
@@ -918,7 +926,6 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "transfer" => &["--self", "--id", "--to", "--resume", "--from"],
         "remote" => &["--id", "--home"],
         "member" => &["--member", "--operation", "--id", "--category"],
-        // bootstrap / rotate-master-key / verify-audit take no per-command flags.
         _ => &[],
     };
     // Boolean (valueless) flags accepted per command.
@@ -941,6 +948,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],
+        "verify-audit" => &["--store"],
         "grants" => &["--declared"],
         "provider-report" => &["--missing"],
         "enroll" => &[
@@ -1310,7 +1318,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        audit               print the audit chain\n\
        events              why credentials failed to authenticate\n\
        usable              check which credentials can serve or refresh\n\
-       verify-audit        verify the audit-chain integrity\n\
+       verify-audit        verify the audit chain (and SQLite with --store)\n\
        verify-github-apps  check GitHub App record ids against GitHub's slugs\n\
         github-app          create and install Apps or manage their webhook relay\n\
        github              change and sign GitHub repository and App bindings\n\
@@ -2337,31 +2345,18 @@ fn help_verb(verb: &str) -> String {
              'stranded: 0' is the expected reading."
         }
         "verify-audit" => {
-            "ck auth verify-audit\n\
+            "ck auth verify-audit [--store]\n\
              \n\
-             NOTES\n\
-             Verify the audit-chain integrity end to end. Reads LEASE-FREE, so it is safe\n\
-             against a running daemon -- do not stop the vault for this. Fails if any entry\n\
-             was edited, reordered, or inserted.\n\
+             Verify the audit chain for edited, reordered or inserted entries. Safe\n\
+             while the daemon runs: takes no writer lease.\n\
              \n\
-             DOES NOT DETECT TRUNCATION OF THE NEWEST ENTRIES, at any depth. Every entry\n\
-             binds its predecessor, so a chain with its tail removed is a SHORTER VALID CHAIN\n\
-             and verifies clean -- there is no in-band record of expected length. Forging an\n\
-             entry still needs the audit key; deleting a suffix does not. So 'intact' means\n\
-             the recorded history was not ALTERED, never that it is ALL of the history.\n\
+             --store  Also run SQLite quick_check on the same read-only snapshot.\n\
+                      Report both checks separately; exit nonzero if either fails.\n\
+                      quick_check does not compare every index with its table.\n\
              \n\
-             Consequence worth knowing before you rely on it: absence of rows is not\n\
-             evidence. 'The vault wrote nothing' reads identically to 'the vault's rows were\n\
-             deleted', so it cannot separate a credential the vault never adjudicated from\n\
-             one whose verdict was erased. Detecting that needs a tip (last seq + entry_mac)\n\
-             recorded OUTSIDE this database and compared for monotonicity -- see\n\
-             docs/operator-runbook.md.\n\
-             \n\
-             The running daemon publishes that tip in its health body as auditSeq and\n\
-             auditTipMac, so a witness can record it without database access. The check is\n\
-             NOT 'the sequence never decreases': a truncation followed by fresh legitimate\n\
-             appends returns the sequence to its old value, and only the mac at that sequence\n\
-             differs. The mac observed at a given sequence must be stable forever."
+             Neither form detects entries cut from the end without an independent\n\
+             record of the last entry (auditSeq/auditTipMac). See the operator runbook:\n\
+             docs/operator-runbook.md#detecting-a-truncated-chain"
         }
         "rotate-master-key" => {
             "ck auth rotate-master-key\n\
@@ -4058,6 +4053,11 @@ mod tests {
         // Commands that take no per-command flags accept an empty arg slice.
         assert!(reject_unknown_args("bootstrap", &v(&[])).is_ok());
         assert!(reject_unknown_args("verify-audit", &v(&[])).is_ok());
+        assert!(reject_unknown_args("verify-audit", &v(&["--store"]))
+            .unwrap()
+            .has_flag("--store"));
+        assert!(reject_unknown_args("verify-audit", &v(&["--store=true"])).is_err());
+        assert!(reject_unknown_args("verify-audit", &v(&["--limit", "1"])).is_err());
         assert!(reject_unknown_args("login", &v(&["--provider", "xai", "--device"])).is_ok());
         assert!(reject_unknown_args(
             "grant",

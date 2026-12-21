@@ -1,4 +1,5 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
+QUICK_CHECK_MAX_MESSAGES crates/credentials-core/src/store_audit.rs store_quick_check_reports_five_messages_and_caps_the_sixth
 TOKEN_REUSE_MIN_MS crates/credentials-core/src/store_token_serving.rs token_key_reuse_and_ttl_boundaries
 TOKEN_MAX_MIN_TTL_MS crates/credentials-core/src/store_token_serving.rs token_key_reuse_and_ttl_boundaries
 TOKEN_NARROWED_MAX_PER_ID crates/credentials-core/src/store_token_serving.rs token_key_narrowed_lru_evicts_at_65_and_1025

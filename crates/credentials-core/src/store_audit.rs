@@ -176,18 +176,23 @@ pub fn verify_audit_chain_read_only(
     store_path: &std::path::Path,
     key: &MasterKey,
 ) -> Result<Option<i64>, StoreOpError> {
-    let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let conn = rusqlite::Connection::open_with_flags(
         store_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
-    .map_err(map)?;
+    .map_err(audit_backend_error)?;
+    verify_sealed_audit_chain(&conn, key)
+}
 
+fn verify_sealed_audit_chain(
+    conn: &rusqlite::Connection,
+    key: &MasterKey,
+) -> Result<Option<i64>, StoreOpError> {
     // Unseal the audit key. Its absence is NOT an empty chain: it means this store was
     // never opened by a build that provisions one, and reporting "verified" for a store
     // whose key cannot be found would be the exact false green the chain exists to
     // prevent.
-    let sealed = read_existing_audit_key(&conn)?;
+    let sealed = read_existing_audit_key(conn)?;
     // A decrypt failure here is the WRONG KEY, not a broken chain: say so, because
     // "verification failed" would send an operator hunting tampering when the real
     // answer is that the vault is sealed under a different master key.
@@ -199,7 +204,113 @@ pub fn verify_audit_chain_read_only(
         _ => StoreOpError::from(StoreError::Backend("audit key length".into())),
     })?;
 
-    verify_audit_cursor(&conn, &audit_key).map_err(map)
+    verify_audit_cursor(conn, &audit_key).map_err(audit_backend_error)
+}
+
+fn audit_backend_error(e: rusqlite::Error) -> StoreOpError {
+    StoreError::Backend(e.to_string()).into()
+}
+
+#[derive(Debug)]
+pub enum StoreDatabaseCheck {
+    Ok,
+    Damage(Vec<String>),
+    Unfinished(rusqlite::Error),
+}
+
+#[derive(Debug)]
+pub enum StoreAuditCheckError {
+    MasterKey(crate::resolver::MasterKeyError),
+    KeyChanged,
+    Store(StoreOpError),
+}
+
+#[derive(Debug)]
+pub struct StoreVerification {
+    pub database: StoreDatabaseCheck,
+    pub audit: Result<Option<i64>, StoreAuditCheckError>,
+}
+
+/// Verify SQLite and the sealed audit chain in one snapshot on a read-only connection.
+/// The caller resolves the master key before calling so no keychain prompt can pin a
+/// live vault's WAL. Keep its failure as a value so SQLite is still checked.
+pub fn verify_store_snapshot(
+    conn: &mut rusqlite::Connection,
+    observed_key_id: Option<KeyId>,
+    key: Result<MasterKey, crate::resolver::MasterKeyError>,
+) -> rusqlite::Result<StoreVerification> {
+    verify_store_snapshot_inner(
+        conn,
+        observed_key_id,
+        key,
+        #[cfg(test)]
+        || {},
+    )
+}
+
+fn verify_store_snapshot_inner(
+    conn: &mut rusqlite::Connection,
+    observed_key_id: Option<KeyId>,
+    key: Result<MasterKey, crate::resolver::MasterKeyError>,
+    #[cfg(test)] between_checks: impl FnOnce(),
+) -> rusqlite::Result<StoreVerification> {
+    let snapshot = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    let database = quick_check(&snapshot).unwrap_or_else(|e| match e.sqlite_error_code() {
+        // Severe damage stops quick_check with one of these errors instead of a report.
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+            StoreDatabaseCheck::Damage(vec![e.to_string()])
+        }
+        _ => StoreDatabaseCheck::Unfinished(e),
+    });
+    #[cfg(test)]
+    between_checks();
+    // Some SQLite execution errors can roll back the transaction. A later successful
+    // read would describe a different snapshot, not the one requested by the caller.
+    let audit = if snapshot.is_autocommit() {
+        Err(StoreAuditCheckError::Store(
+            StoreError::Backend("the SQLite read snapshot was lost".into()).into(),
+        ))
+    } else {
+        verify_audit_in_snapshot(&snapshot, observed_key_id, key)
+    };
+    Ok(StoreVerification { database, audit })
+}
+
+fn verify_audit_in_snapshot(
+    snapshot: &rusqlite::Connection,
+    observed_key_id: Option<KeyId>,
+    key: Result<MasterKey, crate::resolver::MasterKeyError>,
+) -> Result<Option<i64>, StoreAuditCheckError> {
+    let hex = crate::usable::read_db_key_id_hex(snapshot)
+        .map_err(|e| StoreAuditCheckError::Store(audit_backend_error(e)))?
+        .ok_or(StoreAuditCheckError::Store(StoreOpError::NotFound))?;
+    let snapshot_key_id = KeyId::from_hex(&hex).ok_or_else(|| {
+        StoreAuditCheckError::Store(StoreOpError::CorruptVault("invalid audit key id".into()))
+    })?;
+    let expected_key_id = observed_key_id.or_else(|| key.as_ref().ok().map(MasterKey::key_id));
+    if expected_key_id.is_some_and(|id| id != snapshot_key_id) {
+        return Err(StoreAuditCheckError::KeyChanged);
+    }
+    let key = key.map_err(StoreAuditCheckError::MasterKey)?;
+    verify_sealed_audit_chain(snapshot, &key).map_err(StoreAuditCheckError::Store)
+}
+
+// SQLite stops gathering diagnostics at the limit so a badly damaged store cannot
+// flood the operator with page errors.
+const QUICK_CHECK_MAX_MESSAGES: usize = 5;
+
+fn quick_check(conn: &rusqlite::Connection) -> rusqlite::Result<StoreDatabaseCheck> {
+    let mut statement = conn.prepare(&format!("PRAGMA quick_check({QUICK_CHECK_MAX_MESSAGES})"))?;
+    let messages = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if messages == ["ok"] {
+        Ok(StoreDatabaseCheck::Ok)
+    } else if messages.is_empty() {
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    } else {
+        Ok(StoreDatabaseCheck::Damage(messages))
+    }
 }
 
 /// Credential ids whose diagnostic history is AT the retention cap, and has therefore
@@ -1087,5 +1198,129 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| verify_audit_cursor(conn, &self.audit_key))
             .map_err(StoreOpError::from)
+    }
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::*;
+    use crate::test_support::TestTempDir;
+    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use rusqlite::Connection;
+
+    fn vault(path: &std::path::Path) -> (EncryptedStore, MasterKey) {
+        let sqlite = open_sqlite(&StorageDescriptor {
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: path.to_str().unwrap().into(),
+            },
+        })
+        .unwrap();
+        let bytes = [0x93; crate::key::MASTER_KEY_LEN];
+        let key = MasterKey::from_bytes(bytes);
+        EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+        (
+            EncryptedStore::open(sqlite, MasterKey::from_bytes(bytes)).unwrap(),
+            key,
+        )
+    }
+
+    #[test]
+    fn store_verification_keeps_one_snapshot_across_both_checks() {
+        let root = TestTempDir::new("verify-store-one-snapshot");
+        let path = root.join("store.db");
+        let (store, key) = vault(&path);
+        let row = store
+            .append_audit(&AuditRecord {
+                op: AuditOp::Put,
+                credential_id: None,
+                payload_hash: None,
+                actor: "test".into(),
+                alarm: None,
+            })
+            .unwrap();
+        let mut reader = crate::usable::open_store_read_only(&path).unwrap();
+        let observed_id = crate::usable::read_db_key_id_read_only(&reader);
+        let writer = Connection::open(&path).unwrap();
+        let checks = verify_store_snapshot_inner(&mut reader, observed_id, Ok(key), || {
+            // This autocommit is after quick_check and before the first audit query.
+            assert_eq!(
+                writer
+                    .execute(
+                        "UPDATE audit_log SET actor = 'changed' WHERE seq = ?1",
+                        [row.seq]
+                    )
+                    .unwrap(),
+                1
+            );
+        })
+        .unwrap();
+        assert!(matches!(checks.database, StoreDatabaseCheck::Ok));
+        assert_eq!(
+            checks.audit.unwrap(),
+            None,
+            "audit must use the pre-write snapshot"
+        );
+
+        let key = MasterKey::from_bytes([0x93; crate::key::MASTER_KEY_LEN]);
+        let later = verify_store_snapshot(&mut reader, observed_id, Ok(key)).unwrap();
+        assert_eq!(later.audit.unwrap(), Some(row.seq));
+    }
+
+    #[test]
+    fn store_verification_distinguishes_rotation_after_resolution() {
+        let root = TestTempDir::new("verify-store-rotated");
+        let path = root.join("store.db");
+        let (mut store, old_key) = vault(&path);
+        let mut reader = crate::usable::open_store_read_only(&path).unwrap();
+        let observed_id = crate::usable::read_db_key_id_read_only(&reader);
+        assert_eq!(observed_id, Some(old_key.key_id()));
+        store
+            .rotate_master_key(MasterKey::generate().unwrap())
+            .unwrap();
+
+        let checks = verify_store_snapshot(&mut reader, observed_id, Ok(old_key)).unwrap();
+        assert!(matches!(checks.database, StoreDatabaseCheck::Ok));
+        assert!(matches!(
+            checks.audit,
+            Err(StoreAuditCheckError::KeyChanged)
+        ));
+    }
+
+    #[test]
+    fn store_quick_check_reports_five_messages_and_caps_the_sixth() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        for i in 1..=5 {
+            // Distinct names tell us which diagnostics fit in the budget.
+            conn.execute_batch(&format!(
+                "CREATE TABLE damage_{i}(n INTEGER CHECK (n > 0));\
+                 INSERT INTO damage_{i} VALUES(0);"
+            ))
+            .unwrap();
+        }
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .unwrap();
+        let StoreDatabaseCheck::Damage(five) = quick_check(&conn).unwrap() else {
+            panic!("expected five diagnostics");
+        };
+        assert_eq!(five.len(), 5);
+        assert!((1..=5).all(|i| five
+            .iter()
+            .any(|message| message.contains(&format!("damage_{i}")))));
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;\
+             CREATE TABLE damage_6(n INTEGER CHECK (n > 0));\
+             INSERT INTO damage_6 VALUES(0);\
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+        let StoreDatabaseCheck::Damage(capped) = quick_check(&conn).unwrap() else {
+            panic!("expected a capped list of diagnostics");
+        };
+        assert_eq!(capped.len(), 5);
     }
 }

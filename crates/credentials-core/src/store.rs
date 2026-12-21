@@ -164,7 +164,8 @@ use audit_store::{
 };
 pub use audit_store::{
     auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_read_only,
-    verify_audit_chain_read_only,
+    verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
+    StoreVerification,
 };
 use credentials::{
     derived_account_id, normalize_record_identity, refuse_incoming_agent_ssh,

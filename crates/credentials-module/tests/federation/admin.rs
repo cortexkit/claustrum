@@ -1845,6 +1845,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "engram_catalog.rs",
         "agent_move.rs",
         "agent_move_door.rs",
+        "agent_move_recordings.rs",
         "agent_move_tests.rs",
         "agent_move_writes.rs",
         "log_policy_tests.rs",

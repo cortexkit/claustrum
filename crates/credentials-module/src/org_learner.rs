@@ -215,7 +215,9 @@ mod tests {
         VaultRecord::new_static(CredentialKind::ApiKey, "test", bytes.to_vec(), None)
     }
 
-    #[tokio::test]
+    // The deadline catches a missed wake, not a slow SQLite commit. Tokio holds
+    // virtual time still while the learner's blocking store calls are in flight.
+    #[tokio::test(start_paused = true)]
     async fn learner_scans_at_startup_and_on_credential_commits() {
         let (_surface, store, _, _root) = crate::tests::tmp_surface_with_store(153);
         store.create(ID, &key(b"fixture-existing")).unwrap();

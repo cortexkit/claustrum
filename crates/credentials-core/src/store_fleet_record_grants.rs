@@ -3,6 +3,8 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::store::GrantProvenance;
+
 use super::{
     decode, encode, get_sql_optional_uint, get_sql_uint, sql_i64, FleetRecordTransaction,
     RecordAnswer, RecordKey, RecordPhase,
@@ -66,7 +68,27 @@ impl FleetRecordTransaction<'_, '_> {
         hash: &str,
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
-        if !self.insert_accepted_grant(grant, hash, answer)? {
+        // A verified device signature establishes authority, not the approval route.
+        self.accept_bot_grant(grant, hash, answer, GrantProvenance::LegacyUnproved)
+    }
+
+    pub(crate) fn accept_policy_migration_grant(
+        &self,
+        grant: &AcceptedGrant,
+        hash: &str,
+        answer: &RecordAnswer,
+    ) -> rusqlite::Result<bool> {
+        self.accept_bot_grant(grant, hash, answer, GrantProvenance::Card)
+    }
+
+    fn accept_bot_grant(
+        &self,
+        grant: &AcceptedGrant,
+        hash: &str,
+        answer: &RecordAnswer,
+        provenance: GrantProvenance,
+    ) -> rusqlite::Result<bool> {
+        if !self.insert_accepted_grant(grant, hash, answer, provenance)? {
             return Ok(false);
         }
         crate::store::bot_grant_proposals::settle_proposal_record(
@@ -84,6 +106,7 @@ impl FleetRecordTransaction<'_, '_> {
         grant: &AcceptedGrant,
         hash: &str,
         answer: &RecordAnswer,
+        provenance: GrantProvenance,
     ) -> rusqlite::Result<bool> {
         let key = &grant.key;
         if !self.can_reserve(key, Kind::Grant, &grant.fleet_id)?
@@ -93,12 +116,12 @@ impl FleetRecordTransaction<'_, '_> {
         }
         self.tx.execute(
             "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers, \
-                 issued_at_ms, deliver_until_ms, expires_at_ms, replaces, accepted_at_ms, display_mismatch) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 issued_at_ms, deliver_until_ms, expires_at_ms, replaces, accepted_at_ms, display_mismatch, provenance) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![key.id, key.digest, grant.issuer, grant.fleet_id, encode(&grant.computers)?,
                     sql_i64(grant.issued_at_ms)?, sql_i64(grant.deliver_until_ms)?,
                     grant.expires_at_ms.map(sql_i64).transpose()?, encode(&grant.replaces)?,
-                    sql_i64(grant.accepted_at_ms)?, grant.display_mismatch],
+                     sql_i64(grant.accepted_at_ms)?, grant.display_mismatch, provenance.as_str()],
         )?;
         for row in &grant.rows {
             self.tx.execute(

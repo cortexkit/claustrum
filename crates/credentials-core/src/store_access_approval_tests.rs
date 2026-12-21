@@ -349,6 +349,14 @@ fn signed_phone_approval_applies_enrollment_and_grants_once_as_the_phone_actor()
         sha256_hex(&envelope)
     );
     assert_eq!(scalar::<i64>(&store, "SELECT COUNT(*) FROM read_grants"), 1);
+    assert_eq!(
+        scalar::<String>(&store, "SELECT provenance FROM read_grants"),
+        "card"
+    );
+    assert_eq!(
+        scalar::<i64>(&store, "SELECT created_at_ms FROM read_grants"),
+        NOW
+    );
     assert_no_observations(&store);
 }
 

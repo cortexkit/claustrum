@@ -256,6 +256,17 @@ fn flow_entry_grant_rows_follow_credential_permissions_and_are_revocable() {
     bound.flow.install_id = "install-bound".into();
     let selector = EntryApprovalSelector::Credential(id.into());
     approve(&store, &request(&store, &bound, &selector));
+    assert_eq!(
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+        "SELECT COUNT(*) FROM flow_entry_grants WHERE provenance = 'card' AND granted_at_ms = ?1",
+        [NOW], |r| r.get::<_, i64>(0),
+    )
+            })
+            .unwrap(),
+        2
+    );
     let mut another_target = call(key, "/next");
     another_target.flow = bound.flow.clone();
     let still_pending = request(&store, &another_target, &selector);

@@ -496,7 +496,7 @@ fn accept_migration(
         .collect::<BTreeSet<_>>();
 
     if !tx.try_migration_inventory(|| {
-        if !tx.accept_grant(grant, hash, &applied())? {
+        if !tx.accept_policy_migration_grant(grant, hash, &applied())? {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let inventory =

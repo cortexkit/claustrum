@@ -3,8 +3,9 @@ use zeroize::Zeroizing;
 
 use super::store_agent_secrets::secret_home_role_conn;
 use super::{
-    append_audit_tx, create_read_grant_audited_tx, hex32, now_ms, write_token_end_tx, AuditCtx,
-    AuditOp, AuditRecord, EncryptedStore, GrantOperation, SelectorKind, StoreOpError, StoredRead,
+    append_audit_tx, create_read_grant_audited_tx, grant_install_ms, hex32, now_ms,
+    write_token_end_tx, AuditCtx, AuditOp, AuditRecord, EncryptedStore, GrantOperation,
+    GrantProvenance, SelectorKind, StoreOpError, StoredRead,
 };
 use crate::agent_policy::{valid_app_slug, valid_github_app_agent};
 use crate::oauth::OAuthCredential;
@@ -409,7 +410,7 @@ impl EncryptedStore {
             if github_app_agent_exists_conn(tx, agent)? {
                 return Ok(Err(StoreOpError::Encode(AGENT_EXISTS.into())));
             }
-            let now = now_ms();
+            let now = grant_install_ms();
             if let Err(error) = self.insert_new_record_in_tx(tx, &id, &record, now, None)? {
                 return Ok(Err(error));
             }
@@ -438,6 +439,7 @@ impl EncryptedStore {
                 &id,
                 GrantOperation::PolicyToken,
                 now,
+                GrantProvenance::BuiltInDefault,
                 AuditCtx::route_admin(AuditOp::GrantCreate, actor),
             )?;
             append_audit_tx(
@@ -684,7 +686,33 @@ pub enum WebhookRotation {
 mod tests {
     use super::*;
     use crate::refresh_adapters::github_app::GithubAppIdentity;
+    use crate::store::grant_provenance::{with_install_clock, writer_clock};
     use crate::store::taxonomy_tests::rig;
+
+    #[test]
+    fn github_app_installs_its_default_grant_with_the_writer_held() {
+        let (root, store) = rig("github-app-new-policy-grant", 213);
+        with_install_clock(writer_clock(&root.join("store.db"), 42), || {
+            store.create_github_app_audited(
+                GitHubAppCreation {
+                    slug: "new-grant",
+                    app_id: 17,
+                    agent: "agent_0123456789abcdef",
+                    pem: &SecretString::new("test-pem".into()),
+                    client_id: "test-client",
+                    relay: None,
+                },
+                "operator",
+            )
+        })
+        .unwrap();
+        let grant = store.with_raw_conn(|conn| {
+            conn.query_row("SELECT provenance, created_at_ms FROM read_grants WHERE selector = 'github_app:new-grant'", [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+        }).unwrap();
+        assert_eq!(grant, ("built_in_default".into(), 42));
+    }
 
     #[test]
     fn github_app_create_reuses_an_existing_service_connections_grant() {

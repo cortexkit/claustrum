@@ -1079,7 +1079,6 @@ impl EncryptedStore {
         actor: &str,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(String, Option<String>), StoreOpError> {
-        let now = now_ms();
         self.fenced_write_approved(approval, |tx| {
             self.approve_enrollment_with_requested_grants_tx(
                 tx,
@@ -1090,7 +1089,7 @@ impl EncryptedStore {
                 display_name,
                 grant_requested,
                 actor,
-                now,
+                grant_install_ms(),
             )
         })?
     }
@@ -1108,6 +1107,7 @@ impl EncryptedStore {
         actor: &str,
         now: i64,
     ) -> rusqlite::Result<Result<(String, Option<String>), StoreOpError>> {
+        let provenance = authority.grant_provenance();
         authority.assert_approved(tx)?;
         let Ok(display_name) = display_name
             .map(crate::display_name::validate_display_name)
@@ -1210,6 +1210,7 @@ impl EncryptedStore {
                 selector,
                 grant.operation,
                 now,
+                provenance,
                 AuditCtx::route_admin(AuditOp::GrantCreate, actor),
             )?;
         }

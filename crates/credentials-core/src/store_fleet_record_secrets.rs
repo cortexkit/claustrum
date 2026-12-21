@@ -715,7 +715,7 @@ impl FleetRecordTransaction<'_, '_> {
         hash: &str,
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
-        if !self.insert_accepted_grant(grant, hash, answer)? {
+        if !self.insert_accepted_grant(grant, hash, answer, crate::store::GrantProvenance::Card)? {
             return Ok(false);
         }
         for row in payload.rows() {

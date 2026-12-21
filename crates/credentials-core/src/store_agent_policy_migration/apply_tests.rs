@@ -1266,6 +1266,14 @@ async fn migration_pause_clears_on_recheck_and_expired_card_does_not_block_deliv
                 .unwrap();
             assert_eq!(card.card_state, "answered");
             assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 1));
+            let installed = store.with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT accepted_at_ms, provenance FROM fleet_accepted_grants WHERE grant_id = ?1",
+                    [&batch.key.id],
+                    |row| Ok((crate::store::get_sql_uint::<u64>(row, 0)?, row.get::<_, String>(1)?)),
+                )
+            }).unwrap();
+            assert_eq!(installed, (now, "card".into()));
         }
     }
 }

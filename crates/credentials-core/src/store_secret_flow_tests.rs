@@ -594,6 +594,16 @@ fn secret_flow_and_agent_grants_never_authorize_each_other_or_basal_agent_scope(
     let r = request(&store, &install(), NOW);
     approve(&store, &r);
     assert_eq!(
+        store
+            .with_raw_conn(|conn| conn.query_row(
+                "SELECT granted_at_ms, provenance FROM secret_flow_grants",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            ))
+            .unwrap(),
+        (NOW, "card".into())
+    );
+    assert_eq!(
         use_reply(&store, &call(), NOW)["status"],
         "approval_required"
     );

@@ -145,6 +145,63 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn fleet_acceptance_keeps_signed_and_local_times_separate_on_redelivery() {
+    let f = Fixture::new();
+    let (record, payload) = grant(grant_input(1), 10, 100);
+    let accepted = || {
+        f.intent_db()
+            .query_row(
+                "SELECT issued_at_ms, accepted_at_ms, provenance FROM fleet_accepted_grants",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let bytes = signed(&record, Some(&payload), &device(&f.secret), &f.secret);
+    let book = Book {
+        keys: vec![public(&f.secret, None)],
+        calls: &Cell::new(0),
+    };
+    let probe = f.intent_db();
+    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let now = Cell::new(12);
+    let clock = || {
+        let competing_write = probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;");
+        assert_eq!(
+            competing_write.err().and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        now.get()
+    };
+    assert_eq!(
+        f.guard
+            .deliver(
+                &f.store,
+                &bytes,
+                clock,
+                async {
+                    now.set(20);
+                    Some(book)
+                },
+                &f.reports
+            )
+            .await
+            .unwrap(),
+        applied()
+    );
+    // At request time 15, the signed time is older but the local acceptance is newer.
+    assert_eq!(accepted(), (10, 20, "legacy_unproved".into()));
+    assert_eq!(f.deliver(&record, Some(&payload), 30).await, applied());
+    assert_eq!(accepted(), (10, 20, "legacy_unproved".into()));
+}
+
 // Match the provider row in permissions-v1. Cingulate enriches `computers` in
 // served-list-applied.json after receiving the provider's plain machine IDs.
 fn applied_row(key: &RecordKey, accepted: u64, expiry: Option<u64>) -> Value {

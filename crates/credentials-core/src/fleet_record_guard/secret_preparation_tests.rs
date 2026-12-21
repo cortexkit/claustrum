@@ -109,7 +109,7 @@ pub(super) fn assert_preparation_state(
 
 #[tokio::test]
 async fn flow_preparation_survives_restart_replaces_only_its_binding_and_can_be_cancelled() {
-    let (_dir, descriptor, store) = secret_rig();
+    let (dir, descriptor, store) = secret_rig();
     seed_secret(&store);
     let guard = FleetRecordGuard::new(MACHINE.into());
     let signer = key(52);
@@ -133,6 +133,20 @@ async fn flow_preparation_survives_restart_replaces_only_its_binding_and_can_be_
         deliver(&guard, &store, &bytes, 2, &book, &reports).await,
         applied()
     );
+    let db = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    let install = || {
+        db.query_row(
+        "SELECT issued_at_ms, accepted_at_ms, provenance FROM fleet_accepted_grants WHERE grant_id = ?1",
+        [&first_key.id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+    ).unwrap()
+    };
+    assert_eq!(install(), (1, 2, "card".into()));
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 3, &book, &reports).await,
+        applied()
+    );
+    assert_eq!(install(), (1, 2, "card".into()));
 
     call.flow.version = 2;
     let second = guard

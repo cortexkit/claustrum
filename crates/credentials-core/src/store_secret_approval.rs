@@ -929,7 +929,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,p.coverage,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member])?;
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,provenance) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'card')",rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,p.coverage,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -1051,7 +1051,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14)", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string()])?;
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use,provenance) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14,'card')", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string()])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -1150,7 +1150,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,super::sql_i64(flow.version)?,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member])?;
+        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id,provenance) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'card')",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,super::sql_i64(flow.version)?,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member])?;
         envelope_audit(
             tx,
             &self.audit_key,

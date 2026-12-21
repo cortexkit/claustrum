@@ -12,7 +12,7 @@ use crate::agent_secret::{
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
-use crate::store::{rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
+use crate::store::{grant_install_ms, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::{self as records, KeyBook, Record};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -485,8 +485,8 @@ impl EncryptedStore {
         tx.execute(
             "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind, scope_ref,
                  coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, card_ref,
-                 asking_member_id, local_use, session_epoch, settlement_destination)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15)",
+                 asking_member_id, local_use, session_epoch, settlement_destination, provenance)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card')",
             params![
                 id,
                 card.secret_name,
@@ -601,9 +601,12 @@ impl EncryptedStore {
     pub fn settle_fleet_card_answers(
         &self,
         keys: &impl KeyBook,
-        now: i64,
+        selection_at_ms: i64,
     ) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
+            // The caller looked for waiting cards before loading the key book. That
+            // time can select answers but cannot date the grants installed here.
+            let installed_at_ms = grant_install_ms();
             let waiting: Vec<(String, String, Vec<u8>, Vec<u8>)> = {
                 let mut rows = tx.prepare(
                     "SELECT a.card_id, a.request_id, a.envelope, a.signature FROM secret_pending_answers a
@@ -612,7 +615,7 @@ impl EncryptedStore {
                       ORDER BY a.card_id",
                 )?;
                 let rows = rows
-                    .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .query_map([selection_at_ms], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                     .collect::<rusqlite::Result<_>>()?;
                 rows
             };
@@ -637,7 +640,7 @@ impl EncryptedStore {
                             &actor,
                             &envelope,
                             &bytes,
-                            now,
+                            installed_at_ms,
                         )?
                     }
                     _ => false,

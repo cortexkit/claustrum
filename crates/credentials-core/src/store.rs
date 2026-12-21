@@ -88,8 +88,11 @@ mod enrollment;
 pub mod admin_approval;
 #[path = "admin_widening.rs"]
 pub mod admin_widening;
+#[path = "store_grant_provenance.rs"]
+mod grant_provenance;
 #[path = "store_grants.rs"]
 mod grants;
+use grant_provenance::{grant_install_ms, GrantProvenance};
 
 #[path = "store_charge_basis.rs"]
 mod charge_basis_store;
@@ -210,6 +213,13 @@ pub(crate) enum ApplyAuthority<'a> {
 }
 
 impl ApplyAuthority<'_> {
+    fn grant_provenance(&self) -> GrantProvenance {
+        match self {
+            Self::AdminMac => GrantProvenance::Operator,
+            Self::AccessRequest(_) => GrantProvenance::Card,
+        }
+    }
+
     fn assert_approved(self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
         if let Self::AccessRequest(request_id) = self {
             let approved: bool = tx.query_row(

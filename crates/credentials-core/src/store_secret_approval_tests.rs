@@ -79,17 +79,26 @@ fn refused(request: &Value) -> Value {
 
 #[test]
 fn secret_approval_creates_one_grant_with_exact_envelope_hash_and_releases() {
-    let (_root, store, r) = approval_setup("approve-positive");
+    let (root, store, r) = approval_setup("approve-positive");
     let e = envelope(vec![item(&r)], "permanent", NOW);
     let bytes = serde_json::to_vec(&e).unwrap();
     assert_eq!(
-        phone(&store, &signed(&e, false), NOW).unwrap(),
+        store
+            .secret_phone_operation(
+                FP,
+                Some("pair-A"),
+                NOW,
+                &signed(&e, false),
+                || true,
+                super::grant_provenance::writer_clock(&root.join("store.db"), NOW + 1),
+            )
+            .unwrap(),
         json!({"results":[granted(&r)]})
     );
     let hash = phone::hex(&payload_hash(&bytes));
     store.store.with_conn(|c| {
-        let actual:(String,String)=c.query_row("SELECT g.envelope_sha256,a.payload_hash FROM secret_grants g JOIN audit_log a ON a.op='secret_grant_create'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        assert_eq!(actual,(hash.clone(),hash)); Ok(())
+        let actual:(String,String,String,i64)=c.query_row("SELECT g.envelope_sha256,a.payload_hash,g.provenance,g.granted_at_ms FROM secret_grants g JOIN audit_log a ON a.op='secret_grant_create'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        assert_eq!(actual,(hash.clone(),hash,"card".into(),NOW + 1)); Ok(())
     }).unwrap();
     let listed = store.secret_permissions_list(Some("agent-A"), NOW).unwrap();
     let row = &listed["grants"][0];

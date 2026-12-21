@@ -589,8 +589,8 @@ impl CheckedEntryApproval<'_> {
         )?;
         tx.execute(
             "INSERT INTO flow_entry_grants (grant_id, flow_install_id, flow_version, flow_id, flow_code_hash, provider, name, \
-             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256, card_ref) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256, card_ref, provenance) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,'card')",
             params![id, request.flow.install_id, version, request.flow.flow_id, request.flow.code_hash, request.provider,
                 request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
                 pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, now, envelope_hash, card_ref],

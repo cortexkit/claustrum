@@ -87,7 +87,7 @@ fn enrollment_requested_grants_second_audit_failure_rolls_back_everything() {
 
 #[test]
 fn enrollment_requested_grants_keep_grants_requires_consent_and_preserves_existing_rows() {
-    let (_root, store) = super::taxonomy_tests::rig("requested-grants-inherit", 166);
+    let (root, store) = super::taxonomy_tests::rig("requested-grants-inherit", 166);
     grant(
         &store,
         "enrolled",
@@ -126,21 +126,54 @@ fn enrollment_requested_grants_keep_grants_requires_consent_and_preserves_existi
     ));
     assert_eq!(store.list_read_grants().unwrap(), existing);
     assert_eq!(store.audit_tip().unwrap(), before);
-    store
-        .approve_enrollment_with_requested_grants(
-            &request.request_id,
-            "consumer",
-            true,
-            None,
-            true,
-            "operator",
-        )
-        .unwrap();
+    let sample = now_ms();
+    grant_provenance::with_install_clock(
+        grant_provenance::writer_clock(&root.join("store.db"), sample),
+        || {
+            store.approve_enrollment_with_requested_grants(
+                &request.request_id,
+                "consumer",
+                true,
+                None,
+                true,
+                "operator",
+            )
+        },
+    )
+    .unwrap();
     let grants = store.list_read_grants().unwrap();
     assert_eq!(grants.len(), 2);
     assert!(grants.contains(&existing[0]));
     assert_eq!(store.grants_generation().unwrap(), generation + 1);
     assert_eq!(store.audit_tip().unwrap().unwrap().0, before.unwrap().0 + 2);
+    let rows = store
+        .with_raw_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT operation, provenance, created_at_ms FROM read_grants ORDER BY operation",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("list".into(), "operator".into(), sample),
+            (
+                "read".into(),
+                "built_in_default".into(),
+                existing[0].created_at_ms
+            ),
+        ]
+    );
 }
 
 fn enroll(store: &EncryptedStore) -> (String, String) {

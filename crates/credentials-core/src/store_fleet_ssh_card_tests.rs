@@ -12,7 +12,7 @@ use crate::fleet_record_guard::{FleetKeyBook, FleetRecordGuard, KeyBookSnapshot}
 use crate::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot};
 use crate::store::store_agent_secrets::{DesktopApprovalCheck, DesktopApprovalOp};
-use crate::store::{sha256_hex_of_bytes, taxonomy_tests::rig, EncryptedStore};
+use crate::store::{grant_provenance, sha256_hex_of_bytes, taxonomy_tests::rig, EncryptedStore};
 use crate::test_support::TestTempDir;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -481,7 +481,7 @@ fn allow_record(card_id: &str, envelope: &[u8]) -> Value {
 
 #[test]
 fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
-    let (_root, store) = setup("fleet-ssh-once", SSH_MACHINE);
+    let (root, store) = setup("fleet-ssh-once", SSH_MACHINE);
     store
         .set_federation_self_member_audited(
             DISTINCT_MEMBER,
@@ -507,7 +507,13 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     // The approving phone answers through the feed with a fleet envelope.
     file_with_approvals(&store, &first, "card-1");
     let answer = envelope(&first, &statement, "once", &approver_fingerprint());
-    feed_and_settle(&store, SSH_MACHINE, allow_record("card-1", &answer));
+    let installed_at = NOW + 2;
+    grant_provenance::with_install_clock(
+        grant_provenance::writer_clock(&root.join("store.db"), installed_at),
+        || {
+            feed_and_settle(&store, SSH_MACHINE, allow_record("card-1", &answer));
+        },
+    );
     assert_eq!(
         count(
             &store,
@@ -515,6 +521,16 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
         ),
         1
     );
+    let installed = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT granted_at_ms, provenance FROM secret_grants WHERE duration = 'once'",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(installed, (installed_at, "card".into()));
     assert_signed(&sign(&store));
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
     assert_eq!(sign(&store), approval_required());

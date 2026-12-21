@@ -366,19 +366,21 @@ pub(super) fn create_read_grant_audited_tx(
     selector: &str,
     operation: GrantOperation,
     now: i64,
+    provenance: GrantProvenance,
     ctx: AuditCtx<'_>,
 ) -> rusqlite::Result<usize> {
     let changed = tx.execute(
         "INSERT INTO read_grants \
-         (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+         (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms, provenance) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
         rusqlite::params![
             principal_kind,
             principal_id,
             selector_kind.as_str(),
             selector,
             operation.as_str(),
-            now
+            now,
+            provenance.as_str(),
         ],
     )?;
     if changed > 0 {
@@ -595,8 +597,9 @@ pub fn list_read_grants_read_only(
 impl EncryptedStore {
     // ---- principal-scoped operation grants ------------------------------
 
-    /// Create one operation grant and append its audit transition in one transaction so
-    /// neither change can commit without the other.
+    /// Install a built-in operation grant and append its audit transition in one
+    /// transaction so neither change can commit without the other. Operator commands
+    /// and approved access requests use the authority-checked grant creation path.
     ///
     /// TWO PRINCIPAL KINDS, AND THE LIST IS CLOSED. `reserved` names a supervised module,
     /// attested by the supervisor's launch nonce. `enrolled` names a consumer this vault
@@ -620,7 +623,6 @@ impl EncryptedStore {
         operation: GrantOperation,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
-        let now = now_ms();
         self.fenced_write(|tx| {
             if let Err(error) = validate_read_grant(
                 principal_kind,
@@ -639,7 +641,8 @@ impl EncryptedStore {
                 selector_kind,
                 selector,
                 operation,
-                now,
+                grant_install_ms(),
+                GrantProvenance::BuiltInDefault,
                 ctx,
             )?;
             if changed == 0 {
@@ -682,7 +685,6 @@ impl EncryptedStore {
         actor: &str,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<serde_json::Value, StoreOpError> {
-        let now = now_ms();
         self.fenced_write_approved(approval, |tx| {
             self.grant_create_v2_tx(
                 tx,
@@ -693,7 +695,7 @@ impl EncryptedStore {
                 selector,
                 operation,
                 actor,
-                now,
+                grant_install_ms(),
             )
         })?
     }
@@ -711,6 +713,7 @@ impl EncryptedStore {
         actor: &str,
         now: i64,
     ) -> rusqlite::Result<Result<serde_json::Value, StoreOpError>> {
+        let provenance = authority.grant_provenance();
         authority.assert_approved(tx)?;
         if let Err(error) = validate_grant_create_v2(
             principal_kind,
@@ -730,6 +733,7 @@ impl EncryptedStore {
             selector,
             operation,
             now,
+            provenance,
             AuditCtx::route_admin(AuditOp::GrantCreate, actor),
         )?;
         Ok(Ok(Self::grant_create_v2_result_tx(

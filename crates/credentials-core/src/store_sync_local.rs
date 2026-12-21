@@ -992,6 +992,34 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn token_key_local_create_rolls_back_with_audit() {
+        let (_root, store) = rig("sync-local-token-key", 38);
+        let id = "tokenkey:appstoreconnect:release";
+        let write = || {
+            store.store_token_key_audited(
+                id,
+                b"fixture".to_vec(),
+                &[],
+                &[],
+                TokenKeyWriteMode::CreateLocal { media: None },
+                "operator:test",
+                ApprovalGuard::EXEMPT,
+            )
+        };
+        let before = store.audit_tip().unwrap();
+        stop_audit(&store, true);
+        assert!(write().is_err());
+        stop_audit(&store, false);
+        assert_eq!(store.audit_tip().unwrap(), before);
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        write().unwrap();
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        store.start_sync_store().unwrap();
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert!(store.check_this_computer_only_target(id, None).unwrap());
+    }
+
+    #[test]
     fn token_key_replace_commits_final_metadata_and_rolls_back_with_audit() {
         let (_root, store) = rig("sync-token-key", 37);
         let id = "tokenkey:appstoreconnect";

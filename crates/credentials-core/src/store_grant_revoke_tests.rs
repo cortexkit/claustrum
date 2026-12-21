@@ -545,3 +545,149 @@ fn durable_queue_reuses_only_an_open_local_intent_with_the_same_scope() {
     assert!(queue(OTHER_MACHINE));
     assert_eq!(count(&store, "SELECT count(*) FROM fleet_local_revoke_intents WHERE kind = 'local' AND state = 'unbuilt'"), 1);
 }
+
+#[test]
+fn signed_intent_cleanup_keeps_independent_durable_narrowing() {
+    use crate::fleet_record_guard::effective_revoke_pairs;
+    use crate::store::fleet_records::{HoldOutcome, RecordAnswer, RecordHeader, RecordKey};
+    use cortexkit_fleet_records::{fingerprint, result::State, Computers, Kind, Record, Signer};
+
+    const GRANT: &str = "00000000000000000000000000000001";
+    const INTENT: &str = "00000000000000000000000000000002";
+    const SECRET_ROW: &str = "agent:agent_example_a|secret:sample|*";
+    let (root, store) = rig("grant-revoke-signed-cleanup", 68);
+    name_fleet(&store);
+    seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, SECRET_ROW);
+    store
+        .with_raw_conn(|db| {
+            db.execute(
+                "UPDATE fleet_grant_rows SET subject = '{\"kind\":\"secret\",\"id\":\"sample\"}'
+         WHERE grant_id = ?1",
+                [GRANT],
+            )
+        })
+        .unwrap();
+    let effective = |store: &EncryptedStore| {
+        store
+            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, SECRET_ROW, NOW as u64))
+            .unwrap()
+            .into_iter()
+            .map(|grant| grant.key.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(effective(&store), [GRANT]);
+
+    let provider_id = fleet_permission_id(SECRET_ROW);
+    let request = request("independent-durable", &provider_id);
+    let confirmation = apply(&store, &request, Some(OTHER_MACHINE));
+    assert_eq!(outcome(&confirmation), "revoked");
+    assert!(effective(&store).is_empty());
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM fleet_local_revoke_intents"),
+        0
+    );
+
+    // A foreground lookup would skip the already narrowed pair. Queue a separate local
+    // intent directly to exercise a signed completion that overlaps the durable application.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.queue_local_grant_revoke(
+                FLEET,
+                GRANT,
+                &[SECRET_ROW.into()],
+                INTENT.into(),
+                Some(OTHER_MACHINE),
+                NOW as u64,
+            )
+        })
+        .unwrap();
+    let pending = store
+        .next_local_fleet_revoke(OTHER_MACHINE, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.record_id, INTENT);
+    let Record::Revoke(revoke) = Record::decode(&pending.record).unwrap() else {
+        panic!("expected a revoke record");
+    };
+    // Secret cancellation requires the grant's exact scope. This verified removal lists
+    // the new computer, so it cannot hide a lost narrowing on the previous computer's grant.
+    assert_eq!(
+        revoke.computers,
+        Computers::Listed(vec![OTHER_MACHINE.into()])
+    );
+    let key = RecordKey {
+        id: revoke.id.clone(),
+        digest: fingerprint(&pending.record),
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            let header = RecordHeader {
+                key: key.clone(),
+                kind: Kind::Revoke,
+                fleet_id: FLEET.into(),
+                deliver_until_ms: None,
+            };
+            let answer = |state| RecordAnswer {
+                state,
+                reason: None,
+                superseded_by: None,
+            };
+            let HoldOutcome::Held { container_hash } = tx.hold(
+                &header,
+                b"synthetic signed container",
+                &answer(State::Waiting),
+            )?
+            else {
+                panic!("expected a held revoke");
+            };
+            let signer = Signer::Device {
+                fingerprint: "fixture-signer".into(),
+            };
+            assert!(tx.accept_revoke(
+                &revoke,
+                &key.digest,
+                &container_hash,
+                &signer,
+                &answer(State::Applied)
+            )?);
+            tx.complete_local_revoke(INTENT, &pending.record)
+        })
+        .unwrap();
+
+    let assert_retained = |store: &EncryptedStore| {
+        assert_eq!(
+            count(
+                store,
+                "SELECT count(*) FROM fleet_local_revoke_intents WHERE state = 'signed'"
+            ),
+            1
+        );
+        assert!(
+            effective(store).is_empty(),
+            "signed cleanup revived the independently narrowed secret pair"
+        );
+        let ownership = store
+            .with_raw_conn(|db| {
+                db.query_row(
+                    "SELECT p.fleet_id,p.grant_id,p.row_key FROM grant_revoke_narrowed_pairs p
+             JOIN fleet_local_removals r USING (grant_id,row_key)
+             WHERE p.account = ?1 AND p.revoke_id = ?2",
+                    params![ACCOUNT, request.revoke_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(ownership, (FLEET.into(), GRANT.into(), SECRET_ROW.into()));
+    };
+    assert_retained(&store);
+    drop(store);
+    let store = reopen(&root, 68);
+    assert_retained(&store);
+    assert_eq!(apply(&store, &request, Some(MACHINE)), confirmation);
+}

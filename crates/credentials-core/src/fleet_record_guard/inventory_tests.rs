@@ -25,16 +25,23 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let (_dir, _, store) = rig();
+        Self::with_storage().0
+    }
+
+    fn with_storage() -> (Self, StorageDescriptor) {
+        let (_dir, storage, store) = rig();
         fleet(&store, FLEET);
         app(&store, "demo", "20418", Some(AGENT));
-        Self {
-            _dir,
-            store,
-            guard: FleetRecordGuard::new(MACHINE.into()),
-            reports: Reports::default(),
-            secret: key(3),
-        }
+        (
+            Self {
+                _dir,
+                store,
+                guard: FleetRecordGuard::new(MACHINE.into()),
+                reports: Reports::default(),
+                secret: key(3),
+            },
+            storage,
+        )
     }
 
     async fn deliver(&self, record: &Record, payload: Option<&[u8]>, now: u64) -> RecordAnswer {
@@ -1085,6 +1092,84 @@ async fn this_computer_revoke_refuses_mismatched_machine_and_releases_only_its_r
         .unwrap()
         .is_none());
     assert_eq!(f.list(None, 27), [applied_row(&grant, 20, None)]);
+}
+
+#[tokio::test]
+async fn machine_change_cleanup_keeps_durable_narrowing_but_releases_direct_only_pair() {
+    use crate::store::grant_revoke::{GrantRevokeApplication, GrantRevokeRequest};
+
+    let (mut f, storage) = Fixture::with_storage();
+    let durable = f.accept(grant_input(1), 20).await;
+    let direct = f.accept(grant_input(2), 21).await;
+    let request = GrantRevokeRequest {
+        account: "box_deadbeef100000000000000000000000",
+        revoke_id: "durable-before-machine-change",
+        module: crate::MODULE_ID,
+        grant_id: ROW_ID,
+        granted_at_ms: None,
+        requested_at_ms: 20,
+        device_checked: false,
+        fleet: None,
+    };
+    let GrantRevokeApplication::Confirmed(confirmation) = f
+        .store
+        .apply_local_grant_revoke(&request, Some(MACHINE))
+        .unwrap()
+    else {
+        panic!("expected a confirmed durable revoke");
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&confirmation.bytes).unwrap()["outcome"],
+        "revoked"
+    );
+    assert_eq!(f.list(None, 22), [applied_row(&direct, 21, None)]);
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 22),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(f.local_removals(), 2);
+    assert!(f.list(None, 22).is_empty());
+
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    let assert_retained =
+        |f: &Fixture| {
+            let pairs = f
+                .store
+                .with_fleet_record_read(|tx| {
+                    crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, 23)
+                })
+                .unwrap();
+            assert!(
+            pairs.iter().map(|grant| grant.key.id.as_str()).eq([direct.id.as_str()]),
+            "machine-change cleanup revived the durable pair or left the direct-only pair narrowed"
+        );
+            assert_eq!(f.list(None, 23), [applied_row(&direct, 21, None)]);
+            assert_eq!(f.local_removals(), 1);
+            let retained: (String, String, String) = f
+                .intent_db()
+                .query_row(
+                    "SELECT p.fleet_id,p.grant_id,p.row_key FROM grant_revoke_narrowed_pairs p
+             JOIN fleet_local_removals r USING (grant_id,row_key)
+             WHERE p.account = ?1 AND p.revoke_id = ?2",
+                    rusqlite::params![request.account, request.revoke_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(retained, (FLEET.into(), durable.id.clone(), ROW_KEY.into()));
+            let refused: i64 = f
+                .intent_db()
+                .query_row(
+                    "SELECT count(*) FROM fleet_local_revoke_intents WHERE state = 'refused'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(refused, 2);
+        };
+    assert_retained(&f);
+    drop(f.store);
+    f.store = reopen(&storage);
+    assert_retained(&f);
 }
 
 #[tokio::test]

@@ -35,7 +35,7 @@ use crate::envelope::{open as envelope_open, RecordBinding};
 use crate::key::{KeyId, MasterKey};
 use crate::oauth::OAuthCredential;
 use crate::record::{CredentialKind, VaultRecord};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 
 /// What a single record's decrypted contents say about its future.
@@ -246,14 +246,17 @@ pub fn static_past_declared_expiry(expires_at_ms: Option<i64>, now_ms: i64) -> b
 /// `None` covers both a store predating the anchor row and any read failure; the caller
 /// then falls back to a plain resolve, which fails closed with its own message.
 pub fn read_db_key_id_read_only(conn: &Connection) -> Option<KeyId> {
-    let hex: String = conn
-        .query_row(
-            "SELECT key_id FROM vault_secrets WHERE name = '__vault_audit_key__'",
-            [],
-            |r| r.get(0),
-        )
-        .ok()?;
+    let hex = read_db_key_id_hex(conn).ok()??;
     KeyId::from_hex(&hex)
+}
+
+pub(crate) fn read_db_key_id_hex(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT key_id FROM vault_secrets WHERE name = ?1",
+        [crate::store::AUDIT_KEY_SECRET_NAME],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Open a vault's store read-only, taking no lease.

@@ -1801,12 +1801,27 @@ These findings do not apply changes automatically.
 Every durable mutation is recorded in a tamper-evident, HMAC-keyed audit chain.
 
 ```sh
-ck auth verify-audit    # safe while the daemon runs
-ck auth audit           # safe while the daemon runs
+ck auth verify-audit         # audit chain only
+ck auth verify-audit --store # SQLite and the audit chain in one live snapshot
+ck auth audit                # list audit entries
 ```
 
-`verify-audit` takes no lease, so it runs against a live vault. Four outcomes, deliberately
-distinct; the middle two are configuration problems, not tampering:
+`verify-audit` takes no writer lease, so it runs against a live vault. Use `--store`
+after an unexpected shutdown when you want to check more than the chain. It runs
+SQLite `quick_check` and checks the audit chain against the same read-only snapshot,
+including committed writes still in the WAL. It reports each check separately and
+exits nonzero unless both pass. If a master-key rotation races the check, run it again.
+
+`database check: ok` means SQLite completed its structural check; `quick_check`
+does not compare every index with its table. If SQLite reports damage, change
+nothing and send a report from [`ck doctor`](#ck-doctor) first. The standalone
+module command is `ck-claustrum doctor check --json`.
+`database check: could not run` means the check did not
+finish, not that SQLite confirmed damage or found the store sound. Neither form
+of `verify-audit` can detect missing entries at the end of the chain without an
+[independent record of the last entry](#detecting-a-truncated-chain).
+
+Audit outcomes include:
 
 | outcome | meaning |
 |---------|---------|
@@ -1814,14 +1829,6 @@ distinct; the middle two are configuration problems, not tampering:
 | `audit chain BROKEN at seq N` | the chain fails at N; inspect from there |
 | `no master key slot holds the key this vault is sealed under` | wrong key or wrong vault, not tampering |
 | `this vault has no audit key` | nothing to verify against; not an empty chain |
-
-The chain is tamper-evident against edits, reorders and inserts, but not against
-TRUNCATION: an attacker with write access can delete a suffix and the prefix still verifies.
-Detecting that needs an external anchor. The running daemon publishes the global tip in its
-health body as `auditSeq` and `auditTipMac`; a witness that records the pair over time
-detects truncation. The check is not "the sequence never decreases": a truncation followed by
-fresh appends returns the sequence to an old value, and only the MAC at that sequence differs.
-The MAC observed at a given sequence must be stable forever.
 
 `audit` lists entries (seq, op, credential, actor, any alarm, and the payload
 hash when the row carries one), lease-free. A flagged row prints its reason in
@@ -1831,6 +1838,16 @@ are the detection signals. A `sign` row carries the signed bytes' plain SHA-256
 (lowercase hex) as its final column, so an operator script can compare it with
 the challenge bytes and use `ck auth sign --audit-seq` to identify the row. An
 alarm row is a durable record surfaced on demand, not a live notification.
+
+#### Detecting a truncated chain
+
+The chain is tamper-evident against edits, reorders and inserts, but not against
+TRUNCATION: an attacker with write access can delete a suffix and the prefix still verifies.
+Detecting that needs an external anchor. The running daemon publishes the global tip in its
+health body as `auditSeq` and `auditTipMac`; a witness that records the pair over time
+detects truncation. The check is not "the sequence never decreases": a truncation followed by
+fresh appends returns the sequence to an old value, and only the MAC at that sequence differs.
+The MAC observed at a given sequence must be stable forever.
 
 ### Why a credential stopped working
 

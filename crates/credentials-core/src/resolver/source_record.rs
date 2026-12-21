@@ -133,12 +133,24 @@ fn key_source_for_platform(
     env_path: Option<&Path>,
     platform: &str,
 ) -> Result<KeySource, MasterKeyError> {
+    select_source(data_dir, flag_path, env_path, platform, || {
+        store_was_keyed(data_dir)
+    })
+}
+
+fn select_source(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    was_keyed: impl FnOnce() -> Result<bool, MasterKeyError>,
+) -> Result<KeySource, MasterKeyError> {
     if let Some(source) = recorded_or_requested_source(data_dir, flag_path, env_path)? {
         return Ok(source);
     }
     // Bootstrap opens the database before provisioning a key. Only the sealed
     // audit-key row proves that an unrecorded store was ever opened with a key.
-    if store_was_keyed(data_dir)? {
+    if was_keyed()? {
         Ok(KeySource::Keychain)
     } else {
         Ok(super::native_source_for(platform))
@@ -242,12 +254,7 @@ fn inspect_store<T>(
     inspect: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> Result<Option<T>, MasterKeyError> {
     let path = data_dir.join("store.db");
-    let inspection_error = |error: &dyn std::fmt::Display| {
-        MasterKeyError::KeySourceInvalid(format!(
-            "cannot determine whether {} was keyed: {error}",
-            path.display()
-        ))
-    };
+    let inspection_error = |error: &dyn std::fmt::Display| inspection_error(&path, error);
     if !path.try_exists().map_err(|e| inspection_error(&e))? {
         return Ok(None);
     }
@@ -261,10 +268,33 @@ fn inspect_store<T>(
     run().map(Some).map_err(|e| inspection_error(&e))
 }
 
+fn inspection_error(path: &Path, error: &dyn std::fmt::Display) -> MasterKeyError {
+    MasterKeyError::KeySourceInvalid(format!(
+        "cannot determine whether {} was keyed: {error}",
+        path.display()
+    ))
+}
+
 /// The entry points share environment handling as well as record parsing.
 pub fn key_source(data_dir: &Path, flag_path: Option<&Path>) -> Result<KeySource, MasterKeyError> {
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
     key_source_with_overrides(data_dir, flag_path, env_path.as_deref())
+}
+
+/// Select custody without opening another connection to inspect an unrecorded store.
+pub fn key_source_for_open_store(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    conn: &Connection,
+) -> Result<KeySource, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    select_source(
+        data_dir,
+        flag_path,
+        env_path.as_deref(),
+        std::env::consts::OS,
+        || has_audit_key(conn).map_err(|e| inspection_error(&data_dir.join("store.db"), &e)),
+    )
 }
 
 /// Select custody for online commands that must never open the store. A running

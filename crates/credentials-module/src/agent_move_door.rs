@@ -1,8 +1,5 @@
 use async_trait::async_trait;
-use cortexkit_role_agent_data::{
-    errors::{ErrorBody, RefusalCode},
-    Op,
-};
+use cortexkit_role_agent_data::errors::{ErrorBody, ParticipantFailedDetail, RefusalCode};
 use credentials_core::store::agent_moves::{session_ref, ItemBytes};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -24,6 +21,7 @@ pub(super) struct Engram<'a>(pub Option<&'a OutboundClient>);
 impl Door for Engram<'_> {
     async fn call(&self, method: &str, params: Value) -> Result<Value, ErrorBody> {
         let client = self.0.ok_or_else(unavailable)?;
+        let cut_bound_read = method == "session.read" && params.get("cutId").is_some();
         let call = RouteCall {
             target: RouteTarget::InternalService {
                 module_id: "engram".into(),
@@ -32,21 +30,26 @@ impl Door for Engram<'_> {
             prelude: None,
             request: json!({"method":method,"params":params}),
         };
-        match client
+        client
             .call(
                 "claustrum-agent-session-door",
                 call,
                 Duration::from_secs(30),
             )
             .await
-        {
-            Ok(value) => Ok(value),
-            Err(OutboundError::ModuleRefused {
-                refusal: Some(value),
-                ..
-            }) => Err(serde_json::from_value(value).unwrap_or_else(|_| unavailable())),
-            Err(_) => Err(unavailable()),
+            .map_err(|error| decode_door_error(error, cut_bound_read))
+    }
+}
+
+pub(super) fn decode_door_error(error: OutboundError, cut_bound_read: bool) -> ErrorBody {
+    match error {
+        OutboundError::ModuleRefused {
+            refusal: Some(value),
+            ..
+        } if !cut_bound_read || value.is_object() => {
+            serde_json::from_value(value).unwrap_or_else(|_| unavailable())
         }
+        _ => unavailable(),
     }
 }
 
@@ -57,13 +60,33 @@ pub(super) fn unavailable() -> ErrorBody {
     )
 }
 
-fn read_failure(op: Op, mismatch: bool) -> ErrorBody {
-    let code = if op == Op::Import && mismatch {
-        RefusalCode::DigestMismatch
-    } else {
-        RefusalCode::CutNotReady
-    };
-    ErrorBody::new(code, "The GitHub App cut bytes could not be verified")
+pub(super) fn cut_not_ready() -> ErrorBody {
+    ErrorBody::new(
+        RefusalCode::CutNotReady,
+        "The Backup and Restore session door cannot serve the GitHub App cut yet",
+    )
+}
+
+pub(super) enum ReadFailure {
+    Retryable,
+    Integrity,
+    Rejected(String),
+}
+
+impl ReadFailure {
+    pub(super) fn import_refusal(self) -> ErrorBody {
+        match self {
+            Self::Retryable => cut_not_ready(),
+            Self::Integrity => ErrorBody::new(
+                RefusalCode::DigestMismatch,
+                "The GitHub App cut bytes could not be verified",
+            ),
+            Self::Rejected(reason) => ErrorBody::with_participant_failed_detail(
+                ParticipantFailedDetail::new(reason),
+                "The Backup and Restore session door refused the GitHub App cut read",
+            ),
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -156,11 +179,10 @@ pub(super) async fn cover(door: &dyn Door, cut: &str, item: &ItemBytes) -> Resul
 
 pub(super) async fn download(
     door: &dyn Door,
-    op: Op,
     cut: &str,
     stream_cut: &str,
     agent: &str,
-) -> Result<Option<ItemBytes>, ErrorBody> {
+) -> Result<Option<ItemBytes>, ReadFailure> {
     let session = session_ref(agent, stream_cut);
     let reply = match door
         .call(
@@ -170,33 +192,47 @@ pub(super) async fn download(
         .await
     {
         Ok(reply) => reply,
-        Err(error) if error.code.as_str() == "cut_item_missing" => return Ok(None),
-        Err(error) => {
-            return Err(read_failure(
-                op,
-                matches!(error.code.as_str(), "verify_failed" | "below_floor"),
-            ))
-        }
+        Err(error) => match error.code.as_str() {
+            // Only the absence of this computed App stream is authoritative.
+            "cut_item_missing" => return Ok(None),
+            "unavailable" | "cut_import_pending" | "lease_unavailable" => {
+                return Err(ReadFailure::Retryable);
+            }
+            "cut_digest_mismatch" | "verify_failed" => return Err(ReadFailure::Integrity),
+            // Keep the diagnostic useful without relaying text supplied by the door.
+            code @ ("cut_takeover_closed"
+            | "cut_not_published"
+            | "cut_range_not_local"
+            | "below_floor"
+            | "offset_out_of_range"
+            | "record_too_large"
+            | "invalid_request"
+            | "caller_forbidden"
+            | "stream_label_too_long"
+            | "response_too_large") => {
+                return Err(ReadFailure::Rejected(format!("session_door:{code}")));
+            }
+            _ => return Err(ReadFailure::Rejected("session_door:unknown_refusal".into())),
+        },
     };
-    let mismatch = || read_failure(op, true);
     let end = reply["streamEnd"]
         .as_u64()
         .filter(|n| *n > 0 && *n <= DOOR_RECORD_BYTES as u64)
-        .ok_or_else(mismatch)?;
+        .ok_or(ReadFailure::Integrity)?;
     if reply["floor"].as_u64() != Some(0)
         || reply["fromOffset"].as_u64() != Some(0)
         || reply["endOffset"].as_u64() != Some(end)
     {
-        return Err(mismatch());
+        return Err(ReadFailure::Integrity);
     }
     let text = reply["bytes"]
         .as_str()
         .filter(|text| text.len() as u64 == 2 * end)
-        .ok_or_else(mismatch)?;
-    let bytes = unhex(text).ok_or_else(mismatch)?;
+        .ok_or(ReadFailure::Integrity)?;
+    let bytes = unhex(text).ok_or(ReadFailure::Integrity)?;
     let digest = hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref());
     if reply["digest"].as_str() != Some(digest.as_str()) {
-        return Err(mismatch());
+        return Err(ReadFailure::Integrity);
     }
     Ok(Some(ItemBytes {
         agent: agent.into(),

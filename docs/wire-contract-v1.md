@@ -9289,14 +9289,28 @@ vault whose secret permission mode is `fleet`. Otherwise import refuses `partici
 with reason `bot_tokens_not_served_here` before the claim changes. A move with
 no App is unaffected. A missing epoch refuses `unavailable` on a move. A
 restore from an archive derives the stream's `sessionRef` from `sourceCutId`
-but sends the restore's current `cutId` on `session.read`. If the archived epoch
-is unavailable, import succeeds with `dropped: {"fleet_key_unavailable": 1}`;
-that Fonso restores without its App. An unreadable format refuses
-`incompatible_version`. Divergence compares App id and key digest, not
-vault-local row metadata. The role accepts `sourceCutId` only on archive
-`import`, `activate` and `abort`, not on `diverged`. An archive `diverged`
-request therefore cannot identify the original cut's vault stream. With no
-visible stream, `diverged` reports `advanced` if a local App exists and `at_cut`
+but sends the restore's current `cutId` on `session.read`.
+
+For cut-bound reads, a transport failure or a door refusal of `unavailable`,
+`cut_import_pending` or `lease_unavailable` returns retryable `cut_not_ready`.
+Only `cut_item_missing` confirms absence of the optional App stream identified
+by the request's computed `sessionRef`. All other door refusals, including
+`cut_not_published` and unfamiliar codes in well-formed error bodies, are
+terminal. On `import`, `cut_digest_mismatch`, `verify_failed` and malformed
+bytes in a decoded success reply return `digest_mismatch`. Other terminal
+refusals return `participant_failed` with a fixed reason that does not copy
+door messages or details. Import stages nothing if a read fails. On `diverged`,
+terminal read failures mark only the affected refs `unknown`; other refs are
+compared and returned in request order. An unsupported App format still returns
+`incompatible_version` on either operation.
+
+If the archived epoch is unavailable, import succeeds with
+`dropped: {"fleet_key_unavailable": 1}`; that Fonso restores without its App.
+Divergence compares App id and key digest, not vault-local row metadata. The
+role accepts `sourceCutId` only on archive `import`, `activate` and `abort`,
+not on `diverged`. An archive `diverged` request therefore cannot identify the
+original cut's vault stream. When the door confirms the computed stream is
+absent, `diverged` reports `advanced` if a local App exists and `at_cut`
 otherwise. Import still checks for conflicts with the archived App before
 staging it.
 

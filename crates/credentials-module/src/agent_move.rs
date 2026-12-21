@@ -7,7 +7,8 @@ use std::{
 
 use cortexkit_role_agent_data::{
     errors::{may_refuse, ErrorBody, RefusalCode},
-    request::Request,
+    refs::Refs,
+    request::{CutRequest, Request},
     ADMITTED_CALLER, REQUIRED_OPS, SERVICE_ID,
 };
 use credentials_core::store::{
@@ -183,6 +184,48 @@ async fn with_store<T: Send + 'static>(
         .map_err(|_| door::unavailable())?
 }
 
+async fn diverged(
+    request: &CutRequest,
+    store: &Arc<EncryptedStore>,
+    door: &dyn Door,
+) -> Result<Value, ErrorBody> {
+    let cut = request.cut_id.as_str();
+    let mut items = Vec::new();
+    let mut comparable = Vec::new();
+    let mut refs = vec![json!({"state":"unknown"}); request.refs.len()];
+    for (index, entry) in request.refs.iter().enumerate() {
+        // Diverged cannot name an archive's original cut. Compare only the
+        // streams that the door can read or confirms are absent in this cut.
+        match door::download(door, cut, cut, &entry.r#ref).await {
+            Ok(item) => {
+                items.extend(item);
+                comparable.push((index, entry.clone()));
+            }
+            Err(door::ReadFailure::Retryable) => return Err(door::cut_not_ready()),
+            Err(door::ReadFailure::Integrity | door::ReadFailure::Rejected(_)) => (),
+        }
+    }
+    if !comparable.is_empty() {
+        let (positions, compared_refs): (Vec<_>, Vec<_>) = comparable.into_iter().unzip();
+        let mut comparison = request.clone();
+        comparison.refs = Refs::new(compared_refs).map_err(|_| invalid_request())?;
+        let mut reply = with_store(store, Request::Diverged(comparison), move |store, req| {
+            store.agent_move_diverged(req, &items)
+        })
+        .await?;
+        let Value::Array(compared) = std::mem::take(&mut reply["refs"]) else {
+            return Err(door::unavailable());
+        };
+        if compared.len() != positions.len() {
+            return Err(door::unavailable());
+        }
+        for (index, entry) in positions.into_iter().zip(compared) {
+            refs[index] = entry;
+        }
+    }
+    Ok(json!({"refs":refs}))
+}
+
 async fn execute(
     request: Request,
     store: &Arc<EncryptedStore>,
@@ -272,45 +315,34 @@ async fn execute(
                 }
             }
         }
-        Request::Diverged(r) | Request::Import(r) => {
-            let op = request.op();
-            if matches!(request, Request::Import(_)) {
-                if let Some(reply) = with_store(
-                    store,
-                    request.clone(),
-                    EncryptedStore::agent_move_import_replay,
-                )
-                .await?
-                {
-                    return Ok(reply);
-                }
+        Request::Diverged(r) => diverged(r, store, door).await,
+        Request::Import(r) => {
+            if let Some(reply) = with_store(
+                store,
+                request.clone(),
+                EncryptedStore::agent_move_import_replay,
+            )
+            .await?
+            {
+                return Ok(reply);
             }
             let cut = r.cut_id.as_str();
             // Archive import names the original stream, but reads it from the restore's cut.
-            // The role does not allow sourceCutId on diverged.
             let stream_cut = r.source_cut_id.as_ref().map_or(cut, |id| id.as_str());
             let mut items = Vec::new();
             for entry in r.refs.as_slice() {
-                if let Some(item) = door::download(door, op, cut, stream_cut, &entry.r#ref).await? {
-                    items.push(item);
-                }
+                items.extend(
+                    door::download(door, cut, stream_cut, &entry.r#ref)
+                        .await
+                        .map_err(door::ReadFailure::import_refusal)?,
+                );
             }
-            let hold = if matches!(request, Request::Import(_)) {
-                Some(
-                    moves
-                        .begin_import(agents(&request), cut, !items.is_empty())
-                        .map_err(blocked_refusal)?,
-                )
-            } else {
-                None
-            };
+            let hold = moves
+                .begin_import(agents(&request), cut, !items.is_empty())
+                .map_err(blocked_refusal)?;
             with_store(store, request, move |store, req| {
                 let _hold = hold;
-                if matches!(req, Request::Import(_)) {
-                    store.agent_move_import(req, &items)
-                } else {
-                    store.agent_move_diverged(req, &items)
-                }
+                store.agent_move_import(req, &items)
             })
             .await
         }

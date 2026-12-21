@@ -1,4 +1,5 @@
 use super::*;
+use crate::federation::OutboundError;
 use cortexkit_role_agent_data::{errors::allowed_refusals, Op};
 use cortexkit_role_llm_runner::{session_ref, SessionIdentity};
 use credentials_core::store::agent_moves::fixtures;
@@ -15,6 +16,8 @@ struct DoorData {
     admitted: BTreeMap<String, String>,
     cuts: BTreeMap<String, BTreeMap<String, String>>,
     read_requests: Vec<Value>,
+    read_overrides: BTreeMap<String, Result<Value, OutboundError>>,
+    import_pending: bool,
     fail_cover_once: bool,
 }
 
@@ -30,6 +33,25 @@ fn digest(text: &str) -> String {
         .collect()
 }
 
+fn read_reply(bytes: &str) -> Value {
+    let end = bytes.len() / 2;
+    json!({"bytes":bytes,"fromOffset":0,"endOffset":end,"streamEnd":end,"floor":0,"digest":digest(bytes)})
+}
+
+fn door_refusal(body: Value) -> OutboundError {
+    OutboundError::ModuleRefused {
+        code: body["code"].as_str().unwrap_or("unrecognised").into(),
+        message: "synthetic outbound error".into(),
+        refusal: Some(body),
+    }
+}
+
+fn read_refusal(code: &str) -> OutboundError {
+    door_refusal(
+        json!({"code":code,"message":"door diagnostics","detail":{"ref":"not for callers"}}),
+    )
+}
+
 impl OfflineDoor {
     fn seal(&self, cut: &str) {
         let mut data = self.0.lock().unwrap();
@@ -41,6 +63,11 @@ impl OfflineDoor {
         let mut data = self.0.lock().unwrap();
         let items = data.cuts[archive].clone();
         data.cuts.insert(cut.into(), items);
+    }
+
+    fn override_read(&self, agent: &str, reply: Result<Value, OutboundError>) {
+        let session = agent_moves::session_ref(agent, fixtures::CUT);
+        self.0.lock().unwrap().read_overrides.insert(session, reply);
     }
 }
 
@@ -72,30 +99,55 @@ impl Door for OfflineDoor {
                 assert_eq!(params["fromOffset"], 0);
                 data.read_requests.push(params.clone());
                 let bytes = if let Some(cut) = params["cutId"].as_str() {
-                    data.cuts
+                    let decode_refusal = |error| door::decode_door_error(error, true);
+                    if let Some(reply) = data.read_overrides.get(session) {
+                        return reply.clone().map_err(decode_refusal);
+                    }
+                    let items = data
+                        .cuts
                         .get(cut)
-                        .ok_or_else(|| {
-                            ErrorBody::new(
-                                RefusalCode::from_code("cut_not_published"),
-                                "not sealed",
-                            )
-                        })?
-                        .get(session)
+                        .ok_or_else(|| decode_refusal(read_refusal("cut_not_published")))?;
+                    if data.import_pending {
+                        return Err(decode_refusal(read_refusal("cut_import_pending")));
+                    }
+                    items.get(session)
                 } else {
                     data.admitted.get(session)
                 }
                 .ok_or_else(|| {
-                    ErrorBody::new(RefusalCode::from_code("cut_item_missing"), "no App stream")
+                    door::decode_door_error(
+                        read_refusal("cut_item_missing"),
+                        params.get("cutId").is_some(),
+                    )
                 })?;
                 let end = bytes.len() / 2;
                 assert!(params["limit"].as_u64().unwrap() >= end as u64);
-                Ok(
-                    json!({"bytes":bytes,"fromOffset":0,"endOffset":end,"streamEnd":end,"floor":0,"digest":digest(bytes)}),
-                )
+                Ok(read_reply(bytes))
             }
             _ => panic!("unexpected door method {method}"),
         }
     }
+}
+
+async fn run_move(
+    door: &dyn Door,
+    store: &Arc<EncryptedStore>,
+    op: Op,
+    params: Value,
+) -> Result<Value, ErrorBody> {
+    let body = json!({"method":op.method(),"params":params});
+    let result = dispatch(
+        &serde_json::to_vec(&body).unwrap(),
+        store,
+        &PolicyTokens::default(),
+        &AgentAppWrites::default(),
+        door,
+    )
+    .await;
+    if let Err(error) = &result {
+        assert!(allowed_refusals(op).contains(&error.code));
+    }
+    result
 }
 
 async fn record(
@@ -113,20 +165,9 @@ async fn record(
         _ => fixtures::request(op, cut, extra).params(),
     };
     let body = json!({"method":op.method(),"params":params});
-    let value = match dispatch(
-        &serde_json::to_vec(&body).unwrap(),
-        store,
-        &PolicyTokens::default(),
-        &AgentAppWrites::default(),
-        door,
-    )
-    .await
-    {
+    let value = match run_move(door, store, op, params).await {
         Ok(reply) => json!({"result":reply}),
-        Err(error) => {
-            assert!(allowed_refusals(op).contains(&error.code));
-            json!({"error":error})
-        }
+        Err(error) => json!({"error":error}),
     };
     samples.push(json!({"side":side,"request":body,"reply":value}));
     value
@@ -469,6 +510,259 @@ async fn agent_move_prepare_resumes_the_same_ciphertext_after_lost_coverage_repl
         .await,
         retry
     );
+}
+
+async fn published_app_cut() -> OfflineDoor {
+    let (_surface, source, _db, _root) = crate::tests::tmp_surface_with_store(158);
+    source
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    fixtures::provision(&source);
+    let door = OfflineDoor::default();
+    for op in [Op::Prepare, Op::Export] {
+        run_move(&door, &source, op, move_params(&[fixtures::AGENT]))
+            .await
+            .unwrap();
+    }
+    door.seal(fixtures::CUT);
+    door
+}
+
+fn move_params(agents: &[&str]) -> Value {
+    let refs: Vec<_> = agents
+        .iter()
+        .map(|agent| json!({"ref_kind":"agent","ref":agent}))
+        .collect();
+    json!({"cutId":fixtures::CUT,"refs":refs})
+}
+
+async fn assert_no_import(door: &OfflineDoor, target: &Arc<EncryptedStore>) {
+    assert_eq!(
+        run_move(door, target, Op::Status, move_params(&[fixtures::AGENT]))
+            .await
+            .unwrap(),
+        json!({"step":"none"})
+    );
+    assert!(!target.github_app_present(fixtures::APP_ID).unwrap());
+    assert!(!target.github_app_creation_check(fixtures::AGENT).unwrap());
+}
+
+#[tokio::test]
+async fn agent_move_terminal_door_refusals_do_not_stage_or_retry() {
+    let (_surface, target, _db, _root) = crate::tests::tmp_surface_with_store(159);
+    target
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    let door = published_app_cut().await;
+    for (code, expected) in [
+        ("cut_not_published", RefusalCode::ParticipantFailed),
+        ("cut_takeover_closed", RefusalCode::ParticipantFailed),
+        ("cut_range_not_local", RefusalCode::ParticipantFailed),
+        ("below_floor", RefusalCode::ParticipantFailed),
+        ("offset_out_of_range", RefusalCode::ParticipantFailed),
+        ("record_too_large", RefusalCode::ParticipantFailed),
+        ("invalid_request", RefusalCode::ParticipantFailed),
+        ("caller_forbidden", RefusalCode::ParticipantFailed),
+        ("stream_label_too_long", RefusalCode::ParticipantFailed),
+        ("response_too_large", RefusalCode::ParticipantFailed),
+        ("future_door_code", RefusalCode::ParticipantFailed),
+        ("cut_digest_mismatch", RefusalCode::DigestMismatch),
+        ("verify_failed", RefusalCode::DigestMismatch),
+    ] {
+        door.override_read(fixtures::OTHER_AGENT, Err(read_refusal(code)));
+        let params = move_params(&[fixtures::AGENT, fixtures::OTHER_AGENT]);
+        door.0.lock().unwrap().read_requests.clear();
+        let error = run_move(&door, &target, Op::Import, params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected, "{code}");
+        assert!(!error.code.retryable(), "{code}");
+        assert!(!error.message.contains("door diagnostics"), "{code}");
+        let detail = match (expected, code) {
+            (RefusalCode::ParticipantFailed, "future_door_code") => {
+                Some(json!({"reason":"session_door:unknown_refusal"}))
+            }
+            (RefusalCode::ParticipantFailed, _) => {
+                Some(json!({"reason":format!("session_door:{code}")}))
+            }
+            _ => None,
+        };
+        assert_eq!(error.detail, detail, "{code}");
+        {
+            let data = door.0.lock().unwrap();
+            let sessions: Vec<_> = data
+                .read_requests
+                .iter()
+                .map(|r| &r["sessionRef"])
+                .collect();
+            assert_eq!(
+                sessions,
+                [
+                    &json!(agent_moves::session_ref(fixtures::AGENT, fixtures::CUT)),
+                    &json!(agent_moves::session_ref(
+                        fixtures::OTHER_AGENT,
+                        fixtures::CUT
+                    )),
+                ]
+            );
+        }
+        assert_no_import(&door, &target).await;
+        assert_eq!(
+            run_move(&door, &target, Op::Diverged, params)
+                .await
+                .unwrap(),
+            json!({"refs":[{"state":"at_cut"},{"state":"unknown"}]}),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_move_read_byte_integrity_and_unsupported_format_remain_distinct() {
+    let (_surface, target, _db, _root) = crate::tests::tmp_surface_with_store(160);
+    let door = OfflineDoor::default();
+    let params = move_params(&[fixtures::AGENT]);
+    for (field, invalid) in [
+        ("streamEnd", Value::Null),
+        ("fromOffset", json!(1)),
+        ("floor", json!(1)),
+        ("endOffset", json!(0)),
+        ("bytes", json!("0")),
+        ("bytes", json!("zz")),
+        ("digest", json!(digest("01"))),
+    ] {
+        let mut reply = read_reply("00");
+        reply[field] = invalid;
+        door.override_read(fixtures::AGENT, Ok(reply));
+        let error = run_move(&door, &target, Op::Import, params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, RefusalCode::DigestMismatch, "{field}");
+        assert_eq!(
+            run_move(&door, &target, Op::Diverged, params.clone())
+                .await
+                .unwrap(),
+            json!({"refs":[{"state":"unknown"}]}),
+            "{field}"
+        );
+        assert_no_import(&door, &target).await;
+    }
+    door.override_read(fixtures::AGENT, Ok(read_reply("00")));
+    for op in [Op::Diverged, Op::Import] {
+        let error = run_move(&door, &target, op, params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, RefusalCode::IncompatibleVersion);
+    }
+    assert_no_import(&door, &target).await;
+}
+
+#[tokio::test]
+async fn agent_move_reads_retry_while_the_published_cut_is_import_pending() {
+    let (_surface, target, _db, _root) = crate::tests::tmp_surface_with_store(161);
+    target
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    let door = published_app_cut().await;
+    let params = move_params(&[fixtures::AGENT, fixtures::OTHER_AGENT]);
+    door.0.lock().unwrap().import_pending = true;
+    for op in [Op::Diverged, Op::Import] {
+        let error = run_move(&door, &target, op, params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, RefusalCode::CutNotReady);
+        assert!(error.code.retryable());
+    }
+    assert_no_import(&door, &target).await;
+
+    door.0.lock().unwrap().import_pending = false;
+    assert_eq!(
+        run_move(&door, &target, Op::Diverged, params.clone())
+            .await
+            .unwrap(),
+        json!({"refs":[{"state":"at_cut"},{"state":"at_cut"}]})
+    );
+    let imported = run_move(&door, &target, Op::Import, params.clone())
+        .await
+        .unwrap();
+    let [item] = imported["items"].as_array().unwrap().as_slice() else {
+        panic!("a cut with one App must stage exactly one item");
+    };
+    assert_eq!(
+        item["sessionRef"],
+        agent_moves::session_ref(fixtures::AGENT, fixtures::CUT)
+    );
+    assert!(!target.github_app_present(fixtures::APP_ID).unwrap());
+    run_move(&door, &target, Op::Activate, params)
+        .await
+        .unwrap();
+    assert!(target.github_app_present(fixtures::APP_ID).unwrap());
+}
+
+#[tokio::test]
+async fn agent_move_unstructured_transport_and_transient_door_errors_are_retryable() {
+    let (_surface, target, _db, _root) = crate::tests::tmp_surface_with_store(162);
+    let door = OfflineDoor::default();
+    let params = move_params(&[fixtures::AGENT]);
+    for failure in [
+        read_refusal("unavailable"),
+        read_refusal("lease_unavailable"),
+        OutboundError::Unavailable("connection dropped".into()),
+        OutboundError::ModuleRefused {
+            code: "unrecognised".into(),
+            message: "unstructured".into(),
+            refusal: None,
+        },
+        door_refusal(json!({"code":"cut_item_missing"})),
+        door_refusal(json!(["cut_item_missing", "not an ERROR object"])),
+    ] {
+        door.override_read(fixtures::AGENT, Err(failure));
+        for op in [Op::Diverged, Op::Import] {
+            let error = run_move(&door, &target, op, params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, RefusalCode::CutNotReady);
+            assert!(error.code.retryable());
+        }
+        assert_no_import(&door, &target).await;
+    }
+}
+
+#[tokio::test]
+async fn agent_move_diverged_preserves_adjacent_comparisons_and_optional_absence() {
+    const EMPTY_AGENT: &str = "agent_0000000000000001";
+    let (_surface, target, _db, _root) = crate::tests::tmp_surface_with_store(163);
+    target
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    fixtures::provision(&target);
+    let door = published_app_cut().await;
+    door.override_read(
+        fixtures::OTHER_AGENT,
+        Err(read_refusal("cut_takeover_closed")),
+    );
+    let params = move_params(&[EMPTY_AGENT, fixtures::OTHER_AGENT, fixtures::AGENT]);
+    assert_eq!(
+        run_move(&door, &target, Op::Diverged, params.clone())
+            .await
+            .unwrap(),
+        json!({"refs":[{"state":"at_cut"},{"state":"unknown"},{"state":"at_cut"}]})
+    );
+
+    door.override_read(fixtures::AGENT, Err(read_refusal("cut_item_missing")));
+    let reply = run_move(&door, &target, Op::Diverged, params)
+        .await
+        .unwrap();
+    assert_eq!(reply["refs"].as_array().unwrap().len(), 3);
+    assert_eq!(reply["refs"][0], json!({"state":"at_cut"}));
+    assert_eq!(reply["refs"][1], json!({"state":"unknown"}));
+    assert_eq!(reply["refs"][2]["state"], "advanced");
+    let params = move_params(&[fixtures::AGENT]);
+    let error = run_move(&door, &target, Op::Import, params)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, RefusalCode::LocalAdvanced);
+    assert!(target.github_app_present(fixtures::APP_ID).unwrap());
 }
 
 #[tokio::test]

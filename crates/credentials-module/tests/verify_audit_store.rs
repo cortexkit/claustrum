@@ -220,19 +220,19 @@ fn verify_store_reports_unrelated_page_damage_without_suppressing_intact_audit()
 }
 
 #[test]
-fn verify_store_reports_sqlite_execution_error_without_suppressing_intact_audit() {
+fn verify_store_reports_damage_that_stops_quick_check_without_suppressing_intact_audit() {
     let vault = Vault::new("unreadable-page");
     let (copy_dir, _) = damage_unrelated_leaf(&vault, |leaf| {
         // An invalid page type makes quick_check abort, but the audit pages are readable.
         leaf[0] = 0;
     });
-    let unfinished = vault.run(&copy_dir, &["--store"]);
-    let stderr = String::from_utf8(unfinished.stderr).unwrap();
-    assert_eq!(unfinished.status.code(), Some(1), "{stderr}");
-    assert_eq!(unfinished.stdout, b"audit chain verified: intact\n");
+    let damaged = vault.run(&copy_dir, &["--store"]);
+    let stderr = String::from_utf8(damaged.stderr).unwrap();
+    assert_eq!(damaged.status.code(), Some(1), "{stderr}");
+    assert_eq!(damaged.stdout, b"audit chain verified: intact\n");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(
-        stderr.starts_with("database check: could not run: "),
+        stderr.starts_with("database check: SQLite reported damage: "),
         "{stderr}"
     );
     assert!(
@@ -332,14 +332,14 @@ fn verify_store_reports_a_missing_audit_key_without_suppressing_sqlite() {
 fn verify_store_distinguishes_unfinished_sqlite_checks_from_reported_damage() {
     let vault = Vault::new("malformed-file");
     fs::write(vault.db(), b"this is not SQLite".repeat(128)).unwrap();
-    let unfinished = vault.check();
-    let stderr = String::from_utf8(unfinished.stderr).unwrap();
-    assert_eq!(unfinished.status.code(), Some(1), "{stderr}");
-    assert!(unfinished.stdout.is_empty());
+    let not_sqlite = vault.check();
+    let stderr = String::from_utf8(not_sqlite.stderr).unwrap();
+    assert_eq!(not_sqlite.status.code(), Some(1), "{stderr}");
+    assert!(not_sqlite.stdout.is_empty());
     let lines: Vec<_> = stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{stderr}");
     assert!(
-        lines[0].starts_with("database check: could not run: "),
+        lines[0].starts_with("database check: SQLite reported damage: "),
         "{stderr}"
     );
     assert!(lines[1].starts_with("audit check: "), "{stderr}");

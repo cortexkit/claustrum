@@ -142,12 +142,16 @@ async fn desktop_token_key_local_create_is_atomic() {
             .len(),
         1
     );
-    let capabilities = crate::manifest("claustrum", None).capabilities.unwrap();
-    assert!(capabilities
-        .provides
-        .iter()
-        .any(|s| s == "token-key-local-create/v1"));
-    let output = json!({"capabilities":{"provides":capabilities.provides},"cases":cases});
+    // Record only this feature's capability, so adding another one to the vault
+    // doesn't change bytes that readers have pinned.
+    const CAPABILITY: &str = "token-key-local-create/v1";
+    let mut provides = crate::manifest("claustrum", None)
+        .capabilities
+        .unwrap()
+        .provides;
+    provides.retain(|capability| capability == CAPABILITY);
+    assert_eq!(provides, [CAPABILITY]);
+    let output = json!({"capabilities":{"provides":provides},"cases":cases});
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/token-key-local-create-v1/cases.json");
     let bytes = serde_json::to_string_pretty(&output).unwrap() + "\n";

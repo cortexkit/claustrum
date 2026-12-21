@@ -1,23 +1,7 @@
 {
   "capabilities": {
     "provides": [
-      "permissions/v1",
-      "operator-app/v1",
-      "peer-build/v1",
-      "flow-identity-scopes/v1",
-      "bind-no-project/v1",
-      "caller-attestation/v1",
-      "secret-use-query/v1",
-      "secret-use-credential/v1",
-      "token-key-local-create/v1",
-      "approval-key-rsa/v1",
-      "policy-token-action/v1",
-      "policy-token-mode/v1",
-      "installation-repositories/v1",
-      "flow-install-grants/v1",
-      "secret-flow-install-status/v1",
-      "fleet-record-sign/v1",
-      "doctor/v1"
+      "token-key-local-create/v1"
     ]
   },
   "cases": [

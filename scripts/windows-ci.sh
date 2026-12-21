@@ -11,20 +11,53 @@ windows_ci() {
     MINGW*|MSYS*|CYGWIN*) ;;
     *) fail "Windows CI lane refuses to run on this host" ;;
   esac
+  local shard="${CK_WINDOWS_CI_SHARD-}" offline=0
+  local test_packages=(--workspace)
+  # The full gate's Windows runner stays offline even if it inherits GitHub's environment.
+  if [[ "${GITHUB_ACTIONS:-}" != true || "${CK_WINDOWS_GATE_OFFLINE:-}" = 1 ]]; then
+    offline=1
+  fi
+  if [[ -n "${CK_WINDOWS_CI_SHARD+x}" ]]; then
+    case "$shard" in
+      # The module's dev-dependency enables core's test-support in a full workspace
+      # run. Keep that feature so core's feature-gated suites still run here.
+      core) test_packages+=(--exclude credentials-module --features credentials-core/test-support) ;;
+      module) test_packages=(-p credentials-module) ;;
+      *) fail "Invalid CK_WINDOWS_CI_SHARD: expected core or module" ;;
+    esac
+    [[ "$offline" = 0 && "${CARGO_NET_OFFLINE:-}" != true ]] ||
+      fail "CK_WINDOWS_CI_SHARD requires online GitHub Actions"
+  fi
   # CI invokes this Bash lane directly rather than through the motor launcher.
   # Preserve native paths on all child argv, including Cargo and Python probes.
   export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
   run_check "Windows setup" python3 scripts/windows-setup.py
   export CARGO_TERM_COLOR=always
   BUN=bun
-  local install_args=(--frozen-lockfile)
-  local offline=0
-  # Only GitHub CI can fetch dependencies. The full gate's Windows runner stays
-  # offline even if GitHub's environment is inherited; enabled Bun installs cannot
-  # fetch missing packages.
-  if [[ "${GITHUB_ACTIONS:-}" != true || "${CK_WINDOWS_GATE_OFFLINE:-}" = 1 ]]; then
-    offline=1
+  if [[ "$offline" = 1 ]]; then
     export CARGO_NET_OFFLINE=true
+  fi
+  if [[ "$shard" != module ]]; then
+    windows_pre_test_checks "$offline"
+  fi
+  WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
+    run_expect 1 "Test" cargo test --locked "${test_packages[@]}" --all-targets
+  [[ "$shard" != module ]] || return 0
+  run_check "Client without transport" windows_client_without_transport
+  run_expect 4 "Windows operator filesystem workflows" timeout 600 \
+    cargo test --locked -p credentials-module --features windows-runtime-test-seam \
+    --test windows_runtime -- --nocapture --test-threads=1
+  # The kill-9, rotation and login targets are Unix-gated; Windows runs the three
+  # migration-tool tests in key_verify_takes_nothing from this same CI invocation.
+  run_expect 3 "Security-conformance suite (crash-safety seams)" \
+    cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
+    --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
+}
+
+windows_pre_test_checks() {
+  local offline="$1"
+  local install_args=(--frozen-lockfile)
+  if [[ "$offline" = 1 ]]; then
     install_args+=(--offline)
   fi
   if [[ "$offline" = 0 || "$WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE" = 1 ]]; then
@@ -55,17 +88,6 @@ windows_ci() {
   run_check "Clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
   run_check "Clippy (conformance seams)" cargo clippy --locked --workspace --all-targets \
     --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
-  WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
-    run_expect 1 "Test" cargo test --locked --workspace --all-targets
-  run_check "Client without transport" windows_client_without_transport
-  run_expect 4 "Windows operator filesystem workflows" timeout 600 \
-    cargo test --locked -p credentials-module --features windows-runtime-test-seam \
-    --test windows_runtime -- --nocapture --test-threads=1
-  # The kill-9, rotation and login targets are Unix-gated; Windows runs the three
-  # migration-tool tests in key_verify_takes_nothing from this same CI invocation.
-  run_expect 3 "Security-conformance suite (crash-safety seams)" \
-    cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
-    --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 }
 
 # Rebuild Cargo/libtest notices from their metadata, not from whole output lines:

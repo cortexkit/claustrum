@@ -1176,10 +1176,14 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
     def test_landing_ci_matrix_and_required_macos_keychain_test(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
         job = workflow['jobs']['test']
-        runners = job['strategy']['matrix']['include']
-        self.assertCountEqual(runners, [
+        self.assertEqual(job['name'], 'Test (${{ matrix.label || matrix.os }})')
+        self.assertEqual(job['runs-on'], '${{ matrix.runner }}')
+        matrix = job['strategy']['matrix']
+        self.assertEqual(set(matrix), {'include'})
+        self.assertCountEqual(matrix['include'], [
             {'os': 'ubuntu', 'runner': 'ubuntu-latest'},
-            {'os': 'windows', 'runner': 'windows-latest'},
+            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'core'},
+            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'module', 'label': 'windows-module'},
             {'os': 'macos', 'runner': 'macos-latest'},
         ])
         steps = {step.get('name'): step for step in job['steps']}

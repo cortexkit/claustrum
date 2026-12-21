@@ -24,6 +24,15 @@ def module(name, path):
     return result
 
 
+def windows_env(github, forced, shard=None, **extra):
+    env = dict(os.environ, GITHUB_ACTIONS=github, CK_WINDOWS_GATE_OFFLINE=forced,
+               CARGO_NET_OFFLINE="", WINDOWS_CARGO_TEST_PROGRESS="")
+    env.pop("CK_WINDOWS_CI_SHARD", None)
+    if shard is not None:
+        env["CK_WINDOWS_CI_SHARD"] = shard
+    return dict(env, **extra)
+
+
 class WindowsLane(unittest.TestCase):
     def test_windows_setup_uses_installed_bun_1_versions_without_installing(self):
         setup = module("windows_setup", "scripts/windows-setup.py")
@@ -54,7 +63,11 @@ class WindowsLane(unittest.TestCase):
     def test_windows_ci_and_gate_use_only_the_shared_windows_commands(self):
         workflow = module("workflow_gates", "scripts/lib/workflow-gates.py").parse_workflow(
             str(ROOT / ".github/workflows/ci.yml"))
-        steps = workflow["jobs"]["test"]["steps"]
+        job = workflow["jobs"]["test"]
+        self.assertNotIn("if", job)
+        self.assertNotIn("continue-on-error", job)
+        self.assertEqual(job["strategy"]["fail-fast"], "false")
+        steps = job["steps"]
         # Unknown conditions refuse here: adding a new Windows run step must not
         # silently bypass the shared lane that the local gate runs.
         conditions = {None, "runner.os != 'Windows'", "runner.os == 'Windows'",
@@ -68,32 +81,39 @@ class WindowsLane(unittest.TestCase):
             if step.get("if") in (None, "runner.os == 'Windows'"):
                 run_steps.append(step)
         self.assertEqual([step["run"] for step in run_steps], ["bash scripts/gate.sh --lane windows-ci"])
+        self.assertEqual(run_steps[0]["if"], "runner.os == 'Windows'")
         self.assertEqual(run_steps[0]["shell"], "bash")
         self.assertEqual(run_steps[0]["timeout-minutes"], "100")
         self.assertNotIn("continue-on-error", run_steps[0])
+        self.assertEqual(run_steps[0]["env"], {"CK_WINDOWS_CI_SHARD": "${{ matrix.windows_shard }}"})
         driver = (ROOT / "scripts/gate-driver.py").read_text()
         self.assertIn('("Windows CI", remote_command("windows"), "Windows")', driver)
         bun_step = next(step for step in steps if step.get("uses") == "oven-sh/setup-bun@v2")
         self.assertEqual(bun_step["with"]["bun-version"].partition(".")[0], "1")
 
-    def windows_rows(self, github="false", forced="1", cache_available="1"):
+    def windows_probe(self, github="false", forced="1", cache_available="1", shard=None, **extra):
         # Spy at the command boundary, not on source text: shell quoting and
         # continuations must deliver the same argv to CI and the remote runner.
         spy = 'import json,sys; print(json.dumps(sys.argv[1:]))'
         shell = '''
+set -euo pipefail
 source scripts/windows-ci.sh
 WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE="$TEST_BUN_CACHE"
 uname() { echo MINGW64_NT; }
+fail() { printf '%s\\n' "$1"; exit 1; }
 run_check() { python3 -c "$SPY" check "$@"; }
 windows_git_check() { python3 -c "$SPY" git-check "$@"; }
 run_expect() { python3 -c "$SPY" expect "$@"; }
 windows_unchecked() { python3 -c "$SPY" unchecked "$@"; }
 windows_ci
 '''
-        result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True,
-                                env={**os.environ, "SPY": spy, "GITHUB_ACTIONS": github,
-                                     "CK_WINDOWS_GATE_OFFLINE": forced, "TEST_BUN_CACHE": cache_available},
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+        return subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True,
+                              env=windows_env(github, forced, shard, SPY=spy, TEST_BUN_CACHE=cache_available, **extra),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def windows_rows(self, **kwargs):
+        result = self.windows_probe(**kwargs)
+        self.assertEqual(result.returncode, 0, result.stdout)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def test_windows_command_order_features_environment_and_floors(self):
@@ -135,6 +155,34 @@ windows_ci
         self.assertEqual(floors["Windows operator filesystem workflows"], 4)
         self.assertEqual(floors["Security-conformance suite (crash-safety seams)"], 3)
 
+    def test_windows_ci_shards_partition_only_the_all_targets_test(self):
+        full = self.windows_rows(github="true", forced="")
+        full_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--workspace", "--all-targets"]
+        self.assertEqual(full.count(full_test), 1)
+        core = self.windows_rows(github="true", forced="", shard="core")
+        core_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--workspace",
+                     "--exclude", "credentials-module", "--features", "credentials-core/test-support", "--all-targets"]
+        self.assertEqual(core, [core_test if row == full_test else row for row in full])
+        module = self.windows_rows(github="true", forced="", shard="module")
+        self.assertEqual(module, [
+            ["check", "Windows setup", "python3", "scripts/windows-setup.py"],
+            ["expect", "1", "Test", "cargo", "test", "--locked", "-p", "credentials-module", "--all-targets"],
+        ])
+
+    def test_windows_ci_refuses_invalid_or_offline_shards_before_running_checks(self):
+        for shard in ("", "all", "CORE", "core module"):
+            with self.subTest(shard=shard):
+                result = self.windows_probe(github="true", forced="", shard=shard)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout.strip(), "Invalid CK_WINDOWS_CI_SHARD: expected core or module")
+        for shard in ("core", "module"):
+            for github, forced, cargo_offline in (("false", "", ""), ("true", "1", ""), ("true", "", "true")):
+                with self.subTest(shard=shard, github=github, forced=forced, cargo_offline=cargo_offline):
+                    result = self.windows_probe(github=github, forced=forced, shard=shard,
+                                                CARGO_NET_OFFLINE=cargo_offline)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout.strip(), "CK_WINDOWS_CI_SHARD requires online GitHub Actions")
+
     def test_missing_windows_bun_cache_skips_only_bun_but_ci_runs_them(self):
         labels = ("Bun install", "Bun build", "Bun typecheck", "Bun test packages")
         reason = "Windows jobs have no offline Bun cache yet; GitHub CI runs these"
@@ -164,7 +212,7 @@ windows_ci
 printf 'SUMMARY:%s\\n' "$GATE_UNCHECKED"
 '''
         result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, check=True,
-                                env={**os.environ, "GITHUB_ACTIONS": "true", "CK_WINDOWS_GATE_OFFLINE": "1"},
+                                env=windows_env("true", "1"),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(sum(line.startswith("ARM:") for line in result.stdout.splitlines()), 4)
         for label in ("Bun install", "Bun build", "Bun typecheck", "Bun test packages"):
@@ -225,9 +273,7 @@ windows_ci
         for github, forced, offline in (("false", "", True), ("true", "", False), ("true", "1", True)):
             with self.subTest(github=github, forced=forced):
                 result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, check=True,
-                                        env={**os.environ, "SPY": spy, "GITHUB_ACTIONS": github,
-                                             "CK_WINDOWS_GATE_OFFLINE": forced, "CARGO_NET_OFFLINE": "",
-                                             "RUSTUP_TOOLCHAIN": "preinstalled-toolchain"},
+                                        env=windows_env(github, forced, SPY=spy, RUSTUP_TOOLCHAIN="preinstalled-toolchain"),
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 row = json.loads(result.stdout)
                 self.assertEqual(row["args"], ["bun", "install", "--frozen-lockfile"] + (["--offline"] if offline else []))
@@ -245,15 +291,17 @@ windows_git_check() { :; }
 run_expect() { printf '%s:%s\\n' "$2" "${WINDOWS_CARGO_TEST_PROGRESS:-}"; }
 windows_ci
 '''
-        for github, forced, expected in (("true", "", "1"), ("false", "", "0"), ("true", "1", "0")):
-            with self.subTest(github=github, forced=forced):
+        for github, forced, shard, expected in (("true", "", None, "1"), ("false", "", None, "0"),
+                                               ("true", "1", None, "0"), ("true", "", "core", "1"),
+                                               ("true", "", "module", "1")):
+            with self.subTest(github=github, forced=forced, shard=shard):
                 result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, check=True,
-                                        env={**os.environ, "GITHUB_ACTIONS": github,
-                                             "CK_WINDOWS_GATE_OFFLINE": forced, "WINDOWS_CARGO_TEST_PROGRESS": ""},
+                                        env=windows_env(github, forced, shard),
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                self.assertEqual(result.stdout.splitlines(), [
+                full_expectations = [
                     "Windows Credential Manager round trips:", f"Test:{expected}",
-                    "Windows operator filesystem workflows:", "Security-conformance suite (crash-safety seams):"])
+                    "Windows operator filesystem workflows:", "Security-conformance suite (crash-safety seams):"]
+                self.assertEqual(result.stdout.splitlines(), [f"Test:{expected}"] if shard == "module" else full_expectations)
 
     def test_windows_target_junction_treats_paths_as_data(self):
         remote = module("gate_remote", "scripts/gate-remote.py")

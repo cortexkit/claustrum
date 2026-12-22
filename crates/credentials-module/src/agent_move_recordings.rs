@@ -4,7 +4,7 @@ use super::*;
 async fn agent_move_recorded_cut_replies_distinguish_absence_lag_and_terminal_failures() {
     let door = OfflineDoor::default();
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/engram-session-door-v1.1");
+        .join("tests/fixtures/engram-session-door-v1.2");
     for (name, expected) in [
         ("read-cut-import-pending", Some(RefusalCode::CutNotReady)),
         ("read-cut-item-missing", None),
@@ -17,9 +17,19 @@ async fn agent_move_recorded_cut_replies_distinguish_absence_lag_and_terminal_fa
             Some(RefusalCode::ParticipantFailed),
         ),
         (
-            "read-cut-not-published",
+            "read-cut-closed-released",
             Some(RefusalCode::ParticipantFailed),
         ),
+        (
+            "read-cut-closed-aborted",
+            Some(RefusalCode::ParticipantFailed),
+        ),
+        (
+            "read-cut-closed-source-aborted",
+            Some(RefusalCode::ParticipantFailed),
+        ),
+        // The door does not know this cut yet; a closed cut has its own code.
+        ("read-cut-not-published", Some(RefusalCode::CutNotReady)),
         (
             "read-cut-range-not-local",
             Some(RefusalCode::ParticipantFailed),

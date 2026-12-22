@@ -558,7 +558,6 @@ async fn agent_move_terminal_door_refusals_do_not_stage_or_retry() {
         .unwrap();
     let door = published_app_cut().await;
     for (code, expected) in [
-        ("cut_not_published", RefusalCode::ParticipantFailed),
         ("cut_takeover_closed", RefusalCode::ParticipantFailed),
         ("cut_range_not_local", RefusalCode::ParticipantFailed),
         ("below_floor", RefusalCode::ParticipantFailed),
@@ -710,6 +709,7 @@ async fn agent_move_unstructured_transport_and_transient_door_errors_are_retryab
     for failure in [
         read_refusal("unavailable"),
         read_refusal("lease_unavailable"),
+        read_refusal("cut_not_published"),
         OutboundError::Unavailable("connection dropped".into()),
         OutboundError::ModuleRefused {
             code: "unrecognised".into(),

@@ -9340,10 +9340,12 @@ restore from an archive derives the stream's `sessionRef` from `sourceCutId`
 but sends the restore's current `cutId` on `session.read`.
 
 For cut-bound reads, a transport failure or a door refusal of `unavailable`,
-`cut_import_pending` or `lease_unavailable` returns retryable `cut_not_ready`.
+`cut_import_pending`, `cut_not_published` or `lease_unavailable` returns
+retryable `cut_not_ready`. A caller must bound its retries: an unknown cut may
+never be published.
 Only `cut_item_missing` confirms absence of the optional App stream identified
 by the request's computed `sessionRef`. All other door refusals, including
-`cut_not_published` and unfamiliar codes in well-formed error bodies, are
+`cut_takeover_closed` and unfamiliar codes in well-formed error bodies, are
 terminal. On `import`, `cut_digest_mismatch`, `verify_failed` and malformed
 bytes in a decoded success reply return `digest_mismatch`. Other terminal
 refusals return `participant_failed` with a fixed reason that does not copy

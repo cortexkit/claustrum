@@ -195,13 +195,12 @@ pub(super) async fn download(
         Err(error) => match error.code.as_str() {
             // Only the absence of this computed App stream is authoritative.
             "cut_item_missing" => return Ok(None),
-            "unavailable" | "cut_import_pending" | "lease_unavailable" => {
+            "unavailable" | "cut_import_pending" | "cut_not_published" | "lease_unavailable" => {
                 return Err(ReadFailure::Retryable);
             }
             "cut_digest_mismatch" | "verify_failed" => return Err(ReadFailure::Integrity),
             // Keep the diagnostic useful without relaying text supplied by the door.
             code @ ("cut_takeover_closed"
-            | "cut_not_published"
             | "cut_range_not_local"
             | "below_floor"
             | "offset_out_of_range"

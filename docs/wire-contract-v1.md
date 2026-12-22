@@ -4529,6 +4529,8 @@ Read, Change, Send. Then show the labels of surviving actions not covered by
 those groups, ordered by action id and deduplicated. A fully migrated row reads
 `Read, Change, Send`. If one Send member is removed, show the remaining Send
 action labels instead of `Send`, unless another grant still covers that member.
+If one Read member is removed, the [fallback action](#fallback-kind) is not in
+effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
@@ -8597,6 +8599,7 @@ then the carried vocabulary), the vault checks in order:
     actions are the union of its explicit pairs and its resolved group members.
     A cancellation naming an action id removes all pairs with that id on the
     targeted row of that grant; suspending a pair removes only that exact pair.
+    A [fallback action](#fallback-kind) also needs every other read action on the row.
    The effective set considers only the current fleet and applies removals,
    replacement, expiry, holder and vocabulary checks, and local removals.
    Any one qualifying grant suffices even if another grant shares the row key.
@@ -8604,8 +8607,8 @@ then the carried vocabulary), the vault checks in order:
    only if ignoring the pause alone would allow the request. Otherwise a
    non-match returns `grant_not_in_effect`/`permanent`, even while paused.
 4. Check the scope. It contains exactly `[request.resource]` and the request
-   kind's `credential.github_permissions` from the release rule set used to
-   build the carried vocabulary. Other repositories or actions in the grant
+   kind's `credential.github_permissions` from the newest release rule set used to
+   build a carried vocabulary version. Other repositories or actions in the grant
    cannot widen the scope. The App credential must still be usable. No GitHub
    call occurs before these local checks pass. If the GitHub App permission
    check finds a required permission missing, the vault returns
@@ -8957,6 +8960,7 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
+| 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
 | 8 (still accepted) | `cortexkit-defaults-2026.12.5` | `github-2026.12.5.json` | `19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803` | 58 |
 | 7 (still accepted) | `cortexkit-defaults-2026.12.4` | `github-2026.12.4.json` | `c991bf642ae9751ccbfef499d6d4fee7fc9931cb28565308d5228b2151f22c21` | 56 |
@@ -8996,12 +9000,24 @@ a broad token. Release `cortexkit-defaults-2026.12.6` adds
 `GET /repos/{owner}/{repo}/pulls/{number}/comments` with optional `direction`,
 `page`, `per_page`, `since`, and `sort` parameters. It grants only
 `pull_requests: read`: listing a PR's review comments was the one bot read a day
-that still needed a broad token. Policies that cite an earlier release are
-still checked against its unchanged rules.
+that still needed a broad token. Release `cortexkit-defaults-2026.12.7` adds
+`github.repo.read_other`, a [fallback kind](#fallback-kind) for
+`GET /repos/{owner}/{repo}/{path*}` with any query, because every new read path had
+needed its own kind and a newly signed policy. It grants `actions`, `checks`,
+`contents`, `issues`, `metadata`, `pull_requests` and `statuses` at `read`. It is
+not the default yet, because policy readers that do not know the `fallback` member
+refuse the whole policy. Policies that cite an earlier release are still checked
+against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
 → `read`), or remove request alternatives. Other changes are refused as narrowing.
+Narrowing may remove the fallback kind, but it may not add the `fallback` member to
+a kind or remove it from one. While a policy keeps the fallback kind, every kind of
+the release with the same method and host and a path the fallback also fits must be
+present and unchanged; otherwise the signer refuses it as `NarrowedUnderFallback`.
+Without this rule, a read the owner removed or set to `once` could still be sent
+through the fallback. To narrow one of those reads, remove the fallback kind too.
 
 `hosts` and `redirect_hosts` are sorted, unique and disjoint arrays of exact lowercase
 DNS names. Each has at least two labels, each of 1–63 ASCII lowercase letters, digits
@@ -9010,7 +9026,9 @@ wildcards and IP literals are refused. Redirect hosts are for GET requests only 
 never receive a credential.
 
 A kind has the required members `kind` (a unique non-empty name), `class`, `approval`,
-`identity`, `credential`, `ownership`, `requests` and `consent`.
+`identity`, `credential`, `ownership`, `requests` and `consent`. It may also have
+`fallback`, whose only legal value is `true`. A kind without the member is an
+ordinary kind.
 
 - `class` is `read`, `speech`, `operator` or `denied`. `approval` is `none` or
   `once`; `operator` requires `once`. A `denied` kind only names a refusal, so it
@@ -9038,6 +9056,34 @@ non-denied kind. At least one leg is required. An action derives its class (the
 highest of `read` < `speech` < `operator`) and approval (the stricter of `none` and
 `once`) from all its legs, including optional ones. These values are not stored on
 the action.
+
+### Fallback kind
+
+A kind with `"fallback": true` takes a request only when no ordinary kind fits it. A
+rule set has at most one. It must have class `read`, approval `none`, null `ownership`
+and `consent`, and a credential whose permissions are all `read`. Its `requests` holds
+exactly one entry: a REST `GET` at `api.github.com` without `body`, whose path starts
+with `/repos/{owner}/{repo}/` and ends in a tail parameter.
+
+The enforcer tries the ordinary kinds first. If a request's path fits an ordinary
+kind but its query does not, the fallback takes the request. There is one exception:
+if the method, host and path fit an ordinary kind that the policy denies, or one
+whose approval is not `none`, the enforcer refuses the request and must not use the
+fallback, whatever the query is. The signer already refuses policies that would need
+this exception, so it is a second line of defense. The vault itself never matches a
+request to a kind: its callers name the kind.
+
+In `grants` mode the vault applies the same principle to actions. An action whose
+definition contains a fallback kind is in effect on a row only while every other
+action with effect `read` in the same vocabulary version is in effect on that row.
+The vault takes the union of all grants for the row key, after cancellations,
+suspensions, expiry and removals. If one read is removed, the fallback action goes
+with it, so `permissions.list` doesn't show it and
+[`credential.policy_token`](#policy-narrowed-github-token) answers
+`grant_not_in_effect`. The remaining reads are unaffected. If several carried
+versions have the same fallback action and digest, all reads of at least one of
+them are enough, so a later version that names one more read does not withdraw the
+fallback from existing grants. This rule does not change the answer reported for a signed grant record.
 
 ### REST and GraphQL request alternatives
 
@@ -9115,7 +9161,8 @@ predicates. Its permission map is exactly `metadata: read`, `issues: read` and
 whole repository list, so the enforcer can query `repository { nameWithOwner }`
 before it knows the repository.
 
-The signer refuses overlap between distinct kinds. REST alternatives overlap when
+The signer refuses overlap between distinct kinds, except between the
+[fallback kind](#fallback-kind) and an ordinary kind. REST alternatives overlap when
 their methods and hosts agree, there is a normalized path both templates can match,
 and no body or query constraint makes the pair disjoint. Path overlap compares
 literal equality, whether a literal satisfies a type, or whether two types share a
@@ -9127,8 +9174,9 @@ from distinct kinds overlap when their operation and exact root field sets agree
 unless their kinds are equivalent for that request. Equivalent kinds must both
 be class `read`, approval `none`, and have null ownership. Their identities,
 credentials and argument predicates must be identical. Argument predicates do
-not otherwise make alternatives disjoint. No match, or multiple matches that
-are not equivalent, is a denial at enforcement time. Equivalent matches do not
+not otherwise make alternatives disjoint. If no ordinary kind matches, the enforcer
+tries the fallback kind, if the policy has one. No match, or multiple matches among
+ordinary kinds that are not equivalent, is a denial at enforcement time. Equivalent matches do not
 change the partner call's resource rules for a named kind.
 
 ### Bindings and signing-time checks
@@ -10187,15 +10235,17 @@ In both modes the guard accepts `grant-payload/v2` as well as v1. A v2 delivery
 does not itself change mode. A group resolves only by exact id and recomputed
 digest in the carried vocabulary. The group digest is SHA-256 of the RFC 8785
 JSON Canonicalization Scheme encoding of
-`{members, matcher_version}`, where `members` is the list of v1.2 `(id,
+`{members, matcher_version}`, where `members` is the list of the group's `(id,
 definition_digest)` pairs sorted by id then digest. A known group's wrong label
 or effect is `display_mismatch`. If a group does not resolve, a not-yet-accepted
 grant stays held as `vocabulary_unknown`: none of its rows takes effect and its
 `replaces` list is not applied. If a group in an already accepted record later
 stops resolving, all rows of that record go out of effect, but prior
 replacements stay in force. Only restoring the exact group brings its rows
-back. Changing or withdrawing the pinned GitHub vocabulary v1.2 would take
-every migrated row out of effect at once; additions belong to a new version.
+back. The migration and new bot grants use the groups of GitHub vocabulary v1.3;
+grants that name the v1.2 groups stay valid. Changing or withdrawing the pinned
+v1.3 would take every migrated row out of effect at once; additions belong to a
+new version.
 
 In grants mode an incoming grant that would bind a repository already held by
 another Fonso is refused as a whole, including a mixed grant with other valid

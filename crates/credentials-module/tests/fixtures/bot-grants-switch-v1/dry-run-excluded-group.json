@@ -30,9 +30,9 @@
     }
   ],
   "failures": [],
-  "policy_sha256": "12cec12d13ada86b5468046fa8fdbc18ca9ba64f387bbaeff4fccd5e6da58593",
+  "policy_sha256": "44932eb98a243bdede67ef466e5a982842cb8de1699f43b522f25375c6ed23e3",
   "policy_version": 8,
-  "preview_digest": "afaec0c83db5e0df64775153e31a2e0180877353e085dd39da7133ed767bb866",
+  "preview_digest": "f50d9b0c0d6e67b56a3205686126f2dcdc966d2f1a00689c5746ca4d058bbfe1",
   "ready": true,
   "row_count": 1,
   "rows": [
@@ -47,7 +47,7 @@
           "label": "Change"
         },
         {
-          "digest": "cf9159fb022a32fba92ac9d65e58adf4bbb9ad3aa08f67dc0d3bf0488ef50fd2",
+          "digest": "0a42104adfbe89cfaadb5d769bd8a120fc81739f0e14d816943274137fcb3dcc",
           "effect": "read",
           "id": "github.group.read",
           "label": "Read"

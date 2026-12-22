@@ -542,6 +542,132 @@ fn github_revision_nine_only_adds_the_review_comments_list() {
 }
 
 #[test]
+fn github_revision_ten_only_adds_the_fallback_read() {
+    let revision_nine = github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap();
+    let mut revision_ten =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    assert_eq!(revision_ten.revision, 10);
+    let position = revision_ten
+        .kinds
+        .iter()
+        .position(|kind| kind.kind == "github.repo.read_other")
+        .unwrap();
+    let added = revision_ten.kinds.remove(position);
+    revision_ten.revision = revision_nine.revision;
+    revision_ten.source = revision_nine.source.clone();
+    assert_eq!(revision_ten, revision_nine);
+    assert_eq!(
+        String::from_utf8(canonical_bytes(&added).unwrap()).unwrap(),
+        concat!(
+            r#"{"approval":"none","class":"read","consent":null,"#,
+            r#""credential":{"github_permissions":{"actions":"read","checks":"read","#,
+            r#""contents":"read","issues":"read","metadata":"read","#,
+            r#""pull_requests":"read","statuses":"read"}},"fallback":true,"#,
+            r#""identity":"agent","kind":"github.repo.read_other","ownership":null,"#,
+            r#""requests":[{"rest":{"host":"api.github.com","method":"GET","#,
+            r#""path":"/repos/{owner}/{repo}/{path*}"}}]}"#,
+        )
+    );
+}
+
+#[test]
+fn github_fallback_mark_appears_only_in_revision_ten() {
+    for entry in GITHUB_RELEASES {
+        let marks = std::str::from_utf8(entry.bytes)
+            .unwrap()
+            .matches(r#""fallback""#)
+            .count();
+        let expected = usize::from(entry.release == "cortexkit-defaults-2026.12.7");
+        assert_eq!(marks, expected, "{}", entry.release);
+    }
+}
+
+/// The names of the kinds in `rules` that fit one concrete GET, checked one kind at a
+/// time with the signer's own overlap rule.
+fn kinds_fitting(rules: &RuleSet, path: &str, query: Option<Constraints>) -> Vec<String> {
+    let probe = probe_concrete_request(path, query);
+    let fits = |kind: &&Kind| {
+        let mut kind = (*kind).clone();
+        kind.fallback = false;
+        kind.ownership = None;
+        let mut pair = rules.clone();
+        pair.actions.clear();
+        pair.kinds = vec![kind, probe.clone()];
+        match RuleSet::parse_canonical(&canonical_bytes(&pair).unwrap()) {
+            Err(PolicyError::RequestOverlap) => true,
+            // A GraphQL kind that needs `node_repository` cannot fit a REST probe.
+            Ok(_) | Err(PolicyError::MissingNodeRepository) => false,
+            Err(error) => panic!("{error}"),
+        }
+    };
+    rules
+        .kinds
+        .iter()
+        .filter(fits)
+        .map(|kind| kind.kind.clone())
+        .collect()
+}
+
+#[test]
+fn github_fallback_is_the_only_fit_for_unnamed_reads_and_second_to_specific_ones() {
+    const FALLBACK: &str = "github.repo.read_other";
+    let rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    for path in [
+        "pulls",
+        "contents/a/b.rs",
+        "compare/a...b",
+        "git/ref/heads/x",
+        "check-suites/1",
+    ] {
+        assert_eq!(
+            kinds_fitting(&rules, &format!("/repos/o/r/{path}"), None),
+            [FALLBACK],
+            "{path}"
+        );
+    }
+    for (path, specific) in [
+        ("pulls/1", "github.pull_request.get"),
+        ("commits/x/status", "github.commit.status"),
+        (
+            "contents/.github/workflows/ci.yml",
+            "github.workflow_file.get",
+        ),
+    ] {
+        let fitting = kinds_fitting(&rules, &format!("/repos/o/r/{path}"), None);
+        let ordinary: Vec<_> = fitting.iter().filter(|kind| *kind != FALLBACK).collect();
+        assert_eq!(ordinary, [specific], "{path}");
+        assert_eq!(fitting.len(), 2, "{path} also fits the fallback");
+    }
+    // A query that the specific kind does not declare leaves only the fallback.
+    let undeclared = Constraints {
+        required: Some(vec!["x".into()]),
+        ..Constraints::default()
+    };
+    assert_eq!(
+        kinds_fitting(&rules, "/repos/o/r/pulls/1", Some(undeclared)),
+        [FALLBACK]
+    );
+    for outside in ["/repos/o/r", "/search/code", "/user"] {
+        assert!(
+            !kinds_fitting(&rules, outside, None).contains(&FALLBACK.to_owned()),
+            "{outside}"
+        );
+    }
+}
+
+#[test]
+fn github_revision_ten_still_rejects_overlap_between_ordinary_kinds() {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    rules
+        .kinds
+        .push(probe_concrete_request("/repos/o/r/pulls/1", None));
+    assert_eq!(
+        RuleSet::parse_canonical(&canonical_bytes(&rules).unwrap()),
+        Err(PolicyError::RequestOverlap)
+    );
+}
+
+#[test]
 fn github_revision_eight_rejects_a_template_overlapping_commit_get() {
     let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.5").unwrap();
     let mut overlapping = rules
@@ -583,6 +709,7 @@ fn probe_concrete_request(path: &str, query: Option<Constraints>) -> Kind {
             query,
         }))],
         consent: None,
+        fallback: false,
     }
 }
 

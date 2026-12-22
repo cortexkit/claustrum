@@ -18,8 +18,19 @@ static PUBLISHED: LazyLock<Value> = LazyLock::new(|| {
     .unwrap()
 });
 
+static PUBLISHED_V1_3: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!(
+        "../../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json"
+    ))
+    .unwrap()
+});
+
 fn published_group(id: &str) -> &Value {
-    PUBLISHED["groups"]
+    group_in(&PUBLISHED, id)
+}
+
+fn group_in<'a>(document: &'a Value, id: &str) -> &'a Value {
+    document["groups"]
         .as_array()
         .unwrap()
         .iter()
@@ -28,7 +39,14 @@ fn published_group(id: &str) -> &Value {
 }
 
 pub(super) fn group(id: &str) -> Group {
-    let entry = published_group(id);
+    grant_group(id, published_group(id))
+}
+
+pub(super) fn group_v1_3(id: &str) -> Group {
+    grant_group(id, group_in(&PUBLISHED_V1_3, id))
+}
+
+fn grant_group(id: &str, entry: &Value) -> Group {
     Group {
         id: id.into(),
         digest: entry["digest"].as_str().unwrap().into(),

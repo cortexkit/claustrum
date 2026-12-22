@@ -11,7 +11,7 @@ use super::{
     answer, applied, delivery::app_id, secret_delivery::is_secret_row, vocabulary_support,
     Evaluation, Vocabulary,
 };
-use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1, V1_1, V1_2};
+use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1, V1_1, V1_2, V1_3};
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
 };
@@ -291,7 +291,8 @@ fn action_ids(row: &GrantRow) -> BTreeSet<String> {
 fn reservation_action_ids(row: &GrantRow) -> BTreeSet<String> {
     // Keep retired group definitions here so a signed action cancellation can
     // still release a reservation once it removes the group's last member.
-    static HISTORICAL_GROUPS: LazyLock<Vocabulary> = LazyLock::new(|| Vocabulary::new(&[V1_2]));
+    static HISTORICAL_GROUPS: LazyLock<Vocabulary> =
+        LazyLock::new(|| Vocabulary::new(&[V1_2, V1_3]));
     potential_action_ids(row, &HISTORICAL_GROUPS)
 }
 
@@ -342,7 +343,7 @@ fn revoke_pairs(
         return Ok(Vec::new());
     }
     static HISTORICAL_GROUPS: LazyLock<Vocabulary> =
-        LazyLock::new(|| Vocabulary::new(&[V1, V1_1, V1_2]));
+        LazyLock::new(|| Vocabulary::new(&[V1, V1_1, V1_2, V1_3]));
     let grants = tx.accepted_grants(fleet)?;
     let mut survivors = surviving_actions_with(tx, fleet, &grants, now, |row| {
         potential_action_ids(row, &HISTORICAL_GROUPS)

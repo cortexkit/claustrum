@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::store::{
     fleet_records::{LocalRevokeSubmission, PendingLocalRevoke},
@@ -427,6 +429,200 @@ async fn group_only_grants_authorize_exact_pairs_at_prepare_and_handoff() {
             mode: Some(AuthorizationMode::Grants),
         })
     );
+}
+
+const FALLBACK: &str = "github.repo.read_other";
+const PULL_GET: &str = "github.pull_request.get";
+const DEMO: &str = "example-org/demo";
+
+fn read_group_v1_3(n: u8) -> GrantInput {
+    let mut input = grant_input(n);
+    input.rows[0].actions.clear();
+    input.rows[0].groups = vec![group_tests::group_v1_3("github.group.read")];
+    input
+}
+
+fn fallback_request() -> PolicyTokenRequest {
+    token_request(FALLBACK, &action(FALLBACK, "v1.3"), DEMO)
+}
+
+fn read_request(id: &str) -> PolicyTokenRequest {
+    token_request(id, &action(id, "v1.3"), DEMO)
+}
+
+#[tokio::test]
+async fn cancelling_one_read_also_withdraws_the_fallback_read() {
+    use PolicyTokenError::{GrantNotInEffect, GrantPaused};
+
+    let f = token_fixture();
+    let key = f.accept(read_group_v1_3(1), 20).await;
+    let plan = assert_token_allowed(&f, &fallback_request(), 20);
+    let seven = [
+        "actions",
+        "checks",
+        "contents",
+        "issues",
+        "metadata",
+        "pull_requests",
+        "statuses",
+    ];
+    assert_eq!(
+        plan.permissions,
+        seven.map(|name| (name.into(), "read".into())).into()
+    );
+    assert_eq!(f.list(Some(AGENT), 20)[0]["scope_label"], "Read");
+
+    let removal = revoke(
+        2,
+        21,
+        vec![Cancel::Grant {
+            grant_id: key.id,
+            row_key: Some(ROW_KEY.into()),
+            action_id: Some(PULL_GET.into()),
+        }],
+    );
+    let pause = |on: bool| {
+        let sql = if on {
+            "INSERT INTO fleet_paused_fleets VALUES (?1, 1, NULL)"
+        } else {
+            "DELETE FROM fleet_paused_fleets WHERE fleet_id = ?1"
+        };
+        assert_eq!(f.intent_db().execute(sql, [FLEET]).unwrap(), 1);
+    };
+    pause(true);
+    assert_token_refused(&f, &fallback_request(), 20, GrantPaused);
+    pause(false);
+    assert_eq!(f.deliver(&removal, None, 21).await, applied());
+    assert_token_refused(&f, &fallback_request(), 21, GrantNotInEffect);
+    assert_token_refused(&f, &read_request(PULL_GET), 21, GrantNotInEffect);
+
+    let group = group_tests::group_v1_3("github.group.read");
+    let others: Vec<_> = DEFAULT_GITHUB_VOCABULARY
+        .group_actions(&group.id, &group.digest)
+        .unwrap()
+        .into_iter()
+        .filter(|action| action.id != PULL_GET && action.id != FALLBACK)
+        .collect();
+    assert_eq!(others.len(), 34);
+    for other in &others {
+        assert_token_allowed(&f, &read_request(&other.id), 21);
+    }
+    let labels: Vec<_> = others.iter().map(|action| action.label.as_str()).collect();
+    assert_eq!(f.list(Some(AGENT), 21)[0]["scope_label"], labels.join(", "));
+    pause(true);
+    assert_token_refused(&f, &fallback_request(), 21, GrantNotInEffect);
+}
+
+#[tokio::test]
+async fn grants_on_one_row_can_cover_the_fallback_read_together() {
+    use PolicyTokenError::{GrantNotInEffect, GrantRevocationsPending};
+
+    let f = token_fixture();
+    let mut fallback_only = grant_input(1);
+    fallback_only.rows[0].actions = vec![action(FALLBACK, "v1.3")];
+    f.accept(fallback_only, 20).await;
+    assert_token_refused(&f, &fallback_request(), 20, GrantNotInEffect);
+    assert!(f.list(Some(AGENT), 20).is_empty(), "nothing is in effect");
+
+    // The other reads on a different repository don't help this row.
+    let mut sibling = named_groups(2, &["github.group.read"]);
+    let resource = sibling.rows[0].resource.as_mut().unwrap();
+    resource.key = "github:example-org/sibling".into();
+    resource.label = "example-org/sibling".into();
+    f.accept(sibling, 20).await;
+    assert_token_refused(&f, &fallback_request(), 20, GrantNotInEffect);
+
+    let mut reads = named_groups(3, &["github.group.read"]);
+    reads.expires_at_ms = Some(50);
+    let reads = f.accept(reads, 20).await;
+    assert_token_allowed(&f, &fallback_request(), 49);
+    assert_token_refused(&f, &fallback_request(), 50, GrantNotInEffect);
+
+    // While revocations are pending, a gated grant can't complete the set of reads.
+    f.store.grant_revoke_barrier().arm();
+    let provenance = |value: &str| {
+        let changed = f.intent_db().execute(
+            "UPDATE fleet_accepted_grants SET provenance = ?1 WHERE grant_id = ?2",
+            rusqlite::params![value, reads.id],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    };
+    f.intent_db()
+        .execute(
+            "UPDATE fleet_accepted_grants SET provenance = 'operator'",
+            [],
+        )
+        .unwrap();
+    assert_token_allowed(&f, &fallback_request(), 49);
+    provenance("card");
+    // This refusal never reports a mode, so compare only the code.
+    assert_eq!(
+        token_plan(&f, &fallback_request(), 49)
+            .err()
+            .map(|refused| refused.error),
+        Some(GrantRevocationsPending)
+    );
+}
+
+#[tokio::test]
+async fn a_later_version_with_one_more_read_neither_withdraws_nor_restores_the_fallback() {
+    use crate::agent_policy::github_vocabulary::LATER_READ;
+
+    let later = Vocabulary::with_later_read_for_test();
+    let f = token_fixture();
+    let in_effect = |now, vocabulary: &Vocabulary| -> BTreeSet<(String, String)> {
+        f.store
+            .with_fleet_record_transaction(|tx| {
+                inventory::inventory_with_vocabulary(tx, FLEET, now, vocabulary)
+            })
+            .unwrap()
+            .into_iter()
+            .flat_map(|pair| pair.row.actions)
+            .map(|action| (action.id, action.definition_digest))
+            .collect()
+    };
+    let has = |actions: &BTreeSet<(String, String)>, id: &str| actions.iter().any(|a| a.0 == id);
+
+    // The later version keeps the fallback pair and adds a read this row doesn't have.
+    let key = f.accept(read_group_v1_3(1), 20).await;
+    let before = in_effect(20, &DEFAULT_GITHUB_VOCABULARY);
+    assert_eq!(before.len(), 36);
+    assert!(has(&before, FALLBACK));
+    assert_eq!(in_effect(20, &later), before);
+
+    // Even a row that has the later read doesn't regain a fallback it lost.
+    let later_action = later.read_action_for_test(LATER_READ);
+    let mut input = grant_input(2);
+    input.rows[0].actions = vec![later_action];
+    let (record, payload) = grant(input, 10, 100);
+    let guard = FleetRecordGuard {
+        vocabulary: Box::leak(Box::new(Vocabulary::with_later_read_for_test())),
+        ..FleetRecordGuard::new(MACHINE.into())
+    };
+    let bytes = signed(&record, Some(&payload), &device(&f.secret), &f.secret);
+    let book = Book {
+        keys: vec![public(&f.secret, None)],
+        calls: &Cell::new(0),
+    };
+    assert_eq!(
+        deliver(&guard, &f.store, &bytes, 20, &book, &f.reports).await,
+        applied()
+    );
+    let removal = revoke(
+        3,
+        21,
+        vec![Cancel::Grant {
+            grant_id: key.id,
+            row_key: Some(ROW_KEY.into()),
+            action_id: Some(PULL_GET.into()),
+        }],
+    );
+    assert_eq!(f.deliver(&removal, None, 21).await, applied());
+    let after = in_effect(21, &later);
+    assert!(has(&after, LATER_READ));
+    assert!(!has(&after, PULL_GET));
+    assert!(!has(&after, FALLBACK));
+    assert_eq!(after.len(), 35);
 }
 
 fn token_fixture() -> Fixture {

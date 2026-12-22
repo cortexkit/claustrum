@@ -165,3 +165,9 @@ pub(super) const V1_2_GROUPS: &[(&str, &str, Effect)] = &[
     ("github.group.read", "Read", Read),
     ("github.group.send", "Send", Send),
 ];
+
+pub(super) const V1_3_ADDED: &[(&str, &str, Effect)] = &[(
+    "github.repo.read_other",
+    "Read other information in the repository",
+    Read,
+)];

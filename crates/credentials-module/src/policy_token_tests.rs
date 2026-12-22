@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use credentials_core::{
     admin_ops::GitHubBindingChange,
     agent_policy::{
-        github_default_rule_set, policy_sha256, AgentPolicy, Approval, Class, Identity, Kind,
+        github_default_rule_set, github_rule_set_for_test, policy_sha256, AgentPolicy, Approval,
+        Class, Identity, Kind,
     },
     federation::NewRemoteRecord,
     fleet_record_guard::{
@@ -898,7 +899,9 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
 
 #[tokio::test]
 async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_pair() {
-    let (mut rig, _, digest) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let (mut rig, _, digest) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
+    });
     let fleet = FleetGrantFixture::new(&rig);
     let keys = fleet.keys.reconcile(&rig.store, &fleet.guard).unwrap();
     let start = rig
@@ -958,7 +961,9 @@ async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_p
 
 #[tokio::test(start_paused = true)]
 async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
-    let (mut rig, _, _) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let (mut rig, _, _) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
+    });
     let fleet = FleetGrantFixture::new(&rig);
     let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
     assert_eq!(
@@ -1431,6 +1436,42 @@ async fn policy_token_narrows_pull_request_files_to_one_repository_and_read_perm
 }
 
 #[tokio::test]
+async fn policy_token_fallback_read_gets_exactly_the_seven_read_permissions() {
+    let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
+    });
+    // The caller may also name the published action. It doesn't change the scope.
+    let mut request = params_with_published_action(
+        include_bytes!("../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json"),
+        "github.repo.read_other",
+    );
+    request["kind"] = json!("github.repo.read_other");
+    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
+    let permissions = json!({
+        "actions":"read", "checks":"read", "contents":"read", "issues":"read",
+        "metadata":"read", "pull_requests":"read", "statuses":"read",
+    });
+    assert_eq!(result["repositories"], json!(["org/r"]));
+    assert_eq!(result["permissions"], permissions);
+    assert_eq!(
+        github.posts.lock().unwrap().as_slice(),
+        &[json!({"repositories":["r"],"permissions":permissions})]
+    );
+}
+
+#[tokio::test]
+async fn policy_token_fallback_read_is_refused_under_a_policy_without_the_kind() {
+    let (mut rig, github, _) = setup();
+    let mut request = params();
+    request["kind"] = json!("github.repo.read_other");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request).await,
+        refusal("not_found", "permanent")
+    );
+    github.counts(0, 0);
+}
+
+#[tokio::test]
 async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
     let (mut rig, github, _) = setup();
     let active = rig.store.active_agent_policy().unwrap().1.unwrap();
@@ -1451,6 +1492,7 @@ async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
         ownership: None,
         requests,
         consent: None,
+        fallback: false,
     });
     kinds.push(Kind {
         kind: "denied_read".into(),
@@ -1461,6 +1503,7 @@ async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
         ownership: None,
         requests: vec![],
         consent: None,
+        fallback: false,
     });
     let bytes = policy.canonical_bytes().unwrap();
     AgentPolicy::parse_canonical(&bytes).unwrap();

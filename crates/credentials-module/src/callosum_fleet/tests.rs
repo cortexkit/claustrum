@@ -2194,7 +2194,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
 #[tokio::test(start_paused = true)]
 async fn migration_signed_delivery_records_route_reply_and_result_reports() {
     use credentials_core::agent_policy::{
-        github_default_rule_set, policy_sha256, AgentPolicy, Binding, AGENT_POLICY_SCHEMA_V1,
+        github_rule_set_for_test, policy_sha256, AgentPolicy, Binding, AGENT_POLICY_SCHEMA_V1,
     };
     use credentials_core::federation::SELF_MEMBER_SETTING;
     use std::sync::atomic::AtomicU64;
@@ -2217,7 +2217,11 @@ async fn migration_signed_delivery_records_route_reply_and_result_reports() {
         version: 8,
         issued_at_unix_secs: 1,
         root_key_id: root_id.into(),
-        rule_sets: [("github".into(), github_default_rule_set().unwrap())].into(),
+        rule_sets: [(
+            "github".into(),
+            github_rule_set_for_test("cortexkit-defaults-2026.12.7"),
+        )]
+        .into(),
         bindings: vec![Binding {
             service: "github".into(),
             agent: "agent_example_a".into(),

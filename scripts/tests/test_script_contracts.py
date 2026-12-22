@@ -19,6 +19,7 @@ import tempfile
 from threading import Thread
 from typing import Any, cast
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_RUNNERS = {
@@ -686,6 +687,56 @@ sys.exit(101)
         verify = self.release_step('Verify uploaded asset names and checksums')
         self.assertEqual(verify['env']['ASSET_MATRIX'], '${{ needs.prepare.outputs.asset_matrix }}')
 
+    def test_release_archives_carry_third_party_notices_for_their_own_target(self):
+        entries = json.loads(self.release_matrix())['include']
+        self.assertEqual({entry['platform']: entry['notices_target'] for entry in entries}, {
+            'darwin-arm64': 'aarch64-apple-darwin',
+            'linux-x64': 'x86_64-unknown-linux-gnu',
+            'linux-arm64': 'aarch64-unknown-linux-gnu',
+            'windows-x64': 'x86_64-pc-windows-msvc',
+            'windows-arm64': 'aarch64-pc-windows-msvc',
+        })
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        steps = {step.get('name'): step for step in workflow['jobs']['assets']['steps']}
+        names = list(steps)
+        generate = steps['Generate third-party notices']
+        checks = [steps[f'Check the notices in the {part} archive'] for part in ('daemon', 'CLI')]
+        self.assertRegex(generate['uses'], r'^cortexkit/commons/.github/actions/third-party-notices@[0-9a-f]{40}$')
+        self.assertEqual(generate['with'], {
+            'manifest-paths': 'crates/credentials-module/Cargo.toml',
+            'target': '${{ matrix.notices_target }}',
+            'program-name': 'CortexKit Credential Vault',
+            'output': 'target/notices/THIRD-PARTY-NOTICES.md',
+        })
+        inputs = {key: value for key, value in generate['with'].items() if key != 'output'}
+        for check, binary in zip(checks, ('ck-claustrum', 'ck-auth')):
+            self.assertNotIn('if', check)
+            self.assertEqual(check['uses'], generate['uses'])
+            self.assertEqual(check['with'], {
+                **inputs, 'mode': 'check', 'archive': f'dist/{binary}-${{{{ matrix.platform }}}}.zip'})
+            for upload in ('Upload to the release', 'Upload rehearsal archives'):
+                self.assertLess(names.index(check['name']), names.index(upload))
+        self.assertLess(names.index(generate['name']), names.index('Package assets'))
+
+    def test_release_packages_each_binary_with_the_notices(self):
+        run = self.release_step('Package assets')['run']
+        for name in ('target/release/ck-claustrum', 'target/release/ck-auth',
+                     'target/notices/THIRD-PARTY-NOTICES.md'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        result = self.run_shell(run, dict(self.env, RUNNER_OS='Linux', PLATFORM='linux-x64',
+                                          RELEASE_DIR='target/release'), cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        dist = self.root / 'dist'
+        self.assertEqual(sorted(path.name for path in dist.iterdir()), sorted(
+            f'{binary}-linux-x64.zip{suffix}' for binary in ('ck-auth', 'ck-claustrum') for suffix in ('', '.sha256')))
+        for binary in ('ck-auth', 'ck-claustrum'):
+            with zipfile.ZipFile(dist / f'{binary}-linux-x64.zip') as archive:
+                self.assertEqual({name: archive.read(name).decode() for name in archive.namelist()}, {
+                    binary: f'target/release/{binary}',
+                    'THIRD-PARTY-NOTICES.md': 'target/notices/THIRD-PARTY-NOTICES.md'})
+
     def test_release_pins_linux_tool_archives_and_checks_before_extracting(self):
         entries = json.loads(self.release_matrix())['include']
         fields = ('rust_target', 'zig_sha256', 'zigbuild_sha256')
@@ -778,7 +829,7 @@ sys.exit(101)
             self.assertNotIn('if', steps[name], name)
         self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], real_only)
         for name, artifact_name, path in (('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
-                                          ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'claustrum/dist/')):
+                                          ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'dist/')):
             upload = steps[name]
             self.assertEqual(upload['if'], 'inputs.rehearse')
             self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))

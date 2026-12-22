@@ -144,16 +144,16 @@ jobs:
         run: |
           matrix=$(jq -c . <<'JSON'
           {"include":[
-            {"platform":"darwin-arm64","runner":"macos-latest"},
-            {"platform":"linux-x64","runner":"ubuntu-latest","rust_target":"x86_64-unknown-linux-gnu",
+            {"platform":"darwin-arm64","runner":"macos-latest","notices_target":"aarch64-apple-darwin"},
+            {"platform":"linux-x64","runner":"ubuntu-latest","notices_target":"x86_64-unknown-linux-gnu","rust_target":"x86_64-unknown-linux-gnu",
              "zig_sha256":"02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
              "zigbuild_sha256":"c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373"},
-            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu",
+            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","notices_target":"aarch64-unknown-linux-gnu","arm64_host":"aarch64-unknown-linux-gnu",
              "rust_target":"aarch64-unknown-linux-gnu",
              "zig_sha256":"958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
              "zigbuild_sha256":"5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429"},
-            {"platform":"windows-x64","runner":"windows-latest"},
-            {"platform":"windows-arm64","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc"}
+            {"platform":"windows-x64","runner":"windows-latest","notices_target":"x86_64-pc-windows-msvc"},
+            {"platform":"windows-arm64","runner":"windows-11-arm","notices_target":"aarch64-pc-windows-msvc","arm64_host":"aarch64-pc-windows-msvc"}
           ]}
           JSON
           )
@@ -290,14 +290,10 @@ jobs:
     env:
       LINUX_RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
-    defaults:
-      run:
-        working-directory: claustrum
     steps:
       - name: Checkout claustrum
         uses: actions/checkout@v5
         with:
-          path: claustrum
           ref: ${{ needs.prepare.outputs.checked_sha }}
 
       # A tag can move after prepare checks its ancestry. Always build and stamp
@@ -563,32 +559,46 @@ jobs:
       # same stem. Computed after the zip exists and verified against it here rather than
       # trusted: a digest that does not describe its own artifact is worse than none,
       # because the installer's integrity check would pass on the wrong file.
+      # Every download carries the license texts of the code compiled into it. The step
+      # reads crates from Cargo.lock and everything else from licenses/components.json.
+      - name: Generate third-party notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@1ea438a063c3b98a566cbf6f8e8b99b2ae873d2e
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          program-name: CortexKit Credential Vault
+          output: target/notices/THIRD-PARTY-NOTICES.md
+
       - name: Package assets
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          # $1 = zip name, $2 = file, run from inside the directory holding both.
+          # $1 = zip name, the rest = files, run from inside the directory holding them.
           make_zip() {
             if command -v zip >/dev/null 2>&1; then
-              zip -q "$1" "$2"
+              zip -q "$@"
             elif command -v 7z >/dev/null 2>&1; then
-              7z a -tzip -bso0 -bsp0 "$1" "$2" >/dev/null
+              7z a -tzip -bso0 -bsp0 "$@" >/dev/null
             elif command -v powershell >/dev/null 2>&1; then
+              local archive="$1" paths; shift
+              paths=$(printf "'%s'," "$@")
               powershell -NoProfile -NonInteractive -Command \
-                "Compress-Archive -Path '$2' -DestinationPath '$1' -Force"
+                "Compress-Archive -Path ${paths%,} -DestinationPath '$archive' -Force"
             else
               echo "REFUSING: no archiver on this runner (tried zip, 7z, powershell)" >&2
               exit 1
             fi
           }
           out="dist"; mkdir -p "$out"
+          notices=THIRD-PARTY-NOTICES.md
+          cp "target/notices/$notices" "$out/$notices"
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           for b in ck-claustrum ck-auth; do
             name="$b-$PLATFORM"
             cp "$RELEASE_DIR/$b$ext" "$out/$b$ext"
-            (cd "$out" && make_zip "$name.zip" "$b$ext" && rm -f "$b$ext")
+            (cd "$out" && make_zip "$name.zip" "$b$ext" "$notices" && rm -f "$b$ext")
             # TWO-FIELD `shasum` FORMAT (hex, two spaces, filename), NOT bare hex.
             # v0.1.0 shipped bare hex and I verified it against the installer's parser,
             # which accepts both forms -- then concluded "nothing to fix". Wrong
@@ -614,6 +624,26 @@ jobs:
                || { echo "REFUSING: $name.zip.sha256 does not verify $name.zip"; exit 1; })
             echo "$name.zip  $(awk '{print $1}' "$out/$name.zip.sha256")"
           done
+          # Everything left in dist is uploaded.
+          rm "$out/$notices"
+
+      - name: Check the notices in the daemon archive
+        uses: cortexkit/commons/.github/actions/third-party-notices@1ea438a063c3b98a566cbf6f8e8b99b2ae873d2e
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          program-name: CortexKit Credential Vault
+          mode: check
+          archive: dist/ck-claustrum-${{ matrix.platform }}.zip
+
+      - name: Check the notices in the CLI archive
+        uses: cortexkit/commons/.github/actions/third-party-notices@1ea438a063c3b98a566cbf6f8e8b99b2ae873d2e
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          program-name: CortexKit Credential Vault
+          mode: check
+          archive: dist/ck-auth-${{ matrix.platform }}.zip
 
       # THE ASSET MUST ANSWER FOR ITSELF, from the zip a user actually receives rather than
       # from the build directory. This is the leg that caught "(unknown)" on the hand-built
@@ -705,14 +735,13 @@ jobs:
         run: |
           gh release upload "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" --clobber
-        working-directory: claustrum
 
       - name: Upload rehearsal archives
         if: inputs.rehearse
         uses: actions/upload-artifact@v4
         with:
           name: rehearsal-${{ matrix.platform }}
-          path: claustrum/dist/
+          path: dist/
           if-no-files-found: error
           overwrite: true
 

@@ -158,6 +158,14 @@ struct BackupRig {
     _control: mpsc::Receiver<Frame>,
 }
 
+/// The next prompt, or a failure instead of a test that waits forever.
+async fn prompt<T>(open: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), open.recv())
+        .await
+        .expect("no prompt was shown")
+        .unwrap()
+}
+
 fn request(audience: &str) -> Value {
     json!({"method":OP_ACCOUNT_TOKEN,"params":{"audience":audience}})
 }
@@ -401,7 +409,7 @@ async fn backup_enable_token_samples_regenerate_byte_for_byte() {
     rig.grant(ENABLE);
     let (stand, mut open) = StandIn::hold(&rig.rig.admin);
     rig.send(&request(ENABLE), 1).await;
-    let mut first_prompt = open.recv().await.unwrap();
+    let mut first_prompt = prompt(&mut open).await;
     cases.push(
         rig.record(
             Some(&stand),
@@ -550,7 +558,7 @@ async fn backup_enable_cancel_and_close_withdraw_without_redeeming_and_release_g
         rig.grant(ENABLE);
         let (stand, mut open) = StandIn::hold(&rig.rig.admin);
         rig.send(&request(ENABLE), 1).await;
-        let mut first = open.recv().await.unwrap();
+        let mut first = prompt(&mut open).await;
         rig.frame(kind, 1, vec![]).await;
         first.closed().await;
         assert_eq!(rig.queued(), 5, "cancelled request did not redeem");
@@ -567,7 +575,7 @@ async fn backup_enable_cancel_and_close_withdraw_without_redeeming_and_release_g
             rig.bind("engram");
         }
         let complete_second = async {
-            open.recv().await.unwrap().send(()).unwrap();
+            prompt(&mut open).await.send(()).unwrap();
         };
         let (record, ()) = tokio::join!(
             rig.record(
@@ -590,7 +598,7 @@ async fn backup_enable_rechecks_grant_after_prompt_without_redeeming() {
     let (stand, mut open) = StandIn::hold(&rig.rig.admin);
     let store = rig.rig.store.clone();
     let remove_then_answer = async {
-        let answer = open.recv().await.unwrap();
+        let answer = prompt(&mut open).await;
         store
             .revoke_read_grant_audited(
                 "reserved",

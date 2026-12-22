@@ -121,25 +121,26 @@ pub(crate) fn serve<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<(), ModuleError>> + Send + 'a>> {
     Box::pin(async move {
         let (params, mut pending) = request;
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             // Dropping operator.confirm withdraws the prompt through its control
             // client. The exchange is not detached, so this also drops pending HTTP.
-            // A cancelled call still needs a last frame: the daemon keeps one of the
-            // route's request slots taken until it sees one. A closed route gets none.
-            _ = pending.cancelled.wait_for(|cancelled| *cancelled) => {
-                let last = crate::cancelled_watch_frame(header)?;
-                crate::send_live_operator_frame(writer, header, routes, last).await
-            }
-            done = async {
-                let result = match confirm_and_mint(surface, admin, caller, &params, header).await {
-                    Ok(token) => crate::wrap_result(token),
-                    Err(refusal) => crate::wrap_result(refusal),
-                };
-                let reply = crate::route_result_frame(header, result)?;
-                crate::send_live_operator_frame(writer, header, routes, reply).await
-            } => done,
-        }
+            // Map the result away: `wait_for` returns a lock guard that must not be
+            // held across the sends below.
+            _ = async { drop(pending.cancelled.wait_for(|cancelled| *cancelled).await) } => None,
+            result = confirm_and_mint(surface, admin, caller, &params, header) => Some(result),
+        };
+        // The caller may use the correlation again as soon as it has the last frame, so
+        // stop tracking this request first.
+        drop(pending);
+        let last = match outcome {
+            // The daemon keeps one of the route's request slots taken until it sees a
+            // last frame, so a cancelled call needs one too. A closed route gets none.
+            None => crate::cancelled_watch_frame(header)?,
+            Some(Ok(token)) => crate::route_result_frame(header, crate::wrap_result(token))?,
+            Some(Err(refusal)) => crate::route_result_frame(header, crate::wrap_result(refusal))?,
+        };
+        crate::send_live_operator_frame(writer, header, routes, last).await
     })
 }
 

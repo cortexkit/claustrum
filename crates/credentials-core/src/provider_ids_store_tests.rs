@@ -112,7 +112,7 @@ fn migration_15_adds_only_the_provider_id_table_and_conserves_every_row() {
         .create_audited(ID, &api_record(), AuditCtx::admin(AuditOp::Put))
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "consumer",
             SelectorKind::Category,
@@ -780,7 +780,7 @@ fn a_store_one_migration_behind_reads_and_removes_without_the_provider_table() {
     assert_eq!(rows[0].1.provider_ids, Vec::<String>::new());
     assert_eq!(store.meta(ID).unwrap().provider_ids, Vec::<String>::new());
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "consumer",
             SelectorKind::Exact,

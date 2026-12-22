@@ -916,7 +916,7 @@ fn module_secret_migration_48_preserves_every_existing_step_47_row() {
         )
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "callosum",
             SelectorKind::Exact,

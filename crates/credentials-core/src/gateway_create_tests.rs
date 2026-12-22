@@ -594,7 +594,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         )
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "existing-consumer",
             SelectorKind::Exact,

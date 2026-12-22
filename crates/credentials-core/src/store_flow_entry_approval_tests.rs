@@ -2006,11 +2006,45 @@ async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions(
     let id = row(key).default_id;
     let approval = call(key, "/apps");
 
-    // Approving a connection entry deactivates preparations fenced by that connection.
-    approve(
-        &store,
-        &request(&store, &approval, &provider(key, Some("card"))),
-    );
+    // Seed the approved connection using the old row format, before flow entry grants
+    // recorded their origin. There are no preparations to deactivate at this schema.
+    let reply = request(&store, &approval, &provider(key, Some("card")));
+    let item = entry_item(&reply);
+    let request_id = item.request_id.clone();
+    let bytes = envelope(vec![item]).canonical_bytes().unwrap();
+    let hash = phone::hex(&payload_hash(&bytes));
+    store
+        .fenced_write(|tx| {
+            let grant_id = super::next_secret_grant_id(tx, NOW)?;
+            let inserted = tx.execute(
+                "INSERT INTO flow_entry_grants (grant_id, flow_install_id, flow_version, flow_id,
+                 flow_code_hash, provider, name, host, path_prefix, methods, connect_ref,
+                 credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256)
+                 SELECT ?1, flow_install_id, flow_version, flow_id, flow_code_hash, provider,
+                 name, host, path_prefix, methods, connect_ref, credential_id, incarnation,
+                 fingerprint, location, ?2, ?3 FROM flow_entry_requests
+                 WHERE request_id=?4 AND consumed=0",
+                params![grant_id, NOW, hash, request_id],
+            )?;
+            assert_eq!(inserted, 1);
+            tx.execute(
+                "UPDATE flow_entry_requests SET consumed=1 WHERE request_id=?1",
+                [&request_id],
+            )?;
+            append_audit_tx(
+                tx,
+                &store.audit_key,
+                &AuditRecord {
+                    op: AuditOp::SecretGrantCreate,
+                    credential_id: Some(format!("secret-flow|{}", approval.flow.install_id)),
+                    payload_hash: Some(hash),
+                    actor: format!("desktop_confirmed:{MEMBER}"),
+                    alarm: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
     connect_api_key(&store, id, "card");
     // Serving the entry reads the permission mode, which reads as forwarded here.
     assert_eq!(

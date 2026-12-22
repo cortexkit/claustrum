@@ -502,7 +502,7 @@ fn migration_51_preserves_every_grant_and_generation_in_a_schema_50_vault() {
     .enumerate()
     {
         store
-            .create_read_grant_audited(
+            .create_pre_provenance_grant_for_test(
                 "reserved",
                 &format!("principal-{i}"),
                 kind,
@@ -558,7 +558,7 @@ fn migration_51_preserves_every_grant_and_generation_in_a_schema_50_vault() {
         .validate_operation(PolicyToken)
         .is_err());
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "policy-client",
             SelectorKind::Exact,

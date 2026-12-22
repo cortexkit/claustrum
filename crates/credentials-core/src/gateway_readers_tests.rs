@@ -159,7 +159,16 @@ fn gateway_readers_below_migration_keep_existing_output_and_never_change_schema(
             AuditCtx::admin(AuditOp::SetCategory),
         )
         .unwrap();
-    grant(&store, "consumer", "llm-gateway", GrantOperation::List);
+    store
+        .create_pre_provenance_grant_for_test(
+            "reserved",
+            "consumer",
+            SelectorKind::Category,
+            "llm-gateway",
+            GrantOperation::List,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
     let before = schema(&store);
     assert_eq!(before.0, GATEWAY_SETTINGS_SCHEMA_VERSION - 1);
     assert!(!before

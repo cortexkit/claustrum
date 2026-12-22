@@ -1762,7 +1762,7 @@ is `statement_outdated/permanent`, and different live values are
 no live sync items needs no `items`. Setting the mark on a name with live sync
 items deletes copies on other computers, so at Careful and Locked it requires
 `operator.confirm` with the summary
-`Keep <credential-id> on this computer only and delete it from your other computers`.
+`Stop syncing <credential-id> and delete it from all other computers`.
 If the name gains live items between the confirmation and the write, the write
 refuses `approval_stale` and changes nothing. A name with no live sync items
 never prompts. The offline CLI cannot confirm, so at Careful and Locked it
@@ -1820,7 +1820,7 @@ with the same refusals: a set that no longer matches is `not_found/permanent`,
 a missing set is `statement_outdated/permanent`, and different live values are
 `sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
 items requires `operator.confirm` with the summary
-`Keep secret <name> on this computer only and delete it from your other computers`.
+`Stop syncing secret <name> and delete it from all other computers`.
 A secret that never synced is only marked, with no notes and no prompt.
 Clearing the mark requires the same confirmation as clearing a key's mark and
 then publishes the secret again. `items` is accepted only when setting the mark;
@@ -5588,7 +5588,7 @@ the fleet key book. The local trusted Desktop can commit an unsigned v2 envelope
 under the existing fleet confirmation rules. After the switch, pending v1
 connection statements are superseded and refused with `mode_changed`; pending v1
 credential statements keep their existing superseded refusal. See the
-[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2/README.md).
+[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2.1/README.md).
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
@@ -10148,10 +10148,10 @@ epoch has retired by delivery time.
    row, with the separate summary below.
 3. If the route is still live, ask the supervisor for `operator.confirm` on
    channel 0, with its `route_channel` and `route_epoch`, no `kind` or
-   `operation`, and the `summary` exactly `Create a recovery key for this vault`
-    for creation, `Replace this vault's recovery key` for readable replacement,
-    or `Replace this vault's unreadable recovery key` for unreadable replacement.
-    Only `confirmed` proceeds.
+   `operation`, and the `summary` exactly `Create a recovery key` for creation,
+   `Replace the recovery key` for readable replacement, or
+   `Replace the unreadable recovery key` for unreadable replacement.
+   Only `confirmed` proceeds.
 4. Re-read the store: check for a pending row, then read the confirmed key
    (distinguishing an unreadable key from other read failures). Refuse if the
     confirmed state differs from the baseline, including an unreadable row
@@ -10290,7 +10290,7 @@ last kept id from the audit log without opening the key.
 `{"method":"recovery.key_change_discard","params":{}}`. After admission and
 parameter validation, the vault checks for a pending row. If present, it asks
 the supervisor for the same `operator.confirm` as prepare, with summary
-`Discard this vault's unfinished recovery key change`. After confirmation, it
+`Discard the unfinished recovery key change`. After confirmation, it
 takes the recovery change lock and checks the store lease. It restores the
 wrap for the confirmed key if it can open that key. The pending deletion and
 `recovery_key_change_discarded` audit row (actor `operator_app:alfonso-desktop`)
@@ -10584,9 +10584,9 @@ padding, non-alphabet characters and nonzero trailing bits.
    computer check or a write.
 6. On the still-live route, ask the supervisor for `operator.confirm` on
    channel 0, with the summary for the baseline:
-   - No key: `Use your other computers' recovery key on this vault`
-   - Readable key: `Replace this vault's recovery key with your other computers' key`
-   - Unreadable key: `Replace this vault's unreadable recovery key with your other computers' key`
+   - No key: `Use the recovery key from your other computers`
+   - Readable key: `Replace the recovery key with the one from your other computers`
+   - Unreadable key: `Replace the unreadable recovery key with the one from your other computers`
 
    Only `confirmed` proceeds. The approval refusal mapping, including
    `reason` and `retry_after_ms` where present, is the same as desktop
@@ -10677,7 +10677,7 @@ those bytes as sent. Treat the password as a secret.
    through the check, if any, and the blocking seal. After hand-off, a closed
    route does not release the permit early.
 3. For the kept key, ask for `operator.confirm` as in § 19c, with `summary`
-   exactly `Make a password-protected file of this vault's recovery key`.
+   exactly `Make a password-protected file of the recovery key`.
    Before sealing, check that the route is still live. Under the recovery
    change lock, recheck for a pending change and the same readable kept key.
    Seal the file and commit `recovery_key_exported` before returning it.
@@ -10860,9 +10860,10 @@ material is never included in diagnostics or replies.
 The two [this-computer-only setters](#adminset_this_computer_only) and
 `admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target
 and reviewed-set refusals before any prompt, the same `operator.confirm` prompt
-at Careful and Locked (for example `Keep <credential-id> on this computer only and
-delete it from your other computers` when the name has live sync items, and the
-prompt for clearing a mark), and the same recheck in the write's transaction.
+at Careful and Locked (for example,
+`Stop syncing <credential-id> and delete it from all other computers` when the
+name has live sync items), and the same recheck in the write's transaction.
+Clearing a mark also uses the same prompt as on `admin.op`.
 A declined prompt answers `approval_declined/permanent` and an unavailable one
 `approval_unavailable/transient`, with nothing changed. `admin.secret_put` v3 is
 applied like v2 and only marks a create. Recorded Desktop samples of these
@@ -10881,10 +10882,11 @@ Verify it's you (Touch ID, Windows Hello or a password). Missing
 or protected ids keep their normal refusals without prompting. For an existing,
 removable id, the vault asks the daemon on the request's channel and epoch with
 `kind: "operation"` and `operation: "admin.remove"`. It shows:
-`Delete the sign-in <credential id> from this computer. This can't be undone.` If the id cannot fit
+`Delete the sign-in <credential id>. This can't be undone.` If the id cannot fit
 in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
-“Delete a stored sign-in from this computer. This can't be undone.”
-When `items` is supplied, both prompts say “all your computers” instead.
+`Delete a stored sign-in. This can't be undone.`
+When `items` is supplied, both prompts add `from all your computers` to the
+deletion sentence.
 The final write checks the set again in its transaction.
 
 | Refusal | Class | Reason |
@@ -12115,6 +12117,7 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. |
 | Batch of secret-use requests | `Approve {n} requests to use secrets: {name}, {name}, …` |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
+| Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
 | Bot binding | `Apply the bot repository changes for {n} bots.` |
 | Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |

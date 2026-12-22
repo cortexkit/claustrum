@@ -236,16 +236,16 @@ fn remove_summary(id: &str) -> String {
 
 fn remove_summary_for_scope(id: &str, synced: bool) -> String {
     let scope = if synced {
-        "all your computers"
+        " from all your computers"
     } else {
-        "this computer"
+        ""
     };
-    let summary = format!("Delete the sign-in {id} from {scope}. This can't be undone.");
+    let summary = format!("Delete the sign-in {id}{scope}. This can't be undone.");
     // Keep an unsafe label out of the system prompt rather than changing the id it shows.
     let summary = if !id.is_empty() && id.trim() == id && valid_remove_summary(&summary) {
         summary
     } else {
-        format!("Delete a stored sign-in from {scope}. This can't be undone.")
+        format!("Delete a stored sign-in{scope}. This can't be undone.")
     };
     debug_assert!(valid_remove_summary(&summary));
     summary
@@ -260,6 +260,28 @@ pub(crate) fn valid_remove_summary(summary: &str) -> bool {
                     '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' |
                     '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
         })
+}
+
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_portable_summary(summary: &str) {
+    assert!(
+        valid_remove_summary(summary),
+        "not a display-safe line: {summary:?}"
+    );
+    let lower = summary.to_ascii_lowercase();
+    for phrase in ["this computer", "this vault", "this mac", "on this card"] {
+        assert!(
+            !lower.contains(phrase),
+            "location-dependent wording ({phrase}): {summary:?}"
+        );
+    }
+    assert!(
+        !lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == "here"),
+        "location-dependent wording (here): {summary:?}"
+    );
 }
 
 pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
@@ -461,9 +483,9 @@ mod tests {
 
     #[test]
     fn operator_remove_summary_keeps_visible_unicode_within_the_daemon_limit() {
-        let expected = "Delete a stored sign-in from this computer. This can't be undone.";
-        assert_eq!(remove_summary(&"é".repeat(139)).chars().count(), 200);
-        assert_eq!(remove_summary(&"é".repeat(140)), expected);
+        let expected = "Delete a stored sign-in. This can't be undone.";
+        assert_eq!(remove_summary(&"é".repeat(158)).chars().count(), 200);
+        assert_eq!(remove_summary(&"é".repeat(159)), expected);
         for unsafe_id in [
             "key\nx",
             "key\u{2028}x",
@@ -474,6 +496,15 @@ mod tests {
             "key ",
         ] {
             assert_eq!(remove_summary(unsafe_id), expected);
+        }
+    }
+
+    #[test]
+    fn operator_remove_summaries_do_not_depend_on_where_they_are_read() {
+        for synced in [false, true] {
+            for id in ["apikey:work", ""] {
+                assert_portable_summary(&remove_summary_for_scope(id, synced));
+            }
         }
     }
 

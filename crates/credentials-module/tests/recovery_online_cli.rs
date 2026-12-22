@@ -960,7 +960,7 @@ async fn recovery_online_creates_and_exports_against_running_authenticated_daemo
             7,
             PREPARE,
             |op| assert_eq!(op, &prepare(false)),
-            Some("Create a recovery key for this vault"),
+            Some("Create a recovery key"),
         )
         .await;
         let mut result = prepared.result();
@@ -1058,7 +1058,7 @@ async fn recovery_online_creates_and_exports_against_running_authenticated_daemo
             12,
             FILE,
             |op| assert!(op == &file_op(false), "wrong export request"),
-            Some("Make a password-protected file of this vault's recovery key"),
+            Some("Make a password-protected file of the recovery key"),
         )
         .await
         .forward()

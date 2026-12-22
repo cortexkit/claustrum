@@ -277,12 +277,12 @@ pub(crate) async fn serve(
 
     bind.while_live(&routes.0, || ())?;
     let summary = match &baseline {
-        RecoveryBaseline::NoKey => "Use your other computers' recovery key on this vault",
+        RecoveryBaseline::NoKey => "Use the recovery key from your other computers",
         RecoveryBaseline::Readable(_) => {
-            "Replace this vault's recovery key with your other computers' key"
+            "Replace the recovery key with the one from your other computers"
         }
         RecoveryBaseline::Unreadable(_) => {
-            "Replace this vault's unreadable recovery key with your other computers' key"
+            "Replace the unreadable recovery key with the one from your other computers"
         }
     };
     let prompt = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
@@ -530,10 +530,10 @@ mod daemon_tests {
 
     const DESKTOP: u16 = 1;
     const SECOND_DESKTOP: u16 = 2;
-    const JOIN: &str = "Use your other computers' recovery key on this vault";
-    const REPLACE: &str = "Replace this vault's recovery key with your other computers' key";
+    const JOIN: &str = "Use the recovery key from your other computers";
+    const REPLACE: &str = "Replace the recovery key with the one from your other computers";
     const UNREADABLE: &str =
-        "Replace this vault's unreadable recovery key with your other computers' key";
+        "Replace the unreadable recovery key with the one from your other computers";
     const PASSWORD: &str = "test export password\né";
     const OTHER_ID: &str = "00000000000000000000000000000000";
     const UNFINISHED: (&str, &str) = ("recovery_change_unfinished", "transient");
@@ -733,6 +733,7 @@ mod daemon_tests {
                 prompt = self.prompts.recv() => prompt.unwrap(),
                 _ = call.replies.recv() => panic!("the route finished without an operator.confirm request"),
             };
+            crate::operator_admission::assert_portable_summary(&request.summary);
             assert_eq!(
                 serde_json::to_value(request).unwrap(),
                 serde_json::to_value(OperatorConfirmRequest::new(summary, call.channel, 1))

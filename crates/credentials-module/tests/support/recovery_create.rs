@@ -207,9 +207,9 @@ impl Daemon {
 
     pub async fn read_prompt(&mut self, route: Route, replace: bool) -> u64 {
         let summary = if replace {
-            "Replace this vault's recovery key"
+            "Replace the recovery key"
         } else {
-            "Create a recovery key for this vault"
+            "Create a recovery key"
         };
         self.read_prompt_with_summary(route, summary).await
     }

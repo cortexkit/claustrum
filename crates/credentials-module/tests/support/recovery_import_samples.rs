@@ -7,10 +7,10 @@ const KEY_VECTOR: &str =
     include_str!("../../../credentials-core/tests/vectors/recovery-key-v1/vectors.json");
 const PASSKEY_VECTOR: &str =
     include_str!("../../../credentials-core/tests/vectors/recovery-passkey-v1/vectors.json");
-const JOIN: &str = "Use your other computers' recovery key on this vault";
-const REPLACE: &str = "Replace this vault's recovery key with your other computers' key";
+const JOIN: &str = "Use the recovery key from your other computers";
+const REPLACE: &str = "Replace the recovery key with the one from your other computers";
 const REPLACE_UNREADABLE: &str =
-    "Replace this vault's unreadable recovery key with your other computers' key";
+    "Replace the unreadable recovery key with the one from your other computers";
 
 struct Inputs {
     key: Value,

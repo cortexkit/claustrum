@@ -474,7 +474,7 @@ async fn operator_remove_requires_confirmed_on_the_desktop_route() {
         serde_json::to_value(&requests[0]).unwrap(),
         json!({
             "op":"operator.confirm", "kind":"operation", "operation":"admin.remove",
-            "summary":"Delete the sign-in apikey:operator-fixture from this computer. This can't be undone.",
+            "summary":"Delete the sign-in apikey:operator-fixture. This can't be undone.",
             "route_channel":CHANNEL, "route_epoch":EPOCH,
         })
     );

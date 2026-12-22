@@ -274,9 +274,9 @@ pub(crate) async fn prepare_request(
 
     route.while_live(|| ()).ok_or(Refusal::RouteClosed)?;
     let summary = match &baseline {
-        RecoveryBaseline::NoKey => "Create a recovery key for this vault",
-        RecoveryBaseline::Readable(_) => "Replace this vault's recovery key",
-        RecoveryBaseline::Unreadable(_) => "Replace this vault's unreadable recovery key",
+        RecoveryBaseline::NoKey => "Create a recovery key",
+        RecoveryBaseline::Readable(_) => "Replace the recovery key",
+        RecoveryBaseline::Unreadable(_) => "Replace the unreadable recovery key",
     };
     route.confirm(summary, PREPARE).await?;
 
@@ -711,6 +711,7 @@ mod tests {
                 _ = replies.recv() => panic!("the route finished without operator.confirm for `{summary}`"),
             }
         }).await;
+        crate::operator_admission::assert_portable_summary(&prompt.summary);
         let expected = OperatorConfirmRequest::new(summary, channel, epoch);
         assert_eq!(
             serde_json::to_value(prompt).unwrap(),
@@ -980,9 +981,9 @@ mod tests {
                 .dispatch(PREPARE, DESKTOP, 1, json!({"replace":replace}))
                 .await;
             let summary = if replace {
-                "Replace this vault's recovery key"
+                "Replace the recovery key"
             } else {
-                "Create a recovery key for this vault"
+                "Create a recovery key"
             };
             approve(expect_prompt(prompts, &mut replies, summary, 1).await);
             let prepared = result(replies, 1).await;
@@ -1227,7 +1228,7 @@ mod tests {
             expect_prompt(
                 &mut prompts,
                 &mut replies,
-                "Replace this vault's unreadable recovery key",
+                "Replace the unreadable recovery key",
                 1,
             )
             .await,
@@ -1265,7 +1266,7 @@ mod tests {
             let answer = expect_prompt(
                 &mut prompts,
                 &mut replies,
-                "Replace this vault's unreadable recovery key",
+                "Replace the unreadable recovery key",
                 1,
             )
             .await;
@@ -1317,13 +1318,7 @@ mod tests {
         let mut declined = rig
             .dispatch(PREPARE, DESKTOP, 1, json!({"replace":false}))
             .await;
-        let decline = expect_prompt(
-            &mut prompts,
-            &mut declined,
-            "Create a recovery key for this vault",
-            1,
-        )
-        .await;
+        let decline = expect_prompt(&mut prompts, &mut declined, "Create a recovery key", 1).await;
         let error = serde_json::from_value(json!({"code":"operator_declined", "message":"fixture", "detail":{"reason":"backoff", "retry_after_ms":17}})).unwrap();
         assert!(decline
             .send(Err(desktop_confirm::ConfirmFailure::Refused(error)))
@@ -1336,13 +1331,7 @@ mod tests {
         let mut retired = rig
             .dispatch(PREPARE, DESKTOP, 1, json!({"replace":false}))
             .await;
-        let answer = expect_prompt(
-            &mut prompts,
-            &mut retired,
-            "Create a recovery key for this vault",
-            1,
-        )
-        .await;
+        let answer = expect_prompt(&mut prompts, &mut retired, "Create a recovery key", 1).await;
         rig.bind(DESKTOP, 2, Some("alfonso-desktop"));
         approve(answer);
         assert!(retired.recv().await.is_none());
@@ -1365,13 +1354,8 @@ mod tests {
             let mut replies = rig
                 .dispatch(PREPARE, DESKTOP, 1, json!({"replace":false}))
                 .await;
-            let answer = expect_prompt(
-                &mut prompts,
-                &mut replies,
-                "Create a recovery key for this vault",
-                1,
-            )
-            .await;
+            let answer =
+                expect_prompt(&mut prompts, &mut replies, "Create a recovery key", 1).await;
             if commit {
                 rig.seed_key();
             } else {

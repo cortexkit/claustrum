@@ -1236,8 +1236,8 @@ entries advertised with media defaults, not to browser or device logins.
 At `"approve"`, `ck auth` prints `waiting for you to verify it's you: <summary>`
 when its preview says the vault will ask. The preview is advisory; the vault
 checks again at commit and refuses effects that the operator did not confirm.
-The confirmation is Verify it's you (Touch ID, Windows Hello or a password) on
-the machine where the command runs, not an approval card on the phone.
+The confirmation is Verify it's you (Touch ID, Windows Hello or a password).
+If the prompt appears on another device, check the asking computer's name.
 
 | When an admin operation widens | Operations |
 |---|---|
@@ -2237,14 +2237,19 @@ password manager, keep a password-protected export with the password stored sepa
 or make a passkey file through Alfonso on your desktop or paired phone.
 
 Use the Alfonso desktop app to create or replace a recovery key while the
-vault is running and Verify it's you is available on this computer. Approve the prompt
-once, then save a passkey file, a password-protected file, or the 24 words.
+vault is running and Verify it's you is available. Approve `Create a recovery key`
+or `Replace the recovery key` once, then save a passkey file, a password-protected
+file, or the 24 words. If the prompt arrives on another device, check the asking
+computer's name beside it.
 Keep the copy and its id when the app confirms that the key was kept. If the
 confirm reply is lost or the app reports an unfinished change, keep both the
 new and old copies and follow the stop, wait, start and status procedure above.
 If the change is still pending after restart, use the repair below. That
 repair voids the new copy from the unfinished attempt. The phone cannot create
 or replace a key.
+
+To export an already kept key as a password-protected file, approve
+`Make a password-protected file of the recovery key`.
 
 **In a terminal**, use `ck auth recovery-key create` or
 `ck auth recovery-key export --to <file>` with the vault running or stopped.
@@ -2301,9 +2306,9 @@ that vault. The command discards the unfinished change, restoring the wrap for t
 previously confirmed key if it can, then starts a new replacement. Save the new words
 and confirm `Saved` as for `create`.
 
-The Alfonso desktop app can make both repairs with the vault running: discard
-an unfinished change without creating a key, or replace a kept key that the
-vault cannot open. Both repairs require this computer's confirmation.
+The Alfonso desktop app can make both repairs with the vault running. Approve
+`Discard the unfinished recovery key change` to discard the change without creating
+a key, or `Replace the unreadable recovery key` to replace a kept key the vault cannot open.
 
 `create --to` and `export --to` write a new password-protected file outside the
 vault data directory, in an existing parent directory. Neither overwrites a
@@ -2354,6 +2359,9 @@ an unreadable key can also import. Enter the 24 words, choose a password-protect
 and enter its password, or choose a passkey file and use its recovery passkey. The passkey
 file can have been made on the desktop or on a paired phone. The vault checks that the
 supplied key matches the other computers' id before asking you to approve the system prompt.
+The prompt reads `Use the recovery key from your other computers`, or, if a key
+is already kept, `Replace the recovery key with the one from your other computers`
+or `Replace the unreadable recovery key with the one from your other computers`.
 If the key is already kept and no change is pending, the vault returns status without
 prompting or writing again.
 

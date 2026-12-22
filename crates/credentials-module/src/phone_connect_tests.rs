@@ -297,7 +297,7 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
     assert_eq!(
         one_summary(&stand),
         format!(
-            "Allow the automation daily-fetch to use the {} key connected on this card.",
+            "Allow the automation daily-fetch to use the {} key you connect to it.",
             row.display_name
         )
     );

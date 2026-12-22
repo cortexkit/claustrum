@@ -51,6 +51,26 @@ impl Rig {
             + Send
             + 'static,
     {
+        Self::new_on(gated, persisted, safety, disk, hub, true, None).await
+    }
+
+    /// `channel` selects the registration channel or the legacy endpoint with a nonce.
+    /// `consumer` is the daemon endpoint for the vault's own calls; it also gives this
+    /// computer a machine id, which turns the fleet carrier on.
+    async fn new_on<H>(
+        gated: bool,
+        persisted: Option<bool>,
+        safety: Option<SafetySettings>,
+        disk: &str,
+        hub: impl FnOnce(Arc<crate::hub_nats::HubHealth>) -> H + Send + 'static,
+        channel: bool,
+        consumer: Option<&subc_transport::ConnectionInfo>,
+    ) -> Self
+    where
+        H: std::future::Future<Output = Option<Arc<dyn crate::federation::hub::Hub>>>
+            + Send
+            + 'static,
+    {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "config-gate-{}-{}",
@@ -78,6 +98,7 @@ impl Rig {
             "negotiated_ver": PROTOCOL_VERSION, "subc_ops": ["operator.confirm"],
             "subc_capabilities": if gated { vec![CONFIG_GATE_CAPABILITY] } else { vec![] },
             "storage": descriptor,
+            "machine_id": consumer.map(|_| "0000000000000000000000000000000a"),
         }))
         .unwrap();
         let path = root.join("claustrum.jsonc");
@@ -104,11 +125,19 @@ impl Rig {
         let (control, control_rx) = mpsc::channel(crate::CONTROL_EGRESS_BUFFER);
         let (route, route_rx) = mpsc::channel(crate::EGRESS_BUFFER);
         let writer = tokio::spawn(crate::drain_writer(write, control_rx, route_rx));
+        let connection_file_path = root.join("no-outbound-daemon");
+        if let Some(consumer) = consumer {
+            subc_transport::connection_file::write_atomic(&connection_file_path, consumer).unwrap();
+        }
         let config = ModuleConfig {
-            connection_file_path: root.join("no-outbound-daemon"),
+            connection_file_path,
             module_id: credentials_core::MODULE_ID.into(),
-            registration: crate::Registration::Channel(Default::default()),
-            launch_nonce: None,
+            registration: if channel {
+                crate::Registration::Channel(Default::default())
+            } else {
+                crate::Registration::Legacy
+            },
+            launch_nonce: (!channel).then(|| "test-nonce".into()),
             launch_nonce_source: None,
         };
         let config_path = path.clone();
@@ -137,7 +166,7 @@ impl Rig {
         assert_eq!(hello.header.ty, FrameType::Hello);
         let hello: ModuleHelloBody = serde_json::from_slice(&hello.body).unwrap();
         assert_eq!(hello.manifest.registration_channel, Some(true));
-        assert!(hello.launch_nonce.is_none());
+        assert_eq!(hello.launch_nonce.is_none(), channel);
         assert_eq!(
             hello.control_ops.unwrap(),
             vec!["health.check", "config.review"]
@@ -411,6 +440,192 @@ async fn daemon_serves_when_hub_is_not_granted_and_does_not_retry() {
         .await
         .is_none());
     rig.finish().await;
+}
+
+/// The daemon's endpoint for the vault's own calls. It completes the handshake but sends
+/// no reply until `answering` turns true. Then it serves Callosum's two key book reads
+/// and refuses everything else.
+async fn serve_consumer(
+    listener: tokio::net::TcpListener,
+    conn: subc_transport::ConnectionInfo,
+    mut answering: tokio::sync::watch::Receiver<bool>,
+    devices: Value,
+) {
+    let mut stream = listener.accept().await.unwrap().0;
+    subc_transport::authenticate_server(
+        &mut stream,
+        &conn.key,
+        &conn.daemon_id,
+        "test",
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    answering.wait_for(|answering| *answering).await.unwrap();
+    let mut routes = 0;
+    while let Ok(Some(frame)) = read_frame(&mut stream).await {
+        if frame.header.ty != FrameType::Request {
+            continue;
+        }
+        let request = body(&frame);
+        let answer = if frame.header.channel == 0 {
+            match request["op"].as_str() {
+                Some("claim.present") => {
+                    Some(serde_json::to_value(subc_control::ClaimPresentReply::new()).unwrap())
+                }
+                Some("route.open") => {
+                    routes += 1;
+                    Some(json!({"route_channel": routes, "route_epoch": 1}))
+                }
+                _ => None,
+            }
+        } else {
+            match request["method"].as_str() {
+                Some("callosum.paired_devices_read") => Some(json!({ "result": devices })),
+                Some("callosum.peer_keys_read") => Some(json!({"result": {"peers": []}})),
+                _ => None,
+            }
+        };
+        let (ty, answer) = match answer {
+            Some(answer) => (FrameType::Response, answer),
+            None => (
+                FrameType::Error,
+                json!({"code": "test_refusal", "message": "test refusal"}),
+            ),
+        };
+        let reply = Frame::build(
+            ty,
+            frame.header.flags,
+            frame.header.channel,
+            frame.header.epoch,
+            frame.header.corr,
+            serde_json::to_vec(&answer).unwrap(),
+        )
+        .unwrap();
+        if write_frame(&mut stream, &reply).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// The clock is stopped, so no deadline can end a wait: a start that waited for the claim
+/// or for the key book would never answer the requests below.
+#[tokio::test(start_paused = true)]
+async fn requests_are_answered_before_the_daemon_replies_to_the_vaults_own_calls() {
+    use p256::ecdsa::SigningKey;
+    for channel in [true, false] {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let conn = subc_transport::ConnectionInfo {
+            schema: subc_transport::connection_file::SCHEMA_VERSION,
+            wire_version: None,
+            endpoints: vec![subc_transport::Endpoint {
+                host: std::net::Ipv4Addr::LOCALHOST.to_string(),
+                port: listener.local_addr().unwrap().port(),
+            }],
+            key: vec![7; 32],
+            daemon_id: [11; 16],
+            pid: std::process::id(),
+            daemon_ver: "test".into(),
+        };
+        let key = SigningKey::from_bytes((&[5; 32]).into())
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(false);
+        let fingerprint: String = ring::digest::digest(&ring::digest::SHA256, key.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let devices = json!({"devices": [{
+            "fingerprint": "1".repeat(32), "pairing_id": "pairing", "class": "phone",
+            "approval_key_source": "self", "approval_key_fingerprint": fingerprint,
+            "approval_public_key_b64url": base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD, key.as_bytes()),
+            "approval_key_form": "p256_sec1", "fleet_records": true, "fleet_since_ms": 1,
+        }]});
+        let (answer, answering) = tokio::sync::watch::channel(false);
+        let _consumer = crate::AbortOnDrop(tokio::spawn(serve_consumer(
+            listener,
+            conn.clone(),
+            answering,
+            devices,
+        )));
+        let mut rig = Rig::new_on(
+            false,
+            None,
+            None,
+            "{}",
+            |_| std::future::ready(None),
+            channel,
+            Some(&conn),
+        )
+        .await;
+        let mint = if channel {
+            Some(rig.request("claim.mint").await)
+        } else {
+            None
+        };
+
+        rig.send(FrameType::Request, 700, json!({"op": "health.check"}))
+            .await;
+        let health = rig.recv().await;
+        assert_eq!(
+            (health.header.ty, health.header.corr),
+            (FrameType::Response, 700)
+        );
+        let bind = subc_protocol::session::ModuleControlRequest::RouteBind {
+            route_channel: 51,
+            epoch: 1,
+            target: crate::federation::management_surface(credentials_core::MODULE_ID),
+            identity: subc_protocol::BindIdentity::new("terminal", "test"),
+            principal: Some(subc_protocol::Principal::Direct),
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+            call_mode: None,
+        };
+        rig.send(FrameType::Request, 701, serde_json::to_value(bind).unwrap())
+            .await;
+        assert_eq!(rig.recv().await.header.ty, FrameType::Response);
+        let status = Frame::build(
+            FrameType::Request,
+            subc_protocol::Flags::new(false, subc_protocol::Priority::Interactive, false),
+            51,
+            1,
+            702,
+            serde_json::to_vec(&json!({"method": "credential.status", "params": {}})).unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut rig.wire, &status).await.unwrap();
+        let status = rig.recv().await;
+        assert_eq!(
+            (status.header.ty, status.header.channel, status.header.corr),
+            (FrameType::Response, 51, 702)
+        );
+
+        // Only now does the daemon answer. The vault holds no fleet record, and only the
+        // carrier's own key book read stores the approval key a paired phone counts with.
+        let counted = |db: &rusqlite::Connection| -> i64 {
+            db.query_row(
+                "SELECT count(*) FROM fleet_counted_device_keys WHERE state = 'counting'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(counted(&rig.db), 0);
+        answer.send_replace(true);
+        if let Some(mint) = mint {
+            let claim = subc_control::Claim::new("test-claim".to_string());
+            rig.ok(mint, subc_control::ClaimMintReply::new(claim, 123))
+                .await;
+        }
+        transport_support::wait_until(|| counted(&rig.db) == 1).await;
+        rig.finish().await;
+    }
 }
 
 fn body(frame: &Frame) -> Value {

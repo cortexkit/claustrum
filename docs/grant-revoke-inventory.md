@@ -93,9 +93,11 @@ batch of re-evaluations in one transaction shares that transaction's sample.
 | Secret delivery via `secret_delivery.rs::settle_verified` → `accept_secret_grant` | Same pre-verification keybook/fleet holds. After verify: `awaiting_switch` until Secrets catch-up is complete; `vocabulary_unknown` until the action resolves; `subject_unknown` until subject/entry creation; `answer_pending` until the exact verified container matches the settled card answer. `Carrier::settle_card_answers` feeds answer containers through ordinary delivery and rechecks after the write. A missing preparation, changed subject, or multi-computer secret does not accept via recheck. |
 | Agent-policy migration batch via `delivery.rs::accept_migration` → `accept_grant` | Same pre-verification keybook/fleet holds. An exact verified batch can hold `migration_held` with a separate cause: `policy_changed` (frozen policy no longer matches head/coverage), `bot_changed` (frozen bot identity or active incarnation differs), `drift` (rebuild, coverage or vocabulary differs), `paused` (recheck on unpause), or `inventory` (prospective inventory does not equal the frozen expansion). Policy/entry/vocabulary/holder/effect writes and retry re-evaluate these checks, not a special alternate insert. `card_closed`, `payload_bytes`, and `record_bytes` cannot become a valid matching acceptance of the same closed card or mismatched bytes; a changed batch or exact valid container must enter the normal path. A valid batch checks the full prospective inventory and switches before adding consumer narrowings. |
 
-`daemon/main.rs` invokes startup and fleet-change rechecks;
-`daemon/callosum_fleet/lifecycle.rs::Carrier::run_recheck` handles committed
-writes, retries, deadlines, and card-answer settlement. Delivered frames also
+`daemon/main.rs` invokes fleet-change rechecks.
+`daemon/callosum_fleet/lifecycle.rs::Carrier::start` rechecks without a KeyBook
+before the main loop serves requests. Its task then reads the KeyBook, retrying
+until one read has succeeded; `Carrier::run` handles committed writes, retries,
+deadlines, and card-answer settlement. Delivered frames also
 re-enter the same held-record evaluator. Returning to a prior fleet with still
 accepted grants is not a first acceptance and does not change `accepted_at_ms`.
 

@@ -13,6 +13,13 @@ pub const MAX_GATEWAY_HEADER_NAME_BYTES: usize = 64;
 pub const MAX_GATEWAY_HEADER_VALUE_BYTES: usize = 1024;
 pub const MAX_GATEWAY_SLUG_BYTES: usize = 32;
 
+/// Optional member of an online `admin.gateway_create` result carrying
+/// `GATEWAY_MODEL_COVERAGE_NONE` when Model Catalog proves no model uses the
+/// vendor's gateway plane yet. Omitted on every other outcome, including unknown.
+pub const GATEWAY_MODEL_COVERAGE_FIELD: &str = "gateway_model_coverage";
+/// Value of `GATEWAY_MODEL_COVERAGE_FIELD` for Model Catalog's `no_coverage` answer.
+pub const GATEWAY_MODEL_COVERAGE_NONE: &str = "none";
+
 #[derive(Serialize)]
 pub struct GatewayKind {
     pub name: &'static str,

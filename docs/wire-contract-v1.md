@@ -1418,6 +1418,53 @@ credential cannot acquire a provider id containing `-gw-` through `set` or `add`
 `remove` can repair an old stored id. Registered-provider defaults cannot contain
 that marker, nor can a registered service name.
 
+**Creation receipt and the model-coverage note.** On the online
+`admin.op` route only, a committed `admin.gateway_create` normally answers
+`{"result":{"stored":true}}`. After that commit has returned and released the
+credential's per-credential admin lock, if the daemon has an outbound client
+attached it asks Model Catalog `catalog.get` on the `fusiform` tool-provider
+route, with a 2-second overall deadline and these tool arguments:
+
+```json
+{"provider_id":"<vendor-fusiform-id>","auth_method":"gateway","fact_prefixes":["limit.context"]}
+```
+
+Only Model Catalog's `no_coverage` refusal (a route-channel Error frame) adds the
+optional member `"gateway_model_coverage": "none"`:
+
+```json
+{"result":{"stored":true,"gateway_model_coverage":"none"}}
+```
+
+Every other answer omits the member: a models response, `unavailable` (either a
+Model Catalog refusal code or a transport failure), any other refusal code
+(including `catalog_withdrawn` and `bad_request`), a refused route, an unreadable
+or non-JSON reply, no outbound client attached, or the deadline passing. The key
+is already committed and the operation still succeeds (`stored: true`, exit 0 on
+`ck auth put`); the check writes nothing and never fails or rolls back the write.
+A refused creation and every non-`admin.gateway_create` operation omit the
+member and send no Fusiform query. `gateway.create` (`{id, incarnation}`),
+`operator.op` (which refuses `admin.gateway_create`) and phone `manage.*` replies
+never carry `gateway_model_coverage`. `ck auth` decodes the `admin.op` `Response`
+body and its `result` member as untyped JSON rather than a closed struct, so an
+older CLI ignores the member from a new daemon and a new CLI treats an absent or
+unrecognized member from an older daemon as silence.
+
+On `ck auth put` with gateway flags (create-only), the CLI prints `created <id>` on
+stdout as before. Only when `result.gateway_model_coverage` is exactly `"none"`
+does it also print one sentence on stderr (advice on stderr, verdict on stdout, as
+for other post-create notes):
+
+```text
+Note: no model uses <vendor display name> gateway keys yet, so this key has no effect until the model list supports them.
+```
+
+The display name is `ModelVendor::display_name()` of the model-vendor catalog
+row that the gateway's provider id resolves to (for example `openai` -> `OpenAI`
+or `moonshotai` -> `Moonshot AI`). The exit status stays 0. Offline (no daemon),
+`ck auth login` gateway creation, unknown or covered answers, and key replacement
+never print this note.
+
 Every refusal below leaves the credential, version, incarnation, settings,
 categories, provider ids and audit log unchanged. A refused creation writes none
 of them. The admin refusal envelope gains no fields. The first two codes carry

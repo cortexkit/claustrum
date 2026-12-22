@@ -3821,7 +3821,14 @@ async fn serve_read_request_inner(
                 )
                 .await
             {
-                admin_surface::AdminOutcome::Ok(v) => wrap_result(v),
+                admin_surface::AdminOutcome::Ok(v) => wrap_result(
+                    catalog_copy::attach_gateway_model_coverage(
+                        admin.home().outbound(),
+                        &p.op_body,
+                        v,
+                    )
+                    .await,
+                ),
                 admin_surface::AdminOutcome::Refused(reason) => {
                     return send_route_error(
                         writer,

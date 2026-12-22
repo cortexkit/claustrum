@@ -8711,7 +8711,22 @@ impl ProviderRoutePeer {
         Self::start_inner(vault, refuse_gateway, false)
     }
 
+    /// A peer whose successful `admin.gateway_create` result also carries `extra`,
+    /// like a newer daemon adding an advisory member after committing the op.
+    fn start_with_gateway_result_extra(vault: &GrantCliVault, extra: serde_json::Value) -> Self {
+        Self::start_inner_with_extra(vault, false, false, Some(extra))
+    }
+
     fn start_inner(vault: &GrantCliVault, refuse_gateway: bool, drop_create_reply: bool) -> Self {
+        Self::start_inner_with_extra(vault, refuse_gateway, drop_create_reply, None)
+    }
+
+    fn start_inner_with_extra(
+        vault: &GrantCliVault,
+        refuse_gateway: bool,
+        drop_create_reply: bool,
+        gateway_result_extra: Option<serde_json::Value>,
+    ) -> Self {
         use credentials_core::admin_ops::AdminOpBody;
         use subc_protocol::{Flags, Frame, FrameType, Priority};
         use subc_transport::{
@@ -8829,8 +8844,21 @@ impl ProviderRoutePeer {
                                  if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
+                                    let is_gateway_create = matches!(op, AdminOpBody::GatewayCreate { .. });
                                     match credentials_core::admin_ops::apply(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt) {
-                                        Ok(result) => (FrameType::Response, serde_json::json!({"result":result})),
+                                        Ok(mut result) => {
+                                            if is_gateway_create {
+                                                if let (Some(object), Some(extra)) = (
+                                                    result.as_object_mut(),
+                                                    gateway_result_extra.as_ref().and_then(serde_json::Value::as_object),
+                                                ) {
+                                                    for (key, value) in extra {
+                                                        object.insert(key.clone(), value.clone());
+                                                    }
+                                                }
+                                            }
+                                            (FrameType::Response, serde_json::json!({"result":result}))
+                                        }
                                         Err(error) => (FrameType::Error, serde_json::json!({"message":error.to_string()})),
                                     }
                                 }

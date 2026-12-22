@@ -25,6 +25,8 @@ pub mod error_class;
 #[path = "federation/mod.rs"]
 pub mod federation;
 pub mod fleet_ops;
+#[allow(dead_code)] // Only the daemon installs the route deadline in task-local storage.
+mod grant_revoke_wait;
 #[cfg(feature = "test-support")]
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;

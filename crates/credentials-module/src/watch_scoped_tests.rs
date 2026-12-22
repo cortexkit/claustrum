@@ -136,6 +136,46 @@ mod scoped_watch {
     }
 
     #[tokio::test]
+    async fn grant_revoke_barrier_watch_retries_a_failed_account_change_snapshot() {
+        let mut rig = Rig::new();
+        rig.bind(52, reserved("inventory-watcher"));
+        let id = "apikey:gate-watch";
+        rig.store.create(id, &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"fixture".to_vec(), None)).unwrap();
+        rig.grant("inventory-watcher", id);
+        let conn = rusqlite::Connection::open(&rig.db_path).unwrap();
+        conn.execute("UPDATE read_grants SET provenance='card' WHERE selector=?1", [id]).unwrap();
+        let barrier = rig.store.grant_revoke_barrier();
+        barrier.arm();
+        let first = barrier.bind("box_original").unwrap();
+        barrier.drained(&first);
+        rig.open(52, 1, json!({})).await;
+        let open = rig.notice(52, 1, 1).await;
+
+        rig.surface.force_scoped_grant_lookup_error_for_test();
+        let second = rig.store.grant_revoke_barrier().bind("box_replacement").unwrap();
+        let closed = rig.notice(52, 1, 2).await;
+        assert_ne!(open["view"], closed["view"]);
+        rig.store.grant_revoke_barrier().drained(&second);
+        assert_eq!(open["view"], rig.notice(52, 1, 3).await["view"]);
+    }
+
+    #[tokio::test]
+    async fn grant_revoke_barrier_watch_initial_snapshot_failure_is_terminal() {
+        let mut rig = Rig::new();
+        rig.bind(53, reserved("inventory-watcher"));
+        rig.store.grant_revoke_barrier().arm();
+        rig.store.grant_revoke_barrier().bind("box_original").unwrap();
+        rig.surface.force_scoped_grant_lookup_error_for_test();
+        rig.store.grant_revoke_barrier().bind("box_replacement").unwrap();
+        rig.open(53, 1, json!({})).await;
+        let frame = rig.next().await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&frame.body).unwrap(), json!({
+            "result": {"error": {"code": "store_error", "class": "transient"}}
+        }));
+    }
+
+    #[tokio::test]
     async fn scoped_list_keeps_openai_api_key_route_distinct_from_its_vendor() {
         let mut rig = Rig::new();
         let id = "apikey:openai:work";

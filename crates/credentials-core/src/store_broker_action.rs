@@ -24,7 +24,7 @@ use super::{
     agent_policy::active_agent_policy_conn,
     append_audit_tx,
     policy_token::{
-        authorization_mode, has_exact_grant, serving_role, AuthorizationMode, PolicyTokenError,
+        authorization_mode, require_exact_grant, serving_role, AuthorizationMode, PolicyTokenError,
     },
     store_agent_secrets::desktop::ApprovalAuthority,
     EncryptedStore,
@@ -37,6 +37,7 @@ const MAX_PENDING_BROKER_ACTIONS: i64 = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrokerActionRequestError {
     NotFound,
+    GrantRevocationsPending,
     InvalidParams,
     PolicyAbsent,
     ApprovalNotRequired,
@@ -274,8 +275,16 @@ impl EncryptedStore {
         else {
             return Ok(Err(Error::InvalidParams));
         };
-        if !has_exact_grant(tx, module_id, &identity)? {
-            return Ok(Err(Error::NotFound));
+        if let Err(error) = require_exact_grant(
+            tx,
+            self.grant_revoke_barrier().is_closed(),
+            module_id,
+            &identity,
+        )? {
+            return Ok(Err(match error {
+                PolicyTokenError::GrantRevocationsPending => Error::GrantRevocationsPending,
+                _ => Error::NotFound,
+            }));
         }
         let Some(stamp) = body.remove("stamp") else {
             return Ok(Err(Error::InvalidParams));

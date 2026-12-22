@@ -64,6 +64,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `vault_locked` | transient | the master key could not be resolved |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
+| `grant_revocations_pending` | transient | the vault is applying delayed removals after startup or account change; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
 | `invalid_service_name` | permanent | an API-key service is empty, contains `-gw-`, or contains a colon, whitespace, control character or `\|` |
 | `service_in_provider_catalog` | permanent | a provider registration names a service already owned by the fixed API-key catalog |
@@ -6094,6 +6095,7 @@ the message is fixed text and never echoes the request.
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
 | `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total) |
+| `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup or account change; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
 

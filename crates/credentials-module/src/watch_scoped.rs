@@ -281,6 +281,7 @@ impl WatchHub {
         // Subscribe before the initial snapshot: a commit racing that snapshot must
         // either be included in it or wake the next recomputation.
         let writes = surface.subscribe_writes();
+        let readiness = surface.store().grant_revoke_barrier().subscribe();
         let entries = Arc::clone(&self.entries);
         let snapshots = Arc::clone(&self.snapshots);
         let manifest_upstreams = Arc::clone(&self.manifest_upstreams);
@@ -296,6 +297,7 @@ impl WatchHub {
                 inventory,
                 stopped,
                 writes,
+                readiness,
                 snapshots,
                 manifest_upstreams,
                 #[cfg(test)]
@@ -368,6 +370,7 @@ struct Subscription {
     inventory: Inventory,
     stopped: watch::Receiver<Stop>,
     writes: watch::Receiver<()>,
+    readiness: credentials_core::store::grant_revoke_barrier::GrantRevokeChanges,
     snapshots: Arc<Semaphore>,
     manifest_upstreams: Arc<crate::federation::manifest_watch::Hub>,
     #[cfg(test)]
@@ -403,8 +406,13 @@ impl Subscription {
         }
         let mut last = None;
         let mut seq = 0u64;
+        let observes_readiness = matches!(
+            self.inventory,
+            Inventory::Scoped { .. } | Inventory::BotGrants
+        );
         loop {
             let mut next_expiry_ms = None;
+            let mut retry = false;
             // Cancellation wins over a ready snapshot/send. Dropping a blocking
             // worker cannot stop SQLite, but it can prevent publishing its result.
             let stopped = &mut self.stopped;
@@ -482,8 +490,11 @@ impl Subscription {
                             Ok(false)
                         }
                         // A transient store failure must not masquerade as a smaller
-                        // inventory. Retain the last digests and retry on the next commit.
-                        Err(_) => Ok(true),
+                        // inventory. Keep the last digests while retrying the pending snapshot.
+                        Err(_) => {
+                            retry = observes_readiness;
+                            Ok(true)
+                        },
                     }
                 } => { if !result? { return Ok(()); } }
             }
@@ -493,6 +504,8 @@ impl Subscription {
                 biased;
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
+                result = self.readiness.changed(), if observes_readiness => { if result.is_err() { break; } }
+                _ = std::future::ready(()), if retry => {}
                 _ = wait_for_expiry(next_expiry_ms, || match self.inventory {
                     Inventory::Scoped { .. } | Inventory::Connectors(_) => self.surface.watches.charge_basis_now(),
                     _ => self.surface.watches.bot_grants_now(),

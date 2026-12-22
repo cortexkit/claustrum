@@ -57,12 +57,19 @@ struct Grant {
     duration: String,
 }
 
+enum GrantChoice {
+    Available(Grant),
+    Pending,
+    Absent,
+}
+
 type AgentUseAnswer = Result<Result<SecretUseOutcome, SecretError>, Refusal>;
 
 enum BasicSnapshot {
     Selection(SecretError),
     Refusal(SecretUse, Refusal),
     FastPath(Record, Grant),
+    Pending,
     Write,
 }
 
@@ -147,6 +154,11 @@ enum Forwarded {
     Refused(Refusal),
 }
 
+enum SshRelease<'a> {
+    Local(Option<(&'a str, &'a AskingScope)>),
+    Forwarded(&'a ReleaseRequest<'a>, Option<tokio::time::Instant>),
+}
+
 /// The kind of grant a receipt was released under, which decides how a retry checks
 /// that the grant is still live.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +183,73 @@ impl ReceiptGrant {
 }
 
 impl EncryptedStore {
+    fn fenced_forwarded_release<T>(
+        &self,
+        fresh_card_until: Option<tokio::time::Instant>,
+        run: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, SecretError> {
+        self.fenced_write_or_rollback(|tx| {
+            let expired = || fresh_card_until.is_some_and(|end| tokio::time::Instant::now() >= end);
+            if expired() {
+                return Ok(Err(SecretError::GrantRevocationsPending));
+            }
+            let answer = run(tx)?;
+            // A blocking worker can outlive the caller's timeout. Do not leave
+            // a new card in the store if its reply budget ran out during the write.
+            if expired() {
+                return Ok(Err(SecretError::GrantRevocationsPending));
+            }
+            Ok(Ok(answer))
+        })
+        .map_err(|_| SecretError::StoreError)?
+    }
+
+    /// File an ordinary approval without using any saved grant.
+    pub fn secret_use_fresh_card(
+        &self,
+        call: &SecretUse,
+        now: i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
+            self.validate_local_use(call, local, now)?;
+        }
+        if call.sender == SecretSender::Basal {
+            return Err(SecretError::NotFound);
+        }
+        let answer = self
+            .fenced_write(|tx| self.secret_use_tx(tx, call, LOCAL_ASKING_MEMBER, now, true))
+            .map_err(|_| SecretError::StoreError)?;
+        match answer {
+            Ok(answer) => answer,
+            Err(refusal) => self.use_refused(call, refusal),
+        }
+    }
+
+    pub fn secret_use_by_target_fresh_card(
+        &self,
+        call: &agent_secret::SecretUseByTarget,
+        now: i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        let mut selected = None;
+        let answer = self
+            .fenced_write(|tx| {
+                let named = match self.select_basic_auth(tx, call)? {
+                    Ok(named) => named,
+                    Err(error) => return Ok(Ok(Err(error))),
+                };
+                let answer = self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, now, true)?;
+                selected = Some(named);
+                Ok(answer)
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        match answer {
+            Ok(answer) => answer,
+            Err(refusal) => {
+                self.use_refused(selected.as_ref().ok_or(SecretError::StoreError)?, refusal)
+            }
+        }
+    }
+
     fn select_basic_auth(
         &self,
         conn: &rusqlite::Connection,
@@ -224,12 +303,13 @@ impl EncryptedStore {
                 Ok(record) => record,
                 Err(refusal) => return Ok(BasicSnapshot::Refusal(named, refusal)),
             };
-            let grant = choose_grant(conn, &named, LOCAL_ASKING_MEMBER, &record.incarnation, now)?;
+             let grant = choose_grant(conn, self, &named, LOCAL_ASKING_MEMBER, &record.incarnation, now)?;
             let expired: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM secret_grants WHERE duration != 'permanent' AND expires_at_ms<=?1)", [now], |r| r.get(0))?;
             Ok(match grant {
-                Some(grant) if grant.first && grant.duration != "once" && !expired => {
-                    BasicSnapshot::FastPath(record, grant)
-                }
+                 GrantChoice::Available(grant) if grant.first && grant.duration != "once" && !expired => {
+                     BasicSnapshot::FastPath(record, grant)
+                 }
+                 GrantChoice::Pending => BasicSnapshot::Pending,
                 _ => BasicSnapshot::Write,
             })
         }).map_err(|_| SecretError::StoreError)?;
@@ -239,6 +319,7 @@ impl EncryptedStore {
                 return Err(SecretError::NotFound);
             }
             BasicSnapshot::Selection(error) => return Err(error),
+            BasicSnapshot::Pending => return Err(SecretError::GrantRevocationsPending),
             BasicSnapshot::Refusal(call, refusal) => return self.use_refused(&call, refusal),
             BasicSnapshot::FastPath(record, grant) => {
                 return Ok(SecretUseOutcome {
@@ -255,7 +336,7 @@ impl EncryptedStore {
                     Ok(named) => named,
                     Err(error) => return Ok(Ok(Err(error))),
                 };
-                let answer = self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, clock())?;
+                let answer = self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, clock(), false)?;
                 selected = Some(named);
                 Ok(answer)
             })
@@ -282,13 +363,24 @@ impl EncryptedStore {
         call: &SecretUse,
         asking_member: &str,
         now: i64,
+        fresh_card: bool,
     ) -> rusqlite::Result<AgentUseAnswer> {
         let record = match self.check_secret_use(tx, call)? {
             Ok(record) => record,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        let selection = if fresh_card {
+            GrantChoice::Absent
+        } else {
+            choose_grant(tx, self, call, asking_member, &record.incarnation, now)?
+        };
+        let grant = match selection {
+            GrantChoice::Pending => return Ok(Ok(Err(SecretError::GrantRevocationsPending))),
+            GrantChoice::Available(grant) => Some(grant),
+            GrantChoice::Absent => None,
+        };
         phone::sweep(tx, &self.audit_key, now)?;
-        if let Some(grant) = choose_grant(tx, call, asking_member, &record.incarnation, now)? {
+        if let Some(grant) = grant {
             let reply = release(&record, now).map_err(|_| rusqlite_err("secret release failed"))?;
             self.commit_agent_release(tx, call, asking_member, &grant, &record, now)?;
             return Ok(Ok(Ok(SecretUseOutcome {
@@ -427,7 +519,7 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
-        self.ssh_sign_reply(call, asking_member, None, clock)
+        self.ssh_sign_reply(call, asking_member, None, false, clock)
     }
 
     /// A local `secret.ssh_sign` on computer `machine`, asked from the caller's own scope
@@ -440,7 +532,22 @@ impl EncryptedStore {
         asking: &AskingScope,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
-        self.ssh_sign_reply(call, LOCAL_ASKING_MEMBER, Some((machine, asking)), clock)
+        self.ssh_sign_reply(
+            call,
+            LOCAL_ASKING_MEMBER,
+            Some((machine, asking)),
+            false,
+            clock,
+        )
+    }
+
+    pub fn secret_ssh_sign_fresh_card(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        fleet: Option<(&str, &AskingScope)>,
+        clock: impl Fn() -> i64,
+    ) -> Result<SecretUseOutcome, SecretError> {
+        self.ssh_sign_reply(call, LOCAL_ASKING_MEMBER, fleet, true, clock)
     }
 
     fn ssh_sign_reply(
@@ -448,13 +555,14 @@ impl EncryptedStore {
         call: &agent_secret::SecretSshSign,
         asking_member: &str,
         fleet: Option<(&str, &AskingScope)>,
+        fresh_card: bool,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
         let answer = self.ssh_sign_run(
             call,
             asking_member,
-            None,
-            fleet,
+            SshRelease::Local(fleet),
+            fresh_card,
             |_| {
                 Ok::<_, std::convert::Infallible>(SealedRelease {
                     enc: vec![],
@@ -482,19 +590,43 @@ impl EncryptedStore {
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
+        self.secret_ssh_sign_sealed_attempt(call, request, None, seal, clock)
+    }
+
+    pub fn secret_ssh_sign_sealed_attempt<E>(
+        &self,
+        call: &agent_secret::SecretSshSign,
+        request: &ReleaseRequest<'_>,
+        fresh_card_until: Option<tokio::time::Instant>,
+        seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
+        clock: impl Fn() -> i64,
+    ) -> Result<Result<ForwardedUse, E>, SecretError> {
         request.validate()?;
-        self.ssh_sign_run(call, request.requester, Some(request), None, seal, clock)
+        self.ssh_sign_run(
+            call,
+            request.requester,
+            SshRelease::Forwarded(request, fresh_card_until),
+            fresh_card_until.is_some(),
+            seal,
+            clock,
+        )
     }
 
     fn ssh_sign_run<E>(
         &self,
         ssh: &agent_secret::SecretSshSign,
         asking_member: &str,
-        request: Option<&ReleaseRequest<'_>>,
-        fleet: Option<(&str, &AskingScope)>,
+        transport: SshRelease<'_>,
+        fresh_card: bool,
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
+        let (request, fleet, fresh_card_until) = match transport {
+            SshRelease::Local(fleet) => (None, fleet, None),
+            SshRelease::Forwarded(request, fresh_card_until) => {
+                (Some(request), None, fresh_card_until)
+            }
+        };
         let call = ssh.as_secret_use();
         if call.sender != SecretSender::Aft {
             return Err(SecretError::NotFound);
@@ -507,7 +639,7 @@ impl EncryptedStore {
             return Err(SecretError::InvalidParams);
         }
         let mut seal_failure = None;
-        let answer = self.fenced_write(|tx| {
+        let answer = self.fenced_forwarded_release(fresh_card_until, |tx| {
             if let Some(request) = request {
                 if !request.member_grant_is_live(tx)? { return Ok(Forwarded::Answer(Err(SecretError::NotFound))); }
             }
@@ -515,22 +647,26 @@ impl EncryptedStore {
             if !phone::local_programs_enabled(tx) { return Ok(Forwarded::Answer(Err(SecretError::SecretLocalProgramsDisabled))); }
             let Some(record) = self.enrolled_ssh(tx, &ssh.key, &ssh.local_use, Some(ssh.data.public_key()))? else { return Ok(Forwarded::Refused(Refusal { detail: "ssh_key", addressed: true })); };
             let aad_hash = request.map(|r| phone::hex(&payload_hash(r.aad)));
-            if let Some(request) = request {
-                if let Some(answer) = replay(tx, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
+            if let Some(request) = request.filter(|_| !fresh_card) {
+                if let Some(answer) = replay(tx, self, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
             }
-            phone::sweep(tx, &self.audit_key, now)?;
             let fleet_grant = match fleet {
-                Some(fleet) => match self.fleet_ssh_grant(tx, &call, fleet, &record, now)? {
+                Some(fleet) => match self.fleet_ssh_grant(tx, &call, fleet, &record, now, fresh_card)? {
                     Ok(grant) => grant,
                     Err(error) => return Ok(Forwarded::Answer(Err(error))),
                 },
                 None => None,
             };
             let grant = match fleet_grant {
-                Some(grant) => Some(grant),
-                None => choose_grant(tx, &call, asking_member, &record.incarnation, now)?,
+                Some(grant) => GrantChoice::Available(grant),
+                None if fresh_card => GrantChoice::Absent,
+                None => choose_grant(tx, self, &call, asking_member, &record.incarnation, now)?,
             };
-            let Some(grant) = grant else {
+            if matches!(grant, GrantChoice::Pending) {
+                return Ok(Forwarded::Answer(Err(SecretError::GrantRevocationsPending)));
+            }
+            phone::sweep(tx, &self.audit_key, now)?;
+            let GrantChoice::Available(grant) = grant else {
                 return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -555,7 +691,7 @@ impl EncryptedStore {
         if let Some(error) = seal_failure {
             return Ok(Err(error));
         }
-        match answer.map_err(|_| SecretError::StoreError)? {
+        match answer? {
             Forwarded::Answer(answer) => answer.map(Ok),
             Forwarded::Refused(refusal) => {
                 Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal))
@@ -744,13 +880,14 @@ impl EncryptedStore {
         let snapshot = self.store.with_conn(|conn| {
             let record = self.check_secret_use(conn, call)?;
             let Ok(record) = record else { return Ok(Err(record.err().expect("refusal"))); };
-            let grant = choose_grant(conn, call, asking_member, &record.incarnation, now)?;
+            let grant = choose_grant(conn, self, call, asking_member, &record.incarnation, now)?;
             let expired: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM secret_grants WHERE duration != 'permanent' AND expires_at_ms<=?1)", [now], |r|r.get(0))?;
             Ok(Ok((record, grant, expired)))
         }).map_err(|_|SecretError::StoreError)?;
         match snapshot {
             Err(refusal) => return self.use_refused(call, refusal),
-            Ok((record, Some(grant), false))
+            Ok((_, GrantChoice::Pending, _)) => return Err(SecretError::GrantRevocationsPending),
+            Ok((record, GrantChoice::Available(grant), false))
                 if grant.first
                     && grant.duration != "once"
                     && !matches!(call.target, agent_secret::UseTarget::LocalProgram(_)) =>
@@ -767,7 +904,7 @@ impl EncryptedStore {
         let answer = self
             .fenced_write(|tx| {
                 let now = clock();
-                self.secret_use_tx(tx, call, asking_member, now)
+                self.secret_use_tx(tx, call, asking_member, now, false)
             })
             .map_err(|_| SecretError::StoreError)?;
         match answer {
@@ -842,33 +979,41 @@ impl EncryptedStore {
         asking: &AskingScope,
         record: &Record,
         now: i64,
-    ) -> rusqlite::Result<Option<SecretUseOutcome>> {
+    ) -> rusqlite::Result<Result<Option<SecretUseOutcome>, SecretError>> {
         let local_use = match &call.target {
             agent_secret::UseTarget::LocalProgram(local) => Some(local.members().to_string()),
             _ => None,
         };
+        let gated = if self.grant_revoke_barrier().is_closed() {
+            "(duration != 'once' AND provenance NOT IN ('operator', 'built_in_default'))"
+        } else {
+            "0 + 0"
+        };
         let grant = tx.query_row(
-            "SELECT grant_id, duration, first_released FROM secret_grants
+            &format!("SELECT grant_id, duration, first_released, {gated} FROM secret_grants
               WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
                 AND asking_member_id = '' AND coverage = 'scope'
                 AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
                 AND settlement_destination = ?7 AND local_use IS ?8
                 AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
-              ORDER BY (duration = 'once'), CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
-                granted_at_ms, grant_id LIMIT 1",
+               ORDER BY {gated}, (duration = 'once'), CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
+                 granted_at_ms, grant_id LIMIT 1"),
             rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
                 asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?],
-            |r| Ok(Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }),
+            |r| Ok((Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }, r.get::<_, bool>(3)?)),
         ).optional()?;
-        let Some(grant) = grant else {
-            return Ok(None);
+        let Some((grant, gated)) = grant else {
+            return Ok(Ok(None));
         };
+        if gated {
+            return Ok(Err(SecretError::GrantRevocationsPending));
+        }
         let reply = release(record, now).map_err(|_| rusqlite_err("secret release failed"))?;
         self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
-        Ok(Some(SecretUseOutcome {
+        Ok(Ok(Some(SecretUseOutcome {
             reply,
             last_use: None,
-        }))
+        })))
     }
 
     /// [`Self::secret_use_from`] for a call a paired computer forwarded, whose release
@@ -899,6 +1044,17 @@ impl EncryptedStore {
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
+        self.secret_use_sealed_attempt(call, request, None, seal, clock)
+    }
+
+    pub fn secret_use_sealed_attempt<E>(
+        &self,
+        call: &SecretUse,
+        request: &ReleaseRequest<'_>,
+        fresh_card_until: Option<tokio::time::Instant>,
+        seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
+        clock: impl Fn() -> i64,
+    ) -> Result<Result<ForwardedUse, E>, SecretError> {
         request.validate()?;
         if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
             self.validate_local_use(call, local, clock())?;
@@ -918,16 +1074,23 @@ impl EncryptedStore {
             ));
         }
         let mut seal_failure = None;
-        let answer = self.fenced_write(|tx| {
+        let answer = self.fenced_forwarded_release(fresh_card_until, |tx| {
             if !request.member_grant_is_live(tx)? {
                 return Ok(Forwarded::Answer(Err(SecretError::NotFound)));
             }
-            self.secret_use_sealed_tx(tx, call, request, seal, &mut seal_failure, clock())
+            self.secret_use_sealed_tx(
+                tx,
+                call,
+                (request, fresh_card_until.is_some()),
+                seal,
+                &mut seal_failure,
+                clock(),
+            )
         });
         if let Some(error) = seal_failure {
             return Ok(Err(error));
         }
-        match answer.map_err(|_| SecretError::StoreError)? {
+        match answer? {
             Forwarded::Answer(answer) => answer.map(Ok),
             Forwarded::Refused(refusal) => {
                 Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal))
@@ -944,11 +1107,22 @@ impl EncryptedStore {
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
     ) -> Result<Result<ForwardedUse, E>, SecretError> {
+        self.secret_use_by_target_sealed_attempt(call, request, None, seal, clock)
+    }
+
+    pub fn secret_use_by_target_sealed_attempt<E>(
+        &self,
+        call: &agent_secret::SecretUseByTarget,
+        request: &ReleaseRequest<'_>,
+        fresh_card_until: Option<tokio::time::Instant>,
+        seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
+        clock: impl Fn() -> i64,
+    ) -> Result<Result<ForwardedUse, E>, SecretError> {
         request.validate()?;
         let mut selected = None;
         let mut missed = false;
         let mut seal_failure = None;
-        let answer = self.fenced_write(|tx| {
+        let answer = self.fenced_forwarded_release(fresh_card_until, |tx| {
             if !request.member_grant_is_live(tx)? {
                 return Ok(Forwarded::Answer(Err(SecretError::NotFound)));
             }
@@ -966,15 +1140,21 @@ impl EncryptedStore {
                     }
                 },
             };
-            let answer =
-                self.secret_use_sealed_tx(tx, &named, request, seal, &mut seal_failure, clock());
+            let answer = self.secret_use_sealed_tx(
+                tx,
+                &named,
+                (request, fresh_card_until.is_some()),
+                seal,
+                &mut seal_failure,
+                clock(),
+            );
             selected = Some(named);
             answer
         });
         if let Some(error) = seal_failure {
             return Ok(Err(error));
         }
-        let answer = answer.map_err(|_| SecretError::StoreError)?;
+        let answer = answer?;
         if missed {
             self.record_secret_use_refusal(call.sender, None, "unknown_name");
         }
@@ -1018,7 +1198,7 @@ impl EncryptedStore {
         &self,
         tx: &rusqlite::Transaction<'_>,
         call: &SecretUse,
-        request: &ReleaseRequest<'_>,
+        (request, fresh_card): (&ReleaseRequest<'_>, bool),
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         seal_failure: &mut Option<E>,
         now: i64,
@@ -1029,12 +1209,27 @@ impl EncryptedStore {
             Err(refusal) => return Ok(Forwarded::Refused(refusal)),
         };
         let kinds = [ReceiptGrant::Agent, ReceiptGrant::Once];
-        if let Some(replay) = replay(tx, request, &aad_sha256, &record.incarnation, &kinds, now)? {
-            return Ok(replay);
+        let grant = if fresh_card {
+            GrantChoice::Absent
+        } else {
+            if let Some(replay) = replay(
+                tx,
+                self,
+                request,
+                &aad_sha256,
+                &record.incarnation,
+                &kinds,
+                now,
+            )? {
+                return Ok(replay);
+            }
+            choose_grant(tx, self, call, request.requester, &record.incarnation, now)?
+        };
+        if matches!(grant, GrantChoice::Pending) {
+            return Ok(Forwarded::Answer(Err(SecretError::GrantRevocationsPending)));
         }
         phone::sweep(tx, &self.audit_key, now)?;
-        let Some(grant) = choose_grant(tx, call, request.requester, &record.incarnation, now)?
-        else {
+        let GrantChoice::Available(grant) = grant else {
             return Ok(Forwarded::Answer(
                 pending(
                     tx,
@@ -1183,15 +1378,18 @@ impl EncryptedStore {
 
 fn choose_grant(
     conn: &rusqlite::Connection,
+    store: &EncryptedStore,
     call: &SecretUse,
     asking_member: &str,
     incarnation: &str,
     now: i64,
-) -> rusqlite::Result<Option<Grant>> {
+) -> rusqlite::Result<GrantChoice> {
     if permission_mode_is_fleet(conn)? {
-        return Ok(None);
+        return Ok(GrantChoice::Absent);
     }
-    let mut stmt=conn.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR expires_at_ms>?3) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id")?;
+    let closed = store.grant_revoke_barrier().is_closed();
+    let provenance = if closed { "provenance" } else { "'operator'" };
+    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR expires_at_ms>?3) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id"))?;
     let rows = stmt.query_map(
         rusqlite::params![incarnation, call.name, now, asking_member],
         |r| {
@@ -1204,11 +1402,13 @@ fn choose_grant(
                 r.get::<_, String>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
             ))
         },
     )?;
+    let mut gated = false;
     for row in rows {
-        let (id, owner, kind, scope_ref, coverage, duration, first, local_use) = row?;
+        let (id, owner, kind, scope_ref, coverage, duration, first, local_use, provenance) = row?;
         match &call.target {
             agent_secret::UseTarget::LocalProgram(local) => {
                 let Some(raw) = local_use else {
@@ -1246,14 +1446,22 @@ fn choose_grant(
                 && kind == "head"
                 && (equal(&call.scope) || call.worker_parent.as_ref().is_some_and(equal)))
         {
-            return Ok(Some(Grant {
+            if duration != "once" && grant_revoke_barrier::lasting_grant_is_gated(&provenance) {
+                gated = true;
+                continue;
+            }
+            return Ok(GrantChoice::Available(Grant {
                 id,
                 first,
                 duration,
             }));
         }
     }
-    Ok(None)
+    Ok(if gated {
+        GrantChoice::Pending
+    } else {
+        GrantChoice::Absent
+    })
 }
 
 /// Answer a forwarded release from its receipt, if `(requester, nonce)` has one.
@@ -1265,6 +1473,7 @@ fn choose_grant(
 /// call never replays a flow release or the reverse.
 fn replay(
     tx: &rusqlite::Transaction<'_>,
+    store: &EncryptedStore,
     request: &ReleaseRequest<'_>,
     aad_sha256: &str,
     incarnation: &str,
@@ -1327,6 +1536,23 @@ fn replay(
     };
     if !live {
         return Ok(denied);
+    }
+    if kind != ReceiptGrant::Once && store.grant_revoke_barrier().is_closed() {
+        let sql = match kind {
+            ReceiptGrant::Agent => "SELECT provenance FROM secret_grants WHERE grant_id=?1",
+            ReceiptGrant::Flow => "SELECT provenance FROM secret_flow_grants WHERE grant_id=?1",
+            ReceiptGrant::Once => unreachable!(),
+        };
+        let gated = tx.query_row(sql, [&grant_id], |r| {
+            Ok(grant_revoke_barrier::lasting_grant_is_gated(
+                &r.get::<_, String>(0)?,
+            ))
+        })?;
+        if gated {
+            return Ok(Some(Forwarded::Answer(Err(
+                SecretError::GrantRevocationsPending,
+            ))));
+        }
     }
     Ok(Some(Forwarded::Answer(Ok(ForwardedUse::Sealed(
         SealedRelease { enc, ciphertext },

@@ -156,9 +156,10 @@ impl EncryptedStore {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                match choose_flow_grant(conn, call, asking_member, &record.incarnation)? {
-                    Ok(grant) => Ok(Ok((record, grant))),
-                    Err(refusal) => Ok(Err(refusal)),
+                match choose_flow_grant(conn, self, call, asking_member, &record.incarnation)? {
+                    FlowGrantChoice::Available(grant) => Ok(Ok(Some((record, grant)))),
+                    FlowGrantChoice::Refused(refusal) => Ok(Err(refusal)),
+                    FlowGrantChoice::Pending => Ok(Ok(None)),
                 }
             })
             .map_err(|_| SecretError::StoreError)?;
@@ -171,7 +172,8 @@ impl EncryptedStore {
                     refusal,
                 ))
             }
-            Ok((record, grant)) if grant.first => {
+            Ok(None) => return Err(SecretError::GrantRevocationsPending),
+            Ok(Some((record, grant))) if grant.first => {
                 let now = clock();
                 return Ok(SecretUseOutcome {
                     reply: release(&record, now)?,
@@ -192,23 +194,27 @@ impl EncryptedStore {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                let grant = match choose_flow_grant(tx, call, asking_member, &record.incarnation)? {
-                    Ok(grant) => grant,
-                    Err(refusal) => return Ok(Err(refusal)),
-                };
+                let grant =
+                    match choose_flow_grant(tx, self, call, asking_member, &record.incarnation)? {
+                        FlowGrantChoice::Available(grant) => grant,
+                        FlowGrantChoice::Refused(refusal) => return Ok(Err(refusal)),
+                        FlowGrantChoice::Pending => return Ok(Ok(None)),
+                    };
                 let now = clock();
                 let reply =
                     release(&record, now).map_err(|_| rusqlite_err("secret release failed"))?;
                 self.commit_flow_release(tx, call, asking_member, &grant, &record, now)?;
-                Ok(Ok(SecretUseOutcome {
+                Ok(Ok(Some(SecretUseOutcome {
                     reply,
                     last_use: None,
-                }))
+                })))
             })
             .map_err(|_| SecretError::StoreError)?;
-        answer.map_err(|refusal| {
-            self.refuse_secret_target(&call.name, SecretSender::Basal, &call.target, refusal)
-        })
+        answer
+            .map_err(|refusal| {
+                self.refuse_secret_target(&call.name, SecretSender::Basal, &call.target, refusal)
+            })?
+            .ok_or(SecretError::GrantRevocationsPending)
     }
 
     /// Mark a flow grant released, and write the release audit the first time it releases.
@@ -290,6 +296,7 @@ impl EncryptedStore {
             };
             if let Some(replay) = replay(
                 tx,
+                self,
                 request,
                 &aad_sha256,
                 &record.incarnation,
@@ -298,11 +305,15 @@ impl EncryptedStore {
             )? {
                 return Ok(replay);
             }
+            let grant =
+                match choose_flow_grant(tx, self, call, request.requester, &record.incarnation)? {
+                    FlowGrantChoice::Available(grant) => grant,
+                    FlowGrantChoice::Refused(refusal) => return Ok(Forwarded::Refused(refusal)),
+                    FlowGrantChoice::Pending => {
+                        return Ok(Forwarded::Answer(Err(SecretError::GrantRevocationsPending)))
+                    }
+                };
             phone::sweep_release_receipts(tx, now)?;
-            let grant = match choose_flow_grant(tx, call, request.requester, &record.incarnation)? {
-                Ok(grant) => grant,
-                Err(refusal) => return Ok(Forwarded::Refused(refusal)),
-            };
             let reply = release(&record, now).map_err(|_| rusqlite_err("secret release failed"))?;
             let sealed = match seal(&reply) {
                 Ok(sealed) => sealed,
@@ -487,13 +498,25 @@ fn flow_pending(
     Ok(Ok(approval_reply(&id, &bytes, expiry)))
 }
 
+enum FlowGrantChoice {
+    Available(Grant),
+    Refused(Refusal),
+    Pending,
+}
+
 fn choose_flow_grant(
     conn: &rusqlite::Connection,
+    store: &EncryptedStore,
     call: &SecretFlowUse,
     asking_member: &str,
     incarnation: &str,
-) -> rusqlite::Result<Result<Grant, Refusal>> {
-    let mut stmt = conn.prepare("SELECT grant_id,first_released,methods FROM secret_flow_grants WHERE secret_name=?1 AND incarnation=?2 AND flow_id=?3 AND flow_version=?4 AND flow_code_hash=?5 AND flow_install_id=?6 AND asking_member_id=?7 ORDER BY granted_at_ms,grant_id")?;
+) -> rusqlite::Result<FlowGrantChoice> {
+    let provenance = if store.grant_revoke_barrier().is_closed() {
+        "provenance"
+    } else {
+        "'operator'"
+    };
+    let mut stmt = conn.prepare(&format!("SELECT grant_id,first_released,methods,{provenance} FROM secret_flow_grants WHERE secret_name=?1 AND incarnation=?2 AND flow_id=?3 AND flow_version=?4 AND flow_code_hash=?5 AND flow_install_id=?6 AND asking_member_id=?7 ORDER BY granted_at_ms,grant_id"))?;
     let rows = stmt.query_map(
         rusqlite::params![
             call.name,
@@ -509,12 +532,14 @@ fn choose_flow_grant(
                 r.get::<_, String>(0)?,
                 r.get::<_, bool>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
             ))
         },
     )?;
     let mut detail = "flow_no_grant";
+    let mut gated = false;
     for row in rows {
-        let (id, first, methods) = row?;
+        let (id, first, methods, provenance) = row?;
         let matches = match (&call.method, methods) {
             (Some(method), Some(methods)) => serde_json::from_str::<Vec<String>>(&methods)
                 .map_err(|_| rusqlite_err("invalid stored flow methods"))?
@@ -523,7 +548,11 @@ fn choose_flow_grant(
             _ => false,
         };
         if matches {
-            return Ok(Ok(Grant {
+            if grant_revoke_barrier::lasting_grant_is_gated(&provenance) {
+                gated = true;
+                continue;
+            }
+            return Ok(FlowGrantChoice::Available(Grant {
                 id,
                 first,
                 duration: "version".into(),
@@ -531,7 +560,10 @@ fn choose_flow_grant(
         }
         detail = "flow_method";
     }
-    Ok(Err(Refusal {
+    if gated {
+        return Ok(FlowGrantChoice::Pending);
+    }
+    Ok(FlowGrantChoice::Refused(Refusal {
         detail,
         addressed: true,
     }))

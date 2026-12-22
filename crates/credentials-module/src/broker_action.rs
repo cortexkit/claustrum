@@ -54,14 +54,23 @@ pub(crate) async fn serve(
         Some(Principal::Reserved { module_id }) => Some(module_id.clone()),
         _ => None,
     };
-    let store = Arc::clone(store);
-    let params = params.clone();
-    let clock = crate::secret_phone::broker_action_clock();
-    let answer = tokio::task::spawn_blocking(move || {
-        store.request_broker_action(module_id.as_deref(), params, request_scope, clock)
-    })
-    .await
-    .unwrap_or(Err(Error::StoreError));
+    let answer = crate::grant_revoke_wait::Deadline::current()
+        .recheck(
+            store.grant_revoke_barrier(),
+            || async {
+                let store = Arc::clone(store);
+                let params = params.clone();
+                let module_id = module_id.clone();
+                let clock = crate::secret_phone::broker_action_clock();
+                tokio::task::spawn_blocking(move || {
+                    store.request_broker_action(module_id.as_deref(), params, request_scope, clock)
+                })
+                .await
+                .unwrap_or(Err(Error::StoreError))
+            },
+            |answer| matches!(answer, Err(Error::GrantRevocationsPending)),
+        )
+        .await;
     let reply = match answer {
         Ok(reply) => json!(reply),
         Err(Error::InvalidParams) => {
@@ -78,6 +87,7 @@ pub(crate) async fn serve(
         Err(error) => {
             let (code, class) = match error {
                 Error::NotFound => ("not_found", "permanent"),
+                Error::GrantRevocationsPending => ("grant_revocations_pending", "transient"),
                 Error::PolicyAbsent => ("policy_absent", "permanent"),
                 Error::ApprovalNotRequired => ("approval_not_required", "permanent"),
                 Error::GrantsMode => ("grants_mode", "permanent"),

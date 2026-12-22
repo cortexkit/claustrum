@@ -107,6 +107,16 @@ async fn wait_for_flight(mut flight: Flight) -> Mint {
     }
 }
 
+fn grant_error(code: ReadError) -> AccountTokenError {
+    match code {
+        ReadError::StoreError => AccountTokenError::new("store_error", code.class()),
+        ReadError::GrantRevocationsPending => {
+            AccountTokenError::new(crate::grant_revoke_wait::PENDING, code.class())
+        }
+        _ => AccountTokenError::new("not_found", ErrorClass::Permanent),
+    }
+}
+
 impl ReadSurface {
     pub async fn account_identity(
         self: &Arc<Self>,
@@ -144,27 +154,73 @@ impl ReadSurface {
         caller: &crate::federation::ingress::ScopedCaller,
         params: &AccountTokenParams,
     ) -> Mint {
+        let deadline = crate::grant_revoke_wait::Deadline::current();
+        deadline.recheck(self.store().grant_revoke_barrier(), || self.account_token_attempt(caller, params, deadline), |result| {
+            matches!(result, Err(error) if error.code == crate::grant_revoke_wait::PENDING)
+        }).await
+    }
+
+    async fn account_token_handoff(
+        self: &Arc<Self>,
+        caller: &crate::federation::ingress::ScopedCaller,
+        params: &AccountTokenParams,
+        outcome: Mint,
+        deadline: crate::grant_revoke_wait::Deadline,
+    ) -> Mint {
+        if outcome.is_ok() && self.store().grant_revoke_barrier().is_armed() {
+            deadline
+                .recheck(
+                    self.store().grant_revoke_barrier(),
+                    || {
+                        let surface = Arc::clone(self);
+                        let caller = caller.clone();
+                        let audience = params.audience.clone();
+                        let token = params.enrollment_token.clone();
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                surface.authorize_scoped_as(
+                                    &caller,
+                                    token.as_deref(),
+                                    &audience,
+                                    GrantOperation::AccountToken,
+                                )
+                            })
+                            .await
+                            .map_err(|_| ReadError::StoreError)?
+                        }
+                    },
+                    |result| matches!(result, Err(ReadError::GrantRevocationsPending)),
+                )
+                .await
+                .map_err(grant_error)?;
+        }
+        outcome
+    }
+
+    async fn account_token_attempt(
+        self: &Arc<Self>,
+        caller: &crate::federation::ingress::ScopedCaller,
+        params: &AccountTokenParams,
+        deadline: crate::grant_revoke_wait::Deadline,
+    ) -> Mint {
         let config = &self.account_tokens;
         // Queue preflights ahead of exchange completion, so requests already
         // checking the same key can share even a failed exchange. Release the
         // guard before waiting on HTTP or on another request's result.
         let mut cache = config.cache.lock().await;
         let surface = Arc::clone(self);
-        let caller = caller.clone();
+        let scoped_caller = caller.clone();
         let audience = params.audience.clone();
         let enrollment_token = params.enrollment_token.clone();
         let (kind, id, candidate) = tokio::task::spawn_blocking(move || {
             let (kind, id) = surface
                 .authorize_scoped_as(
-                    &caller,
+                    &scoped_caller,
                     enrollment_token.as_deref(),
                     &audience,
                     GrantOperation::AccountToken,
                 )
-                .map_err(|code| match code {
-                    ReadError::StoreError => AccountTokenError::new("store_error", code.class()),
-                    _ => AccountTokenError::new("not_found", ErrorClass::Permanent),
-                })?
+                .map_err(grant_error)?
                 .principal;
             let path = surface
                 .account_tokens
@@ -183,11 +239,21 @@ impl ReadSurface {
             if let Some(entry) = cache.entries.get(&params.audience) {
                 let minimum = params.min_ttl_ms.unwrap_or(0).max(60_000);
                 if let Some(token) = entry.token(config.now(), minimum) {
-                    return Ok(token);
+                    drop(cache);
+                    return self
+                        .account_token_handoff(caller, params, Ok(token), deadline)
+                        .await;
                 }
                 if let Some(flight) = entry.flight.clone() {
                     drop(cache);
-                    return wait_for_flight(flight).await;
+                    return self
+                        .account_token_handoff(
+                            caller,
+                            params,
+                            wait_for_flight(flight).await,
+                            deadline,
+                        )
+                        .await;
                 }
             }
         }
@@ -265,7 +331,8 @@ impl ReadSurface {
             receiver
         };
         drop(cache);
-        wait_for_flight(flight).await
+        self.account_token_handoff(caller, params, wait_for_flight(flight).await, deadline)
+            .await
     }
 }
 

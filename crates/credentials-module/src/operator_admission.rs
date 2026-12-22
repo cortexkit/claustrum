@@ -318,6 +318,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             ("store_error", "transient")
         }
         E::NotFound => ("not_found", "permanent"),
+        E::GrantRevocationsPending => ("grant_revocations_pending", "transient"),
         E::SyncChangeStale
         | E::SyncChangeOutdated
         | E::SyncConflictUnresolved { .. }

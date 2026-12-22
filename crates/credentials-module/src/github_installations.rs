@@ -462,35 +462,49 @@ async fn mint_token(
     declared: &DeclaredGrantSet,
 ) -> Result<TokenReply, Refusal> {
     let (engine, _) = admin.github_relay();
-    let store = Arc::clone(engine.store());
-    let declared_for_prepare = declared.clone();
-    let record = tokio::task::spawn_blocking(move || {
-        store.prepare_installation_token(&declared_for_prepare)
-    })
-    .await
-    .map_err(|_| Refusal::store_error())?
-    .map_err(|_| Refusal::store_error())?
-    .ok_or_else(Refusal::not_found)?;
+    let deadline = crate::grant_revoke_wait::Deadline::current();
+    let map_store = |error| match error {
+        credentials_core::store::StoreOpError::GrantRevocationsPending => {
+            Refusal::new(crate::grant_revoke_wait::PENDING, ErrorClass::Transient)
+        }
+        _ => Refusal::store_error(),
+    };
+    let record = deadline
+        .recheck(
+            engine.store().grant_revoke_barrier(),
+            || async {
+                let store = Arc::clone(engine.store());
+                let declared_for_prepare = declared.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.prepare_installation_token(&declared_for_prepare)
+                })
+                .await
+                .map_err(|_| Refusal::store_error())?
+                .map_err(map_store)
+            },
+            |reply| matches!(reply, Err(error) if error.code == crate::grant_revoke_wait::PENDING),
+        )
+        .await?
+        .ok_or_else(Refusal::not_found)?;
     let body = relay_exchange(admin, Request::Token(&params)).await?;
     let token = checked_token(body, &params)?;
 
-    let store = Arc::clone(engine.store());
+    let record = Arc::new(record);
     let expires_at_ms = token.expires_at_ms;
-    let repository = params.repository.clone();
     let installation_id = params.installation_id.get();
-    let declared_for_release = declared.clone();
-    let release = tokio::task::spawn_blocking(move || {
-        store.release_installation_token(
+    let release = deadline.recheck(engine.store().grant_revoke_barrier(), || {
+        let store = Arc::clone(engine.store());
+        let declared_for_release = declared.clone();
+        let repository = params.repository.clone();
+        let record = Arc::clone(&record);
+        async move { tokio::task::spawn_blocking(move || store.release_installation_token(
             &record,
             &declared_for_release,
             installation_id,
             &repository,
             expires_at_ms,
-        )
-    })
-    .await
-    .map_err(|_| Refusal::store_error())?
-    .map_err(|_| Refusal::store_error())?;
+        )).await.map_err(|_| Refusal::store_error())?.map_err(map_store) }
+    }, |result| matches!(result, Err(error) if error.code == crate::grant_revoke_wait::PENDING)).await?;
     match release {
         InstallationTokenRelease::Released => Ok(token),
         InstallationTokenRelease::NotFound => Err(Refusal::not_found()),

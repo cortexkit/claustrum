@@ -77,6 +77,7 @@ pub enum SecretError {
     PolicyFrozen,
     GrantsMode,
     PendingLimit,
+    GrantRevocationsPending,
     StoreError,
 }
 
@@ -111,6 +112,7 @@ impl SecretError {
             Self::PolicyFrozen => "policy_frozen",
             Self::GrantsMode => "grants_mode",
             Self::PendingLimit => "pending_limit",
+            Self::GrantRevocationsPending => "grant_revocations_pending",
             Self::StoreError => "store_error",
         }
     }
@@ -118,7 +120,10 @@ impl SecretError {
     pub const fn class(self) -> &'static str {
         match self {
             Self::LimitExceeded => "context_overflow",
-            Self::PairingUnavailable | Self::PendingLimit | Self::StoreError => "transient",
+            Self::PairingUnavailable
+            | Self::PendingLimit
+            | Self::GrantRevocationsPending
+            | Self::StoreError => "transient",
             _ => "permanent",
         }
     }

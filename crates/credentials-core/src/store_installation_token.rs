@@ -20,8 +20,10 @@ pub enum InstallationTokenRelease {
 
 fn authorized_record(
     conn: &rusqlite::Connection,
+    store: &EncryptedStore,
     declared: &DeclaredGrantSet,
-) -> rusqlite::Result<Option<InstallationTokenRecord>> {
+) -> rusqlite::Result<Result<Option<InstallationTokenRecord>, StoreOpError>> {
+    use super::grant_revoke_barrier::{reserved_exact_admission, Admission};
     let mut declared_grants = Vec::new();
     declared.union_into("reserved", MODULE_ID, &mut declared_grants);
     let declared = declared_grants.iter().any(|grant| {
@@ -29,18 +31,23 @@ fn authorized_record(
             && grant.selector == CORTEXKIT_GITHUB_RECORD_ID
             && grant.operation == GrantOperation::InstallationToken
     });
+    if !declared {
+        match reserved_exact_admission(
+            conn,
+            store.grant_revoke_barrier().is_closed(),
+            MODULE_ID,
+            CORTEXKIT_GITHUB_RECORD_ID,
+            GrantOperation::InstallationToken,
+        )? {
+            Admission::Absent => return Ok(Ok(None)),
+            Admission::Pending => return Ok(Err(StoreOpError::GrantRevocationsPending)),
+            Admission::Allowed => {}
+        }
+    }
     conn.query_row(
         "SELECT record_version, incarnation FROM credentials \
-         WHERE credential_id = ?1 AND state = 'active' AND (?4 OR EXISTS ( \
-           SELECT 1 FROM read_grants WHERE principal_kind = 'reserved' AND principal_id = ?2 \
-             AND selector_kind = 'exact' AND selector = ?1 AND operation = ?3 \
-         ))",
-        rusqlite::params![
-            CORTEXKIT_GITHUB_RECORD_ID,
-            MODULE_ID,
-            GrantOperation::InstallationToken.as_str(),
-            declared,
-        ],
+         WHERE credential_id = ?1 AND state = 'active'",
+        [CORTEXKIT_GITHUB_RECORD_ID],
         |row| {
             Ok(InstallationTokenRecord {
                 version: get_sql_uint(row, 0)?,
@@ -49,6 +56,7 @@ fn authorized_record(
         },
     )
     .optional()
+    .map(Ok)
 }
 
 impl EncryptedStore {
@@ -86,8 +94,8 @@ impl EncryptedStore {
         declared: &DeclaredGrantSet,
     ) -> Result<Option<InstallationTokenRecord>, StoreOpError> {
         self.store
-            .with_conn(|conn| authorized_record(conn, declared))
-            .map_err(StoreOpError::from)
+            .with_read(|conn| authorized_record(conn, self, declared))
+            .map_err(StoreOpError::from)?
     }
 
     /// Check the grant, the row's generation and expiry in the same fenced write
@@ -101,11 +109,13 @@ impl EncryptedStore {
         expires_at_ms: i64,
     ) -> Result<InstallationTokenRelease, StoreOpError> {
         self.fenced_write(|tx| {
-            if authorized_record(tx, declared)?.as_ref() != Some(record) {
-                return Ok(InstallationTokenRelease::NotFound);
+            match authorized_record(tx, self, declared)? {
+                Err(error) => return Ok(Err(error)),
+                Ok(ref current) if current.as_ref() == Some(record) => {}
+                Ok(_) => return Ok(Ok(InstallationTokenRelease::NotFound)),
             }
             if expires_at_ms <= now_ms() {
-                return Ok(InstallationTokenRelease::Expired);
+                return Ok(Ok(InstallationTokenRelease::Expired));
             }
             append_audit_tx(
                 tx,
@@ -120,8 +130,8 @@ impl EncryptedStore {
                     alarm: None,
                 },
             )?;
-            Ok(InstallationTokenRelease::Released)
+            Ok(Ok(InstallationTokenRelease::Released))
         })
-        .map_err(StoreOpError::from)
+        .map_err(StoreOpError::from)?
     }
 }

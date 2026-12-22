@@ -1802,6 +1802,7 @@ secret_error_golden! {
     PolicyFrozen => "policy_frozen", "permanent", "result error";
     GrantsMode => "grants_mode", "permanent", "result error";
     PendingLimit => "pending_limit", "transient", "result error";
+    GrantRevocationsPending => "grant_revocations_pending", "transient", "result error";
     StoreError => "store_error", "transient", "result error";
 }
 

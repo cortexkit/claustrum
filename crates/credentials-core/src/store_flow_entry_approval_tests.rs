@@ -844,6 +844,53 @@ async fn flow_entry_release_token_scope_is_byte_exact_and_kept_tokens_still_reco
 }
 
 #[tokio::test]
+async fn grant_revoke_barrier_flow_token_rechecks_full_candidate_count_at_commit() {
+    let (root, store) = setup("flow-entry-token-gate-candidates");
+    let key = "appstoreconnect";
+    create_release_token_key(&store);
+    let approval = call(key, "/apps");
+    approve(&store, &request(&store, &approval, &provider(key, None)));
+    let mut use_call = release_call(&approval, key, "/apps/18");
+    use_call.selector = EntryFlowUseSelector::Credential(row(key).default_id.into());
+    store.grant_revoke_barrier().arm();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::GrantRevocationsPending),
+    );
+
+    // Synthetic state: the first grant can serve while closed, but a second
+    // grant with the same credential selector appears before token commit.
+    let db = root.join("store.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE flow_entry_grants SET provenance='operator'", [])
+        .unwrap();
+    store.before_token_commit(move || {
+        rusqlite::Connection::open(db).unwrap().execute(
+            "INSERT INTO flow_entry_grants (grant_id,provider,name,flow_id,flow_version,flow_code_hash,flow_install_id,\
+             connect_ref,credential_id,incarnation,fingerprint,host,location,path_prefix,methods,granted_at_ms,envelope_sha256,provenance) \
+             SELECT 'fixture-added', 'fixture-provider', name,flow_id,flow_version,flow_code_hash,flow_install_id,\
+             connect_ref,credential_id,incarnation,fingerprint,host,location,path_prefix,methods,granted_at_ms,envelope_sha256,'card' \
+             FROM flow_entry_grants", [],
+        ).unwrap();
+    });
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(SecretError::NotFound.into()),
+    );
+    assert!(release_audit(&store, AuditOp::TokenKeyMint).is_empty());
+    assert!(release_audit(&store, AuditOp::SecretFirstRelease).is_empty());
+    let consumed = store.with_raw_conn(|conn| conn.query_row(
+        "SELECT count(*) FROM flow_entry_grants WHERE first_released OR last_use_ms IS NOT NULL", [], |r| r.get::<_, i64>(0),
+    )).unwrap();
+    assert_eq!(consumed, 0);
+}
+
+#[tokio::test]
 async fn flow_entry_release_first_use_and_token_mint_roll_back_together() {
     let (_root, store) = setup("flow-entry-release-atomic");
     let key = "appstoreconnect";

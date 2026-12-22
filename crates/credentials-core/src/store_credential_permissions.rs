@@ -24,13 +24,7 @@ fn visible_grants_for_runtime(
     Ok(
         read_grants_from_conn(conn, None, None, read_schema_version(conn)?)?
             .into_iter()
-            .filter(|grant| {
-                matches!(grant.principal_kind.as_str(), "reserved" | "enrolled")
-                    && !(grant.selector_kind == SelectorKind::Exact
-                        && (grant.selector.starts_with("signing:")
-                            || grant.selector.starts_with("kem:")
-                            || runtime.contains(&grant.selector)))
-            })
+            .filter(|grant| is_listed_grant(grant, runtime))
             .collect(),
     )
 }
@@ -290,7 +284,17 @@ fn connector_auth_reason(
     conn.query_row("SELECT detail FROM auth_events WHERE credential_id=?1 AND detail IS NOT NULL ORDER BY seq DESC LIMIT 1", [id], |row| row.get(0)).optional()
 }
 
-fn runtime_ids(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeSet<String>> {
+pub(in crate::store) fn is_listed_grant(grant: &ReadGrant, runtime: &BTreeSet<String>) -> bool {
+    matches!(grant.principal_kind.as_str(), "reserved" | "enrolled")
+        && !(grant.selector_kind == SelectorKind::Exact
+            && (grant.selector.starts_with("signing:")
+                || grant.selector.starts_with("kem:")
+                || runtime.contains(&grant.selector)))
+}
+
+pub(in crate::store) fn runtime_ids(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<BTreeSet<String>> {
     conn.prepare("SELECT credential_id FROM credential_categories WHERE category=?1 UNION SELECT credential_id FROM remote_record_categories WHERE category=?1")?
         .query_map([MODULE_RUNTIME_CATEGORY], |row| row.get(0))?
         .collect()

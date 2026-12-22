@@ -40,6 +40,7 @@ pub enum EntryFlowError {
     CredentialUnavailable,
     ScopeInvalid,
     RateLimited,
+    GrantRevocationsPending,
     /// The caller did not declare the reader feature this reply form needs.
     ClientFeatureRequired(&'static str),
 }
@@ -80,6 +81,7 @@ impl EntryFlowError {
             Self::ProviderNotFlowUsable => "provider_not_flow_usable",
             Self::ScopeInvalid => "scope_invalid",
             Self::RateLimited => "rate_limited",
+            Self::GrantRevocationsPending => "grant_revocations_pending",
             Self::Secret(SecretError::NotFound) => "not_found",
             _ => "store_error",
         }
@@ -103,7 +105,7 @@ impl EntryFlowError {
             Self::ModeChanged => MODE_CHANGED,
             Self::InvalidRequest => "invalid_request",
             Self::ScopeInvalid => "scope_invalid",
-            Self::CredentialUnavailable | Self::RateLimited => {
+            Self::CredentialUnavailable | Self::RateLimited | Self::GrantRevocationsPending => {
                 return json!({"error":{"code":self.release_refusal_detail(),"class":"transient"}});
             }
             Self::ClientFeatureRequired(feature) => {

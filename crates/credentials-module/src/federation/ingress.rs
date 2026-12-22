@@ -1389,6 +1389,9 @@ impl HomeVault {
             return HomeAnswer::Reply(json!({ "error": Refusal::NotFound.body() }));
         }
         let budget = tokio::time::Instant::now() + self.op_deadline;
+        // Leave part of the existing home budget to file a card or build the refusal.
+        let grant_deadline = crate::grant_revoke_wait::Deadline::current()
+            .no_later_than(budget - Duration::from_millis(100));
         let outcome = if carries_bearer(params) {
             Err(Refusal::InvalidParams(
                 "a federation channel takes no handle or enrollment_token".into(),
@@ -1418,8 +1421,14 @@ impl HomeVault {
                     )
                     .await
                     .map_err(Refusal::InvalidParams),
-                    OP_SECRET_USE => self.secret_use(member, params, budget, false).await,
-                    OP_SECRET_SSH_SIGN => self.secret_use(member, params, budget, true).await,
+                    OP_SECRET_USE => {
+                        self.secret_use(member, params, budget, grant_deadline, false)
+                            .await
+                    }
+                    OP_SECRET_SSH_SIGN => {
+                        self.secret_use(member, params, budget, grant_deadline, true)
+                            .await
+                    }
                     OP_SECRET_REQUEST_FLOW_APPROVAL | OP_SECRET_REVOKE_FLOW_GRANTS => {
                         self.secret_flow_op(member, method, params, budget).await
                     }
@@ -1812,6 +1821,7 @@ impl HomeVault {
         member: &str,
         params: &Value,
         budget: tokio::time::Instant,
+        grant_deadline: crate::grant_revoke_wait::Deadline,
         ssh: bool,
     ) -> Result<Value, Refusal> {
         // 1. Only a home-role vault serves forwarded secret ops; nothing else falls back
@@ -1924,46 +1934,108 @@ impl HomeVault {
         let clock = Arc::clone(&self.secret_clock);
         let call = request.call;
         let was_local = !ssh && crate::secret_use::is_local_use(&call);
-        let answer = self
-            .forwarded_secret_store(move |store| {
+        let attempt = |fresh_card_until| {
+            let requester = requester.clone();
+            let pairing_id = pairing_id.clone();
+            let nonce = aad.nonce.clone();
+            let aad_bytes = request.aad.clone();
+            let sender_pem = sender_pem.clone();
+            let self_id = self_id.clone();
+            let subject = subject.clone();
+            let call = call.clone();
+            let clock = Arc::clone(&clock);
+            let public = peer.public;
+            self.forwarded_secret_store(move |store| {
                 let release = ReleaseRequest {
                     requester: &requester,
                     pairing_id: &pairing_id,
-                    nonce: &aad.nonce,
-                    aad: request.aad.as_bytes(),
+                    nonce: &nonce,
+                    aad: aad_bytes.as_bytes(),
                 };
                 let seal = |released: &Value| -> Result<SealedRelease, Refusal> {
                     let plaintext = serde_json::to_vec(released).map_err(|_| CORRUPT)?;
                     let (enc, ciphertext) = credentials_core::kem::seal_auth(
                         sender_pem.expose(),
-                        &peer.public,
+                        &public,
                         &plaintext,
                         if ssh {
                             SSH_SIGN_RELEASE_INFO
                         } else {
                             SECRET_RELEASE_INFO
                         },
-                        request.aad.as_bytes(),
+                        aad_bytes.as_bytes(),
                     )
                     .map_err(|error| seal_refusal(error, &requester, &self_id))?;
                     Ok(SealedRelease { enc, ciphertext })
                 };
-                let serve = if ssh {
-                    crate::secret_use::serve_ssh_sign_forwarded
-                } else {
-                    crate::secret_use::serve_forwarded
+                let answer = match (fresh_card_until, ssh) {
+                    (None, true) => crate::secret_use::serve_ssh_sign_forwarded(
+                        store,
+                        sender,
+                        &call,
+                        &release,
+                        seal,
+                        move || clock(),
+                    ),
+                    (None, false) => crate::secret_use::serve_forwarded(
+                        store,
+                        sender,
+                        &call,
+                        &release,
+                        seal,
+                        move || clock(),
+                    ),
+                    (deadline, true) => crate::secret_use::serve_ssh_sign_forwarded_attempt(
+                        store,
+                        sender,
+                        &call,
+                        &release,
+                        deadline,
+                        seal,
+                        move || clock(),
+                    ),
+                    (deadline, false) => crate::secret_use::serve_forwarded_attempt(
+                        store,
+                        sender,
+                        &call,
+                        &release,
+                        deadline,
+                        seal,
+                        move || clock(),
+                    ),
                 };
-                let answer = serve(store, sender, &call, &release, seal, move || clock());
                 // Local-use handlers already decide which refusals to record.
                 // Do not add a member diagnostic to those decisions.
                 if !ssh && !was_local {
                     if let ForwardedUseAnswer::Reply(reply) = &answer {
-                        Self::note_forwarded_refusal_on(store, &subject, &requester, reply);
+                        if !crate::grant_revoke_wait::pending_body(reply) {
+                            Self::note_forwarded_refusal_on(store, &subject, &requester, reply);
+                        }
                     }
                 }
                 Ok(answer)
             })
-            .await?;
+        };
+        let pending = |answer: &Result<ForwardedUseAnswer<Refusal>, Refusal>| {
+            matches!(answer,
+            Ok(ForwardedUseAnswer::Reply(reply)) if crate::grant_revoke_wait::pending_body(reply))
+        };
+        let mut answer = grant_deadline
+            .recheck(
+                self.engine.store().grant_revoke_barrier(),
+                || attempt(None),
+                pending,
+            )
+            .await;
+        if pending(&answer) && sender != SecretSender::Basal {
+            let fresh_card_until = budget - Duration::from_millis(1);
+            if let Ok(completed) =
+                tokio::time::timeout_at(fresh_card_until, attempt(Some(fresh_card_until))).await
+            {
+                answer = completed;
+            }
+        }
+        let answer = answer?;
         match answer {
             ForwardedUseAnswer::Sealed(sealed) => {
                 let b64 = base64::engine::general_purpose::STANDARD;

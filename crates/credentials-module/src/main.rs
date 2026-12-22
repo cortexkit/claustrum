@@ -66,6 +66,7 @@ mod limiter;
 mod login_daemon;
 mod token_key_create;
 // Used by the login.* methods.
+mod grant_revoke_wait;
 #[allow(dead_code)]
 #[path = "login_shared.rs"]
 mod login_shared;
@@ -100,6 +101,7 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+mod secret_call_route;
 #[cfg(test)]
 #[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
@@ -2390,6 +2392,7 @@ struct ReadRequest {
 
 struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
+    grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
 }
@@ -2409,6 +2412,7 @@ impl RouteRequest {
     fn decode(frame: Frame) -> Self {
         Self {
             header: frame.header,
+            grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body: serde_json::from_slice(&frame.body),
             fleet_ticket: None,
         }
@@ -3126,47 +3130,6 @@ fn route_connection_id(channel: u16, epoch: u32) -> u64 {
     (u64::from(epoch) << 16) | u64::from(channel)
 }
 
-/// Serve one sender secret call (`secret.use`, `secret.ssh_sign`, `secret.request_flow_approval`,
-/// `secret.revoke_flow_grants`). Entry approvals and releases run on this vault.
-/// When the secret home is another member, the agent-secret calls go there, and a
-/// flow revocation also clears local entry approvals and grants.
-async fn serve_secret_call(
-    surface: &Arc<ReadSurface>,
-    admin: &Arc<admin_surface::AdminSurface>,
-    principal: Option<&subc_protocol::Principal>,
-    method: &str,
-    params: &serde_json::Value,
-) -> Result<secret_use::UseAnswer, ModuleError> {
-    use federation::remote_read::{SecretForwardAnswer, SecretRoute};
-    let route = match secret_use::sender_call(method, principal, params) {
-        Some(call) => surface.remote().route_secret_call(call).await,
-        None => SecretRoute::Local,
-    };
-    Ok(match route {
-        SecretRoute::Answer(SecretForwardAnswer::Reply(reply)) => {
-            secret_use::UseAnswer::Reply(reply)
-        }
-        SecretRoute::Answer(SecretForwardAnswer::InvalidParams) => {
-            secret_use::UseAnswer::InvalidParams
-        }
-        SecretRoute::Local => {
-            let admin = Arc::clone(admin);
-            let principal = principal.cloned();
-            let method = method.to_owned();
-            let params = params.clone();
-            blocking_task(move || match method.as_str() {
-                "secret.use" => admin.serve_secret_use(principal.as_ref(), &params),
-                "secret.ssh_sign" => admin.serve_secret_ssh_sign(principal.as_ref(), &params),
-                "secret.request_flow_approval" => {
-                    admin.serve_flow_approval(principal.as_ref(), &params)
-                }
-                _ => admin.serve_revoke_flow_grants(principal.as_ref(), &params),
-            })
-            .await?
-        }
-    })
-}
-
 #[cfg(test)]
 async fn handle_read_request(
     frame: Frame,
@@ -3194,7 +3157,30 @@ async fn serve_read_request(
     caller: federation::ingress::ScopedCaller,
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
-    let RouteRequest { header, body, .. } = decoded;
+    decoded
+        .grant_deadline
+        .scope(serve_read_request_inner(
+            decoded, writer, surface, admin, caller, routes,
+        ))
+        .await
+}
+
+async fn serve_read_request_inner(
+    decoded: RouteRequest,
+    writer: &mpsc::Sender<Frame>,
+    surface: &Arc<ReadSurface>,
+    admin: &Arc<admin_surface::AdminSurface>,
+    caller: federation::ingress::ScopedCaller,
+    routes: &Arc<RouteEpochs>,
+) -> Result<(), ModuleError> {
+    let RouteRequest {
+        header,
+        body,
+        grant_deadline,
+        ..
+    } = decoded;
+    let barrier = surface.store().grant_revoke_barrier();
+    use read_surface::ReadError::GrantRevocationsPending;
     let principal = caller.principal.clone();
     let channel = header.channel;
     // Echo the validated ingress epoch on every frame of this route (wire v2:
@@ -3368,8 +3354,14 @@ async fn serve_read_request(
         | "secret.ssh_sign"
         | "secret.request_flow_approval"
         | "secret.revoke_flow_grants") => {
-            match serve_secret_call(surface, admin, principal.as_ref(), method, &request.params)
-                .await?
+            match secret_call_route::serve_secret_call(
+                surface,
+                admin,
+                principal.as_ref(),
+                method,
+                &request.params,
+            )
+            .await?
             {
                 secret_use::UseAnswer::Reply(reply)
                     if method == "secret.use" && reply["status"] == "approval_required" =>
@@ -3406,7 +3398,14 @@ async fn serve_read_request(
                 )
                 .await;
             }
-            match surface.account_identity(&caller).await {
+            match grant_deadline
+                .recheck(
+                    barrier,
+                    || surface.account_identity(&caller),
+                    |answer| matches!(answer, Err(GrantRevocationsPending)),
+                )
+                .await
+            {
                 Ok(account) => wrap_result(json!({"account": account})),
                 Err(code) => wrap_result(json!({"error": {"code": code, "class": code.class()}})),
             }
@@ -3465,8 +3464,27 @@ async fn serve_read_request(
         }
         OP_DEPOSIT_COOKIE => match serde_json::from_value::<DepositCookieParams>(request.params) {
             Ok(params) => {
-                let surface = Arc::clone(surface);
-                match blocking_task(move || surface.deposit_cookie(&caller, &params)).await? {
+                let params = Arc::new(params);
+                match grant_deadline
+                    .recheck(
+                        barrier,
+                        || {
+                            let surface = Arc::clone(surface);
+                            let caller = caller.clone();
+                            let params = Arc::clone(&params);
+                            blocking_task(move || surface.deposit_cookie(&caller, &params))
+                        },
+                        |answer| {
+                            matches!(
+                                answer,
+                                Ok(Err(
+                                    read_surface::DepositCookieError::GrantRevocationsPending
+                                ))
+                            )
+                        },
+                    )
+                    .await?
+                {
                     Ok(result) => wrap_result(result),
                     Err(code) => {
                         wrap_result(json!({ "error": { "code": code, "class": code.class() } }))
@@ -3573,7 +3591,14 @@ async fn serve_read_request(
         OP_USAGE_REPORT_SCOPED => {
             match serde_json::from_value::<read_surface::UsageReportScopedParams>(request.params) {
                 Ok(params) if usage_forwarder::valid_reading(&params.reading) => {
-                    match surface.report_usage_scoped(&caller, &params) {
+                    match grant_deadline
+                        .recheck(
+                            barrier,
+                            || async { surface.report_usage_scoped(&caller, &params) },
+                            |answer| matches!(answer, Err(GrantRevocationsPending)),
+                        )
+                        .await
+                    {
                         Ok(()) => wrap_result(json!({"accepted": true})),
                         Err(code) => wrap_result(json!({
                             "error": read_surface::ErrorBody { code, class: code.class() }
@@ -3610,7 +3635,19 @@ async fn serve_read_request(
         },
         OP_SIGN => match serde_json::from_value::<read_surface::SignParams>(request.params) {
             Ok(p) if p.has_exactly_one_authorization() => {
-                match surface.sign(connection_id, &caller, &p).await {
+                match grant_deadline
+                    .recheck(
+                        barrier,
+                        || surface.sign(connection_id, &caller, &p),
+                        |answer| {
+                            matches!(
+                                answer,
+                                Err(read_surface::SignError::Credential(GrantRevocationsPending))
+                            )
+                        },
+                    )
+                    .await
+                {
                     Ok(r) => wrap_result(r),
                     Err(read_surface::SignError::InvalidParams) => {
                         return invalid_params(
@@ -3646,7 +3683,14 @@ async fn serve_read_request(
             }
         },
         OP_OPEN => match serde_json::from_value::<read_surface::OpenParams>(request.params) {
-            Ok(p) => match surface.open(connection_id, &caller, &p).await {
+            Ok(p) => match grant_deadline
+                .recheck(
+                    barrier,
+                    || surface.open(connection_id, &caller, &p),
+                    |answer| matches!(answer, Err(GrantRevocationsPending)),
+                )
+                .await
+            {
                 Ok(result) => wrap_result(result),
                 Err(code) => wrap_result(json!({
                     "error": read_surface::ErrorBody { code, class: code.class() }
@@ -3657,7 +3701,14 @@ async fn serve_read_request(
             }
         },
         OP_SEAL => match serde_json::from_value::<read_surface::SealParams>(request.params) {
-            Ok(p) => match surface.seal(connection_id, &caller, &p).await {
+            Ok(p) => match grant_deadline
+                .recheck(
+                    barrier,
+                    || surface.seal(connection_id, &caller, &p),
+                    |answer| matches!(answer, Err(GrantRevocationsPending)),
+                )
+                .await
+            {
                 Ok(result) => wrap_result(result),
                 Err(code) => wrap_result(json!({
                     "error": read_surface::ErrorBody { code, class: code.class() }
@@ -3669,7 +3720,14 @@ async fn serve_read_request(
         },
         OP_PUBLIC_KEY => match serde_json::from_value::<PublicKeyParams>(request.params) {
             Ok(p) if p.has_exactly_one_authorization() => {
-                match surface.public_key(connection_id, &caller, &p).await {
+                match grant_deadline
+                    .recheck(
+                        barrier,
+                        || surface.public_key(connection_id, &caller, &p),
+                        |answer| matches!(answer, Err(GrantRevocationsPending)),
+                    )
+                    .await
+                {
                     Ok(r) => wrap_result(r),
                     Err(code) => wrap_result(json!({
                         "error": read_surface::ErrorBody { code, class: code.class() }
@@ -3692,9 +3750,15 @@ async fn serve_read_request(
             }
         },
         OP_STATUS => match serde_json::from_value::<StatusParams>(request.params) {
-            Ok(p) if p.has_mutually_exclusive_addressing() => {
-                wrap_result(surface.status_reply(connection_id, &caller, &p).await)
-            }
+            Ok(p) if p.has_mutually_exclusive_addressing() => wrap_result(
+                grant_deadline
+                    .recheck(
+                        barrier,
+                        || surface.status_reply(connection_id, &caller, &p),
+                        grant_revoke_wait::pending_body,
+                    )
+                    .await,
+            ),
             Ok(_) => {
                 return invalid_params(
                     writer,
@@ -3713,8 +3777,12 @@ async fn serve_read_request(
         OP_REPORT_AUTH_FAILURE => {
             match serde_json::from_value::<ReportAuthFailureParams>(request.params) {
                 Ok(p) => wrap_result(
-                    surface
-                        .report_auth_failure_reply(connection_id, &caller, &p)
+                    grant_deadline
+                        .recheck(
+                            barrier,
+                            || surface.report_auth_failure_reply(connection_id, &caller, &p),
+                            grant_revoke_wait::pending_body,
+                        )
                         .await,
                 ),
                 Err(e) => {
@@ -3726,12 +3794,24 @@ async fn serve_read_request(
             let reply = if request.method == OP_REPORT_CONDITION {
                 match serde_json::from_value::<read_surface::ReportConditionParams>(request.params)
                 {
-                    Ok(params) => Ok(surface.report_condition_reply(&caller, &params).await),
+                    Ok(params) => Ok(grant_deadline
+                        .recheck(
+                            barrier,
+                            || surface.report_condition_reply(&caller, &params),
+                            grant_revoke_wait::pending_body,
+                        )
+                        .await),
                     Err(error) => Err(error),
                 }
             } else {
                 match serde_json::from_value::<read_surface::ClearConditionParams>(request.params) {
-                    Ok(params) => Ok(surface.clear_condition_reply(&caller, &params).await),
+                    Ok(params) => Ok(grant_deadline
+                        .recheck(
+                            barrier,
+                            || surface.clear_condition_reply(&caller, &params),
+                            grant_revoke_wait::pending_body,
+                        )
+                        .await),
                     Err(error) => Err(error),
                 }
             };
@@ -10202,6 +10282,41 @@ mod tests {
 
     fn sh_not_found() -> serde_json::Value {
         json!({"error":{"code":"not_found","class":"permanent"}})
+    }
+
+    #[tokio::test]
+    async fn grant_revoke_barrier_forwarded_flow_returns_pending_before_the_home_timeout() {
+        use tokio::time::{Duration, Instant};
+
+        let home = SecretHome::new(235, Some("self")).await;
+        home.flow.deposit_both().await;
+        let asked = home
+            .serve(
+                federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
+                sf_install(false),
+            )
+            .await;
+        let approved = home.flow.approve(&asked, "version", false).await;
+        assert_eq!(approved["results"][0]["outcome"], "granted");
+        let barrier = home.flow.store.grant_revoke_barrier();
+        barrier.arm();
+        let binding = barrier.bind("box_home").unwrap();
+        let run = sf_run(false);
+
+        tokio::time::pause();
+        let started = Instant::now();
+        let (reply, _) = home.forward("basal", &run).await;
+        assert_eq!(
+            reply,
+            json!({"error":{"code":"grant_revocations_pending","class":"transient"}})
+        );
+        assert!(Instant::now() - started < Duration::from_millis(1_500));
+
+        let ((reply, _), ()) = tokio::join!(home.forward("basal", &run), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            barrier.drained(&binding);
+        });
+        assert_eq!(reply["status"], "sealed");
     }
 
     /// A forwarded agent call gets its own v2 approval naming the home and the asking

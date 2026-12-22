@@ -128,6 +128,7 @@ impl PolicyTokenRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyTokenError {
     NotFound,
+    GrantRevocationsPending,
     StoreError,
     InvalidParams,
     ActionDigestUnsupported,
@@ -164,7 +165,9 @@ pub struct PolicyTokenFailure {
 impl PolicyTokenFailure {
     fn new(error: PolicyTokenError, mode: Option<AuthorizationMode>) -> Self {
         let mode = match error {
-            PolicyTokenError::NotFound | PolicyTokenError::InvalidParams => None,
+            PolicyTokenError::NotFound
+            | PolicyTokenError::InvalidParams
+            | PolicyTokenError::GrantRevocationsPending => None,
             _ => mode,
         };
         Self { error, mode }
@@ -265,11 +268,20 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> PolicyTokenDecision<PolicyTokenPlan> {
         let mut mode = None;
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
                 let result = with_authorization_mode(&tx, &mut mode, |mode| {
-                    prepare(&tx, mode, self, module_id, request, clock)
+                    prepare(
+                        &tx,
+                        mode,
+                        self,
+                        module_id,
+                        request,
+                        clock,
+                        closed_at_snapshot,
+                    )
                 })?;
                 tx.commit()?;
                 Ok(result)
@@ -284,10 +296,12 @@ impl EncryptedStore {
         module_id: &str,
         identity: Option<&str>,
     ) -> Result<PolicyTokenRecord, PolicyTokenError> {
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
-                let result = read_granted_installation(&tx, module_id, identity)?;
+                let result =
+                    read_granted_installation(&tx, self, module_id, identity, closed_at_snapshot)?;
                 tx.commit()?;
                 Ok(result)
             })
@@ -303,10 +317,11 @@ impl EncryptedStore {
         expected: &PolicyTokenRecordKey,
     ) -> Result<bool, PolicyTokenError> {
         self.fenced_write(|tx| {
-            let record = match read_granted_installation(tx, module_id, Some(identity))? {
-                Ok(record) => record,
-                Err(error) => return Ok(Err(error)),
-            };
+            let record =
+                match read_granted_installation(tx, self, module_id, Some(identity), false)? {
+                    Ok(record) => record,
+                    Err(error) => return Ok(Err(error)),
+                };
             if &record.key != expected {
                 return Ok(Ok(false));
             }
@@ -365,10 +380,16 @@ impl EncryptedStore {
                 if let Err(error) = serving_role(tx) {
                     return Ok(Err(error));
                 }
-                if !has_exact_grant(tx, module_id, &request.identity)?
-                    || request.service != "github"
-                {
+                if request.service != "github" {
                     return Ok(Err(PolicyTokenError::NotFound));
+                }
+                if let Err(error) = require_exact_grant(
+                    tx,
+                    self.grant_revoke_barrier().is_closed(),
+                    module_id,
+                    &request.identity,
+                )? {
+                    return Ok(Err(error));
                 }
                 after_grant();
                 match mode {
@@ -609,24 +630,34 @@ pub(super) fn serving_role(conn: &Connection) -> Result<(), PolicyTokenError> {
     }
 }
 
-pub(super) fn has_exact_grant(
+pub(super) fn require_exact_grant(
     conn: &Connection,
+    closed: bool,
     module_id: &str,
     identity: &str,
-) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM read_grants \
-         WHERE principal_kind = 'reserved' AND principal_id = ?1 \
-           AND selector_kind = 'exact' AND selector = ?2 AND operation = ?3)",
-        params![module_id, identity, GrantOperation::PolicyToken.as_str()],
-        |row| row.get(0),
+) -> rusqlite::Result<Result<(), PolicyTokenError>> {
+    use super::grant_revoke_barrier::{reserved_exact_admission, Admission};
+    Ok(
+        match reserved_exact_admission(
+            conn,
+            closed,
+            module_id,
+            identity,
+            GrantOperation::PolicyToken,
+        )? {
+            Admission::Allowed => Ok(()),
+            Admission::Absent => Err(PolicyTokenError::NotFound),
+            Admission::Pending => Err(PolicyTokenError::GrantRevocationsPending),
+        },
     )
 }
 
 fn read_granted_installation(
     conn: &Connection,
+    store: &EncryptedStore,
     module_id: &str,
     identity: Option<&str>,
+    closed_at_snapshot: bool,
 ) -> rusqlite::Result<Result<PolicyTokenRecord, PolicyTokenError>> {
     if let Err(error) = serving_role(conn) {
         return Ok(Err(error));
@@ -634,8 +665,16 @@ fn read_granted_installation(
     let Some(identity) = identity else {
         return Ok(Err(PolicyTokenError::InvalidParams));
     };
-    if !identity.starts_with("github_app:") || !has_exact_grant(conn, module_id, identity)? {
+    if !identity.starts_with("github_app:") {
         return Ok(Err(PolicyTokenError::NotFound));
+    }
+    if let Err(error) = require_exact_grant(
+        conn,
+        closed_at_snapshot || store.grant_revoke_barrier().is_closed(),
+        module_id,
+        identity,
+    )? {
+        return Ok(Err(error));
     }
     read_record(conn, identity)
 }
@@ -647,6 +686,7 @@ fn prepare(
     module_id: &str,
     request: Option<&PolicyTokenRequest>,
     clock: impl FnOnce() -> i64,
+    closed_at_snapshot: bool,
 ) -> rusqlite::Result<Result<PolicyTokenPlan, PolicyTokenError>> {
     use PolicyTokenError as Error;
     if let Err(error) = serving_role(conn) {
@@ -655,15 +695,23 @@ fn prepare(
     let Some(request) = request else {
         return Ok(Err(Error::InvalidParams));
     };
-    if !has_exact_grant(conn, module_id, &request.identity)? || request.service != "github" {
+    if request.service != "github" {
         return Ok(Err(Error::NotFound));
+    }
+    if let Err(error) = require_exact_grant(
+        conn,
+        closed_at_snapshot || store.grant_revoke_barrier().is_closed(),
+        module_id,
+        &request.identity,
+    )? {
+        return Ok(Err(error));
     }
     let proof = match request.checked_approval_proof() {
         Ok(proof) => proof,
         Err(error) => return Ok(Err(error)),
     };
     if mode == AuthorizationMode::Grants {
-        return grants_plan(conn, store, request, proof, clock);
+        return grants_plan(conn, store, request, proof, clock, closed_at_snapshot);
     }
     let Some(policy_version) = request.policy_version else {
         return Ok(Err(Error::VersionNotActive));
@@ -729,6 +777,7 @@ fn grants_plan(
     request: &PolicyTokenRequest,
     proof: Option<ApprovalProof<'_>>,
     clock: impl FnOnce() -> i64,
+    closed_at_snapshot: bool,
 ) -> rusqlite::Result<Result<PolicyTokenPlan, PolicyTokenError>> {
     use PolicyTokenError as Error;
     if proof.is_some() {
@@ -753,22 +802,37 @@ fn grants_plan(
     let records = FleetRecordTransaction::for_read(tx, store);
     let fleet = records.current_fleet()?;
     let now = u64::try_from(clock()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let matches = fleet_inventory_for(&records, &fleet, now)?
+    let pairs = fleet_inventory_for(&records, &fleet, now)?;
+    let mut matching = pairs
         .iter()
-        .any(|pair| {
+        .filter(|pair| {
             pair.row.row_key == row_key
                 && pair
                     .row
                     .actions
                     .iter()
                     .any(|stored| &stored.id == action && &stored.definition_digest == digest)
-        });
-    if !matches {
+        })
+        .peekable();
+    if matching.peek().is_none() {
         return Ok(Err(Error::GrantNotInEffect));
     }
     // Pause is transient only when the same grant would otherwise authorize this request.
     if records.fleet_is_paused(&fleet)? {
         return Ok(Err(Error::GrantPaused));
+    }
+    if closed_at_snapshot || store.grant_revoke_barrier().is_closed() {
+        let mut allowed = false;
+        for pair in matching {
+            if !super::grant_revoke_barrier::fleet_grant_is_gated_in_snapshot(tx, true, &pair.key)?
+            {
+                allowed = true;
+                break;
+            }
+        }
+        if !allowed {
+            return Ok(Err(Error::GrantRevocationsPending));
+        }
     }
     let Some(permissions) = release_kind(&request.kind)
         .and_then(kind_permissions)
@@ -1054,7 +1118,7 @@ fn handoff_grants(
         Ok(proof) => proof,
         Err(error) => return Ok(Err(error)),
     };
-    let plan = match grants_plan(tx, store, request, proof, &clock)? {
+    let plan = match grants_plan(tx, store, request, proof, &clock, false)? {
         Ok(plan) => plan,
         Err(error) => return Ok(Err(error)),
     };

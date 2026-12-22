@@ -44,6 +44,60 @@ fn assert_not_found(answer: read_surface::GetOutcome) {
     assert_eq!(error.code, read_surface::ReadError::NotFound);
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_category_refusal_is_uniform_and_handle_batch_does_not_wait() {
+    use std::{future::{poll_fn, Future}, task::Poll};
+    use tokio::time::{advance, Duration, Instant};
+
+    let (surface, admin, store, db, _root) = scoped_rig_with_db(188);
+    let member = "apikey:barrier-member";
+    let nonmember = "apikey:barrier-nonmember";
+    for id in [member, nonmember] {
+        store.create(id, &dummy_record()).unwrap();
+    }
+    store.set_categories_audited(member, credentials_core::store::SetCategoryMode::Set,
+        &["barrier-category".into()], AuditCtx::admin(AuditOp::SetCategory)).unwrap();
+    store.create_read_grant_audited("reserved", "barrier-reader", SelectorKind::Category,
+        "barrier-category", GrantOperation::Read, AuditCtx::admin(AuditOp::GrantCreate)).unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute("UPDATE read_grants SET provenance='card' WHERE principal_id='barrier-reader'", []).unwrap();
+    admin.record_bind_at(38, 1, reserved("barrier-reader"), "");
+    let barrier = store.grant_revoke_barrier();
+    barrier.arm();
+    barrier.bind("box_before").unwrap();
+    let start = Instant::now();
+    let pending = [member, nonmember, "apikey:barrier-absent"].map(|id| {
+        Box::pin(scoped_route_request(&surface, &admin, 38, OP_GET_SCOPED, json!({"credential_id": id})))
+    });
+    let mut pending = pending;
+    poll_fn(|cx| {
+        assert!(pending.iter_mut().all(|request| request.as_mut().poll(cx).is_pending()));
+        Poll::Ready(())
+    }).await;
+    advance(Duration::from_secs(1)).await;
+    barrier.bind("box_after").unwrap();
+    poll_fn(|cx| {
+        assert!(pending.iter_mut().all(|request| request.as_mut().poll(cx).is_pending()));
+        Poll::Ready(())
+    }).await;
+
+    let batch = scoped_route_request(&surface, &admin, 38, OP_GET_MANY, json!({"items":[{"handle":"stale"},{"handle":handle_for(&store, member)}]})).await;
+    assert_eq!(Instant::now() - start, Duration::from_secs(1));
+    assert_eq!(batch["results"][0]["error"]["code"], "not_found");
+    assert!(batch["results"][1].get("error").is_none());
+
+    advance(Duration::from_millis(999)).await;
+    poll_fn(|cx| {
+        assert!(pending.iter_mut().all(|request| request.as_mut().poll(cx).is_pending()));
+        Poll::Ready(())
+    }).await;
+    advance(Duration::from_millis(1)).await;
+    for request in pending {
+        assert_eq!(request.await, json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}}));
+    }
+    assert_eq!(Instant::now() - start, Duration::from_secs(2));
+}
+
 #[tokio::test]
 async fn invalid_token_key_fields_never_become_an_ordinary_handle_or_scoped_payload() {
     let (surface, _admin, store) = scoped_rig(188);

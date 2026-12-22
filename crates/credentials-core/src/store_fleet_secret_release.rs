@@ -31,6 +31,7 @@ impl EncryptedStore {
             machine,
             stamp,
             None,
+            false,
             |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
             clock,
         )
@@ -48,6 +49,7 @@ impl EncryptedStore {
             Some(machine),
             stamp,
             Some(asking_scope),
+            false,
             |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
             clock,
         )
@@ -60,7 +62,7 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretError> {
-        self.fleet_agent_use_by_target_inner(machine, stamp, None, call, clock)
+        self.fleet_agent_use_by_target_inner(machine, stamp, None, false, call, clock)
     }
 
     pub fn fleet_agent_use_by_target_for_card(
@@ -71,7 +73,50 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretError> {
-        self.fleet_agent_use_by_target_inner(Some(machine), stamp, Some(asking_scope), call, clock)
+        self.fleet_agent_use_by_target_inner(
+            Some(machine),
+            stamp,
+            Some(asking_scope),
+            false,
+            call,
+            clock,
+        )
+    }
+
+    pub fn fleet_agent_use_fresh_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUse,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_inner(
+            Some(machine),
+            stamp,
+            Some(asking_scope),
+            true,
+            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            clock,
+        )
+    }
+
+    pub fn fleet_agent_use_by_target_fresh_card(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUseByTarget,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUse, SecretError> {
+        self.fleet_agent_use_by_target_inner(
+            Some(machine),
+            stamp,
+            Some(asking_scope),
+            true,
+            call,
+            clock,
+        )
     }
 
     fn fleet_agent_use_by_target_inner(
@@ -79,6 +124,7 @@ impl EncryptedStore {
         machine: Option<&str>,
         stamp: VerifiedAgentStamp<'_>,
         asking_scope: Option<&AskingScope>,
+        fresh_card: bool,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretError> {
@@ -87,6 +133,7 @@ impl EncryptedStore {
             machine,
             stamp,
             asking_scope,
+            fresh_card,
             |store, tx| {
                 let selected = store.select_basic_auth(tx, call)?;
                 unknown = matches!(selected, Err(SecretError::NotFound));
@@ -105,6 +152,7 @@ impl EncryptedStore {
         machine: Option<&str>,
         stamp: VerifiedAgentStamp<'_>,
         asking_scope: Option<&AskingScope>,
+        fresh_card: bool,
         resolve: impl FnOnce(
             &Self,
             &Transaction<'_>,
@@ -155,13 +203,18 @@ impl EncryptedStore {
                 };
                 if let Some(machine) = machine {
                     let guard = FleetRecordGuard::new(machine.into());
-                    let candidates =
+                    let candidates = if fresh_card {
+                        Vec::new()
+                    } else {
                         guard.fleet_secret_use_candidates(&records, use_time(now)?, |_, row| {
                             row.subject["kind"] == "secret"
                                 && row.subject["id"] == call.name
                                 && row.holder["kind"] == "agent"
-                        })?;
+                        })?
+                    };
                     let mut selected = None;
+                    let mut gated = false;
+                    let mut mismatched = Vec::new();
                     for state in candidates {
                         if !stamp.matches(&records, &state.row)?
                             || !state.matches_secret(&call.name, &record.incarnation, &call.target)
@@ -169,12 +222,18 @@ impl EncryptedStore {
                             continue;
                         }
                         if !state.matches_scope(&record.scope) {
-                            state.hold(&records)?;
+                            mismatched.push(state);
+                        } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)?
+                        {
+                            gated = true;
                         } else if selected.is_none() {
                             selected = Some(state);
                         }
                     }
                     if let Some(state) = selected {
+                        for state in mismatched {
+                            state.hold(&records)?;
+                        }
                         let reply = release(&record, now)
                             .map_err(|_| rusqlite_err("secret release failed"))?;
                         self.commit_fleet_secret_release(
@@ -191,10 +250,26 @@ impl EncryptedStore {
                         })));
                     }
                     if let Some(asking_scope) = asking_scope {
-                        if let Some(outcome) =
+                        let local = if fresh_card {
+                            Ok(None)
+                        } else {
                             self.release_fleet_local_grant(raw, call, asking_scope, &record, now)?
-                        {
-                            return Ok(Ok(FleetAgentUse::Released(outcome)));
+                        };
+                        match local {
+                            Ok(Some(outcome)) => {
+                                for state in mismatched {
+                                    state.hold(&records)?;
+                                }
+                                return Ok(Ok(FleetAgentUse::Released(outcome)));
+                            }
+                            Err(error) => return Ok(Err(error)),
+                            Ok(None) => {}
+                        }
+                        if gated {
+                            return Ok(Err(SecretError::GrantRevocationsPending));
+                        }
+                        for state in mismatched {
+                            state.hold(&records)?;
                         }
                         if let Err(error) = super::super::fleet_agent_cards::prepare(
                             raw,
@@ -207,6 +282,13 @@ impl EncryptedStore {
                             now,
                         )? {
                             return Ok(Err(error));
+                        }
+                    } else {
+                        if gated {
+                            return Ok(Err(SecretError::GrantRevocationsPending));
+                        }
+                        for state in mismatched {
+                            state.hold(&records)?;
                         }
                     }
                 }
@@ -234,6 +316,7 @@ impl EncryptedStore {
         (machine, asking): (&str, &AskingScope),
         key: &SshRecord,
         now: i64,
+        fresh_card: bool,
     ) -> rusqlite::Result<Result<Option<Grant>, SecretError>> {
         let UseTarget::LocalProgram(local) = &call.target else {
             return Ok(Err(SecretError::InvalidParams));
@@ -241,8 +324,10 @@ impl EncryptedStore {
         if !permission_mode_is_fleet(tx)? {
             return Ok(Ok(None));
         }
-        let grant = tx
-            .query_row(
+        let grant = if fresh_card {
+            None
+        } else {
+            tx.query_row(
                 "SELECT grant_id, duration, first_released FROM secret_grants
                   WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
                     AND asking_member_id = '' AND coverage = 'scope' AND duration = 'once'
@@ -267,7 +352,8 @@ impl EncryptedStore {
                     })
                 },
             )
-            .optional()?;
+            .optional()?
+        };
         if grant.is_some() {
             return Ok(Ok(grant));
         }
@@ -289,7 +375,7 @@ impl EncryptedStore {
         Ok(filed.map(|()| None))
     }
 
-    pub(super) fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {
+    pub fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {
         self.store
             .with_conn(permission_mode_is_fleet)
             .map_err(|_| SecretError::StoreError)
@@ -331,6 +417,8 @@ impl EncryptedStore {
                             && fleet_flow_holder_matches(row, &call.flow, machine)
                     })?;
                 let mut selected = None;
+                let mut gated = false;
+                let mut mismatched = Vec::new();
                 let mut detail = "flow_no_grant";
                 for state in candidates {
                     if !state.matches_secret(&call.name, &record.incarnation, &call.target) {
@@ -346,10 +434,18 @@ impl EncryptedStore {
                         continue;
                     }
                     if !state.matches_scope(&record.scope) {
-                        state.hold(&records)?;
+                        mismatched.push(state);
+                    } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)? {
+                        gated = true;
                     } else if selected.is_none() {
                         selected = Some(state);
                     }
+                }
+                if selected.is_none() && gated {
+                    return Ok(Ok(None));
+                }
+                for state in mismatched {
+                    state.hold(&records)?;
                 }
                 let Some(state) = selected else {
                     return no_grant(detail);
@@ -364,15 +460,17 @@ impl EncryptedStore {
                     ReleaseBy::Flow(&call.flow),
                     now,
                 )?;
-                Ok(Ok(SecretUseOutcome {
+                Ok(Ok(Some(SecretUseOutcome {
                     reply,
                     last_use: None,
-                }))
+                })))
             })
             .map_err(|_| SecretError::StoreError)?;
-        answer.map_err(|refusal| {
-            self.refuse_secret_target(&call.name, SecretSender::Basal, &call.target, refusal)
-        })
+        answer
+            .map_err(|refusal| {
+                self.refuse_secret_target(&call.name, SecretSender::Basal, &call.target, refusal)
+            })?
+            .ok_or(SecretError::GrantRevocationsPending)
     }
 
     fn commit_fleet_secret_release(

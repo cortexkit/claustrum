@@ -325,6 +325,17 @@ pub fn serve_ssh_sign_on_machine(
     params: &Value,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
+    serve_ssh_sign_attempt(store, machine, principal, params, false, clock)
+}
+
+pub(crate) fn serve_ssh_sign_attempt(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
+    principal: Option<&Principal>,
+    params: &Value,
+    fresh_card: bool,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
     if !aft(principal) {
         return UseAnswer::Reply(SecretError::NotFound.body());
     }
@@ -340,6 +351,7 @@ pub fn serve_ssh_sign_on_machine(
         .zip(stamp)
         .map(|(_, stamp)| card_asking(stamp, &call.scope));
     let signed = match machine.zip(asking.as_ref()) {
+        fleet if fresh_card => store.secret_ssh_sign_fresh_card(&call, fleet, clock),
         Some((machine, asking)) => store.secret_ssh_sign_on_machine(&call, machine, asking, clock),
         None => store.secret_ssh_sign(&call, clock),
     };
@@ -375,6 +387,18 @@ pub fn serve_ssh_sign_forwarded<E>(
     seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
     clock: impl Fn() -> i64,
 ) -> ForwardedUseAnswer<E> {
+    serve_ssh_sign_forwarded_attempt(store, sender, params, request, None, seal, clock)
+}
+
+pub(crate) fn serve_ssh_sign_forwarded_attempt<E>(
+    store: &Arc<EncryptedStore>,
+    sender: SecretSender,
+    params: &Value,
+    request: &ReleaseRequest<'_>,
+    fresh_card_until: Option<tokio::time::Instant>,
+    seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
+    clock: impl Fn() -> i64,
+) -> ForwardedUseAnswer<E> {
     if sender != SecretSender::Aft {
         return ForwardedUseAnswer::Reply(SecretError::NotFound.body());
     }
@@ -382,7 +406,13 @@ pub fn serve_ssh_sign_forwarded<E>(
         Ok(call) => call,
         Err(answer) => return answer.into(),
     };
-    local_forwarded_answer(store.secret_ssh_sign_sealed(&call, request, seal, clock))
+    local_forwarded_answer(store.secret_ssh_sign_sealed_attempt(
+        &call,
+        request,
+        fresh_card_until,
+        seal,
+        clock,
+    ))
 }
 
 pub(crate) fn preflight_forward(
@@ -581,6 +611,17 @@ pub fn serve_on_machine(
     params: &Value,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
+    serve_agent_use_attempt(store, machine, principal, params, false, clock)
+}
+
+pub(crate) fn serve_agent_use_attempt(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
+    principal: Option<&Principal>,
+    params: &Value,
+    fresh_card: bool,
+    clock: impl Fn() -> i64,
+) -> UseAnswer {
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
         && is_flow_addressed(params);
     if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {
@@ -629,6 +670,17 @@ pub fn serve_on_machine(
         .and_then(|stamp| fleet_stamp(stamp, scope, parent))
         .unwrap_or(VerifiedAgentStamp::Ephemeral);
     let fleet = match (&call, machine.zip(original_asking.as_ref())) {
+        (ParsedUse::Named(call), Some((machine, asking))) if fresh_card => {
+            store.fleet_agent_use_fresh_card(machine, stamp, asking, call, &clock)
+        }
+        (ParsedUse::ByTarget(call), Some((machine, asking))) if fresh_card => {
+            store.fleet_agent_use_by_target_fresh_card(machine, stamp, asking, call, &clock)
+        }
+        (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
+            Ok(true) => return UseAnswer::Reply(serde_json::json!({"status":"approval_required"})),
+            Ok(false) => Ok(FleetAgentUse::ForwardedMode),
+            Err(_) => Err(SecretError::StoreError),
+        },
         (ParsedUse::Named(call), Some((machine, asking))) => {
             store.fleet_agent_use_for_card(machine, stamp, asking, call, &clock)
         }
@@ -642,6 +694,10 @@ pub fn serve_on_machine(
     };
     let result = match fleet {
         Ok(FleetAgentUse::ForwardedMode) => match call {
+            ParsedUse::Named(call) if fresh_card => store.secret_use_fresh_card(&call, clock()),
+            ParsedUse::ByTarget(call) if fresh_card => {
+                store.secret_use_by_target_fresh_card(&call, clock())
+            }
             ParsedUse::Named(call) => store.secret_use(&call, clock),
             ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
         },
@@ -823,6 +879,18 @@ pub fn serve_forwarded<E>(
     seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
     clock: impl Fn() -> i64,
 ) -> ForwardedUseAnswer<E> {
+    serve_forwarded_attempt(store, sender, call, request, None, seal, clock)
+}
+
+pub(crate) fn serve_forwarded_attempt<E>(
+    store: &Arc<EncryptedStore>,
+    sender: SecretSender,
+    call: &Value,
+    request: &ReleaseRequest<'_>,
+    fresh_card_until: Option<tokio::time::Instant>,
+    seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
+    clock: impl Fn() -> i64,
+) -> ForwardedUseAnswer<E> {
     if is_target_only(call)
         && sender != SecretSender::Aft
         && !(sender == SecretSender::Basal && is_flow_addressed(call))
@@ -834,7 +902,13 @@ pub fn serve_forwarded<E>(
             Ok(call) => call,
             Err(answer) => return answer.into(),
         };
-        return local_forwarded_answer(store.secret_use_sealed(&call, request, seal, clock));
+        return local_forwarded_answer(store.secret_use_sealed_attempt(
+            &call,
+            request,
+            fresh_card_until,
+            seal,
+            clock,
+        ));
     }
     if sender == SecretSender::Basal {
         return flow::serve_use_forwarded(store, call, request, seal, clock);
@@ -844,8 +918,12 @@ pub fn serve_forwarded<E>(
         Err(answer) => return answer.into(),
     };
     forwarded_answer(match call {
-        ParsedUse::Named(call) => store.secret_use_sealed(&call, request, seal, clock),
-        ParsedUse::ByTarget(call) => store.secret_use_by_target_sealed(&call, request, seal, clock),
+        ParsedUse::Named(call) => {
+            store.secret_use_sealed_attempt(&call, request, fresh_card_until, seal, clock)
+        }
+        ParsedUse::ByTarget(call) => {
+            store.secret_use_by_target_sealed_attempt(&call, request, fresh_card_until, seal, clock)
+        }
     })
 }
 

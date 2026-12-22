@@ -1764,7 +1764,7 @@ fn sender_wire(sender: SecretSender) -> &'static str {
 
 /// Every §15 secret refusal code, so a home refusal in that vocabulary is relayed as
 /// the exact body this vault's own store would answer.
-const SECRET_ERRORS: [SecretError; 15] = [
+const SECRET_ERRORS: [SecretError; 16] = [
     SecretError::Ambiguous,
     SecretError::SecretBasicAuthDisabled,
     SecretError::SecretLocalProgramsDisabled,
@@ -1779,6 +1779,7 @@ const SECRET_ERRORS: [SecretError; 15] = [
     SecretError::SecretSetupIncomplete,
     SecretError::ApprovalInvalid,
     SecretError::PendingLimit,
+    SecretError::GrantRevocationsPending,
     SecretError::StoreError,
 ];
 

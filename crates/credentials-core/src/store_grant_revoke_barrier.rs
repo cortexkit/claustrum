@@ -1,0 +1,285 @@
+//! In-memory readiness for delayed grant removals in a serving store.
+
+use super::{EncryptedStore, GrantOperation, ReadGrant, SelectorKind};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+/// A drain observation must belong to this exact authenticated bus binding.
+#[derive(Clone)]
+pub struct RevokeBinding(Arc<str>);
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Inactive,
+    AwaitingAccount,
+    Bound {
+        binding: RevokeBinding,
+        ready: bool,
+    },
+}
+
+pub struct GrantRevokeBarrier {
+    armed: AtomicBool,
+    closed: AtomicBool,
+    state: watch::Sender<State>,
+}
+
+impl Default for GrantRevokeBarrier {
+    fn default() -> Self {
+        Self {
+            armed: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            state: watch::channel(State::Inactive).0,
+        }
+    }
+}
+
+pub struct GrantRevokeChanges(watch::Receiver<State>);
+
+impl GrantRevokeChanges {
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.0.changed().await
+    }
+}
+
+impl GrantRevokeBarrier {
+    /// Armed at start when the vault consumes removals from the bus, before serving any route.
+    pub fn arm(&self) {
+        self.state.send_if_modified(|state| {
+            if matches!(state, State::Inactive) {
+                self.closed.store(true, Ordering::Release);
+                self.armed.store(true, Ordering::Release);
+                *state = State::AwaitingAccount;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Bind an authenticated box account. Reconnecting on the same account keeps its readiness.
+    pub fn bind(&self, account: &str) -> Option<RevokeBinding> {
+        if account.is_empty() {
+            return None;
+        }
+        let mut result = None;
+        self.state.send_if_modified(|state| {
+            match state {
+                State::Inactive => return false,
+                State::Bound { binding, .. } if &*binding.0 == account => {
+                    result = Some(binding.clone());
+                    return false;
+                }
+                _ => {}
+            }
+            self.closed.store(true, Ordering::Release);
+            let binding = RevokeBinding(Arc::from(account));
+            result = Some(binding.clone());
+            *state = State::Bound {
+                binding,
+                ready: false,
+            };
+            true
+        });
+        result
+    }
+
+    /// Open only for an authoritative drain of the current binding.
+    pub fn drained(&self, observed: &RevokeBinding) {
+        self.state.send_if_modified(|state| match state {
+            State::Bound { binding, ready } if !*ready && Arc::ptr_eq(&binding.0, &observed.0) => {
+                *ready = true;
+                self.closed.store(false, Ordering::Release);
+                true
+            }
+            _ => false,
+        });
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed.load(Ordering::Acquire)
+    }
+
+    pub fn subscribe(&self) -> GrantRevokeChanges {
+        GrantRevokeChanges(self.state.subscribe())
+    }
+}
+
+impl EncryptedStore {
+    pub fn grant_revoke_barrier(&self) -> &GrantRevokeBarrier {
+        &self.grant_revoke_barrier
+    }
+}
+
+pub(super) fn lasting_grant_is_gated(provenance: &str) -> bool {
+    !matches!(provenance, "operator" | "built_in_default")
+}
+
+pub(super) fn fleet_grant_is_gated(
+    conn: &rusqlite::Connection,
+    store: &EncryptedStore,
+    key: &super::fleet_records::RecordKey,
+) -> rusqlite::Result<bool> {
+    fleet_grant_is_gated_in_snapshot(conn, store.grant_revoke_barrier().is_closed(), key)
+}
+
+pub(super) fn fleet_grant_is_gated_in_snapshot(
+    conn: &rusqlite::Connection,
+    closed: bool,
+    key: &super::fleet_records::RecordKey,
+) -> rusqlite::Result<bool> {
+    if !closed {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT provenance FROM fleet_accepted_grants WHERE grant_id=?1 AND record_digest=?2",
+        rusqlite::params![key.id, key.digest],
+        |r| Ok(lasting_grant_is_gated(&r.get::<_, String>(0)?)),
+    )
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Admission {
+    Absent,
+    Allowed,
+    Pending,
+}
+
+pub(super) fn reserved_exact_admission(
+    conn: &rusqlite::Connection,
+    closed: bool,
+    module: &str,
+    selector: &str,
+    operation: GrantOperation,
+) -> rusqlite::Result<Admission> {
+    use rusqlite::OptionalExtension;
+    let closed = closed && !selector.starts_with("signing:") && !selector.starts_with("kem:");
+    let provenance = if closed { "provenance" } else { "'operator'" };
+    let stored = conn
+        .query_row(
+            &format!(
+                "SELECT {provenance} FROM read_grants WHERE principal_kind='reserved'
+                   AND principal_id=?1 AND selector_kind='exact' AND selector=?2 AND operation=?3"
+            ),
+            [module, selector, operation.as_str()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(Admission::Absent);
+    };
+    if lasting_grant_is_gated(&stored) {
+        use super::store_agent_secrets::credential_permissions::MODULE_RUNTIME_CATEGORY;
+        let runtime = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM credential_categories WHERE credential_id=?1 AND category=?2
+                 UNION SELECT 1 FROM remote_record_categories WHERE credential_id=?1 AND category=?2)",
+            [selector, MODULE_RUNTIME_CATEGORY], |r| r.get::<_, bool>(0),
+        )?;
+        if !runtime {
+            return Ok(Admission::Pending);
+        }
+    }
+    Ok(Admission::Allowed)
+}
+
+pub(super) fn partition_read_grants(
+    conn: &rusqlite::Connection,
+    principal: (&str, &str),
+    schema: u32,
+    grants: &mut Vec<ReadGrant>,
+) -> rusqlite::Result<Vec<ReadGrant>> {
+    use super::store_agent_secrets::credential_permissions::{is_listed_grant, runtime_ids};
+    if grants.is_empty() {
+        return Ok(Vec::new());
+    }
+    let runtime = if grants
+        .iter()
+        .any(|g| g.selector_kind == SelectorKind::Exact)
+    {
+        runtime_ids(conn)?
+    } else {
+        BTreeSet::new()
+    };
+    let exempt = if schema >= 80 {
+        let mut stmt = conn.prepare(
+            "SELECT selector_kind, selector, operation FROM read_grants
+             WHERE principal_kind = ?1 AND principal_id = ?2
+             AND provenance IN ('operator', 'built_in_default')",
+        )?;
+        let rows = stmt.query_map([principal.0, principal.1], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<BTreeSet<(String, String, String)>>>()?
+    } else {
+        BTreeSet::new()
+    };
+    let mut gated = Vec::new();
+    grants.retain(|grant| {
+        if !is_listed_grant(grant, &runtime)
+            || exempt.contains(&(
+                grant.selector_kind.as_str().to_owned(),
+                grant.selector.clone(),
+                grant.operation.as_str().to_owned(),
+            ))
+        {
+            true
+        } else {
+            gated.push(grant.clone());
+            false
+        }
+    });
+    Ok(gated)
+}
+
+pub(super) fn could_cover(grant: &ReadGrant, selector: &str, operation: GrantOperation) -> bool {
+    grant.operation == operation
+        && match grant.selector_kind {
+            SelectorKind::Audience => operation.uses_audience() && grant.selector == selector,
+            SelectorKind::Exact => !operation.uses_audience() && grant.selector == selector,
+            SelectorKind::Category => {
+                !operation.uses_audience() && !super::grants::exact_only_key(selector)
+            }
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn grant_revoke_barrier_requires_a_fresh_drain_each_time_the_account_changes() {
+        let barrier = GrantRevokeBarrier::default();
+        assert!(!barrier.is_closed());
+        assert!(barrier.bind("box_a").is_none());
+        barrier.arm();
+        assert!(barrier.is_closed());
+        let mut changes = barrier.subscribe();
+        let first = barrier.bind("box_a").unwrap();
+        barrier.drained(&first);
+        changes.changed().await.unwrap();
+        assert!(!barrier.is_closed());
+        let reconnected = barrier.bind("box_a").unwrap();
+        assert!(Arc::ptr_eq(&first.0, &reconnected.0));
+        assert!(!barrier.is_closed());
+
+        let second = barrier.bind("box_b").unwrap();
+        changes.changed().await.unwrap();
+        assert!(barrier.is_closed());
+        barrier.drained(&second);
+        changes.changed().await.unwrap();
+        let third = barrier.bind("box_a").unwrap();
+        changes.changed().await.unwrap();
+        barrier.drained(&first);
+        assert!(barrier.is_closed());
+        barrier.drained(&third);
+        changes.changed().await.unwrap();
+        assert!(!barrier.is_closed());
+    }
+}

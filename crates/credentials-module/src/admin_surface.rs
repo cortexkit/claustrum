@@ -623,6 +623,25 @@ impl AdminSurface {
             || chrono::Utc::now().timestamp_millis(),
         )
     }
+
+    pub fn serve_fresh_secret_card(
+        &self,
+        principal: Option<&Principal>,
+        params: &serde_json::Value,
+        ssh: bool,
+    ) -> crate::secret_use::UseAnswer {
+        let machine = self
+            .fleet_revokes
+            .as_ref()
+            .map(|(machine, _)| machine.as_str());
+        let clock = || chrono::Utc::now().timestamp_millis();
+        let attempt = if ssh {
+            crate::secret_use::serve_ssh_sign_attempt
+        } else {
+            crate::secret_use::serve_agent_use_attempt
+        };
+        attempt(self.engine.store(), machine, principal, params, true, clock)
+    }
     pub fn serve_flow_approval(
         &self,
         principal: Option<&Principal>,

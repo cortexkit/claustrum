@@ -90,6 +90,8 @@ pub mod admin_approval;
 pub mod admin_widening;
 #[path = "store_grant_provenance.rs"]
 mod grant_provenance;
+#[path = "store_grant_revoke_barrier.rs"]
+pub mod grant_revoke_barrier;
 #[path = "store_grants.rs"]
 mod grants;
 use grant_provenance::{grant_install_ms, GrantProvenance};
@@ -827,6 +829,7 @@ struct Migration10State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedCoverage {
     pub covered: bool,
+    pub revocations_pending: bool,
     pub settings_read: Option<SettingsReadPin>,
     pub caller_active_grants: u32,
     pub holds_category_selector: bool,
@@ -983,6 +986,7 @@ pub enum StoreOpError {
     GrantIdAmbiguous,
     /// The credential id does not exist.
     NotFound,
+    GrantRevocationsPending,
     SyncChangeStale,
     /// A person-made change without a reviewed set, in the form that predates
     /// reviewed sets, named an existing synced item. Nothing was changed.
@@ -1213,6 +1217,7 @@ impl std::fmt::Display for StoreOpError {
         match self {
             StoreOpError::ModuleSecret(error) => write!(f, "{}: {error}", error.code()),
             StoreOpError::InvalidAgentSsh => f.write_str("invalid_params: invalid SSH enrollment"),
+            StoreOpError::GrantRevocationsPending => f.write_str("grant_revocations_pending"),
             StoreOpError::GrantIdAmbiguous => f.write_str("invalid_params: the grant id names grants on more than one computer"),
             StoreOpError::SecretSetupIncomplete => f.write_str("secret_setup_incomplete"),
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
@@ -1553,6 +1558,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
@@ -2265,6 +2271,7 @@ impl EncryptedStore {
             store,
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
+            grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
             fixture_root: std::sync::OnceLock::new(),

@@ -38,7 +38,7 @@ pub use entry_approval::{
     FLOW_INSTALL_GRANTS_FEATURE, MAX_CLIENT_FEATURES, MAX_CLIENT_FEATURE_BYTES,
 };
 #[path = "store_credential_permissions.rs"]
-mod credential_permissions;
+pub(super) mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{

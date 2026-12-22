@@ -107,6 +107,7 @@ impl From<PolicyTokenError> for Refusal {
         use PolicyTokenError::*;
         match error {
             NotFound => Self::read("not_found", ReadError::NotFound),
+            GrantRevocationsPending => Self::transient("grant_revocations_pending"),
             StoreError => Self::STORE_ERROR,
             // Only prepare can produce this; its caller sends a transport error.
             InvalidParams => Self::permanent("invalid_params"),
@@ -309,6 +310,7 @@ impl PolicyTokens {
         plan: PolicyTokenPlan,
         mut mode: AuthorizationMode,
     ) -> Result<(Arc<Token>, AuthorizationMode), Refusal> {
+        let deadline = crate::grant_revoke_wait::Deadline::current();
         let PolicyTokenPlan {
             mut record,
             repositories,
@@ -350,8 +352,12 @@ impl PolicyTokens {
                             continue;
                         }
                         Ok(Err(failure))
-                            if failure.error == PolicyTokenError::StoreError
-                                && failure.mode.is_none() =>
+                            if failure.mode.is_none()
+                                && matches!(
+                                    failure.error,
+                                    PolicyTokenError::StoreError
+                                        | PolicyTokenError::GrantRevocationsPending
+                                ) =>
                         {
                             return Err(failure.into())
                         }
@@ -360,7 +366,7 @@ impl PolicyTokens {
                 }
                 Err(error) => return Err(error.in_mode(Some(mode))),
             };
-            let (decision, handoff_mode) = {
+            let (decision, handoff_mode) = deadline.recheck(store.grant_revoke_barrier(), || async {
                 let store = Arc::clone(store);
                 let module_id = Arc::clone(&module_id);
                 let request = Arc::clone(&request);
@@ -382,8 +388,9 @@ impl PolicyTokens {
                     )
                 })
                 .await
-                .map_err(|_| Refusal::STORE_ERROR.in_mode(Some(mode)))??
-            };
+                .map_err(|_| Refusal::STORE_ERROR.in_mode(Some(mode)))?
+                .map_err(Refusal::from)
+            }, |result| matches!(result, Err(error) if error.code == crate::grant_revoke_wait::PENDING)).await?;
             mode = handoff_mode;
             match decision {
                 PolicyTokenHandoff::Released => {
@@ -415,7 +422,7 @@ impl PolicyTokens {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstallationRepositoriesParams {
     credential_id: String,
@@ -433,26 +440,33 @@ pub(crate) async fn serve_installation_repositories(
         .is_object()
         .then(|| serde_json::from_value::<InstallationRepositoriesParams>(params.clone()).ok())
         .flatten();
-    let prepared = {
-        let store = Arc::clone(store);
-        let module_id = module_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let record = store.prepare_installation_repositories(
-                &module_id,
-                request
-                    .as_ref()
-                    .map(|request| request.credential_id.as_str()),
-            )?;
-            let identity = request
-                .ok_or(PolicyTokenError::InvalidParams)?
-                .credential_id;
-            let key = record.key.clone();
-            let material = store.open_policy_token_material(&identity, record)?;
-            Ok((identity, key, material))
-        })
-        .await
-        .unwrap_or(Err(PolicyTokenError::StoreError))
-    };
+    let prepared = crate::grant_revoke_wait::Deadline::current()
+        .recheck(
+            store.grant_revoke_barrier(),
+            || async {
+                let store = Arc::clone(store);
+                let module_id = module_id.to_owned();
+                let request = request.clone();
+                tokio::task::spawn_blocking(move || {
+                    let record = store.prepare_installation_repositories(
+                        &module_id,
+                        request
+                            .as_ref()
+                            .map(|request| request.credential_id.as_str()),
+                    )?;
+                    let identity = request
+                        .ok_or(PolicyTokenError::InvalidParams)?
+                        .credential_id;
+                    let key = record.key.clone();
+                    let material = store.open_policy_token_material(&identity, record)?;
+                    Ok((identity, key, material))
+                })
+                .await
+                .unwrap_or(Err(PolicyTokenError::StoreError))
+            },
+            |reply| matches!(reply, Err(PolicyTokenError::GrantRevocationsPending)),
+        )
+        .await;
     let result: Result<GithubInstallationRepositories, Refusal> = match prepared {
         Ok((identity, key, material)) => {
             async {
@@ -463,13 +477,16 @@ pub(crate) async fn serve_installation_repositories(
                 )
                 .await
                 .map_err(|_| Refusal::GITHUB_UNAVAILABLE)??;
-                let store = Arc::clone(store);
-                let module_id = module_id.to_owned();
-                let current = tokio::task::spawn_blocking(move || {
-                    store.handoff_installation_repositories(&module_id, &identity, &key)
-                })
-                .await
-                .map_err(|_| Refusal::STORE_ERROR)??;
+                let current = crate::grant_revoke_wait::Deadline::current().recheck(store.grant_revoke_barrier(), || {
+                    let store = Arc::clone(store);
+                    let module_id = module_id.to_owned();
+                    let identity = identity.clone();
+                    let key = key.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || store.handoff_installation_repositories(&module_id, &identity, &key))
+                            .await.map_err(|_| Refusal::STORE_ERROR)?.map_err(Refusal::from)
+                    }
+                }, |result| matches!(result, Err(error) if error.code == crate::grant_revoke_wait::PENDING)).await?;
                 if !current {
                     return Err(Refusal::GITHUB_UNAVAILABLE);
                 }
@@ -507,10 +524,11 @@ pub(crate) async fn serve(
 ) -> Result<(), ModuleError> {
     let module_id: Arc<str> = module_id.into();
     let params = params.clone();
-    let prepared = {
+    let prepared = crate::grant_revoke_wait::Deadline::current().recheck(store.grant_revoke_barrier(), || async {
         let store = Arc::clone(store);
         let module_id = Arc::clone(&module_id);
         let cache = Arc::clone(cache);
+        let params = params.clone();
         tokio::task::spawn_blocking(move || {
             let request = params
                 .is_object()
@@ -529,7 +547,7 @@ pub(crate) async fn serve(
             error: PolicyTokenError::StoreError,
             mode: None,
         }))
-    };
+    }, |reply| matches!(reply, Err(failure) if failure.error == PolicyTokenError::GrantRevocationsPending)).await;
     let result = match prepared {
         Ok((request, plan, mode)) => {
             cache

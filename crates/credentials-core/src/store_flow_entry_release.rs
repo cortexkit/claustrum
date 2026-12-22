@@ -39,6 +39,7 @@ struct Grant {
     source: GrantSource,
 }
 
+#[derive(PartialEq, Eq)]
 enum GrantSource {
     Local,
     Fleet {
@@ -73,32 +74,42 @@ pub(in crate::store) fn flow_release_provider(
     })
 }
 
-fn entry_grant(
+fn entry_grants(
     conn: &Connection,
     call: &EntryFlowUse,
     connection_only: bool,
-) -> rusqlite::Result<Option<Grant>> {
+) -> rusqlite::Result<Vec<Grant>> {
     let (column, value) = match &call.selector {
         EntryFlowUseSelector::Provider(key) => ("provider", key),
         EntryFlowUseSelector::Credential(id) => ("credential_id", id),
     };
-    conn.query_row(
-        &format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider \
+    let mut statement = conn.prepare(&format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider \
          FROM flow_entry_grants WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
-         AND flow_code_hash=?4 AND {column}=?5 AND (?6=0 OR connect_ref IS NOT NULL)"),
-        params![call.flow.install_id, sql_i64(call.flow.version)?, call.flow.flow_id, call.flow.code_hash, value, connection_only],
-        |r| Ok(Grant {
-            id: r.get(0)?,
-            provider: r.get(10)?,
-            host: r.get(1)?,
-            prefix: r.get(2)?,
-            methods: methods(&r.get::<_, String>(3)?)?,
-            location: r.get(4)?,
-            pin: EntryPin::read_optional(r, 5)?,
-            first: r.get(9)?,
-            source: GrantSource::Local,
-        }),
-    ).optional()
+         AND flow_code_hash=?4 AND {column}=?5 AND (?6=0 OR connect_ref IS NOT NULL) LIMIT 2"))?;
+    let rows = statement.query_map(
+        params![
+            call.flow.install_id,
+            sql_i64(call.flow.version)?,
+            call.flow.flow_id,
+            call.flow.code_hash,
+            value,
+            connection_only
+        ],
+        |r| {
+            Ok(Grant {
+                id: r.get(0)?,
+                provider: r.get(10)?,
+                host: r.get(1)?,
+                prefix: r.get(2)?,
+                methods: methods(&r.get::<_, String>(3)?)?,
+                location: r.get(4)?,
+                pin: EntryPin::read_optional(r, 5)?,
+                first: r.get(9)?,
+                source: GrantSource::Local,
+            })
+        },
+    )?;
+    rows.collect()
 }
 
 fn fleet_entry_grants(
@@ -138,6 +149,23 @@ fn signed_credential_id(state: &FleetSecretUse) -> Option<&str> {
 }
 
 impl Grant {
+    fn is_gated(&self, conn: &Connection, store: &EncryptedStore) -> rusqlite::Result<bool> {
+        if !store.grant_revoke_barrier().is_closed() {
+            return Ok(false);
+        }
+        let provenance: String = match &self.source {
+            GrantSource::Local => conn.query_row(
+                "SELECT provenance FROM flow_entry_grants WHERE grant_id=?1",
+                [&self.id],
+                |r| r.get(0),
+            )?,
+            GrantSource::Fleet { key, .. } => {
+                return grant_revoke_barrier::fleet_grant_is_gated(conn, store, key)
+            }
+        };
+        Ok(grant_revoke_barrier::lasting_grant_is_gated(&provenance))
+    }
+
     fn from_fleet(state: FleetSecretUse, machine: &str) -> rusqlite::Result<Self> {
         let target = &state.destination.r#use;
         let field = |name| {
@@ -188,7 +216,8 @@ impl Grant {
 pub(super) struct EntryRelease<'a> {
     pub pin: EntryPin,
     grant: String,
-    flow: &'a FlowIdentity,
+    call: &'a EntryFlowUse,
+    machine: Option<&'a str>,
     source: GrantSource,
 }
 
@@ -210,8 +239,8 @@ impl EntryRelease<'_> {
                 &[
                     self.grant.as_bytes(),
                     self.pin.incarnation.as_bytes(),
-                    self.flow.flow_id.as_bytes(),
-                    self.flow.version.to_string().as_bytes(),
+                    self.call.flow.flow_id.as_bytes(),
+                    self.call.flow.version.to_string().as_bytes(),
                 ],
             )?;
         }
@@ -234,43 +263,48 @@ impl EntryRelease<'_> {
         store: &EncryptedStore,
         now: i64,
     ) -> rusqlite::Result<Result<(), EntryFlowError>> {
-        if let GrantSource::Fleet {
-            machine,
-            key,
-            row_key,
-        } = &self.source
-        {
-            let records = FleetRecordTransaction::for_read(tx, store);
-            let current = FleetRecordGuard::new(machine.clone())
-                .fleet_secret_use_candidates(&records, sql_u64_time(now)?, |grant, row| {
-                    grant.key == *key && row.row_key == *row_key
-                })?
-                .pop();
-            let Some(state) = current else {
-                return Ok(Err(EntryFlowError::CredentialReplaced));
-            };
-            if !matches!(state.pin, SecretPin::Credential(ref pin) if pin == &self.pin)
-                || store.flow_pin_is_replaced(tx, &self.pin)?
-            {
-                return Ok(Err(EntryFlowError::CredentialReplaced));
-            }
-            self.commit(tx, store, state.first_released, now)?;
-            return Ok(Ok(()));
-        }
-        let grant = tx.query_row(
-            "SELECT credential_id,incarnation,fingerprint,replaced,first_released FROM flow_entry_grants WHERE grant_id=?1",
-            [&self.grant],
-            |r| Ok((EntryPin::read_optional(r, 0)?, r.get(4)?)),
-        ).optional()?;
-        let Some((pin, first)) = grant else {
-            return Ok(Err(not_found()));
+        let records = FleetRecordTransaction::for_read(tx, store);
+        let candidate = match entry_candidate(tx, &records, self.call, self.machine, now)? {
+            Ok(candidate) => candidate,
+            Err(error) => return Ok(Err(error)),
         };
-        if pin.as_ref() != Some(&self.pin) || store.flow_pin_is_replaced(tx, &self.pin)? {
+        let Some(grant) = candidate.filter(|grant| {
+            grant.id == self.grant && grant.source == self.source && grant.matches(self.call)
+        }) else {
+            return Ok(Err(match self.source {
+                GrantSource::Local => not_found(),
+                GrantSource::Fleet { .. } => EntryFlowError::CredentialReplaced,
+            }));
+        };
+        if grant.is_gated(tx, store)? {
+            return Ok(Err(EntryFlowError::GrantRevocationsPending));
+        }
+        if grant.pin.as_ref() != Some(&self.pin) || store.flow_pin_is_replaced(tx, &self.pin)? {
             return Ok(Err(EntryFlowError::CredentialReplaced));
         }
-        self.commit(tx, store, first, now)?;
+        self.commit(tx, store, grant.first, now)?;
         Ok(Ok(()))
     }
+}
+
+fn entry_candidate(
+    conn: &Connection,
+    records: &FleetRecordTransaction<'_, '_>,
+    call: &EntryFlowUse,
+    machine: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Result<Option<Grant>, EntryFlowError>> {
+    let fleet = records.permission_mode_is_fleet()?;
+    let mut local = entry_grants(conn, call, fleet)?;
+    let mut candidates = if let (true, Some(machine)) = (fleet, machine) {
+        fleet_entry_grants(records, call, machine, now)?
+    } else {
+        Vec::new()
+    };
+    if candidates.len() + local.len() > 1 {
+        return Ok(Err(not_found()));
+    }
+    Ok(Ok(local.pop().or_else(|| candidates.pop())))
 }
 
 fn released(key: &[u8], location: &str) -> Value {
@@ -280,7 +314,7 @@ fn released(key: &[u8], location: &str) -> Value {
 enum Prepared<'a> {
     Static(Value),
     Token {
-        release: EntryRelease<'a>,
+        release: Box<EntryRelease<'a>>,
         location: String,
     },
 }
@@ -308,6 +342,9 @@ impl EncryptedStore {
             .use_flow_entry_inner(call, catalog, machine, &clock, &mut subject)
             .await;
         if let Err(error) = &result {
+            if *error == EntryFlowError::GrantRevocationsPending {
+                return result;
+            }
             self.record_use_refusal_for_subject(
                 SecretSender::Basal,
                 subject.as_deref(),
@@ -331,23 +368,18 @@ impl EncryptedStore {
         let prepared = self
             .fenced_write(|tx| {
                 let records = FleetRecordTransaction::for_read(tx, self);
-                let fleet = records.permission_mode_is_fleet()?;
-                let local = entry_grant(tx, call, fleet)?;
-                let mut candidates = if let (true, Some(machine)) = (fleet, machine) {
-                    fleet_entry_grants(&records, call, machine, clock())?
-                } else {
-                    Vec::new()
-                };
-                if candidates.len() + usize::from(local.is_some()) > 1 {
-                    return Ok(Err(not_found()));
-                }
-                let Some(grant) = local.or_else(|| candidates.pop()) else {
-                    return Ok(Err(not_found()));
+                let grant = match entry_candidate(tx, &records, call, machine, clock())? {
+                    Ok(Some(grant)) => grant,
+                    Ok(None) => return Ok(Err(not_found())),
+                    Err(error) => return Ok(Err(error)),
                 };
                 let from_fleet = matches!(grant.source, GrantSource::Fleet { .. });
                 *subject = grant.pin.as_ref().map(|pin| pin.id.clone());
                 if !grant.matches(call) {
                     return Ok(Err(not_found()));
+                }
+                if grant.is_gated(tx, self)? {
+                    return Ok(Err(EntryFlowError::GrantRevocationsPending));
                 }
                 let provider = flow_release_provider(catalog, &grant.provider, grant.pin.as_ref())
                     .filter(|provider| {
@@ -377,12 +409,13 @@ impl EncryptedStore {
                 let release = EntryRelease {
                     pin,
                     grant: grant.id,
-                    flow: &call.flow,
+                    call,
+                    machine,
                     source: grant.source,
                 };
                 if provider.kind == CredentialKind::TokenKey {
                     return Ok(Ok(Prepared::Token {
-                        release,
+                        release: Box::new(release),
                         location: grant.location,
                     }));
                 }

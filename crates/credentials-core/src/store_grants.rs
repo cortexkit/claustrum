@@ -129,16 +129,54 @@ fn scoped_remote_rows(
 fn scoped_coverage_conn(
     store: &EncryptedStore,
     conn: &rusqlite::Connection,
-    principal_kind: &str,
-    principal_id: &str,
+    (principal_kind, principal_id): (&str, &str),
     credential_id: &str,
     operation: GrantOperation,
     declared: &DeclaredGrantSet,
+    closed_at_snapshot: bool,
 ) -> rusqlite::Result<ScopedCoverage> {
     let exact_only = exact_only_key(credential_id);
     let schema = read_schema_version(conn)?;
     let mut grants = read_grants_from_conn(conn, Some(principal_kind), Some(principal_id), schema)?;
+    let gated_candidate = if closed_at_snapshot || store.grant_revoke_barrier().is_closed() {
+        grant_revoke_barrier::partition_read_grants(
+            conn,
+            (principal_kind, principal_id),
+            schema,
+            &mut grants,
+        )?
+        .iter()
+        .any(|grant| grant_revoke_barrier::could_cover(grant, credential_id, operation))
+    } else {
+        false
+    };
     declared.union_into(principal_kind, principal_id, &mut grants);
+    let has_settings_candidate = operation == GrantOperation::Read
+        && principal_kind == "reserved"
+        && declared.settings_refs.as_ref().is_some_and(|set| {
+            set.module_id() == principal_id
+                && set
+                    .refs()
+                    .binary_search_by(|id| id.as_str().cmp(credential_id))
+                    .is_ok()
+        });
+    // A caller with only gated candidates must not look up the selector at all.
+    if gated_candidate
+        && !has_settings_candidate
+        && !grants
+            .iter()
+            .any(|grant| grant_revoke_barrier::could_cover(grant, credential_id, operation))
+    {
+        return Ok(ScopedCoverage {
+            covered: false,
+            revocations_pending: true,
+            settings_read: None,
+            caller_active_grants: 0,
+            holds_category_selector: false,
+            id_exists: false,
+            id_category_count: None,
+        });
+    }
     let grants: Vec<_> = grants
         .into_iter()
         .filter(|grant| grant.operation == operation)
@@ -147,10 +185,12 @@ fn scoped_coverage_conn(
         .collect();
     let caller_active_grants = grants.len() as u32;
     if operation.uses_audience() {
+        let covered = grants.iter().any(|(kind, selector)| {
+            kind == SelectorKind::Audience.as_str() && credential_id == selector
+        });
         return Ok(ScopedCoverage {
-            covered: grants.iter().any(|(kind, selector)| {
-                kind == SelectorKind::Audience.as_str() && credential_id == selector
-            }),
+            covered,
+            revocations_pending: !covered && gated_candidate,
             settings_read: None,
             caller_active_grants,
             holds_category_selector: false,
@@ -160,10 +200,12 @@ fn scoped_coverage_conn(
     }
     if operation == GrantOperation::Deposit {
         let categories = crate::catalog::category_defaults(credential_id);
+        let covered = grants.iter().any(|(kind, selector)| {
+            kind == SelectorKind::Category.as_str() && categories.contains(selector)
+        });
         return Ok(ScopedCoverage {
-            covered: grants.iter().any(|(kind, selector)| {
-                kind == SelectorKind::Category.as_str() && categories.contains(selector)
-            }),
+            covered,
+            revocations_pending: !covered && gated_candidate,
             settings_read: None,
             caller_active_grants,
             holds_category_selector: grants
@@ -225,23 +267,15 @@ fn scoped_coverage_conn(
     };
 
     // Inspect the envelope in the same snapshot as grants and categories.
-    let settings_read = if !covered
-        && operation == GrantOperation::Read
-        && principal_kind == "reserved"
-        && tables == Some(MetadataTables::Local)
-        && declared.settings_refs.as_ref().is_some_and(|set| {
-            set.module_id() == principal_id
-                && set
-                    .refs()
-                    .binary_search_by(|id| id.as_str().cmp(credential_id))
-                    .is_ok()
-        }) {
-        store.settings_read_pin(conn, credential_id)?
-    } else {
-        None
-    };
+    let settings_read =
+        if !covered && has_settings_candidate && tables == Some(MetadataTables::Local) {
+            store.settings_read_pin(conn, credential_id)?
+        } else {
+            None
+        };
     Ok(ScopedCoverage {
         covered: covered || settings_read.is_some(),
+        revocations_pending: !covered && settings_read.is_none() && gated_candidate,
         caller_active_grants: caller_active_grants + u32::from(settings_read.is_some()),
         settings_read,
         holds_category_selector,
@@ -873,16 +907,19 @@ impl EncryptedStore {
         {
             return Err(StoreOpError::NotFound);
         }
+        // An open signal must not authorize grants from a snapshot taken before
+        // the revocation that opened the barrier was applied.
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         self.store
             .with_read(|conn| {
                 scoped_coverage_conn(
                     self,
                     conn,
-                    principal_kind,
-                    principal_id,
+                    (principal_kind, principal_id),
                     credential_id,
                     operation,
                     declared,
+                    closed_at_snapshot,
                 )
             })
             .map_err(StoreOpError::from)
@@ -901,6 +938,7 @@ impl EncryptedStore {
         {
             return Ok(None);
         }
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         self.store
             .with_read(|conn| {
                 let Some(name) = enrolled_name(conn, token)? else {
@@ -909,11 +947,11 @@ impl EncryptedStore {
                 let coverage = scoped_coverage_conn(
                     self,
                     conn,
-                    "enrolled",
-                    &name,
+                    ("enrolled", &name),
                     credential_id,
                     operation,
                     &DeclaredGrantSet::empty(),
+                    closed_at_snapshot,
                 )?;
                 Ok(Some((name, coverage)))
             })
@@ -1035,6 +1073,7 @@ impl EncryptedStore {
     where
         F: FnOnce() -> rusqlite::Result<()>,
     {
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         self.store
             .with_read(|conn| {
                 let (principal_kind, principal_id) = match caller {
@@ -1052,6 +1091,11 @@ impl EncryptedStore {
                     Some(&principal_id),
                     schema_version,
                 )?;
+                if closed_at_snapshot || self.grant_revoke_barrier().is_closed() {
+                    grant_revoke_barrier::partition_read_grants(
+                        conn, (principal_kind, &principal_id), schema_version, &mut grants,
+                    )?;
+                }
                 declared.union_into(principal_kind, &principal_id, &mut grants);
                 // An install-pending App is absent from scoped inventory. Keep its exact
                 // policy_token grants out of coverage and grant tuples too, so creating

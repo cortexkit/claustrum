@@ -4,9 +4,10 @@ use rusqlite::{params, Transaction};
 use serde::Serialize;
 
 use super::{
-    fleet_records::FleetRecordTransaction, get_sql_uint, policy_token::authorization_mode,
-    read_schema_version, sha256_hex_of_bytes, store_agent_secrets::secret_home_role_conn,
-    AuthorizationMode, EncryptedStore, SecretHomeRole, StoreOpError,
+    fleet_records::FleetRecordTransaction, get_sql_uint, grant_revoke_barrier,
+    policy_token::authorization_mode, read_schema_version, sha256_hex_of_bytes,
+    store_agent_secrets::secret_home_role_conn, AuthorizationMode, EncryptedStore, SecretHomeRole,
+    StoreOpError,
 };
 use crate::{agent_policy::Binding, fleet_record_guard::fleet_inventory};
 
@@ -66,6 +67,7 @@ impl Projection {
         store: &EncryptedStore,
         mode: Option<AuthorizationMode>,
         now: u64,
+        closed_at_snapshot: bool,
     ) -> rusqlite::Result<Self> {
         if mode != Some(AuthorizationMode::Grants) {
             return Ok(Self::default());
@@ -74,6 +76,13 @@ impl Projection {
         let mut pairs = BTreeMap::<(String, String), BTreeSet<String>>::new();
         let mut next_expiry_ms = None;
         for pair in fleet_inventory(&records, now)? {
+            if grant_revoke_barrier::fleet_grant_is_gated_in_snapshot(
+                tx,
+                closed_at_snapshot || store.grant_revoke_barrier().is_closed(),
+                &pair.key,
+            )? {
+                continue;
+            }
             // Inventory already checked that this is the unique active App and
             // that its recorded agent is the row's holder.
             let app_id = pair.row.subject["id"]
@@ -154,7 +163,7 @@ impl EncryptedStore {
             result => result?,
         };
         if recorded.dirty {
-            let view = Projection::read(tx, self, authorization_mode(tx)?, clock())?;
+            let view = Projection::read(tx, self, authorization_mode(tx)?, clock(), false)?;
             recorded.record(tx, view.digest()?)?;
         }
         Ok(())
@@ -167,6 +176,7 @@ impl EncryptedStore {
         &self,
         clock: impl Fn() -> u64,
     ) -> Result<BotGrantsSnapshot, StoreOpError> {
+        let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         let evaluate = |tx: &Transaction<'_>, write: bool| {
             match secret_home_role_conn(tx) {
                 SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
@@ -176,7 +186,8 @@ impl EncryptedStore {
                 SecretHomeRole::StoreError => return Err(rusqlite::Error::InvalidQuery),
             }
             let mode = authorization_mode(tx)?.ok_or(rusqlite::Error::InvalidQuery)?;
-            let view = Projection::read(tx, self, Some(mode), clock())?;
+            let view =
+                Projection::read(tx, self, Some(mode), clock(), !write && closed_at_snapshot)?;
             let recorded = Recorded::read(tx)?;
             let digest = view.digest()?;
             let generation = if write {

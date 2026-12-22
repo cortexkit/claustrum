@@ -236,6 +236,9 @@ fn condition_error(error: &StoreOpError) -> ReadError {
 fn condition_reply(field: &str, result: Result<bool, ReadError>) -> Value {
     match result {
         Ok(value) => json!({ (field): value }),
+        Err(code @ ReadError::GrantRevocationsPending) => {
+            json!({ "error": ErrorBody { code, class: code.class() } })
+        }
         Err(code) => json!({ (field): false, "error": ErrorBody { code, class: code.class() } }),
     }
 }

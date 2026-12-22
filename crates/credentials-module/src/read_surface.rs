@@ -102,11 +102,12 @@ pub enum DepositCookieError {
     NotFound,
     NotPermitted,
     StoreError,
+    GrantRevocationsPending,
 }
 
 impl DepositCookieError {
     pub fn class(self) -> &'static str {
-        if matches!(self, Self::StoreError) {
+        if matches!(self, Self::StoreError | Self::GrantRevocationsPending) {
             "transient"
         } else {
             "permanent"
@@ -2025,6 +2026,7 @@ mod get_scoped_tests {
 #[serde(rename_all = "snake_case")]
 pub enum ReadError {
     NotFound,
+    GrantRevocationsPending,
     AccountLoginRequired,
     NeedsReauth,
     RefreshUnsupported,
@@ -2134,6 +2136,7 @@ impl ReadError {
             // A refresh attempt failed (provider may recover) or the master key is
             // unresolvable right now (keychain/lease may recover).
             ReadError::RefreshFailed
+            | ReadError::GrantRevocationsPending
             | ReadError::StoreError
             | ReadError::VaultLocked
             | ReadError::OpenRateLimited
@@ -3542,6 +3545,9 @@ impl ReadSurface {
             GrantOperation::Seal,
         ) {
             Ok(resolved) => resolved,
+            Err(ReadError::GrantRevocationsPending) => {
+                return Err(ReadError::GrantRevocationsPending)
+            }
             Err(code) => {
                 self.count_open_refusal(&mut counter, connection_id);
                 return Err(code);
@@ -3916,6 +3922,7 @@ impl ReadSurface {
             DepositCookieError::InvalidPayload => "deposit_cookie_invalid_payload",
             DepositCookieError::NotPermitted => "deposit_cookie_not_permitted",
             DepositCookieError::StoreError => "deposit_cookie_store_error",
+            DepositCookieError::GrantRevocationsPending => return error,
             DepositCookieError::NotFound => {
                 unreachable!("authorization records its own diagnostic")
             }
@@ -3970,6 +3977,7 @@ impl ReadSurface {
             .authorize_scoped_as(caller, None, &params.id, GrantOperation::Deposit)
             .map_err(|code| match code {
                 ReadError::StoreError => DepositCookieError::StoreError,
+                ReadError::GrantRevocationsPending => DepositCookieError::GrantRevocationsPending,
                 _ => DepositCookieError::NotFound,
             })?
             .principal;
@@ -4265,6 +4273,9 @@ impl ReadSurface {
         {
             return Err(deny(ScopedReadRefusal::NoGrant));
         }
+        if coverage.revocations_pending {
+            return Err(ReadError::GrantRevocationsPending);
+        }
         if require_record && coverage.covered && !coverage.id_exists {
             return Err(deny(ScopedReadRefusal::NotFound));
         }
@@ -4443,6 +4454,13 @@ impl ReadSurface {
         params: &ListScopedParams,
         include_keys: bool,
     ) -> Result<(&'static str, ScopedInventorySnapshot), ReadError> {
+        #[cfg(test)]
+        if self
+            .scoped_grant_lookup_error_for_test
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ReadError::StoreError);
+        }
         let (kind, subject) = if let Some(token) = params.enrollment_token.as_deref() {
             #[cfg(test)]
             self.run_incarnation_hook("before-enrollment-admission");
@@ -4520,9 +4538,12 @@ impl ReadSurface {
             self.status(connection_id, caller, params).await
         };
         // Only scoped grant lookup produces this code in a local status result.
-        if params.credential_id.is_some() && status.last_error_code == Some(ReadError::StoreError) {
-            let code = ReadError::StoreError;
-            return serde_json::json!({ "error": ErrorBody { code, class: code.class() } });
+        if params.credential_id.is_some() {
+            if let Some(code @ (ReadError::StoreError | ReadError::GrantRevocationsPending)) =
+                status.last_error_code
+            {
+                return serde_json::json!({ "error": ErrorBody { code, class: code.class() } });
+            }
         }
         serde_json::to_value(status).unwrap_or_default()
     }
@@ -4540,6 +4561,9 @@ impl ReadSurface {
         let principal = caller.as_ref();
         let local = |result: Result<(), ReadError>| match result {
             Ok(()) => serde_json::json!({ "accepted": true }),
+            Err(code @ ReadError::GrantRevocationsPending) => serde_json::json!({
+                "error": ErrorBody { code, class: code.class() },
+            }),
             // The produced error class rides alongside the code, in the same
             // { code, class } shape get/get_many use: class gives retry policy and code
             // names the request-specific remedy.
@@ -4642,18 +4666,27 @@ impl ReadSurface {
         caller: &crate::federation::ingress::ScopedCaller,
         params: &GetScopedParams,
     ) -> GetOutcome {
+        let deadline = crate::grant_revoke_wait::Deadline::current();
         let principal = caller.as_ref();
+        let auth = || async {
+            self.authorize_scoped_as(
+                caller,
+                params.enrollment_token.as_deref(),
+                &params.credential_id,
+                GrantOperation::Read,
+            )
+        };
         let incarnation = self
             .engine
             .store()
             .consumer_credential_incarnation(&params.credential_id);
         let remote_record = self.remote.remote_record(&params.credential_id);
-        let authorization = match self.authorize_scoped_as(
-            caller,
-            params.enrollment_token.as_deref(),
-            &params.credential_id,
-            GrantOperation::Read,
-        ) {
+        let authorization = match deadline
+            .recheck(self.store().grant_revoke_barrier(), auth, |result| {
+                matches!(result, Err(ReadError::GrantRevocationsPending))
+            })
+            .await
+        {
             Ok(authorization) => authorization,
             Err(code) => return err(code),
         };
@@ -4675,6 +4708,20 @@ impl ReadSurface {
                     return err(ReadError::NotFound);
                 }
                 let answer = self.remote.get(&record, params.min_ttl_ms).await;
+                if self.store().grant_revoke_barrier().is_armed() {
+                    match deadline
+                        .recheck(self.store().grant_revoke_barrier(), auth, |result| {
+                            matches!(result, Err(ReadError::GrantRevocationsPending))
+                        })
+                        .await
+                    {
+                        Ok(current)
+                            if current.principal == authorization.principal
+                                && current.settings_read.is_none() => {}
+                        Ok(_) => return err(ReadError::NotFound),
+                        Err(error) => return err(error),
+                    }
+                }
                 return remote_get_outcome(&params.credential_id, answer, &providers);
             }
             Ok(None) => {}
@@ -4715,6 +4762,20 @@ impl ReadSurface {
         };
         match result {
             Ok(refreshed) => {
+                if self.store().grant_revoke_barrier().is_armed() {
+                    match deadline
+                        .recheck(self.store().grant_revoke_barrier(), auth, |result| {
+                            matches!(result, Err(ReadError::GrantRevocationsPending))
+                        })
+                        .await
+                    {
+                        Ok(current)
+                            if current.principal == authorization.principal
+                                && current.settings_read == authorization.settings_read => {}
+                        Ok(_) => return err(ReadError::NotFound),
+                        Err(error) => return err(error),
+                    }
+                }
                 crate::plan_warnings::report(refreshed.unmapped_plan.as_ref());
                 // Identical to the handle path: a refusal is sound only after THIS
                 // request minted once for its stated demand. Static reads and
@@ -6132,6 +6193,7 @@ mod error_class_tests {
 
     read_error_golden! {
         NotFound => "not_found", "permanent";
+        GrantRevocationsPending => "grant_revocations_pending", "transient";
         AccountLoginRequired => "account_login_required", "auth_required";
         NeedsReauth => "needs_reauth", "auth_required";
         RefreshUnsupported => "refresh_unsupported", "permanent";
@@ -6366,6 +6428,7 @@ mod list_scoped_tests {
                    id_category_count| ScopedCoverage {
             caller_active_grants,
             covered,
+            revocations_pending: false,
             settings_read: None,
             id_exists,
             holds_category_selector,

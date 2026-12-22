@@ -155,12 +155,21 @@ impl ReadSurface {
         };
         // A shared mint can outlive the reader's grant. Never release its result
         // on the strength of the grant or enrollment token checked before the wait.
-        match self.authorize_scoped_as(
-            caller,
-            params.enrollment_token.as_deref(),
-            id,
-            GrantOperation::Read,
-        ) {
+        match crate::grant_revoke_wait::Deadline::current()
+            .recheck(
+                store.grant_revoke_barrier(),
+                || async {
+                    self.authorize_scoped_as(
+                        caller,
+                        params.enrollment_token.as_deref(),
+                        id,
+                        GrantOperation::Read,
+                    )
+                },
+                |result| matches!(result, Err(ReadError::GrantRevocationsPending)),
+            )
+            .await
+        {
             Ok(current)
                 if current.settings_read.is_none()
                     && current.principal == authorization.principal => {}

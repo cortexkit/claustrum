@@ -420,7 +420,9 @@ fi
 # has never been exercised is a claim, so once per repository push a throwaway
 # commit to a probe branch and wait for a run to START on it. If the two
 # disagree, it is always the platform that is right.
-probe_marker="$git_dir/train-push-proven"
+# In the shared git directory: linked worktrees push to the same remote, and a marker per
+# worktree started a second full CI run for the first train of each one.
+probe_marker="$shared_git_dir/train-push-proven"
 
 run_trigger_probe() {
   local probe_ref="train/trigger-probe"
@@ -481,6 +483,8 @@ run_trigger_probe() {
   printf 'run %s started for probe %s on %s at %s\n' \
     "$rid" "$probe_sha" "$probe_ref" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$probe_marker"
   say "trigger proven by run $rid"
+  # That the run started is the whole proof; its jobs repeat the train's own.
+  "$OPERATOR_GH" run cancel "$rid" --repo "$repo_slug" >/dev/null 2>&1 || true
 }
 
 if [ ! -f "$probe_marker" ]; then

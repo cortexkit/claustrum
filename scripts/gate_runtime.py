@@ -26,7 +26,10 @@ def receipt(label, seconds, passed=None, floor=None, status="passed"):
 
 def remote_command(mode, plan=None):
     # Remote Builds caps Windows jobs at 4 vCPUs and refuses larger requests before start.
-    vcpus = "4" if mode == "windows" else "8"
+    # The fast check asks for 4 as well: a deployment waits on it, and on busy build
+    # servers a job for 4 starts in under a minute while one for 8 can wait for over half
+    # an hour.
+    vcpus = "8" if mode == "full" else "4"
     command = ["ck", "motor", "run", "--vcpus", vcpus, "--cwd", str(ROOT)]
     if mode == "windows":
         command += ["--platform", "windows"]

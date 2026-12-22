@@ -2067,10 +2067,10 @@ fn help_verb(verb: &str) -> String {
              Gateway flags cannot be used with --replace or --expected-hash. Settings\n\
              are fixed: replace without gateway flags rotates only the key; remove\n\
              and re-create to change settings. Existing gateway ids never prompt to\n\
-              replace when gateway flags are present.\n\
-              When online creation proves Model Catalog has no model for the vendor's\n\
-              gateway plane, put prints a Note on stderr that the key has no effect\n\
-              until the model list supports it; offline or unknown answers stay quiet.\n\
+             replace when gateway flags are present.\n\
+             When online creation proves Model Catalog has no model for the vendor's\n\
+             gateway plane, put prints a Note on stderr that the key has no effect\n\
+             until the model list supports it; offline or unknown answers stay quiet.\n\
              \n\
              At a terminal, omit flags to pick API key, cookie, DSN or opaque secret,\n\
              then name it and paste a hidden value. API keys use apikey:<provider>\n\

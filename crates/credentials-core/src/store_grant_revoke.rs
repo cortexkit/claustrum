@@ -239,6 +239,7 @@ impl EncryptedStore {
             return Ok(Rejected(MismatchedPair));
         }
 
+        let mut queued_fleet_work = false;
         let result = self.fenced_write_or_rollback(|tx| {
             let existing = match reviewed_result(request.reservation(tx))? {
                 Ok(existing) => existing,
@@ -300,8 +301,19 @@ impl EncryptedStore {
             } else {
                 LocalMutation::row(RevokeOutcome::NotFound)
             };
+            queued_fleet_work = mutation.reviewed.as_ref().map_or_else(
+                || {
+                    for_vault
+                        && request.grant_id.starts_with("fleet:")
+                        && mutation.outcome == RevokeOutcome::Revoked
+                },
+                |reviewed| matches!(reviewed.evidence, Evidence::Pending),
+            );
             request.persist(tx, mutation, now, generation).map(Ok)
         })?;
+        if queued_fleet_work && result.is_ok() {
+            self.local_fleet_revoke_ready.notify_one();
+        }
         Ok(result.unwrap_or_else(Rejected))
     }
 }
@@ -481,9 +493,12 @@ impl GrantRevokeRequest<'_> {
 mod fleet;
 #[path = "store_grant_revoke_intents.rs"]
 mod intents;
+pub(super) use intents::{
+    invalid_stored_value, is_invalid_stored_value, record_matches, StoredIntent,
+};
 #[path = "store_grant_revoke_recovery.rs"]
 mod recovery;
-pub(super) use recovery::finalize_before_recovery;
+pub(super) use recovery::{finalize_before_recovery, validate_reviewed_submission};
 #[path = "store_grant_revoke_reviewed.rs"]
 mod reviewed;
 

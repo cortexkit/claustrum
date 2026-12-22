@@ -1,4 +1,4 @@
-//! Local durable grant removals. Only the scripted-peer harness starts this worker.
+//! Durable local and reviewed grant removals. Only the test harness starts this worker.
 
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -124,6 +124,33 @@ impl Consumer {
 
     pub(super) async fn run<C: Connection>(
         self,
+        connect: impl AsyncFnMut() -> Result<C, ()>,
+        machine: impl Fn() -> Option<String>,
+        stop: oneshot::Receiver<()>,
+    ) {
+        let (finished, cancelled) = oneshot::channel();
+        tokio::join!(self.finalize(cancelled), async {
+            self.run_reader(connect, machine, stop).await;
+            let _ = finished.send(());
+        });
+    }
+
+    async fn finalize(&self, mut stop: oneshot::Receiver<()>) {
+        loop {
+            let store = self.store.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || store.finalize_pending_grant_revokes()).await;
+            tokio::select! {
+                biased;
+                _ = &mut stop => return,
+                _ = self.store.grant_revoke_finalization_ready() => {},
+                _ = sleep(MAX_RETRY_DELAY) => {},
+            }
+        }
+    }
+
+    async fn run_reader<C: Connection>(
+        &self,
         mut connect: impl AsyncFnMut() -> Result<C, ()>,
         machine: impl Fn() -> Option<String>,
         mut stop: oneshot::Receiver<()>,
@@ -248,7 +275,7 @@ impl Consumer {
         let machine = machine();
         let (revoke_id, result) = tokio::task::spawn_blocking(move || {
             let result =
-                store.apply_local_grant_revoke(&request.for_account(&account), machine.as_deref());
+                store.apply_grant_revoke(&request.for_account(&account), machine.as_deref());
             (request.revoke_id, result)
         })
         .await
@@ -261,6 +288,8 @@ impl Consumer {
                 Ok(None)
             }
             GrantRevokeApplication::AwaitingMachine | GrantRevokeApplication::AwaitingProof => {
+                // Release the handle without ACK. The broker redelivers at its normal
+                // cadence, including when every ack-pending slot is already occupied.
                 Ok(None)
             }
         }

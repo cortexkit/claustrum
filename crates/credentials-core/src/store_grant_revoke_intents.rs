@@ -4,11 +4,11 @@ use serde::Serialize;
 
 use crate::store::{fleet_records::Intent, get_sql_uint, sql_i64};
 
-pub(super) fn invalid_stored_value() -> Error {
+pub(in crate::store) fn invalid_stored_value() -> Error {
     Error::FromSqlConversionFailure(0, Type::Blob, "invalid stored revoke data".into())
 }
 
-pub(super) fn is_invalid_stored_value(error: &Error) -> bool {
+pub(in crate::store) fn is_invalid_stored_value(error: &Error) -> bool {
     matches!(
         error,
         Error::FromSqlConversionFailure(..)
@@ -41,7 +41,7 @@ pub(super) enum Evidence {
     Failure(FleetRevokeFailure),
 }
 
-pub(super) struct StoredIntent {
+pub(in crate::store) struct StoredIntent {
     pub(super) reference: IntentReference,
     pub(super) row_key: Option<String>,
     pub(super) scope: Option<Computers>,
@@ -54,6 +54,22 @@ pub(super) struct StoredIntent {
 }
 
 impl StoredIntent {
+    pub(in crate::store) fn for_submission(
+        tx: &Transaction<'_>,
+        rowid: i64,
+    ) -> rusqlite::Result<(Vec<u8>, bool)> {
+        tx.query_row(
+            "SELECT record_id, fleet_id, issued_at_ms, row_key, computers, kind, state,
+                    record_digest, accepted_record_digest, refusal_cause, record, machine_id, grant_id
+             FROM fleet_local_revoke_intents WHERE rowid = ?1",
+            [rowid],
+            |row| {
+                let intent = Self::read(row, &row.get::<_, String>(12)?)?;
+                Ok((intent.record.ok_or_else(invalid_stored_value)?, intent.reviewed))
+            },
+        )
+    }
+
     pub(super) fn for_pair(
         tx: &Transaction<'_>,
         grant_id: &str,
@@ -112,16 +128,18 @@ impl StoredIntent {
             (Some(bytes), Some(digest), Some(Computers::Listed(computers)), Some(machine)) => {
                 matches!(state.as_str(), "unsent" | "accepted" | "signed" | "refused")
                     && computers == std::slice::from_ref(machine)
-                    && fingerprint(bytes) == digest
-                    && matches!(Record::decode(bytes), Ok(Record::Revoke(revoke))
-                    if revoke.id == reference.record_id
-                        && revoke.fleet_id == reference.fleet_id
-                        && revoke.issuer == "claustrum"
-                        && revoke.issued_at_ms == reference.issued_at_ms
-                        && Some(&revoke.computers) == scope.as_ref()
-                        && revoke.cancels == [Cancel::Grant {
-                            grant_id: grant_id.into(), row_key: row_key.clone(), action_id: None,
-                        }])
+                    && record_matches(bytes, digest, |revoke| {
+                        revoke.id == reference.record_id
+                            && revoke.fleet_id == reference.fleet_id
+                            && revoke.issued_at_ms == reference.issued_at_ms
+                            && Some(&revoke.computers) == scope.as_ref()
+                            && revoke.cancels
+                                == [Cancel::Grant {
+                                    grant_id: grant_id.into(),
+                                    row_key: row_key.clone(),
+                                    action_id: None,
+                                }]
+                    })
             }
             _ => false,
         };
@@ -166,6 +184,16 @@ impl StoredIntent {
             Evidence::Pending
         })
     }
+}
+
+pub(in crate::store) fn record_matches(
+    bytes: &[u8],
+    digest: &str,
+    matches_columns: impl FnOnce(&cortexkit_fleet_records::Revoke) -> bool,
+) -> bool {
+    fingerprint(bytes) == digest
+        && matches!(Record::decode(bytes), Ok(Record::Revoke(revoke))
+            if revoke.issuer == "claustrum" && matches_columns(&revoke))
 }
 
 /// A reviewed slot is independent of every local intent and of other fleets. Check

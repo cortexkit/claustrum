@@ -29,6 +29,14 @@ pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
 pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
 
+async fn revoke_store_work<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
+) -> Result<T, StoreOpError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| StoreOpError::Store("fleet revoke store task did not complete".into()))?
+}
+
 #[derive(Default)]
 pub(crate) struct Carrier {
     tail: Mutex<Option<oneshot::Receiver<()>>>,
@@ -38,13 +46,15 @@ pub(crate) struct Carrier {
     adoption_pending: AtomicBool,
     #[cfg(test)]
     pub(super) stub: std::sync::OnceLock<Stub>,
+    #[cfg(test)]
+    pub(super) revoke_pass_completed: Notify,
 }
 
 #[cfg(test)]
 type StubReply =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, OutboundError>> + Send>>;
 #[cfg(test)]
-type Stub = Arc<dyn Fn(RouteCall) -> StubReply + Send + Sync>;
+pub(super) type Stub = Arc<dyn Fn(RouteCall) -> StubReply + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) struct Callosum {
@@ -75,14 +85,11 @@ impl Callosum {
             .await
     }
 
-    async fn submit_revoke(
-        &self,
-        intent: &PendingLocalRevoke,
-    ) -> Result<Option<LocalRevokeSubmission>, StoreOpError> {
-        let record: Value = serde_json::from_slice(&intent.record)
-            .map_err(|_| StoreOpError::Store("stored fleet revoke is unreadable".into()))?;
-        let reply = self.request(REVOKE_SIGN, json!({"record": record})).await;
-        Ok(revoke_submission(&intent.record_id, reply))
+    async fn submit_revoke(&self, intent: &PendingLocalRevoke) -> Option<LocalRevokeSubmission> {
+        let reply = self
+            .request(REVOKE_SIGN, json!({"record": intent.record_json}))
+            .await;
+        revoke_submission(&intent.record_id, reply)
     }
 }
 
@@ -317,8 +324,11 @@ impl Carrier {
                     true
                 }
             };
+            #[cfg(test)]
+            carrier.revoke_pass_completed.notify_one();
             tokio::select! {
                 _ = carrier.revoke_wake.notified() => {},
+                _ = surface.store().local_fleet_revoke_ready() => {},
                 _ = tokio::time::sleep(retry_interval), if retry => {},
             }
         }
@@ -326,22 +336,30 @@ impl Carrier {
 
     async fn send_revokes(
         &self,
-        store: &EncryptedStore,
+        store: &Arc<EncryptedStore>,
         machine: &str,
         callosum: &Callosum,
     ) -> Result<bool, StoreOpError> {
-        store.prepare_local_fleet_revokes(machine)?;
+        let stored = store.clone();
+        let preparing_machine = machine.to_owned();
+        revoke_store_work(move || stored.prepare_local_fleet_revokes(&preparing_machine)).await?;
         let mut after = String::new();
         let mut retry = false;
         loop {
             // Check the current fleet under the same lock as its route-driven changes.
             // Callosum acknowledges the queue write without waiting for a signature.
             let _serial = self.serial.lock().await;
-            let Some(intent) = store.next_local_fleet_revoke(machine, &after)? else {
+            let stored = store.clone();
+            let machine = machine.to_owned();
+            let Some(intent) =
+                revoke_store_work(move || stored.next_local_fleet_revoke(&machine, &after)).await?
+            else {
                 return Ok(retry);
             };
-            if let Some(result) = callosum.submit_revoke(&intent).await? {
-                store.finish_local_fleet_revoke(&intent.record_id, result)?;
+            if let Some(result) = callosum.submit_revoke(&intent).await {
+                let stored = store.clone();
+                let id = intent.record_id.clone();
+                revoke_store_work(move || stored.finish_local_fleet_revoke(&id, result)).await?;
             } else {
                 retry = true;
             }

@@ -1571,6 +1571,8 @@ pub struct EncryptedStore {
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
+    local_fleet_revoke_ready: tokio::sync::Notify,
+    grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
@@ -2291,6 +2293,8 @@ impl EncryptedStore {
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
+            local_fleet_revoke_ready: tokio::sync::Notify::new(),
+            grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
             fixture_root: std::sync::OnceLock::new(),

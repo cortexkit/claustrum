@@ -122,6 +122,7 @@ pub struct FleetRecordTransaction<'tx, 'conn> {
     store: &'tx EncryptedStore,
     audit_key: &'tx [u8; 32],
     rolled_back_changes: Cell<u64>,
+    revoke_evidence_changed: Cell<bool>,
 }
 
 fn pause_fleet(tx: &Transaction<'_>, fleet_id: &str) -> rusqlite::Result<()> {
@@ -186,10 +187,15 @@ impl EncryptedStore {
                 if changed {
                     self.refresh_dirty_bot_grants(tx.tx, || now)?;
                 }
-                Ok((value, changed))
+                Ok(((value, tx.revoke_evidence_changed.get()), changed))
             },
-            |_| {},
+            |(_, revoke_evidence_changed)| {
+                if *revoke_evidence_changed {
+                    self.grant_revoke_finalization_ready.notify_one();
+                }
+            },
         )
+        .map(|(value, _)| value)
         .map_err(StoreOpError::from)
     }
 
@@ -347,6 +353,7 @@ impl FleetRecordTransaction<'_, '_> {
             store,
             audit_key: &store.audit_key,
             rolled_back_changes: Cell::new(0),
+            revoke_evidence_changed: Cell::new(false),
         }
     }
 

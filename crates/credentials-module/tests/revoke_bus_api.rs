@@ -216,7 +216,7 @@ async fn ready_replacement_keeps_readiness_but_a_b_a_must_drain_each_binding() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fleet_and_invalid_deliveries_stay_outstanding_without_blocking_a_later_revoke() {
+async fn fleet_delivery_awaiting_machine_reserves_without_blocking_a_later_revoke() {
     let (root, store, counts) = rig("grant-revoke-mixed-scope");
     let db = SqliteConnection::open(root.join("store.db")).unwrap();
     seed(&db, 1_000_000);
@@ -242,10 +242,13 @@ async fn fleet_and_invalid_deliveries_stay_outstanding_without_blocking_a_later_
         durable.pending(&mut peer, A).await;
         assert!(barrier.is_closed());
     }
-    assert_eq!(counts.count(Invalid::FleetUnsupported), 3);
+    assert_eq!(counts.count(Invalid::FleetUnsupported), 0);
     assert_eq!(
-        count(&db, "SELECT count(*) FROM grant_revoke_applications"),
-        0
+        count(
+            &db,
+            "SELECT count(*) FROM grant_revoke_applications WHERE outcome IS NULL"
+        ),
+        1
     );
     assert_eq!(
         count(&db, "SELECT count(*) FROM fleet_local_revoke_intents"),
@@ -270,6 +273,152 @@ async fn fleet_and_invalid_deliveries_stay_outstanding_without_blocking_a_later_
     durable.pending(&mut peer, A).await;
     let _pull = peer.pull(A).await;
     assert!(barrier.is_closed());
+    running.stop().await;
+}
+
+const MACHINE: &str = "11111111111111111111111111111111";
+const OTHER_MACHINE: &str = "22222222222222222222222222222222";
+const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn reviewed_pair(db: &SqliteConnection, id: &str, row: &str) -> Value {
+    use rusqlite::params;
+    db.execute(
+        "INSERT INTO fleet_accepted_grants (grant_id,record_digest,issuer,fleet_id,computers,
+             issued_at_ms,deliver_until_ms,replaces,accepted_at_ms,display_mismatch)
+         VALUES (?1,'digest','claustrum',?2,?3,1,100,'[]',1000000,1)",
+        params![id, FLEET, json!([MACHINE]).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO fleet_grant_rows (grant_id,row_key,holder,subject,resource,actions,groups)
+         VALUES (?1,?2,'{}','{\"kind\":\"bot\",\"id\":\"github_app:20418\"}','{}',
+            '[{\"id\":\"fixture-action\",\"definition_digest\":\"digest\",\"label\":\"Fixture\",\"effect\":\"allow\",\"checked\":false}]','[]')",
+        params![id, row],
+    ).unwrap();
+    let mut event = request(row, MODULE_ID, &format!("fleet:{row}"));
+    event["fleet"] = json!({"scope":"all_computers","grant_id":id,"row_key":row});
+    event
+}
+
+#[tokio::test(start_paused = true)]
+async fn reviewed_proof_and_terminal_confirmation_drain_a_full_window_after_restart() {
+    use credentials_core::store::fleet_records::LocalRevokeSubmission;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (root, store, counts) = rig("grant-revoke-proof-full-window");
+    store.fleet_name_current(FLEET).unwrap();
+    let db = SqliteConnection::open(root.join("store.db")).unwrap();
+    let first = reviewed_pair(&db, "00000000000000000000000000000001", "first");
+    let second = reviewed_pair(&db, "00000000000000000000000000000002", "second");
+    let mut durable = Durable::default();
+    durable.enqueue(3);
+    let mut peer = Peer::new();
+    let available = Arc::new(AtomicBool::new(false));
+    let running = peer.start_with_machine(store.clone(), counts.clone(), {
+        let available = available.clone();
+        move || {
+            available
+                .load(Ordering::Acquire)
+                .then(|| MACHINE.to_owned())
+        }
+    });
+    let session = peer.connect(Some(A)).await;
+    peer.attach(A, true).await;
+    durable.pending(&mut peer, A).await;
+
+    for (sequence, body, expected_narrowed) in [
+        (1, &first, 0), // awaiting machine
+        (1, &first, 1), // redelivery awaiting proof
+        (2, &second, 2),
+    ] {
+        durable.admit(sequence);
+        assert!(peer
+            .pull(A)
+            .await
+            .send(session.event(SUBJECT, bytes(body.clone()), sequence))
+            .is_ok());
+        // Pending must follow immediately: neither publish nor ACK is allowed.
+        durable.pending(&mut peer, A).await;
+        assert!(store.grant_revoke_barrier().is_closed());
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM grant_revoke_confirmations"),
+            0
+        );
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM grant_revoke_narrowed_pairs"),
+            expected_narrowed
+        );
+        available.store(true, Ordering::Release);
+    }
+    let (id, digest, applied): (String, String, i64) = db.query_row(
+        "SELECT a.intent_record_id, i.record_digest, a.applied_at_ms FROM grant_revoke_applications a
+         JOIN fleet_local_revoke_intents i ON i.record_id = a.intent_record_id WHERE a.revoke_id = 'first'",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    running.stop().await;
+    store
+        .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    drop(store);
+
+    let store = open(&root);
+    let mut writes = store.subscribe_writes();
+    let running = peer.start_with_machine(store.clone(), counts, || Some(OTHER_MACHINE.into()));
+    let session = peer.connect(Some(A)).await;
+    peer.attach(A, true).await;
+    durable.pending(&mut peer, A).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while count(&db, "SELECT count(*) FROM grant_revoke_confirmations") < 1 {
+            writes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("startup finalization did not commit saved proof");
+    store.prepare_local_fleet_revokes(OTHER_MACHINE).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while count(&db, "SELECT count(*) FROM grant_revoke_confirmations") < 2 {
+            writes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("machine invalidation did not wake finalization");
+
+    for (sequence, body) in [(1, first), (2, second)] {
+        // Both admitted messages can redeliver even though there initially is no free slot.
+        durable.admit(sequence);
+        assert!(peer
+            .pull(A)
+            .await
+            .send(session.event(SUBJECT, bytes(body), sequence))
+            .is_ok());
+        let (confirmation, receipt) = peer.publish(A).await;
+        let reply: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+        assert_eq!(reply["outcome"], "revoked");
+        if sequence == 1 {
+            assert_eq!(reply["fleet_revoke"], json!({"id":id,"digest":digest}));
+            assert_eq!(reply["applied_at_ms"], applied);
+            assert!(reply.get("fleet_error").is_none());
+        } else {
+            assert_eq!(reply["fleet_error"], json!({"code":"machine_changed"}));
+            assert!(reply.get("fleet_revoke").is_none());
+        }
+        assert!(store.grant_revoke_barrier().is_closed());
+        receipt.send(confirmation.publish_id).unwrap();
+        durable.ack(&mut peer, A, sequence).await;
+        durable.pending(&mut peer, A).await;
+    }
+    durable.admit(3);
+    assert!(peer
+        .pull(A)
+        .await
+        .send(session.event(SUBJECT, bytes(request("last", MODULE_ID, "cg_absent")), 3))
+        .is_ok());
+    let (confirmation, receipt) = peer.publish(A).await;
+    receipt.send(confirmation.publish_id).unwrap();
+    durable.ack(&mut peer, A, 3).await;
+    durable.pending(&mut peer, A).await;
+    let _pull = peer.pull(A).await;
+    assert!(!store.grant_revoke_barrier().is_closed());
     running.stop().await;
 }
 

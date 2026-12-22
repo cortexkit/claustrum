@@ -16,12 +16,13 @@ mod revoke_harness;
 #[path = "../src/supervisor_catalog.rs"]
 mod supervisor_catalog;
 
+use cortexkit_test_support::{ckdev_binary, dev_command};
 use grant_revoke_consumer::{Consumer, Delivery, Invalid, InvalidCounts};
 use revoke_harness::{Command, Durable, Peer, A, B, SUBJECT};
 
 #[test]
 fn production_manifest_advertises_only_the_local_revoke_capability() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ck-claustrum"))
+    let output = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-claustrum")))
         .arg("--manifest")
         .output()
         .unwrap();

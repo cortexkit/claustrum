@@ -662,6 +662,7 @@ struct RouteEpochs(
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
     #[cfg(test)] recovery_file_route::FileHooks,
+    read_surface::confirmed_account_token::Requests,
     agent_move::MoveBinds,
     Arc<Semaphore>,
 );
@@ -684,6 +685,7 @@ impl Default for RouteEpochs {
             #[cfg(test)]
             Default::default(),
             Default::default(),
+            Default::default(),
             Arc::new(Semaphore::new(1)),
         )
     }
@@ -693,6 +695,11 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn confirmed_tokens(&self) -> &read_surface::confirmed_account_token::Requests {
+        let Self(.., requests, _, _) = self;
+        requests
+    }
+
     fn move_binds(&self) -> &agent_move::MoveBinds {
         let Self(.., moves, _) = self;
         moves
@@ -741,6 +748,7 @@ impl RouteEpochs {
             .filter(|previous| *previous != epoch)
         {
             self.3.close((channel, previous));
+            self.confirmed_tokens().close(channel, previous);
         }
         self.1
             .lock()
@@ -803,6 +811,7 @@ impl RouteEpochs {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
+            self.confirmed_tokens().close(channel, epoch);
         }
         self.1
             .lock()
@@ -815,6 +824,7 @@ impl RouteEpochs {
         self.3.begin_shutdown();
         for (&channel, &epoch) in map.iter() {
             self.3.close((channel, epoch));
+            self.confirmed_tokens().close(channel, epoch);
         }
     }
 
@@ -1968,6 +1978,14 @@ async fn handle_frame(
                 return Ok(true);
             }
             let mut request = RouteRequest::decode(frame);
+            if request.body.as_ref().is_ok_and(|body| {
+                read_surface::confirmed_account_token::is_request(&body.method, &body.params)
+            }) {
+                request.confirmed_token = routes.confirmed_tokens().register(request.header);
+                if request.confirmed_token.is_none() {
+                    return Ok(true);
+                }
+            }
             if let Some(method) = request
                 .body
                 .as_ref()
@@ -2086,6 +2104,7 @@ async fn handle_frame(
         FrameType::Cancel => {
             let header = frame.header;
             routes.3.cancel_watch(header);
+            routes.confirmed_tokens().cancel(header);
             surface.watches.cancel(header.channel, header.corr);
             if admin
                 .home()
@@ -2302,6 +2321,7 @@ struct RouteRequest {
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
+    confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
 }
 
 #[cfg(test)]
@@ -2322,6 +2342,7 @@ impl RouteRequest {
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body: serde_json::from_slice(&frame.body),
             fleet_ticket: None,
+            confirmed_token: None,
         }
     }
 }
@@ -2462,6 +2483,16 @@ async fn dispatch_request(
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
     let method = decoded.body.as_ref().ok();
+    if !matches!(&caller, federation::RouteCaller::Principal(_))
+        && method.is_some_and(|request| {
+            read_surface::confirmed_account_token::is_backup_request(
+                &request.method,
+                &request.params,
+            )
+        })
+    {
+        return send_route_result(writer, header, uniform_not_found()).await;
+    }
     if let Some(request) = method {
         if let Some(op) = callosum_fleet::DesktopKeyOp::parse(&request.method) {
             if !matches!(secret_carrier, SecretCarrier::Desktop(_)) {
@@ -3083,6 +3114,7 @@ async fn serve_read_request_inner(
         header,
         body,
         grant_deadline,
+        confirmed_token,
         ..
     } = decoded;
     let barrier = surface.store().grant_revoke_barrier();
@@ -3317,12 +3349,27 @@ async fn serve_read_request_inner(
             }
         }
         OP_ACCOUNT_TOKEN => {
-            match serde_json::from_value::<read_surface::AccountTokenParams>(request.params) {
-                Ok(params) => match surface.account_token(&caller, &params).await {
+            match (
+                serde_json::from_value::<read_surface::AccountTokenParams>(request.params),
+                confirmed_token,
+            ) {
+                (Ok(params), Some(pending)) => {
+                    return read_surface::confirmed_account_token::serve(
+                        header,
+                        writer,
+                        surface,
+                        admin,
+                        &caller,
+                        routes,
+                        (params, pending),
+                    )
+                    .await;
+                }
+                (Ok(params), None) => match surface.account_token(&caller, &params).await {
                     Ok(result) => wrap_result(result),
                     Err(error) => wrap_result(json!({"error": error})),
                 },
-                Err(_) => {
+                (Err(_), _) => {
                     return invalid_params(
                         writer,
                         ver,
@@ -4239,6 +4286,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
+            "backup-enable-token/v1".to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5151,6 +5199,7 @@ mod tests {
                 "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
+                "backup-enable-token/v1",
                 "agent-data/v1",
             ]
         );

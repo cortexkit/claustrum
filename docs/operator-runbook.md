@@ -197,7 +197,7 @@ supervisor core first by construction. The binaries live in
 `~/.local/share/cortexkit/bin/`, with `ck-auth` also symlinked into `~/.local/bin/` for the
 `ck` dispatcher.
 
-**Claustrum releases require subc-core (the supervisor core), version 0.25.8 or newer.**
+**Claustrum releases require subc-core (the supervisor core), version 0.25.12 or newer.**
 Before installing v0.6.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
@@ -225,6 +225,10 @@ For manual downloads, choose the suffix matching your system:
 
 Each target has `ck-claustrum-<suffix>.zip` and `ck-auth-<suffix>.zip` archives, each with
 a matching `.zip.sha256` sidecar. `ck setup` does not support Intel Macs.
+The macOS programs are Developer ID signed, and each finished macOS ZIP is notarized
+before its checksum and upload. Gatekeeper can approve a program extracted from a
+browser-downloaded ZIP. Since a ZIP cannot hold a stapled ticket, macOS may contact
+Apple to retrieve the notarization ticket.
 Each release also attaches the vault's documentation as `module-claustrum.md` with a
 matching `module-claustrum.md.sha256` sidecar.
 
@@ -2070,6 +2074,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `github_app.create_complete` | Record a committed GitHub App creation, including its attestation and any webhook companion; the payload holds a keyed digest. The initial relay PUT adds no row. |
 | `github_app.installed` | Publish an App after GitHub confirms installation. The visibility change commits with this audit row; repeated checks don't add a row. |
 | `github_app.relay_retry` | Record a confirmed retry of the existing relay slot; the payload holds a keyed digest. |
+| `account.backup_enable_token` | Issue a backup-enable token after the person confirms. Records the reserved principal and audience, not the name or token. |
 | `github_app.webhook_rotate` | Record a committed rotation step (stage the candidate, record relay confirmation, or promote after the GitHub update); the payload holds a keyed digest. |
 | `gh_binding_change` | Record the operator's atomic GitHub binding change after the two usual signing ceremonies. The subject is `gh-binding\|remove\|<repo>`, `gh-binding\|move\|<repo>`, or `gh-binding\|app\|<agent>`; `payload_hash` is SHA-256 of the serialized preview. |
 | `report_auth_failure` | Record a consumer report that changes credential state. |
@@ -3209,13 +3214,22 @@ ck auth grant --principal reserved:ck-motor --selector-kind audience --selector 
 
 For hosted message-hub tokens, grant only to ck-bus: `ck auth grant --principal reserved:ckbus --selector-kind audience --selector cortexkit-hub --operation account_token`.
 
+For cloud backup, only Backup and Restore (`reserved:engram`) may hold the
+`cortexkit-account:backup-enable` and `cortexkit-account:backup-read` grants. They
+are separate. The enable grant allows Engram to ask the vault for a five-minute
+token after “Verify it's you”; it does not let Engram turn on backup by
+itself. The read grant uses the usual worker token cache without prompting. A
+hand grant to another principal is refused as `backup_audience_reserved`.
+
 `ck auth grants` renders these rows with `token` in REACHES rather than a credential
 count. The grant authorizes `credential.account_token`, not arbitrary signing or
 retrieval of the machine key. The machine must already be enrolled by `ck account
 login`; an `account_login_required` refusal means re-run that command. Service
 `machine_revoked`, `machine_not_found`, and `account_not_active` also require
 operator re-login. Periodic mints are in-memory only; first uses and mint refusals
-are trimmable `auth_events`, not repeated HMAC-chain appends. Full wire and retry
+are trimmable `auth_events`, not repeated HMAC-chain appends. Each confirmed
+backup-enable issuance is the exception: it is recorded in the audit chain before
+the token is returned. Full wire and retry
 semantics are in [the account-token wire contract](wire-contract-v1.md#12-account-worker-token-credentialaccount_token).
 
 ### Account identity grant for the chat gateway

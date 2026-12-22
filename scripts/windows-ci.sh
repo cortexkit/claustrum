@@ -41,7 +41,7 @@ windows_ci() {
     windows_pre_test_checks "$offline"
   fi
   WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
-    run_expect 1 "Test" cargo test --locked "${test_packages[@]}" --all-targets
+    run_expect 1 "Test" cargo test --locked --no-fail-fast "${test_packages[@]}" --all-targets
   [[ "$shard" != module ]] || return 0
   run_check "Client without transport" windows_client_without_transport
   run_expect 4 "Windows operator filesystem workflows" timeout 600 \

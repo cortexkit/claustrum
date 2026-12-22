@@ -79,10 +79,12 @@ A bug fix ships with a test that fails without the fix.
 ## Install and operate
 
 `ck setup claustrum` installs the vault. **Claustrum releases require subc-core (the
-supervisor core), version 0.25.8 or newer.** Before installing v0.6.0, run `ck upgrade`
+supervisor core), version 0.25.12 or newer.** Before installing v0.6.0, run `ck upgrade`
 to get that core. This applies whether you install with `ck setup claustrum` or from the release page.
 
 Public releases support Apple Silicon Macs, plus Linux and Windows on x64 and ARM64.
+The macOS programs are Developer ID signed and notarized, so Gatekeeper can approve a
+program extracted from a browser-downloaded ZIP; macOS may contact Apple for its ticket.
 For manual downloads, see the [release asset names](docs/operator-runbook.md#release-assets).
 
 - [Operator runbook](docs/operator-runbook.md): install, master key, logins, grants and

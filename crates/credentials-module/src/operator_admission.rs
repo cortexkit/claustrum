@@ -411,6 +411,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::FleetKeyReserved
         | E::BusKeyReserved
         | E::HubAudienceReserved
+        | E::BackupAudienceReserved
         | E::TransferKeyProtected
         | E::PolicyRootProtected
         | E::GitHubAppCompanionProtected
@@ -750,6 +751,12 @@ mod tests {
             (E::FleetKeyReserved, "fleet_key_reserved", P, GENERIC),
             (E::BusKeyReserved, "bus_key_reserved", P, GENERIC),
             (E::HubAudienceReserved, "hub_audience_reserved", P, GENERIC),
+            (
+                E::BackupAudienceReserved,
+                "backup_audience_reserved",
+                P,
+                GENERIC,
+            ),
             (
                 E::TransferKeyProtected,
                 "transfer_key_protected",

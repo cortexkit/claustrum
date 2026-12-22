@@ -758,6 +758,10 @@ pub(crate) struct ComputerNames {
 }
 
 impl ComputerNames {
+    pub(crate) fn own_name(&self) -> Option<&str> {
+        self.own.as_deref()
+    }
+
     /// The name of the computer whose member id is `member`.
     pub(crate) fn name(&self, member: &str) -> Option<&str> {
         self.by_member.get(member).map(String::as_str)
@@ -769,7 +773,7 @@ impl ComputerNames {
         roster
             .this_member()
             .and_then(|member| self.name(&member))
-            .or(self.own.as_deref())
+            .or(self.own_name())
     }
 }
 
@@ -895,7 +899,7 @@ fn shown(text: &str) -> Option<&str> {
 /// A name as one printable line: each character the daemon refuses in a summary
 /// becomes a space, each run of whitespace becomes one space, and the ends are
 /// trimmed. `None` when nothing is left.
-fn sanitized(text: &str) -> Option<String> {
+pub(crate) fn sanitized(text: &str) -> Option<String> {
     let safe: String = text
         .chars()
         .map(|c| if is_display_safe_char(c) { c } else { ' ' })
@@ -906,11 +910,11 @@ fn sanitized(text: &str) -> Option<String> {
 
 /// What a name in a summary stands for, which decides how it is shortened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fill {
+pub(crate) enum Fill {
     /// A row, or what a permission covers.
     Row,
     Computer,
-    /// Who holds a permission.
+    /// Who holds a permission or whose account a change affects.
     Holder,
 }
 
@@ -923,15 +927,15 @@ const HOLDER_SHORT_CHARS: usize = 32;
 /// A summary sentence as its fixed words and the names between them. Only names are
 /// ever shortened, so the fixed words always read whole.
 #[derive(Default)]
-struct Sentence(Vec<(Option<Fill>, String)>);
+pub(crate) struct Sentence(Vec<(Option<Fill>, String)>);
 
 impl Sentence {
-    fn words(mut self, text: &str) -> Self {
+    pub(crate) fn words(mut self, text: &str) -> Self {
         self.0.push((None, text.to_owned()));
         self
     }
 
-    fn name(mut self, fill: Fill, text: &str) -> Self {
+    pub(crate) fn name(mut self, fill: Fill, text: &str) -> Self {
         self.0.push((Some(fill), text.to_owned()));
         self
     }
@@ -969,7 +973,7 @@ impl Sentence {
     /// [`ROW_SHORT_CHARS`] and each computer to [`COMPUTER_SHORT_CHARS`], then the
     /// holder to [`HOLDER_SHORT_CHARS`], each step only while the sentence is still
     /// too long; last, the row is cut as far as it takes to fit.
-    fn fit(mut self) -> String {
+    pub(crate) fn fit(mut self) -> String {
         let steps: [&[(Fill, usize)]; 2] = [
             &[
                 (Fill::Row, ROW_SHORT_CHARS),

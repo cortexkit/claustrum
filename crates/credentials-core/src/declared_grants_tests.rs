@@ -604,6 +604,63 @@ fn hub_audience_grants_admit_only_reserved_ckbus_without_refused_writes() {
 }
 
 #[test]
+fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
+    let (_root, store) = rig("backup-audiences", 198);
+    for (audience, other_audience) in [
+        (BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE),
+        (BACKUP_READ_AUDIENCE, BACKUP_ENABLE_AUDIENCE),
+    ] {
+        let declaration =
+            json!({"v":1,"grants":[{"audience":audience,"operation":"account_token"}]});
+        let (engram, diagnostics) = parse_declared_grants("engram", &declaration);
+        assert_eq!(diagnostics, DeclarationDiagnostics::default());
+        let covers = |name| {
+            store
+                .read_grant_covers(
+                    "reserved",
+                    "engram",
+                    name,
+                    GrantOperation::AccountToken,
+                    &engram,
+                )
+                .unwrap()
+        };
+        assert!(covers(audience));
+        assert!(!covers(other_audience));
+        let (other, diagnostics) = parse_declared_grants("ckbus", &declaration);
+        assert!(other.grants().is_empty());
+        assert_eq!(diagnostics.skipped_count, 1);
+        assert_eq!(
+            diagnostics.skipped[0].reason,
+            format!("{audience} audience is reserved for reserved:engram")
+        );
+
+        let tip = store.audit_tip().unwrap();
+        let before = store.list_read_grants().unwrap();
+        for (kind, id) in [
+            ("reserved", "ckbus"),
+            ("enrolled", "engram"),
+            ("direct", ""),
+        ] {
+            let error = store
+                .create_read_grant_audited(
+                    kind,
+                    id,
+                    SelectorKind::Audience,
+                    audience,
+                    GrantOperation::AccountToken,
+                    AuditCtx::admin(AuditOp::GrantCreate),
+                )
+                .unwrap_err();
+            assert_eq!(error.wire_code(), Some("backup_audience_reserved"));
+            assert_eq!(error.wire_class(), Some("permanent"));
+            assert_eq!(store.list_read_grants().unwrap(), before);
+            assert_eq!(store.audit_tip().unwrap(), tip);
+        }
+    }
+}
+
+#[test]
 fn declaration_json_is_compact_text_sorted_and_deduplicated() {
     let (set, diagnostics) = parse_declared_grants(
         "striatum",

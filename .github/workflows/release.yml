@@ -144,16 +144,16 @@ jobs:
         run: |
           matrix=$(jq -c . <<'JSON'
           {"include":[
-            {"platform":"darwin-arm64","runner":"macos-latest"},
-            {"platform":"linux-x64","runner":"ubuntu-latest","rust_target":"x86_64-unknown-linux-gnu",
+            {"platform":"darwin-arm64","runner":"macos-latest","notices_target":"aarch64-apple-darwin"},
+            {"platform":"linux-x64","runner":"ubuntu-latest","notices_target":"x86_64-unknown-linux-gnu.2.28","notices_linker":"zig","rust_target":"x86_64-unknown-linux-gnu",
              "zig_sha256":"02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
              "zigbuild_sha256":"c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373"},
-            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu",
+            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm","notices_target":"aarch64-unknown-linux-gnu.2.28","notices_linker":"zig","arm64_host":"aarch64-unknown-linux-gnu",
              "rust_target":"aarch64-unknown-linux-gnu",
              "zig_sha256":"958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
              "zigbuild_sha256":"5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429"},
-            {"platform":"windows-x64","runner":"windows-latest"},
-            {"platform":"windows-arm64","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc"}
+            {"platform":"windows-x64","runner":"windows-latest","notices_target":"x86_64-pc-windows-msvc"},
+            {"platform":"windows-arm64","runner":"windows-11-arm","notices_target":"aarch64-pc-windows-msvc","arm64_host":"aarch64-pc-windows-msvc"}
           ]}
           JSON
           )
@@ -203,9 +203,10 @@ jobs:
           Assets are built on the platform they run on. Each zip has a SHA-256
           sidecar holding the digest of the zip bytes.
 
-          The macOS binaries are ad-hoc signed, not notarized: a browser-downloaded
-          zip carries a quarantine attribute and Gatekeeper will refuse it.
-          Installing via curl does not apply that attribute.
+          The macOS programs are Developer ID signed and notarized, so Gatekeeper can
+          approve programs extracted from a browser-downloaded zip. A zip cannot carry
+          a stapled notarization ticket, so macOS may contact Apple to retrieve it.
+          Installing via curl does not apply a quarantine attribute.
 
           claustrum does not self-initialize. Run `ck auth bootstrap` before enabling
           the module, or the daemon will exit with 'no master key has been provisioned'.
@@ -290,14 +291,10 @@ jobs:
     env:
       LINUX_RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
-    defaults:
-      run:
-        working-directory: claustrum
     steps:
       - name: Checkout claustrum
         uses: actions/checkout@v5
         with:
-          path: claustrum
           ref: ${{ needs.prepare.outputs.checked_sha }}
 
       # A tag can move after prepare checks its ancestry. Always build and stamp
@@ -511,38 +508,29 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
-      # Ad-hoc signature with the PINNED identifier. Default ad-hoc signing derives an
-      # identifier containing the Mach-O LC_UUID, which changes on every link, and on this
-      # fleet that silently revokes macOS privacy grants keyed to the old identifier.
-      # Pinning it keeps one stable identity across builds.
-      #
-      # NOT NOTARIZED. Gatekeeper only assesses files carrying a quarantine xattr, which
-      # the `curl | sh` install path never applies (curl does not opt into quarantine, and
-      # CLI unzip propagates none) -- measured, with a positive control proving the checker
-      # can see the attribute when it is present. A BROWSER-downloaded zip is quarantined
-      # and will be refused until a Developer ID cert exists.
-      #
-      # HARDENED RUNTIME, as in scripts/release-build.sh: without it a same-UID process can
-      # attach a debugger and read the daemon's memory (master key, unsealed credentials,
-      # launch secret). No entitlements are needed; both binaries load no unsigned
-      # libraries and use no JIT.
-      - name: Sign with pinned identifiers (macOS)
+      # The release keychain exists only for this macOS job. Missing credentials are
+      # fatal in both publications and rehearsals; there is no ad hoc fallback.
+      - name: Import Developer ID certificate
         if: runner.os == 'macOS'
+        env:
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
         run: |
-          for b in ck-claustrum ck-auth; do
-            codesign --force --sign - --options runtime --identifier "$b" "target/release/$b"
-            # Capture, then match: the runner's bash uses pipefail, so `codesign | grep -q`
-            # can fail on a good binary when grep exits before codesign finishes writing.
-            signature="$(codesign -dv "target/release/$b" 2>&1)"
-            case "$signature" in
-              *"Identifier=$b"*) ;;
-              *) echo "REFUSING: $b did not take the pinned identifier"; exit 1 ;;
-            esac
-            case "$signature" in
-              *flags=*runtime*) ;;
-              *) echo "REFUSING: $b was signed without the hardened runtime"; exit 1 ;;
-            esac
-          done
+          set -euo pipefail
+          : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?missing Developer ID certificate}"
+          : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?missing Developer ID certificate password}"
+          umask 077
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          export CERTIFICATE_PATH="$RUNNER_TEMP/developer-id.p12"
+          python3 -c 'import base64,os; open(os.environ["CERTIFICATE_PATH"], "wb").write(base64.b64decode(os.environ["DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64"], validate=True))'
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$CERTIFICATE_PATH" -k "$keychain" -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -A
+          security list-keychain -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          rm -f "$CERTIFICATE_PATH"
 
       # ANSWERED BY THE FIRST RUN: Git Bash on the windows runner has NO `zip`.
       #
@@ -563,32 +551,74 @@ jobs:
       # same stem. Computed after the zip exists and verified against it here rather than
       # trusted: a digest that does not describe its own artifact is worse than none,
       # because the installer's integrity check would pass on the wrong file.
+      # Every download carries the license texts of the code compiled into it. The step
+      # reads crates from Cargo.lock and everything else from licenses/components.json.
+      - name: Generate third-party notices
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          linker: ${{ matrix.notices_linker }}
+          program-name: CortexKit Credential Vault
+          output: target/notices/THIRD-PARTY-NOTICES.md
+
+      - name: Sign, package, notarize and verify macOS assets
+        if: runner.os == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          : "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"
+          export APP_STORE_CONNECT_API_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
+          umask 077
+          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$APP_STORE_CONNECT_API_KEY_PATH"
+          unset APP_STORE_CONNECT_API_KEY
+          bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM" target/notices/THIRD-PARTY-NOTICES.md
+
+      # Clean up even when import, signing, notarization or verification fails.
+      - name: Remove signing credentials
+        if: always() && runner.os == 'macOS'
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          if [[ -f "$keychain" ]]; then
+            security delete-keychain "$keychain"
+          fi
+
       - name: Package assets
+        if: runner.os != 'macOS'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          # $1 = zip name, $2 = file, run from inside the directory holding both.
+          # $1 = zip name, the rest = files, run from inside the directory holding them.
           make_zip() {
             if command -v zip >/dev/null 2>&1; then
-              zip -q "$1" "$2"
+              zip -q "$@"
             elif command -v 7z >/dev/null 2>&1; then
-              7z a -tzip -bso0 -bsp0 "$1" "$2" >/dev/null
+              7z a -tzip -bso0 -bsp0 "$@" >/dev/null
             elif command -v powershell >/dev/null 2>&1; then
+              local archive="$1" paths; shift
+              paths=$(printf "'%s'," "$@")
               powershell -NoProfile -NonInteractive -Command \
-                "Compress-Archive -Path '$2' -DestinationPath '$1' -Force"
+                "Compress-Archive -Path ${paths%,} -DestinationPath '$archive' -Force"
             else
               echo "REFUSING: no archiver on this runner (tried zip, 7z, powershell)" >&2
               exit 1
             fi
           }
           out="dist"; mkdir -p "$out"
+          notices=THIRD-PARTY-NOTICES.md
+          cp "target/notices/$notices" "$out/$notices"
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           for b in ck-claustrum ck-auth; do
             name="$b-$PLATFORM"
             cp "$RELEASE_DIR/$b$ext" "$out/$b$ext"
-            (cd "$out" && make_zip "$name.zip" "$b$ext" && rm -f "$b$ext")
+            (cd "$out" && make_zip "$name.zip" "$b$ext" "$notices" && rm -f "$b$ext")
             # TWO-FIELD `shasum` FORMAT (hex, two spaces, filename), NOT bare hex.
             # v0.1.0 shipped bare hex and I verified it against the installer's parser,
             # which accepts both forms -- then concluded "nothing to fix". Wrong
@@ -614,6 +644,28 @@ jobs:
                || { echo "REFUSING: $name.zip.sha256 does not verify $name.zip"; exit 1; })
             echo "$name.zip  $(awk '{print $1}' "$out/$name.zip.sha256")"
           done
+          # Everything left in dist is uploaded.
+          rm "$out/$notices"
+
+      - name: Check the notices in the daemon archive
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          linker: ${{ matrix.notices_linker }}
+          program-name: CortexKit Credential Vault
+          mode: check
+          archive: dist/ck-claustrum-${{ matrix.platform }}.zip
+
+      - name: Check the notices in the CLI archive
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
+        with:
+          manifest-paths: crates/credentials-module/Cargo.toml
+          target: ${{ matrix.notices_target }}
+          linker: ${{ matrix.notices_linker }}
+          program-name: CortexKit Credential Vault
+          mode: check
+          archive: dist/ck-auth-${{ matrix.platform }}.zip
 
       # THE ASSET MUST ANSWER FOR ITSELF, from the zip a user actually receives rather than
       # from the build directory. This is the leg that caught "(unknown)" on the hand-built
@@ -705,14 +757,13 @@ jobs:
         run: |
           gh release upload "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" --clobber
-        working-directory: claustrum
 
       - name: Upload rehearsal archives
         if: inputs.rehearse
         uses: actions/upload-artifact@v4
         with:
           name: rehearsal-${{ matrix.platform }}
-          path: claustrum/dist/
+          path: dist/
           if-no-files-found: error
           overwrite: true
 

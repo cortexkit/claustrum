@@ -1,13 +1,14 @@
-//! Durable local and reviewed grant removals. Only the test harness starts this worker.
+//! Durable local and reviewed grant removals on the authenticated local bus.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
-use cortexkit_bus_client::{BusClient, EventDelivery, EventItem, EventReader};
+use cortexkit_bus_client::{BusClient, BusClientOptions, EventDelivery, EventItem, EventReader};
 use cortexkit_bus_naming::EventSubject;
 use credentials_core::{
     store::grant_revoke::{GrantRevokeApplication, GrantRevokeRejection, RevokeConfirmation},
     EncryptedStore,
 };
+use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use tokio::{
     sync::{oneshot, watch},
     time::{sleep, timeout},
@@ -26,6 +27,18 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 // Let EventReader's 30-second pull expire, but revisit pending when the durable is idle.
 const IO_WINDOW: Duration = Duration::from_secs(35);
+
+pub(super) async fn connect_local(path: &Path) -> Result<BusClient, ()> {
+    let subc = SubcConsumer::connect(path, ConsumerOptions::default())
+        .await
+        .map_err(|_| ())?;
+    let mut options = BusClientOptions::new(credentials_core::MODULE_ID).map_err(|_| ())?;
+    // The reader supervises connection retries; don't hide failures behind startup grace.
+    options.startup_grace = Duration::ZERO;
+    BusClient::connect(Arc::new(subc), options)
+        .await
+        .map_err(|_| ())
+}
 
 pub(super) trait Connection {
     type Reader: Reader;
@@ -96,6 +109,11 @@ impl From<GrantRevokeRejection> for Invalid {
 pub(super) struct InvalidCounts(std::sync::Mutex<std::collections::BTreeMap<Invalid, u64>>);
 
 impl InvalidCounts {
+    #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "the scripted-bus integration test reads the counters"
+    )]
     pub(super) fn count(&self, invalid: Invalid) -> u64 {
         self.0.lock().unwrap().get(&invalid).copied().unwrap_or(0)
     }
@@ -282,6 +300,9 @@ impl Consumer {
         .map_err(|_| End::Reconnect)?;
 
         match result.map_err(|_| End::Reconnect)? {
+            // The vault serves no denials and never confirms `check_required`; if it ever
+            // does, an event with `check: "device"` may reuse that ID and must be applied
+            // instead of replaying the refusal.
             GrantRevokeApplication::Confirmed(confirmation) => Ok(Some((ack, confirmation))),
             GrantRevokeApplication::Rejected(invalid) => {
                 self.invalid.record(invalid.into(), Some(&revoke_id));

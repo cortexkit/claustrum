@@ -1,0 +1,245 @@
+{
+  "fleet_changed": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_error": {
+          "code": "fleet_changed"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "fleet_changed"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "fleet_changed"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "kept_regranted": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "grant_id": "cg_sample",
+        "outcome": "kept_regranted",
+        "revoke_id": "kept_regranted"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "grant_id": "cg_sample",
+        "granted_at_ms": 1000000,
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "kept_regranted"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "local": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "grant_id": "cg_sample",
+        "outcome": "revoked",
+        "revoke_id": "local"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "grant_id": "cg_sample",
+        "granted_at_ms": 1000000,
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "local"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "machine_changed": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_error": {
+          "code": "machine_changed"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "machine_changed"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "machine_changed"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "recovery_reset": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_error": {
+          "code": "recovery_reset"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "recovery_reset"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "recovery_reset"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "reviewed_no_match": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "grant_id": "fleet:other-row",
+        "outcome": "not_found",
+        "revoke_id": "reviewed_no_match"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000002",
+          "row_key": "other-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:other-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "reviewed_no_match"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "reviewed_queue_proof": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_revoke": {
+          "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+          "id": "00000000000000000000000000000000"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "reviewed_queue_proof"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "reviewed_queue_proof"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "signer_refused": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_error": {
+          "code": "signer_refused"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "signer_refused"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "signer_refused"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  },
+  "unsupported_targets": {
+    "confirmation": {
+      "body": {
+        "applied_at_ms": 1500200,
+        "fleet_error": {
+          "code": "unsupported_targets"
+        },
+        "grant_id": "fleet:sample-row",
+        "outcome": "revoked",
+        "revoke_id": "unsupported_targets"
+      },
+      "subject": "event.claustrum.grant_revoke_applied.v1.cingulate"
+    },
+    "request": {
+      "body": {
+        "check": "device",
+        "fleet": {
+          "grant_id": "00000000000000000000000000000001",
+          "row_key": "sample-row",
+          "scope": "all_computers"
+        },
+        "grant_id": "fleet:sample-row",
+        "module": "claustrum",
+        "requested_at_ms": 1500000,
+        "revoke_id": "unsupported_targets"
+      },
+      "subject": "event.cingulate.grant_revoke.v1.claustrum"
+    }
+  }
+}

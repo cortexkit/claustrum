@@ -1625,6 +1625,110 @@ A consumer that observes a 401/403 should call `credential.report_auth_failure {
 provider_status, record_version }` with the version it was served. If the vault has since
 refreshed to a newer version, the report is a silent no-op.
 
+### Delayed grant revocations
+
+Before placing a build that advertises `grant-revoke/v1`, obtain explicit
+approval and record evidence of all of the following. A successful bind or an
+empty durable is not evidence that these prerequisites are met.
+
+- **Local bus provisioning.** On the vault's authenticated box account, provide
+  `m_claustrum_revokes` filtered to `event.cingulate.grant_revoke.v1.claustrum`,
+  with only Cingulate authorized to publish requests. Cingulate's confirmation
+  durable must filter `event.claustrum.grant_revoke_applied.v1.cingulate`. Verify
+  explicit per-message acknowledgement (not cumulative), unlimited maximum
+  deliveries, maximum ack-pending greater than one, and retention of unread
+  and unacknowledged requests throughout the supported outage window. Preserve
+  cursor continuity: never recreate the durable starting beyond an unapplied
+  request. The vault does not create, change or validate these settings. A full
+  ack-pending window holds back new deliveries until a slot frees; it does not
+  stop work or redelivery for messages already admitted.
+- **One continuous store.** Exactly one store consumes that durable throughout
+  its lifetime, not just one vault process at a time. A second vault or a
+  different store path, even a sequential swap on the same box, cannot inherit
+  safety from the old store's acknowledgements. A box account match does not
+  prove intact broker storage. An older snapshot, lost retention, reset cursor,
+  or loss of the one-store continuity makes a drain untrustworthy. Reissue the
+  affected removals through Approvals; do not copy suppression state between
+  independent stores. Ordinary supported vault recovery keeps committed
+  confirmations and suppression in that store; it is not permission to restore
+  a snapshot from before an acknowledged revoke.
+- **Callosum and machine identity.** Before first drain, a reviewed request can
+  require outbound reachability to Callosum and a valid machine ID. A local
+  `fleet:` request with candidate pairs also needs the machine ID. Arrange for
+  the ID and the daemon's outbound client to be available at startup. A client
+  present at startup retries through outages; a daemon started without one
+  does not acquire it in process. Restart that daemon with its outbound client
+  after restoring connectivity. If the machine ID was missing, restore the
+  supervisor's machine identity before starting the daemon again. An unapplied
+  request remains outstanding even when later independent requests can finish.
+- **Unattended readers.** Verify that Automations and other unattended consumers
+  handle the transient reply defined in the [wire contract](wire-contract-v1.md#durable-grant-revocation-grant-revokev1).
+  The vault does not retry the caller's operation for it. Keep all-computers
+  activation separate: this build does not advertise `grant-revoke-fleet/v1`.
+  Activating it also requires Approvals and the apps to handle the terminal
+  fleet errors, including `recovery_reset`.
+
+On each start, the vault holds back gated grants until its local durable has no
+unread or unacknowledged requests. This does not block the daemon from
+registering, admin and Approvals management calls, or independently authorized
+access. For covered calls there is at most a two-second wait from arrival. An
+interactive caller then gets a fresh card; an unattended caller gets
+`grant_revocations_pending` with class `transient`. No credential, token or
+signature is released through the gated grant. Consumer list and watch views
+show only the items and operations still authorized without gated grants. After
+first drain a later outage on that same account does not suspend access; a
+different authenticated account closes the barrier and needs its own fresh
+drain, even on a return to a previously used account. This barrier does not
+clear the separate pause on fleet grants while their signed records catch up
+after recovery or adoption.
+
+Gated grants are lasting saved allows from a person's card, including timed
+and saved `session` allows, and lasting allows of unproved legacy provenance.
+This includes effective fleet pairs even when temporarily hidden in the
+management list. The legacy rule by storage family is:
+
+| Legacy family | What the upgrade can prove |
+|---|---|
+| Credential operation grants (`read_grants`, including enrollment grants) | Upgrade recognizes operator origin when the newest audit record for the tuple is a `grant_create` by `route-admin` or `offline-cli` within a minute of the stored creation time. A principal name or audit target key alone cannot prove it. Installing defaults does not reclassify an existing tuple left unchanged. |
+| Agent secret, local sudo and local SSH grants (`secret_grants`) | Legacy lasting allows stay gated. Stored `once` duration remains exempt even when the row is listed. |
+| Flow secret grants (`secret_flow_grants`) and flow-entry grants (`flow_entry_grants`) | Legacy saved allows stay gated; a card reference is not an operator exemption. |
+| Accepted fleet bot and secret pairs (`fleet_accepted_grants`) | Without recorded operator provenance, legacy lasting allows stay gated; a name or the listed primary is not proof. |
+
+To restore gated access after upgrade, provision or restore the durable and let
+it drain. For an eligible tuple that should have operator access instead,
+revoke it and re-grant it with the operator command. Creating a tuple that
+already exists is not a re-grant. Declared grants, in-call/once approvals and
+the [structurally excluded grants](grant-revoke-inventory.md) (including exact
+`signing:`/`kem:` and `module-runtime` grants) do not wait. Recorded operator and
+built-in/default grants and stored `once` grants also do not wait: as an accepted
+residual, a listed grant in one of these categories can serve before a delayed
+removal requested through Approvals while the vault was down takes effect.
+
+#### Invalid deliveries and confirmation lifetime
+
+The vault counts invalid attempts by category (`malformed`, `wrong_authority`,
+`mismatched_pair`, `reused_id`, `store_integrity`, `fleet_unsupported`) and logs
+at most one diagnostic per delivery attempt. **Escalate** to the publisher with
+the category and the parsed revoke ID, if logged; otherwise use the delivery's
+stream sequence from operator bus tooling. Do not send the payload, grant ID or
+row key. **Resolve** with publisher-side remediation of the original message.
+Publishing a corrected event does not clear the original. The vault never
+acknowledges, terminates or skips an invalid message. Do not reset the cursor to
+clear it. An outstanding invalid request prevents first drain. It does not
+close a barrier that previously opened on this account, but restarting in this
+state stops gated access again until remediation and drain.
+
+A publish receipt confirms one specific publication, not that any other
+computer removed a grant. The vault waits for it before acknowledging, even for
+terminal fleet errors. It keeps application bindings and committed confirmation
+bytes for the store's lifetime, and can republish the same confirmation on
+redelivery on the original box account. Broker duplicate detection is not a
+permanent receipt store. Cingulate retains confirmed revokes for 30 days under
+its contract; that is not a vault retention limit. A `fleet_revoke` reference
+only confirms local outbox admission, and a `recovery_reset` failure says no
+confirmed reference survived, not that the old submission never reached the
+signer.
+
 ---
 
 ## 7. See what the vault holds, and what needs action

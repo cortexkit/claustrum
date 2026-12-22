@@ -4509,7 +4509,7 @@ when it builds the record using `cortexkit-fleet-records` 0.2.0.
   the local removal. A fleet change refuses the previous fleet's `unbuilt`,
   `unsent` and `accepted` intents in the same commit, keeping their removals.
   A mismatched bound machine id refuses the intent without sending it and drops
-  its local removal.
+  a direct-only local removal. A durable application's narrowing is retained.
 
 Local removals and pauses do not change the reported record answer. See
 [Fleet record signing](#fleet-record-signing-fleet-record-signv1) and
@@ -4522,6 +4522,124 @@ pins the provider request, reply and outbound retry by replaying the
 [served revoke sample](../crates/credentials-module/tests/fixtures/cingulate/served-revoke-this-computer.json).
 
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+
+#### Durable grant revocation (`grant-revoke/v1`)
+
+This is the vault side of Cingulate's `docs/contracts/grant-revoke-v1.md`.
+The vault advertises `grant-revoke/v1`. It understands both scopes but does not
+advertise `grant-revoke-fleet/v1`. The latter requires a separate approval after
+Approvals can handle the terminal fleet errors below and the apps can display
+them. Direct provider `permissions.revoke {id}` is unchanged: it removes the
+current row by ID, without a request timestamp or these event fields.
+When Approvals has accepted a durable revoke but its direct call cannot settle
+it, Approvals can answer `pending` and show `revoke_pending:{requested_at_ms}`
+in its listing. Neither member is added to the vault's direct provider replies.
+
+| Event | Subject | Durable and literal filter |
+|---|---|---|
+| Request from Approvals | `ck.{acct}.event.cingulate.grant_revoke.v1.claustrum` | `m_claustrum_revokes`, `event.cingulate.grant_revoke.v1.claustrum` |
+| Confirmation from the vault | `ck.{acct}.event.claustrum.grant_revoke_applied.v1.cingulate` | `m_cingulate_revokes`, `event.claustrum.grant_revoke_applied.v1.cingulate` |
+
+`acct` is the canonical authenticated local bus box account, not the signed-in
+person, the shared hub, or an account inferred from the request. The vault only
+binds to its pre-provisioned durable. Cingulate is the only authorized request
+publisher. This is not a callable vault route.
+
+```json
+{"revoke_id":"rvk_sample","module":"claustrum","grant_id":"cg_sample","granted_at_ms":1000000,"requested_at_ms":1500000}
+```
+
+| Request member | Meaning |
+|---|---|
+| `revoke_id` | Opaque ASCII string of 1–64 bytes. Never parse it or reuse it for another request. A republish preserves it. |
+| `module`, `grant_id` | The provider module and the row's listed `permissions/v1` ID. For a reviewed fleet request, this ID is still `fleet:<row_key>`, not the underlying signed grant ID. |
+| `requested_at_ms` | Approvals' local Unix-millisecond timestamp when it accepted the revoke. |
+| `granted_at_ms` | Optional, informational timestamp from the last listing. It is not used to select the grant to remove. |
+| `check` | Optional `"device"`, meaning the person passed Approvals' device check. A checked request may upgrade an unchecked copy under the same ID; it cannot downgrade. |
+| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. Only the exact reviewed pair is targeted. The member carries no fleet identity. |
+
+Optional members are omitted, not `null`. Unknown scope, mismatched provider
+ID and reviewed row key, unauthorized subject, malformed data, and reuse of a
+revoke ID for a different request are invalid. They receive no confirmation or
+acknowledgement. A valid authenticated request for the wrong module does not
+mutate a grant and confirms `not_found` without fleet metadata.
+
+Application serializes with grant writes. A local row absent or structurally
+excluded from revocation is `not_found`. A still-stored local row is compared
+even if expired and omitted from today's list: at or before `requested_at_ms` it
+is removed (`revoked`); strictly later it is kept (`kept_regranted`). A copied
+local row uses the earlier of recorded and local copy time. For a local request
+with a `fleet:` ID, the vault compares each effective pair's local acceptance
+time, not the listed primary's time. It narrows every effective pair at or before
+the cutoff; newer pairs survive. Only newer pairs gives `kept_regranted`, and
+no effective pair gives `not_found`. There is no wildcard suppression for a
+pair the local request could not identify, and no fleet metadata in the reply.
+
+For `all_computers`, an eligible match is an accepted pair in the current fleet
+listing this machine, not expired, superseded or conclusively cancelled. A local
+narrowing alone does not make it ineligible. Paused and display-ineligible
+pairs are not treated as absent just because they cannot presently serve.
+
+| Reviewed pair | Outcome and fleet metadata |
+|---|---|
+| No eligible match | `kept_regranted` if another effective pair remains under the row key, otherwise `not_found`; no fleet metadata. |
+| Eligible but accepted strictly after the request | `kept_regranted`; no fleet metadata. |
+| Eligible and accepted at or before the request | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
+
+In the first case, exact matching records already accepted here at or before the
+cutoff are narrowed without queueing anything. If there is no matching accepted
+record (including held-only and not-yet-delivered pairs), a stored suppression
+marker covers the exact pair, bound to the authoritative reviewed fleet if
+known, otherwise to its first verified matching fleet in this store. The marker
+applies at acceptance and does not change the confirmation. The vault never
+cancels a sibling, queues a reviewed revoke for another machine, or widens the
+signed scope. A corrupt persisted record or intent is not absence; the delivery
+is invalid and stays outstanding. A missing machine ID leaves a reviewed
+application or a local `fleet:` application with candidate pairs unapplied.
+
+```json
+{"revoke_id":"rvk_sample","grant_id":"cg_sample","outcome":"revoked","applied_at_ms":1500200}
+```
+
+The confirmation repeats the top-level provider `grant_id`. `applied_at_ms` is
+the time of the original application, not the time of signing, publishing or
+redelivery. `fleet_revoke`, when present, is `{"id":"<32 lowercase hex>","digest":"<64 lowercase hex>"}`.
+It confirms local outbox admission, not signing, remote delivery or remote
+success. An obsolete fleet's outbox may be lost. `fleet_error:{code}` is terminal,
+available only for `all_computers` with outcome `revoked` or `not_found`, and
+never accompanies `fleet_revoke`. It means the local narrowing stands, there is
+no confirmed removal reference, and the vault will not retry that submission.
+Codes are lowercase ASCII letters, digits or underscores, 1–64 bytes; the vault
+emits the following five:
+
+| `fleet_error.code` | Meaning |
+|---|---|
+| `unsupported_targets` | The reviewed scope lists this machine and others; no broader or narrower record is queued. |
+| `signer_refused` | Callosum definitively refused with `fed_bad_request`, with no matching queue or signed-delivery proof. |
+| `machine_changed` | The submission's bound machine changed before confirmation and there is no proof. |
+| `fleet_changed` | The submission's bound fleet changed before confirmation and there is no proof. |
+| `recovery_reset` | Recovery abandoned a submission with neither proof nor a recorded terminal cause. It is not proof of non-delivery. |
+
+Matching proof takes precedence over failure. Without proof the first recorded
+terminal cause wins; if machine and fleet change are observed together,
+`fleet_changed` wins. A lost or ambiguous queue reply alone is retried using the
+same stored intent. Recovery and account changes never reissue an old intent
+under another identity or in another fleet.
+
+The vault commits before publishing, and acknowledges only after a correlated
+publish receipt (an exact duplicate receipt also qualifies). A redelivery
+replays the committed confirmation and its stable publish ID on the original
+box account, without repeating application. A device-check upgrade can advance
+the confirmation to a different generation with its own bytes and publish ID;
+an earlier generation's receipt cannot settle it. The vault serves no denials
+("Don't allow" rows) and never answers `check_required`; if it ever does, a
+later event carrying `check:"device"` may reuse the ID and must be applied
+instead of replaying the stored `check_required`. Cingulate defines
+`save_unconfirmed` as a direct reply from holders that wait for work already
+allowed by the grant to end; the vault does not send that reply, and it is not
+a confirmation outcome. See the [startup and placement rules](operator-runbook.md#delayed-grant-revocations).
+
+Producer samples: [`crates/credentials-module/tests/fixtures/grant-revoke-v1/`](../crates/credentials-module/tests/fixtures/grant-revoke-v1/).
 
 ### Secret home: one vault holds every Fonso secret
 

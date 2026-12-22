@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
-use cortexkit_bus_client::{BusClient, BusClientOptions};
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use credentials_core::{
     test_support::TestTempDir, EncryptedStore, MasterKey, MODULE_ID, STORAGE_NAMESPACE,
 };
 use rusqlite::Connection as SqliteConnection;
 use serde_json::{json, Value};
-use subc_client_rs::SubcConsumer;
 
 #[path = "../src/grant_revoke_consumer.rs"]
 mod grant_revoke_consumer;
+#[path = "fixtures/grant_revoke_producer.rs"]
+mod grant_revoke_producer;
 #[path = "support/revoke_harness.rs"]
 mod revoke_harness;
 
@@ -18,7 +18,7 @@ use grant_revoke_consumer::{Consumer, Delivery, Invalid, InvalidCounts};
 use revoke_harness::{Command, Durable, Peer, A, B, SUBJECT};
 
 #[test]
-fn production_manifest_does_not_advertise_either_revoke_capability() {
+fn production_manifest_advertises_only_the_local_revoke_capability() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ck-claustrum"))
         .arg("--manifest")
         .output()
@@ -28,21 +28,23 @@ fn production_manifest_does_not_advertise_either_revoke_capability() {
         serde_json::from_slice(&output.stdout).unwrap();
     let provides = manifest.capabilities.unwrap().provides;
     assert!(provides.iter().any(|entry| entry == "permissions/v1"));
-    assert!(!provides
-        .iter()
-        .any(|entry| matches!(entry.as_str(), "grant-revoke/v1" | "grant-revoke-fleet/v1")));
+    assert_eq!(
+        provides
+            .iter()
+            .map(String::as_str)
+            .filter(|entry| matches!(*entry, "grant-revoke/v1" | "grant-revoke-fleet/v1"))
+            .collect::<Vec<_>>(),
+        ["grant-revoke/v1"]
+    );
 }
 
 #[test]
 fn published_revoke_bus_api_uses_the_locked_connection_types() {
     // Compile the worker with the actual bus client, without contacting any daemon or broker.
-    let _typecheck = |worker: Consumer, subc: Arc<SubcConsumer>, stop| {
+    let _typecheck = |worker: Consumer, path: std::path::PathBuf, stop| {
         tokio::spawn(worker.run(
             async move || {
-                let client =
-                    BusClient::connect(subc.clone(), BusClientOptions::new(MODULE_ID).unwrap())
-                        .await
-                        .map_err(|_| ())?;
+                let client = grant_revoke_consumer::connect_local(&path).await?;
                 let connection: cortexkit_bus_nats::NatsConnection = client.connection();
                 let _: async_nats::Client = connection.client();
                 Ok(client)

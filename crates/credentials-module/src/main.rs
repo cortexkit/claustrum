@@ -60,6 +60,8 @@ mod federation;
 mod fleet_ops;
 mod github_app_present;
 mod github_installations;
+mod grant_revoke_consumer;
+mod grant_revoke_wait;
 mod health_check;
 mod health_summary;
 #[path = "federation/hub_nats.rs"]
@@ -70,7 +72,6 @@ mod limiter;
 mod login_daemon;
 mod token_key_create;
 // Used by the login.* methods.
-mod grant_revoke_wait;
 #[allow(dead_code)]
 #[path = "login_shared.rs"]
 mod login_shared;
@@ -1139,6 +1140,20 @@ where
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;
+    // Keep retrying the local bus independently of hub setup and route admission.
+    // Dropping the sender on loop exit cancels the worker.
+    let (_stop_grant_revokes, revoke_stop) = tokio::sync::oneshot::channel();
+    let connection_path = config.connection_file_path.clone();
+    let machine = surface
+        .fleet_record_guard()
+        .map(|guard| guard.machine_id().to_owned());
+    let grant_revokes =
+        grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
+    tokio::spawn(grant_revokes.run(
+        async move || grant_revoke_consumer::connect_local(&connection_path).await,
+        move || machine.clone(),
+        revoke_stop,
+    ));
     let _org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
     // The outbound client: this vault's own connection to subc for calls it makes as a
     // consumer (callosum's pairing and key lookups, a peer vault, insula). Built once,
@@ -1545,6 +1560,7 @@ async fn build_surface(
 
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
+    store.grant_revoke_barrier().arm();
     let data_dir = &resolver_config.data_dir;
     store.catalog_trust().set_vault_dir(data_dir);
     let heal_detail = store
@@ -4196,6 +4212,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     .capabilities(Some(subc_protocol::manifest::CapabilityDeclarations {
         provides: vec![
             "permissions/v1".to_owned(),
+            "grant-revoke/v1".to_owned(),
             subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
             subc_protocol::peer::PEER_BUILD_CAPABILITY.to_owned(),
             subc_protocol::scope::FLOW_IDENTITY_SCOPES_CAPABILITY.to_owned(),
@@ -5108,6 +5125,7 @@ mod tests {
             m.capabilities.as_ref().unwrap().provides,
             vec![
                 "permissions/v1",
+                "grant-revoke/v1",
                 "operator-app/v1",
                 "peer-build/v1",
                 "flow-identity-scopes/v1",
@@ -11365,6 +11383,7 @@ mod tests {
                 build_surface(&ack, credentials_core::MODULE_ID, path.clone())
                     .await
                     .unwrap();
+            assert!(surface.store().grant_revoke_barrier().is_closed());
             assert_eq!(surface.store().login_sharing().unwrap(), enabled);
             let wanted = [credentials_core::federation::VaultSharingMember {
                 member_id: "fed-computer:00000000000000000000000000000001".into(),

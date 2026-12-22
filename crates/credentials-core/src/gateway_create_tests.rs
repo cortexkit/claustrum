@@ -813,11 +813,14 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             }
             "enrolled_consumers" => remove_initial_last_use(&mut after),
             "read_grants" | "secret_grants" | "secret_flow_grants" => {
+                // The credential grants above were made at the command line.
+                let origin = if table == "read_grants" {
+                    "operator"
+                } else {
+                    "legacy_unproved"
+                };
                 for row in &mut after {
-                    assert_eq!(
-                        row.pop(),
-                        Some(rusqlite::types::Value::Text("legacy_unproved".into()))
-                    );
+                    assert_eq!(row.pop(), Some(rusqlite::types::Value::Text(origin.into())));
                 }
             }
             "settings" => remove_initial_answers_cursor(&mut after),

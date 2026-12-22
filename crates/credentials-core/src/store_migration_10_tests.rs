@@ -1655,9 +1655,14 @@ fn remove_grant_revocation_additions(tables: &mut TableRows) {
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
-    for table in ["read_grants", "secret_grants", "secret_flow_grants"] {
+    // These stores hold credential grants made at the command line.
+    for (table, origin) in [
+        ("read_grants", "operator"),
+        ("secret_grants", "legacy_unproved"),
+        ("secret_flow_grants", "legacy_unproved"),
+    ] {
         for row in tables.get_mut(table).unwrap() {
-            assert_eq!(row.pop(), Some(Value::Text("legacy_unproved".into())));
+            assert_eq!(row.pop(), Some(Value::Text(origin.into())));
         }
     }
 }

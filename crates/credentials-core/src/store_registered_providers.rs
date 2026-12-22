@@ -601,7 +601,8 @@ mod tests {
         for grant in &mut after.1 {
             assert_eq!(
                 grant.pop(),
-                Some(rusqlite::types::Value::Text("legacy_unproved".into()))
+                Some(rusqlite::types::Value::Text("operator".into())),
+                "a grant made at the command line"
             );
         }
         assert_eq!(

@@ -183,15 +183,22 @@ impl Fixture {
     }
 
     fn helper_tools(&self, command: &mut Command, fail: bool) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = self.root.join("tools");
         std::fs::create_dir_all(&dir).unwrap();
         let log = self.root.join("helper.log");
         for tool in ["xdg-open", "open", "pbcopy", "wl-copy", "xclip", "xsel"] {
             let script = format!("#!/bin/sh\nprintf '%s %s\\n' '{tool}' \"$*\" >> \"$CK_AUTH_TEST_HELPER_LOG\"\n{}\nexit {}\n", if tool == "open" || tool == "xdg-open" { ":" } else { "/bin/cat > \"$CK_AUTH_TEST_HELPER_INPUT\"" }, u8::from(fail));
             let path = dir.join(tool);
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // A shell writes the file. If this process did, a child that another test
+            // starts at that moment would hold it open, and running it would fail with
+            // "text file busy".
+            let written = Command::new("/bin/sh")
+                .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+                .arg(path)
+                .arg(script)
+                .status()
+                .unwrap();
+            assert!(written.success());
         }
         command
             .env("PATH", dir)

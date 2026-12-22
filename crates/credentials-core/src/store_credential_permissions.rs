@@ -1,5 +1,7 @@
 use super::*;
-use crate::{ConnectorInventory, ConnectorRecordMetadata, ConnectorRow, PermissionHolder};
+use crate::{
+    ConnectorInventory, ConnectorNaming, ConnectorRecordMetadata, ConnectorRow, PermissionHolder,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -118,6 +120,57 @@ impl EncryptedStore {
         Ok(inventory)
     }
 
+    /// What names the `connectors.list` row of one saved sign-in or key held here. Opens
+    /// that record alone, only to learn its kind, and drops it before returning. `None`
+    /// when the list has no local row for `id`, or when the record cannot be opened.
+    pub fn connector_naming(&self, id: &str) -> Result<Option<ConnectorNaming>, StoreOpError> {
+        self.store
+            .with_read(|conn| {
+                if runtime_ids(conn)?.contains(id) {
+                    return Ok(None);
+                }
+                let schema_version = read_schema_version(conn)?;
+                let install_pending = github_app_store::install_pending_column(schema_version);
+                let stored = conn
+                    .query_row(
+                        &format!(
+                            "SELECT record_version, envelope, incarnation FROM credentials
+                              WHERE credential_id = ?1 AND {install_pending} = 0"
+                        ),
+                        [id],
+                        |row| {
+                            Ok((
+                                super::get_sql_uint(row, 0)?,
+                                row.get::<_, Vec<u8>>(1)?,
+                                row.get(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((record_version, blob, incarnation)) = stored else {
+                    return Ok(None);
+                };
+                let binding = RecordBinding {
+                    credential_id: id,
+                    record_version,
+                };
+                let kind = open_credential_envelope(&self.key, &blob, &binding)
+                    .ok()
+                    .and_then(|plaintext| VaultRecord::decode(&plaintext).ok())
+                    .and_then(|record| connector_kind(&record));
+                let Some(kind) = kind else {
+                    return Ok(None);
+                };
+                Ok(Some(ConnectorNaming {
+                    kind,
+                    incarnation,
+                    provider_ids: metadata::provider_ids_from_conn(conn, id, schema_version)?,
+                    gateways: gateway::scoped_settings(conn, schema_version, |row| row == id)?,
+                }))
+            })
+            .map_err(StoreOpError::from)
+    }
+
     fn connector_inventory_in_snapshot(
         &self,
         conn: &rusqlite::Connection,
@@ -180,23 +233,8 @@ impl EncryptedStore {
             let Ok(record) = VaultRecord::decode(&plaintext) else {
                 continue;
             };
-            let kind = match record.kind {
-                CredentialKind::Oauth
-                    if record.refresh_adapter.as_deref().is_some_and(|adapter| {
-                        adapter != crate::refresh_adapters::github_app::ADAPTER_NAME
-                    }) =>
-                {
-                    "account"
-                }
-                CredentialKind::Cookie => "account",
-                CredentialKind::ApiKey if record.refresh_adapter.is_none() => "api_key",
-                CredentialKind::TokenKey => "token_key",
-                CredentialKind::Oauth
-                | CredentialKind::ApiKey
-                | CredentialKind::Dsn
-                | CredentialKind::Opaque
-                | CredentialKind::SigningKey
-                | CredentialKind::KemKey => continue,
+            let Some(kind) = connector_kind(&record) else {
+                continue;
             };
             let state = RecordState::from_str(&row.get::<_, String>(4)?);
             let categories = crate::store::metadata::split_categories(row.get(5)?);
@@ -275,6 +313,28 @@ impl EncryptedStore {
             charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
             computer,
         })
+    }
+}
+
+/// The kind `connectors.list` shows for a record, or `None` for a record it doesn't list.
+fn connector_kind(record: &VaultRecord) -> Option<&'static str> {
+    match record.kind {
+        CredentialKind::Oauth
+            if record.refresh_adapter.as_deref().is_some_and(|adapter| {
+                adapter != crate::refresh_adapters::github_app::ADAPTER_NAME
+            }) =>
+        {
+            Some("account")
+        }
+        CredentialKind::Cookie => Some("account"),
+        CredentialKind::ApiKey if record.refresh_adapter.is_none() => Some("api_key"),
+        CredentialKind::TokenKey => Some("token_key"),
+        CredentialKind::Oauth
+        | CredentialKind::ApiKey
+        | CredentialKind::Dsn
+        | CredentialKind::Opaque
+        | CredentialKind::SigningKey
+        | CredentialKind::KemKey => None,
     }
 }
 
@@ -622,6 +682,42 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(row.permissions, expected);
         }
+    }
+
+    #[test]
+    fn connector_naming_opens_only_the_record_it_names() {
+        let (_root, store) = rig("connector-naming", 99);
+        for id in ["apikey:openai:example", "apikey:zai", "opaque:broken"] {
+            store.create(id, &api_record()).unwrap();
+        }
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE credentials SET envelope = x'00' WHERE credential_id = 'opaque:broken'",
+                    [],
+                )
+            })
+            .unwrap();
+        let opened = || crate::store::CREDENTIAL_OPEN_COUNT.get();
+        let before = opened();
+        let naming = store
+            .connector_naming("apikey:openai:example")
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened() - before, 1);
+        let inventory = store.connector_inventory().unwrap();
+        let listed = &inventory
+            .local
+            .iter()
+            .find(|row| row.record.id == "apikey:openai:example")
+            .unwrap()
+            .record;
+        assert_eq!(naming.kind, listed.kind);
+        assert_eq!(naming.incarnation, listed.incarnation);
+        assert_eq!(naming.provider_ids, listed.provider_ids);
+        assert!(naming.gateways.is_empty());
+        assert!(store.connector_naming("apikey:absent").unwrap().is_none());
+        assert!(store.connector_naming("opaque:broken").unwrap().is_none());
     }
 
     #[test]

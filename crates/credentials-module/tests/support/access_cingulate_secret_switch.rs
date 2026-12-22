@@ -34,7 +34,7 @@ fn nothing_prepared(f: &Fixture) -> bool {
 }
 
 /// Every row of every table, so a test can show an op changed nothing.
-fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
+pub(super) fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
     let db = f.rig.db();
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")

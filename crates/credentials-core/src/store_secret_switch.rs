@@ -761,6 +761,15 @@ impl FleetRecordTransaction<'_, '_> {
             .optional()
     }
 
+    /// The incarnation and fingerprint a flow's grant for the saved key `id` pins.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_saved_key_pin(&self, id: &str) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+        Ok(self
+            .store
+            .local_flow_entry(self.tx, id, true)?
+            .map(|(pin, _)| (pin.incarnation, pin.fingerprint)))
+    }
+
     #[cfg(test)]
     pub(crate) fn test_entry_pin(&self, id: &str) -> rusqlite::Result<Option<EntryPin>> {
         Ok(self

@@ -90,6 +90,11 @@ fn subject(row: &GrantRow) -> rusqlite::Result<&str> {
         .ok_or(rusqlite::Error::InvalidQuery)
 }
 
+/// The GitHub App id of a bot row's subject.
+pub(super) fn bot_app_id(row: &GrantRow) -> Option<&str> {
+    app_id(subject(row).ok()?)
+}
+
 pub(super) fn agent_holder(row: &GrantRow) -> Option<&str> {
     if row.holder.get("kind")?.as_str()? != "agent" {
         return None;

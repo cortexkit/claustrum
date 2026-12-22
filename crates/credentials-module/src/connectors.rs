@@ -414,8 +414,47 @@ pub(crate) fn row_words(
         &inventory.providers,
         &inventory.gateways,
     );
+    Ok(Some(words(
+        id,
+        kind,
+        provider_ids,
+        (&provider, is_local),
+        tier,
+    )))
+}
+
+/// The one line that names the saved key `id` as `connectors.list` shows it. Unlike
+/// [`row_words`], it opens that record alone, not the whole inventory. `None` when the list
+/// has no local row for `id`, or when its record cannot be opened.
+pub(crate) fn saved_key_text(
+    store: &EncryptedStore,
+    id: &str,
+) -> Result<Option<String>, StoreOpError> {
+    let Some(naming) = store.connector_naming(id)? else {
+        return Ok(None);
+    };
+    // Registered providers decide a plan's name only, and this line shows no plan.
+    let provider = project_inventory_provider(id, &naming.incarnation, None, &[], &naming.gateways);
+    let words = words(
+        id,
+        naming.kind,
+        &naming.provider_ids,
+        (&provider, true),
+        None,
+    );
+    Ok(Some(crate::manage_phone::row_text(Some(&words), id)))
+}
+
+/// Name one row from its plain facts.
+fn words(
+    id: &str,
+    kind: &str,
+    provider_ids: &[String],
+    (provider, is_local): (&InventoryProviderProjection, bool),
+    tier: Option<&str>,
+) -> RowWords {
     // A company gateway row is titled by its `gateway.name`, as `list` shows it.
-    let gateway = match (is_local && kind != "token_key", &provider) {
+    let gateway = match (is_local && kind != "token_key", provider) {
         (true, InventoryProviderProjection::Gateway(_)) => gateway_vendor_and_name(id),
         _ => None,
     };
@@ -423,12 +462,12 @@ pub(crate) fn row_words(
         Some((_, name)) => name.to_owned(),
         None => row_name(id, kind, token_key_provider(id, kind), provider_ids).0,
     };
-    let plan_name = tier.and_then(|tier| tier_name(kind, &provider, provider_ids, tier));
-    Ok(Some(RowWords {
+    let plan_name = tier.and_then(|tier| tier_name(kind, provider, provider_ids, tier));
+    RowWords {
         name,
         label: row_label(id).map(str::to_owned),
         plan_name,
-    }))
+    }
 }
 
 fn row(

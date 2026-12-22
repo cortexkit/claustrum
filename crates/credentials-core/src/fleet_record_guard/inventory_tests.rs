@@ -217,7 +217,7 @@ fn applied_row(key: &RecordKey, accepted: u64, expiry: Option<u64>) -> Value {
         "id": ROW_ID,
         "holder": {"kind": "agent", "agent_id": AGENT},
         "agent_id": AGENT,
-        "subject_label": "example-org/demo",
+        "subject_label": "demo in example-org/demo",
         "scope_label": "Read an Actions job log",
         "scope": "fleet-grant",
         "granted_at_ms": accepted,
@@ -245,7 +245,7 @@ fn sibling_of(input: &mut GrantInput) {
 fn sibling_row(key: &RecordKey, accepted: u64) -> Value {
     let mut row = applied_row(key, accepted, None);
     row["id"] = json!(SIBLING_ID);
-    row["subject_label"] = json!("example-org/sibling");
+    row["subject_label"] = json!("demo in example-org/sibling");
     row["fleet"]["row_key"] = json!(SIBLING_KEY);
     row
 }
@@ -271,6 +271,24 @@ async fn applied_and_replacement_permissions_rows_keep_the_same_id() {
     assert!(f.list(None, 90).is_empty());
     fleet(&f.store, FLEET_B);
     assert!(f.list(None, 31).is_empty());
+}
+
+#[tokio::test]
+async fn permissions_row_of_a_bot_without_a_valid_name_shows_the_repository_alone() {
+    let f = Fixture::new();
+    let key = f.accept(grant_input(1), 20).await;
+    assert_eq!(f.list(None, 20), [applied_row(&key, 20, None)]);
+    let db = f.intent_db();
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    let renamed = db.execute(
+        "UPDATE credentials SET credential_id = 'github_app:Not_A_Slug',
+                github_app_slug = 'Not_A_Slug' WHERE github_app_id = '20418'",
+        [],
+    );
+    assert_eq!(renamed.unwrap(), 1);
+    let mut row = applied_row(&key, 20, None);
+    row["subject_label"] = json!("example-org/demo");
+    assert_eq!(f.list(None, 20), [row]);
 }
 
 #[tokio::test]

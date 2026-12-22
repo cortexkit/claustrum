@@ -133,7 +133,7 @@ pub(crate) fn fleet_permission_rows(
         }
     }
     rows.into_values()
-        .filter_map(|row| row.render(agent_id).transpose())
+        .filter_map(|row| row.render(tx, agent_id).transpose())
         .collect()
 }
 
@@ -184,15 +184,27 @@ impl PermissionRow<'_> {
         labels.join(", ")
     }
 
-    fn render(self, filter: Option<&str>) -> rusqlite::Result<Option<Value>> {
+    fn render(
+        self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        filter: Option<&str>,
+    ) -> rusqlite::Result<Option<Value>> {
         let primary = self.primary;
         let agent_id = effect::agent_holder(&primary.row).ok_or(rusqlite::Error::InvalidQuery)?;
         if filter.is_some_and(|id| id != agent_id) {
             return Ok(None);
         }
-        let subject_label = effect::repository(&primary.row)?
+        let repository = effect::repository(&primary.row)?
             .strip_prefix("github:")
             .ok_or(rusqlite::Error::InvalidQuery)?;
+        let bot = match effect::bot_app_id(&primary.row) {
+            Some(app_id) => tx.bot_name(app_id)?,
+            None => None,
+        };
+        let subject_label = match bot {
+            Some(bot) => format!("{bot} in {repository}"),
+            None => repository.to_owned(),
+        };
         let Computers::Listed(computers) = &primary.computers else {
             return Err(rusqlite::Error::InvalidQuery);
         };

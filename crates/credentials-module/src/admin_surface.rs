@@ -90,6 +90,7 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
         store: &Arc<EncryptedStore>,
         outbound: &crate::federation::OutboundClient,
         machine: Option<&str>,
+        subject_names: bool,
     ) -> Result<serde_json::Value, StoreOpError>;
 
     async fn withdraw_migration_cards(
@@ -2017,12 +2018,13 @@ impl AdminSurface {
         if !catalog.as_ref().is_ok_and(grant_cards_advertised) {
             return unavailable();
         }
+        let subject_names = catalog.as_ref().is_ok_and(subject_names_advertised);
         let machine = self
             .fleet_revokes
             .as_ref()
             .map(|(machine, _)| machine.as_str());
         match Arc::clone(cards)
-            .start_policy_migration(self.engine.store(), outbound, machine)
+            .start_policy_migration(self.engine.store(), outbound, machine, subject_names)
             .await
         {
             Ok(result) => AdminOutcome::Ok(result),
@@ -2444,6 +2446,16 @@ fn member_grant_shape(
 }
 
 pub(crate) fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
+    cingulate_provides(catalog, "grant-payload-v2/v1")
+}
+
+/// Whether this computer's Approvals accepts `grant.subject_names` on a grant card. An
+/// Approvals without the capability refuses a filing that carries the member.
+pub(crate) fn subject_names_advertised(catalog: &serde_json::Value) -> bool {
+    cingulate_provides(catalog, "grant-subject-names/v1")
+}
+
+fn cingulate_provides(catalog: &serde_json::Value, capability: &str) -> bool {
     catalog
         .get("modules")
         .and_then(serde_json::Value::as_array)
@@ -2453,7 +2465,7 @@ pub(crate) fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
                     && entry
                         .pointer("/capabilities/provides")
                         .and_then(serde_json::Value::as_array)
-                        .is_some_and(|provides| provides.iter().any(|c| c == "grant-payload-v2/v1"))
+                        .is_some_and(|provides| provides.iter().any(|c| c == capability))
             })
         })
 }
@@ -3597,7 +3609,7 @@ mod tests {
                 "id": format!("fleet:{row_key}"),
                 "holder": {"kind": "agent", "agent_id": "agent_example_a"},
                 "agent_id": "agent_example_a",
-                "subject_label": "example-org/demo",
+                "subject_label": "demo in example-org/demo",
                 "scope": "fleet-grant",
                 "scope_label": "Read an Actions job log",
                 "granted_at_ms": 20,
@@ -4887,6 +4899,19 @@ mod tests {
             "grant-payload-v2/v1"
         )));
         assert!(!grant_cards_advertised(&serde_json::json!({"modules":[]})));
+
+        assert!(subject_names_advertised(&catalog(
+            "cingulate",
+            "grant-subject-names/v1"
+        )));
+        for unusable in [
+            catalog("cingulate", "grant-payload-v2/v1"),
+            catalog("other-module", "grant-subject-names/v1"),
+            serde_json::json!({"modules":[{"module_id":"cingulate"}]}),
+            serde_json::Value::Null,
+        ] {
+            assert!(!subject_names_advertised(&unusable), "{unusable}");
+        }
     }
 
     #[tokio::test]

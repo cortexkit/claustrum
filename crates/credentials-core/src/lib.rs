@@ -169,6 +169,15 @@ pub struct PermissionHolder {
     pub label: Option<String>,
 }
 
+/// The non-secret facts that name one `connectors.list` row.
+pub struct ConnectorNaming {
+    pub kind: &'static str,
+    pub incarnation: String,
+    pub provider_ids: Vec<String>,
+    /// The row's company gateway settings by its id; empty when it has none.
+    pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
+}
+
 pub struct ConnectorInventory {
     pub local: Vec<ConnectorRow<ConnectorRecordMetadata>>,
     pub remote: Vec<ConnectorRow<federation::RemoteInventoryRow>>,

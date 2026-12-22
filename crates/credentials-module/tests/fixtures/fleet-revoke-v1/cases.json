@@ -96,7 +96,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read an Actions job log",
-            "subject_label": "example-org/demo"
+            "subject_label": "demo in example-org/demo"
           }
         ]
       }
@@ -130,7 +130,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read an Actions job log",
-            "subject_label": "example-org/demo"
+            "subject_label": "demo in example-org/demo"
           }
         ]
       }
@@ -164,7 +164,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read an Actions job log",
-            "subject_label": "example-org/demo"
+            "subject_label": "demo in example-org/demo"
           }
         ]
       }

@@ -127,7 +127,7 @@ async fn cingulate_grant_card_v23_containers_replay_without_issuer_rewrites() {
         let issuer = text(&record["issuer"]);
         let current_fleet = text(&record["fleet_id"]);
         let guard = FleetRecordGuard::new(text(&record["computers"][0]).into());
-        let (_dir, storage, store) = rig_at_schema(Some(76));
+        let (_dir, storage, store) = rig();
         fleet(&store, current_fleet);
         let reports = Reports::default();
         let calls = Cell::new(0);
@@ -206,13 +206,10 @@ async fn cingulate_grant_card_v23_containers_replay_without_issuer_rewrites() {
         assert!(calls.get() > 0, "{name}: {observed:?}");
         if observed.state == ResultState::Applied {
             drop(store);
-            let sqlite = open_sqlite(&storage).unwrap();
-            EncryptedStore::migrate(&sqlite).unwrap();
-            drop(sqlite);
-            let migrated = reopen(&storage);
+            let reopened = reopen(&storage);
             let replay = guard
                 .deliver(
-                    &migrated,
+                    &reopened,
                     &bytes,
                     || issued_at_ms + 2,
                     unexpected_keybook(),

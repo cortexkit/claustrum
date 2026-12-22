@@ -113,6 +113,7 @@ impl Method {
 enum Refusal {
     InvalidParams,
     Exists,
+    ConnectRefBound,
     IdInUse,
     McpDiscovery(mcp::DiscoveryError),
     McpClientDocumentChanged,
@@ -146,6 +147,11 @@ impl Refusal {
                 "exists",
                 "permanent",
                 "A credential already exists for this id.",
+            ),
+            Self::ConnectRefBound => (
+                "connect_ref_bound",
+                "permanent",
+                "This connection already has a key.",
             ),
             Self::IdInUse => (
                 "id_in_use",
@@ -1429,6 +1435,20 @@ async fn start(
                 }
                 refusal => refusal,
             })?;
+    let store = Arc::clone(admin.login_engine().store());
+    if let Some(reference) = target.connect_ref.clone() {
+        let store = Arc::clone(&store);
+        let id = target.id.clone();
+        let bound = tokio::task::spawn_blocking(move || {
+            store.login_key_connect_ref_bound(PROVIDER_CATALOG, &id, &reference)
+        })
+        .await
+        .map_err(|_| Refusal::StartFailed)?
+        .map_err(|_| Refusal::StartFailed)?;
+        if bound {
+            return Err(Refusal::ConnectRefBound);
+        }
+    }
     let (key, mut abort) = bind
         .while_live(&routes.0, || {
             sessions.registry().reserve(route, || sessions.draw())
@@ -1440,7 +1460,6 @@ async fn start(
     };
     let key = &reservation.key;
 
-    let store = Arc::clone(admin.login_engine().store());
     let id = target.id.clone();
     let resource = match &selection {
         Selection::Browser(_, Some(resource), _) => Some(resource.as_str()),
@@ -2350,6 +2369,9 @@ fn commit_locked(
         ))) => return failure(error.wire_code().expect("own-client refusals have codes")),
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
+        }
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::ConnectRefBound))) => {
+            return failure("connect_ref_bound")
         }
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::KindMismatch { .. }))) => {
             return failure("kind_mismatch")

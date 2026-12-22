@@ -170,7 +170,13 @@ impl EncryptedStore {
                             .map(|resource| (index, resource))
                     })
                     .ok_or_else(|| refusal("not_found", "repository has no GitHub binding"))?;
+                if expected.is_some() {
+                    super::agent_moves::check_agent_mutation(conn, &policy.bindings[source].agent)?;
+                }
                 if let GitHubBindingChange::Move { to, .. } = change {
+                    if expected.is_some() {
+                        super::agent_moves::check_agent_mutation(conn, to)?;
+                    }
                     let destination = policy.bindings.iter().position(|binding| binding.agent == *to)
                         .ok_or_else(|| refusal("not_found", "destination Fonso has no GitHub binding; give it its first repository through one-tap approval, then move"))?;
                     if source == destination {
@@ -199,12 +205,18 @@ impl EncryptedStore {
                 }
             }
             GitHubBindingChange::App { agent, slug } => {
+                if expected.is_some() {
+                    super::agent_moves::check_agent_mutation(conn, agent)?;
+                }
                 let index = policy
                     .bindings
                     .iter()
                     .position(|binding| binding.agent == *agent)
                     .ok_or_else(|| refusal("not_found", "Fonso has no GitHub binding"))?;
                 let identity = format!("github_app:{slug}");
+                if expected.is_some() {
+                    super::agent_moves::check_app_mutation(conn, &identity)?;
+                }
                 if policy
                     .bindings
                     .iter()

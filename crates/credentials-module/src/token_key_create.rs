@@ -46,6 +46,8 @@ struct Params {
     #[serde(default)]
     replace: bool,
     #[serde(default, deserialize_with = "present")]
+    this_computer_only: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     items: Option<Vec<SyncResolveCandidate>>,
 }
 
@@ -56,6 +58,7 @@ struct Create<'a> {
     connect_ref: Option<String>,
     media: Option<bool>,
     replace: bool,
+    this_computer_only: bool,
     items: Option<Vec<SyncResolveCandidate>>,
 }
 
@@ -71,6 +74,7 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            this_computer_only,
             items,
         } = serde_json::from_value(params).map_err(|_| permanent("invalid_params"))?;
         if label.as_deref().is_some_and(|label| !valid_label(label))
@@ -78,6 +82,9 @@ impl<'a> Create<'a> {
                 .as_deref()
                 .is_some_and(|reference| !valid_connect_ref(reference))
             || (replace && connect_ref.is_some())
+            || this_computer_only.is_some_and(|local| {
+                !local || provider != "appstoreconnect" || replace || connect_ref.is_some()
+            })
             || items
                 .as_deref()
                 .is_some_and(|items| !replace || !valid_sync_items(items))
@@ -108,6 +115,7 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            this_computer_only: this_computer_only.unwrap_or(false),
             items,
         })
     }
@@ -126,6 +134,7 @@ impl<'a> Create<'a> {
             connect_ref,
             media,
             replace,
+            this_computer_only,
             items,
         } = self;
         let providers = provider
@@ -147,6 +156,7 @@ impl<'a> Create<'a> {
                 reference,
                 media,
             },
+            (false, None) if this_computer_only => TokenKeyWriteMode::CreateLocal { media },
             (false, None) => TokenKeyWriteMode::Create { media },
         };
         let (incarnation, media_dropped, pins) = store.store_token_key_audited(
@@ -300,6 +310,7 @@ mod tests {
                 connect_ref: connect_ref.map(str::to_owned),
                 media,
                 replace,
+                this_computer_only: false,
                 items: None,
             }
             .write(&rig.store, catalog, "test", ApprovalGuard::EXEMPT)
@@ -309,13 +320,13 @@ mod tests {
             ("tokenkey:appstoreconnect:declined", None, Some(false), true),
             (
                 "tokenkey:appstoreconnect:connect-absent",
-                Some("card"),
+                Some("card-one"),
                 None,
                 true,
             ),
             (
                 "tokenkey:appstoreconnect:connect-yes",
-                Some("card"),
+                Some("card-two"),
                 Some(true),
                 false,
             ),

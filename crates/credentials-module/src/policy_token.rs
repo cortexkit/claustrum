@@ -190,6 +190,15 @@ pub(crate) struct PolicyTokens {
 }
 
 impl PolicyTokens {
+    pub(crate) fn drop_credentials(&self, ids: &[String]) {
+        if !ids.is_empty() {
+            self.entries
+                .lock()
+                .unwrap()
+                .retain(|key, _| !ids.contains(&key.identity));
+        }
+    }
+
     fn http(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
         #[cfg(test)]
         if let Some(http) = self.http.lock().unwrap().clone() {

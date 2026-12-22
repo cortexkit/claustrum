@@ -286,7 +286,7 @@ async fn this_computer_only_v2_prompts_only_for_a_synced_key_and_a_decline_chang
         assert_eq!(prompt["op"], "operator.confirm");
         assert_eq!(
             prompt["summary"],
-            format!("Keep {SYNCED} on this computer only and delete it from your other computers")
+            format!("Stop syncing {SYNCED} and delete it from all other computers")
         );
         let decision = if decline {
             Err(ConfirmFailure::Refused(
@@ -462,7 +462,7 @@ async fn secret_this_computer_only_prompts_only_for_a_synced_secret_and_refuses_
         assert_eq!(prompt["op"], "operator.confirm");
         assert_eq!(
             prompt["summary"],
-            format!("Keep secret {SYNCED} on this computer only and delete it from your other computers")
+            format!("Stop syncing secret {SYNCED} and delete it from all other computers")
         );
         let decision = if decline {
             Err(ConfirmFailure::Refused(

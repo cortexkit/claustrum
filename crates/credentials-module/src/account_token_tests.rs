@@ -1428,9 +1428,7 @@ async fn account_token_machine_file_shape_and_custody() {
     ))
     .unwrap();
     assert!(serde_json::from_value::<Machine>(fixture.clone()).is_ok());
-    for change in [
-        "missing", "null", "public", "vault", "unknown", "symlink", "mode",
-    ] {
+    for change in ["missing", "null", "public", "vault", "symlink", "mode"] {
         let rig = Rig::new(vec![]);
         let mut machine = fixture.clone();
         match change {
@@ -1445,10 +1443,6 @@ async fn account_token_machine_file_shape_and_custody() {
             }
             "vault" => {
                 machine["vault_key_id"] = json!("signing:ck-account-machine:2");
-                rig.write_machine(machine);
-            }
-            "unknown" => {
-                machine["unexpected"] = json!(true);
                 rig.write_machine(machine);
             }
             #[cfg(unix)]
@@ -1472,6 +1466,24 @@ async fn account_token_machine_file_shape_and_custody() {
         assert_eq!(e.code, "account_login_required", "{change}");
         assert_eq!(e.class, ErrorClass::AuthRequired, "{change}");
         assert!(rig.http.requests().is_empty(), "{change}");
+    }
+}
+
+/// `ck account` owns this file. It records the sign-in method since 0.1.0 and may add
+/// more members.
+#[tokio::test]
+async fn account_token_accepts_members_a_newer_ck_account_writes() {
+    for (member, value) in [
+        ("signin_method", json!("passkey")),
+        ("a_later_member", json!({"nested": true})),
+    ] {
+        let rig = Rig::new(exchange());
+        let path = rig.root.join("machine.json");
+        let mut machine: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        machine[member] = value;
+        rig.write_machine(machine);
+        let token = rig.call().await;
+        assert!(token.is_ok(), "{member}: {:?}", token.err().map(|e| e.code));
     }
 }
 

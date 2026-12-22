@@ -1187,9 +1187,13 @@ async fn github_app_install_pending_is_absent_to_consumers_until_publish() {
 }
 
 fn app_installation() -> Step {
+    installation_for("created-app")
+}
+
+fn installation_for(slug: &str) -> Step {
     reply(
         200,
-        json!([{"id":42, "client_id":"fixture-client-id", "app_slug":"created-app", "app_id": LARGE_APP_ID}]),
+        json!([{"id":42, "client_id":"fixture-client-id", "app_slug":slug, "app_id": LARGE_APP_ID}]),
     )
 }
 
@@ -1992,8 +1996,176 @@ fn spawn_route(rig: &Rig, body: String) -> tokio::task::JoinHandle<(FrameType, V
     })
 }
 
+#[tokio::test]
+async fn github_app_move_prepare_waits_for_an_in_flight_conversion() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), move_during_conversion())
+        .await
+        .expect("GitHub App conversion and move did not finish");
+}
+
+async fn move_during_conversion() {
+    use cortexkit_role_agent_data::{
+        errors::{ErrorBody, RefusalCode},
+        Op,
+    };
+    use credentials_core::store::agent_moves::{
+        fixtures::{self, AGENT},
+        SourceWork,
+    };
+    let barrier = Arc::new(Barrier::new(2));
+    let rig = Rig::new(
+        vec![
+            Step::Blocked(
+                barrier.clone(),
+                HttpResponse {
+                    status: 201,
+                    body: serde_json::to_vec(&conversion("managed-app")).unwrap(),
+                },
+            ),
+            installation_for("managed-app"),
+        ],
+        false,
+    );
+    rig.store
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    let body = create_body(CODE, AGENT, None);
+    let mut call = spawn_route(&rig, body);
+    tokio::select! {
+        _ = rig.http.pending.notified() => {}
+        _ = &mut call => panic!("admin returned before exchanging the code"),
+    }
+    let request = fixtures::request(Op::Prepare, fixtures::CUT, json!({}));
+    let lock = &rig.admin.github_apps.agent_app_writes;
+    assert!(lock.busy(AGENT));
+    let refused: ErrorBody = credentials_core::store::agent_moves::busy_refusal(
+        lock.begin_prepare(vec![AGENT.into()], fixtures::CUT)
+            .err()
+            .unwrap()
+            .into_iter()
+            .map(|(agent, reason)| reason.to_refusal_entry(&agent))
+            .collect(),
+    );
+    assert_eq!(refused.code, RefusalCode::Busy);
+    assert_eq!(
+        refused.detail.unwrap()["refs"][0]["reason_code"],
+        "github_app_creation"
+    );
+    barrier.wait().await;
+    let (frame, bytes) = call.await.unwrap();
+    assert_result(
+        (frame, serde_json::from_slice(&bytes).unwrap()),
+        created("managed-app"),
+    );
+    assert!(!lock.busy(AGENT));
+    assert_eq!(
+        rig.call(&move_fixture_app_op("admin.github_app_install_check"))
+            .await
+            .1["result"]["status"],
+        "installed"
+    );
+    let SourceWork::Items(items) = rig.store.agent_move_begin_prepare(&request).unwrap() else {
+        panic!("first prepare");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].agent, AGENT);
+}
+
+#[tokio::test]
+async fn github_app_move_defers_unrelated_conversion_until_receiving_cut_aborts() {
+    use cortexkit_role_agent_data::Op;
+    use credentials_core::store::agent_moves::{fixtures, SourceWork};
+    let (_surface, source, _db, _root) = crate::tests::tmp_surface_with_store(158);
+    let rig = Rig::new(vec![reply(201, conversion("managed-app"))], false);
+    source
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    rig.store
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    fixtures::provision(&source);
+    let prepare = fixtures::request(Op::Prepare, fixtures::CUT, json!({}));
+    let SourceWork::Items(items) = source.agent_move_begin_prepare(&prepare).unwrap() else {
+        panic!("first prepare");
+    };
+    let import = fixtures::request(Op::Import, fixtures::CUT, json!({}));
+    rig.store.agent_move_import(&import, &items).unwrap();
+    let body = create_body(CODE, fixtures::OTHER_AGENT, None);
+    let (frame, refusal) = rig.call(&body).await;
+    assert_eq!(frame, FrameType::Error);
+    assert!(refusal.to_string().contains("invalid_state/permanent"));
+    assert!(refusal.to_string().contains(fixtures::CUT));
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+
+    let abort = fixtures::request(Op::Abort, fixtures::CUT, json!({}));
+    rig.store.agent_move_finish_local(&abort).unwrap();
+    assert_result(rig.call(&body).await, created("managed-app"));
+    assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
+}
+
+fn move_fixture_app_op(op: &str) -> String {
+    json!({"op":op,"v":1,"agent":credentials_core::store::agent_moves::fixtures::AGENT}).to_string()
+}
+
+#[tokio::test]
+async fn github_app_create_and_rotate_work_on_a_non_home_fleet_vault() {
+    use credentials_core::store::agent_moves::fixtures::AGENT;
+    let mut steps = vec![reply(201, conversion("managed-app"))];
+    steps.extend(put_steps(reply(200, json!({}))));
+    steps.push(installation_for("managed-app"));
+    steps.extend(put_steps(reply(200, json!({}))));
+    steps.push(reply(200, json!({})));
+    let rig = Rig::new(steps, true);
+    rig.db
+        .execute_batch(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES
+        ('federation.self_member', 'fed-computer:11111111111111111111111111111111', 0),
+        ('secrets.home_member', 'fed-computer:22222222222222222222222222222222', 0);",
+        )
+        .unwrap();
+    assert_eq!(
+        rig.call(&create_body(CODE, AGENT, Some(SLOT))).await.0,
+        FrameType::Error
+    );
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+    rig.db
+        .execute(
+            "UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        rig.call(&move_fixture_app_op("admin.github_app_manifest_prepare"))
+            .await
+            .1["result"]["status"],
+        "absent"
+    );
+    assert_eq!(
+        rig.call(&create_body(CODE, AGENT, Some(SLOT))).await.1["result"]["outcome"],
+        "created"
+    );
+    assert_eq!(
+        rig.call(&move_fixture_app_op("admin.github_app_install_check"))
+            .await
+            .1["result"]["status"],
+        "installed"
+    );
+    let before = relay_state(&rig).current().clone();
+    rig.http
+        .rotation
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_result(
+        rig.call(ROTATE).await,
+        json!({"slug":"managed-app","repeated_put":false}),
+    );
+    let after = relay_state(&rig);
+    assert!(after.current().expose() != before.expose());
+    assert!(after.pending().is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn github_app_confirmed_conversion_is_saved_even_when_the_budget_just_elapsed() {
+    use credentials_core::store::agent_moves::fixtures::AGENT;
     let rig = Rig::new(vec![], false);
     let app = read_conversion(
         &serde_json::to_vec(&conversion("confirmed-app")).unwrap(),
@@ -2008,7 +2180,14 @@ async fn github_app_confirmed_conversion_is_saved_even_when_the_budget_just_elap
             &rig.engine,
             rig.http.as_ref(),
             Instant::now(),
-            AGENT,
+            (
+                AGENT,
+                rig.admin
+                    .github_apps
+                    .agent_app_writes
+                    .begin_create(AGENT)
+                    .unwrap(),
+            ),
             None,
             app,
         )

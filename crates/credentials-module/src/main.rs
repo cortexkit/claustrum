@@ -53,8 +53,12 @@ macro_rules! sync_worker_modules {
         $($visibility mod $name;)*
     };
 }
+mod agent_move;
+mod agent_move_door;
+mod agent_move_writes;
 mod federation;
 mod fleet_ops;
+mod github_app_present;
 mod github_installations;
 mod health_check;
 mod health_summary;
@@ -259,6 +263,7 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
         "credential.installation_repositories",
         "List GitHub App repositories",
     ),
+    (github_app_present::OP, "Check whether a GitHub App is here"),
     (github_installations::TOKEN, "Create a GitHub clone token"),
     ("policy.request_action", "Request approval for a bot action"),
     ("policy.approve_action", "Approve a bot action"),
@@ -655,6 +660,7 @@ struct RouteEpochs(
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
     #[cfg(test)] recovery_file_route::FileHooks,
+    agent_move::MoveBinds,
     Arc<Semaphore>,
 );
 
@@ -675,6 +681,7 @@ impl Default for RouteEpochs {
             Default::default(),
             #[cfg(test)]
             Default::default(),
+            Default::default(),
             Arc::new(Semaphore::new(1)),
         )
     }
@@ -684,6 +691,11 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
+    fn move_binds(&self) -> &agent_move::MoveBinds {
+        let Self(.., moves, _) = self;
+        moves
+    }
+
     fn try_acquire_kdf_permit(&self) -> Option<OwnedSemaphorePermit> {
         let Self(.., permits) = self;
         Arc::clone(permits).try_acquire_owned().ok()
@@ -785,6 +797,7 @@ impl RouteEpochs {
     }
 
     fn remove(&self, channel: u16) {
+        self.move_binds().remove(channel);
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
@@ -1533,6 +1546,7 @@ async fn build_surface(
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
     let data_dir = &resolver_config.data_dir;
+    store.catalog_trust().set_vault_dir(data_dir);
     let heal_detail = store
         .heal_recovery(data_dir, RecoveryChangeActor::Vault)
         .err()
@@ -1919,6 +1933,16 @@ async fn handle_frame(
             // response egresses on the route lane, never the control lane.
             let route = egress.route.clone();
             let admin = Arc::clone(admin);
+            if let Some(admitted) = routes
+                .move_binds()
+                .admitted(frame.header.channel, frame.header.epoch)
+            {
+                let surface = Arc::clone(surface);
+                tokio::spawn(async move {
+                    let _ = agent_move::serve(frame, route, surface, admin, admitted).await;
+                });
+                return Ok(true);
+            }
             let mut request = RouteRequest::decode(frame);
             if let Some(method) = request
                 .body
@@ -2092,6 +2116,7 @@ async fn handle_control_request(
         ModuleControlRequest::RouteBind {
             route_channel,
             epoch,
+            target,
             identity,
             principal,
             scope,
@@ -2168,6 +2193,9 @@ async fn handle_control_request(
             if identity.harness.starts_with("fed-phone:") {
                 tracing::info!(target: "routes", route_channel, production_build = peer.peer_build.as_deref() == Some("production"), "phone route bound");
             }
+            routes
+                .move_binds()
+                .bind(route_channel, epoch, &target, &principal, scope.is_none());
             let admin = Arc::clone(admin);
             blocking_task(move || {
                 admin.record_connector_bind(
@@ -2236,151 +2264,6 @@ async fn handle_control_request(
     Ok(())
 }
 
-const MAX_DOCTOR_HEALTH_IDS: usize = 3;
-const HEALTH_LOGIN_TEMPLATE: &str = "ck auth login --provider <provider> --id <id> --replace";
-
-fn health_login_command(id: &str) -> Option<String> {
-    health_summary::login_command(id, health_summary::command_id(id)?)
-}
-
-fn append_health_ids(
-    detail: &mut String,
-    ids: &[String],
-    shown: usize,
-    total: usize,
-    sanitize: fn(&str) -> String,
-) {
-    if shown == 0 {
-        return;
-    }
-    detail.push_str(": ");
-    for (i, id) in ids.iter().take(shown).enumerate() {
-        if i > 0 {
-            detail.push_str(", ");
-        }
-        detail.push_str(&sanitize(id));
-    }
-    if shown < total {
-        detail.push_str(&format!(" and {} more", total - shown));
-    }
-}
-
-fn health_action_count(n: usize, compact_counts: bool) -> String {
-    if compact_counts && n > 9999 {
-        "9999+".to_string()
-    } else {
-        n.to_string()
-    }
-}
-
-fn needs_action_summary(health: &credentials_core::health::VaultHealth) -> String {
-    use health_summary::{fits, summary_id};
-
-    let render = |login_ids, corrupt_ids, command: &str, command_count, compact_counts| {
-        let mut summary = String::new();
-        if health.corrupt > 0 {
-            let count = health_action_count(health.corrupt, compact_counts);
-            let subject = if health.corrupt == 1 {
-                "credential"
-            } else {
-                "credentials"
-            };
-            summary.push_str(&format!(
-                "{count} {subject} can't be read and must be added again"
-            ));
-            append_health_ids(
-                &mut summary,
-                &health.corrupt_ids,
-                corrupt_ids,
-                health.corrupt,
-                summary_id,
-            );
-            summary.push('.');
-        }
-        if health.needs_reauth > 0 {
-            if !summary.is_empty() {
-                summary.push(' ');
-            }
-            let count = health_action_count(health.needs_reauth, compact_counts);
-            let (subject, scope) = if health.needs_reauth == 1 {
-                ("login needs", "it")
-            } else {
-                ("logins need", "each one")
-            };
-            if command_count > 0 {
-                summary.push_str(&format!("Sign in again ({count} logins)"));
-                if command_count < health.needs_reauth {
-                    summary.push_str(". ck doctor lists the others");
-                }
-                summary.push_str(&format!(": `{command}`"));
-                return summary;
-            }
-            summary.push_str(&format!("{count} {subject} signing in again"));
-            append_health_ids(
-                &mut summary,
-                &health.needs_reauth_ids,
-                login_ids,
-                health.needs_reauth,
-                summary_id,
-            );
-            summary.push_str(&format!(
-                ". Signing in again usually fixes {scope}: run `{command}`"
-            ));
-        }
-        summary
-    };
-    let login_ids = health.needs_reauth_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
-    let corrupt_ids = health.corrupt_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
-    let mut commands: Vec<_> = health
-        .needs_reauth_ids
-        .iter()
-        .take(login_ids)
-        .filter_map(|id| health_login_command(id))
-        .collect();
-    if health.needs_reauth > 1 {
-        commands.retain(|cmd| fits(&render(0, 0, cmd, 1, false)));
-        for n in (1..=commands.len()).rev() {
-            let spans = commands[..n].join("`; `");
-            for shown in (0..=corrupt_ids).rev() {
-                let summary = render(0, shown, spans.as_str(), n, false);
-                if fits(&summary) {
-                    return health_summary::with_token_end(&summary, health).unwrap_or(summary);
-                }
-            }
-        }
-    }
-    let command = commands
-        .first()
-        .map_or(HEALTH_LOGIN_TEMPLATE, String::as_str);
-    if health.token_ends_soon > 0 {
-        let full = render(login_ids, corrupt_ids, command, 0, false);
-        if let Some(summary) = health_summary::with_token_end(&full, health) {
-            return summary;
-        }
-    }
-    // Drop corrupt ids before login ids. Prefer the actual command to an id
-    // list, but try the list again if a template is the only command that fits.
-    let id_counts = (0..=corrupt_ids)
-        .rev()
-        .map(|shown| (login_ids, shown))
-        .chain((0..login_ids).rev().map(|shown| (shown, 0)));
-    for (login_ids, corrupt_ids) in id_counts {
-        let summary = render(login_ids, corrupt_ids, command, 0, false);
-        if fits(&summary) {
-            return summary;
-        }
-    }
-    if !commands.is_empty() {
-        for shown in (0..=login_ids).rev() {
-            let summary = render(shown, 0, HEALTH_LOGIN_TEMPLATE, 0, false);
-            if fits(&summary) {
-                return summary;
-            }
-        }
-    }
-    render(0, 0, HEALTH_LOGIN_TEMPLATE, 0, true)
-}
-
 /// A read-surface request body: `{ "method": "...", "params": { ... } }`.
 #[derive(Deserialize)]
 struct ReadRequest {
@@ -2438,6 +2321,7 @@ impl std::fmt::Debug for ReadRequest {
                 | callosum_fleet::DELIVER
                 | policy_token::OP_POLICY_TOKEN
                 | policy_token::OP_INSTALLATION_REPOSITORIES
+                | github_app_present::OP
                 | github_installations::TOKEN
                 | recovery_passkey_route::SEAL
                 | secret_phone::OP_PASSKEY_SEAL_PHONE
@@ -4319,6 +4203,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
             "secret-use-query/v1".to_owned(),
             "secret-use-credential/v1".to_owned(),
+            "token-key-local-create/v1".to_owned(),
+            "connect-ref-bound/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
@@ -4328,6 +4214,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
+            cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4553,6 +4440,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },
@@ -4871,7 +4759,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
-    }])
+     }, agent_move::provider_role()])
     // Empty AND explicit. This module consumes no other module's surface, and an empty
     // `consumes` is the tripwire that says so: a capability arriving here later has to
     // pass through this line.
@@ -5003,6 +4891,7 @@ mod tests {
     include!("secret_flow_contract_tests.rs");
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
+    include!("../tests/support/shared_login_copies.rs");
     include!("federation/long_lived_remote_tests.rs");
     mod consumer_condition_tests {
         include!("../tests/fixtures/login_conditions_producer.rs");
@@ -5225,6 +5114,8 @@ mod tests {
                 "caller-attestation/v1",
                 "secret-use-query/v1",
                 "secret-use-credential/v1",
+                "token-key-local-create/v1",
+                "connect-ref-bound/v1",
                 "approval-key-rsa/v1",
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
@@ -5233,6 +5124,7 @@ mod tests {
                 "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
+                "agent-data/v1",
             ]
         );
     }
@@ -5298,6 +5190,7 @@ mod tests {
             manifest::OP_BOT_GRANTS_WATCH,
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
+            github_app_present::OP,
             broker_action::OP_REQUEST_ACTION,
             "federation.manifest_latest",
             "federation.manifest_watch",
@@ -5334,6 +5227,7 @@ mod tests {
                     | manifest::OP_BOT_GRANTS_WATCH
                     | policy_token::OP_POLICY_TOKEN
                     | policy_token::OP_INSTALLATION_REPOSITORIES
+                    | github_app_present::OP
                     | "federation.manifest_latest"
                     | "federation.manifest_watch"
             ) {
@@ -5475,6 +5369,7 @@ mod tests {
                 "credential.installation_repositories",
                 "List GitHub App repositories",
             ),
+            (github_app_present::OP, "Check whether a GitHub App is here"),
             (
                 "credential.installation_token",
                 "Create a GitHub clone token",
@@ -18045,7 +17940,7 @@ mod tests {
              `ck auth login --provider <provider> --id <id> --replace`",
         );
         let long_login = format!("oauth:anthropic:{long}");
-        assert!(health_login_command(&long_login).is_some());
+        assert!(health_summary::health_login_command(&long_login).is_some());
         assert_health_summary(
             &action_health(&[&long_login], &[]),
             None,
@@ -24465,6 +24360,8 @@ mod tests {
     ///             local store (login list or manifest report): fixed text, member or
     ///             home id and generation/sequence integers only; never the value
     ///   warn!     hub login pairing removal failed: fixed retry text only
+    ///   warn!     shared login listed without its unusable server address: home member
+    ///             id and validated credential id, once per login; never the address
     ///   error!    hub login writer for a recipient stopped and restarted: fixed text
     ///             and member id only
     ///   info!     login-sharing config apply recovered: path and fixed text only
@@ -24606,7 +24503,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 60, 0),
+            (3, 4, 1, 61, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24782,6 +24679,7 @@ mod tests {
             ("debug".into(), "target: \"federation\", home = %aad.home, %id, \"hub login row rejected; existing row unchanged\"".into()),
             ("warn".into(), "target: \"federation\", \"hub login pairing removal failed; retrying\"".into()),
             ("warn".into(), "target: \"federation\", %home, \"hub login pairing removal failed; retrying\"".into()),
+            ("warn".into(), "target: \"federation\", %home, %id, \"shared login carries an unusable server address; listed without it\"".into()),
             ("warn".into(), "target: \"federation\", %home, generation = generation.get(), accepted = state.generation.get(), \"hub login list older than the accepted one; dropped\"".into()),
             ("warn".into(), "target: \"federation\", %home, \"hub login apply failed; retrying\"".into()),
         ]);

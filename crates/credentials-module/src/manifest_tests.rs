@@ -13,6 +13,8 @@ use subc_protocol::{Flags, Priority, PROTOCOL_VERSION};
 
 use crate::tests::federation_fixture_support as federation_support;
 
+#[path = "github_app_present_tests.rs"]
+mod github_app_present_tests;
 #[path = "policy_reads_tests.rs"]
 mod policy_reads;
 

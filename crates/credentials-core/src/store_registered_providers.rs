@@ -569,7 +569,7 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 80);
+        assert_eq!(newest_migration_version(), 82);
         let mut after = snapshot(&store);
         assert_eq!(
             after.0.len(),
@@ -961,7 +961,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 80);
+        assert_eq!(newest_migration_version(), 82);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

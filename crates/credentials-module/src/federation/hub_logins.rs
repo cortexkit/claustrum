@@ -3,7 +3,8 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use credentials_core::{
     federation::{
-        keep_valid_home_person_id, validate_remote_watch_row, RemoteHomeState, RemoteWatchRow,
+        keep_valid_home_person_id, keep_valid_home_resource, validate_remote_watch_row,
+        RemoteHomeState, RemoteWatchRow,
     },
     hub_counters::HubGeneration,
     kem,
@@ -87,11 +88,16 @@ pub(super) struct Login {
     provider_ids: Option<Vec<String>>,
     detected_plan: Option<DetectedPlan>,
     home_version: u64,
-    #[serde(default, deserialize_with = "present_condition")]
+    #[serde(default, deserialize_with = "present_value")]
     condition: Option<Value>,
+    /// Kept as raw JSON so that a value of the wrong type drops only this member and
+    /// not the whole list.
+    #[serde(default, deserialize_with = "present_value")]
+    resource: Option<Value>,
 }
 
-fn present_condition<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
+/// Keep a member that is present as `null` distinct from one that is absent.
+fn present_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(de).map(Some)
 }
 
@@ -119,6 +125,9 @@ fn decode_condition(value: Value) -> Result<Condition, StoreOpError> {
 pub(super) struct Snapshot {
     pub(super) rows: Vec<RemoteWatchRow>,
     pub(super) retained_ids: Vec<String>,
+    /// Applied rows whose server address was unusable and left out. Only ids are kept:
+    /// an address can hold a workspace name, so it must not reach a log.
+    pub(super) dropped_resources: BTreeSet<String>,
 }
 
 pub(super) fn decode_rows(
@@ -129,6 +138,7 @@ pub(super) fn decode_rows(
     let mut ids = BTreeSet::new();
     let mut rows = Vec::new();
     let mut retained_ids = Vec::new();
+    let mut dropped_resources = BTreeSet::new();
     for login in logins {
         if login.state == RemoteHomeState::Corrupt || !ids.insert(login.credential_id.clone()) {
             return None;
@@ -143,8 +153,15 @@ pub(super) fn decode_rows(
             detected_plan: login.detected_plan,
             home_version: login.home_version,
             condition: None,
+            resource: login
+                .resource
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         };
         keep_valid_home_person_id(&mut row);
+        let not_text = login.resource.is_some() && row.resource.is_none();
+        let resource_dropped = keep_valid_home_resource(&mut row) || not_text;
         let result = login
             .condition
             .map(decode_condition)
@@ -157,8 +174,15 @@ pub(super) fn decode_rows(
             rejected(&row.credential_id, &error);
             retained_ids.push(row.credential_id);
         } else {
+            if resource_dropped {
+                dropped_resources.insert(row.credential_id.clone());
+            }
             rows.push(row);
         }
     }
-    Some(Snapshot { rows, retained_ids })
+    Some(Snapshot {
+        rows,
+        retained_ids,
+        dropped_resources,
+    })
 }

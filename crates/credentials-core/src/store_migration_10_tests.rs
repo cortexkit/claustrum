@@ -1174,6 +1174,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     );
     let mut after = every_table_row(&store.store);
     remove_grant_revocation_additions(&mut after);
+    remove_agent_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1376,6 +1377,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         let mut after = every_table_row(&copy);
         remove_grant_revocation_additions(&mut after);
+        remove_agent_move_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1568,6 +1570,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
     remove_grant_revocation_additions(&mut after);
+    remove_agent_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1656,6 +1659,12 @@ fn remove_grant_revocation_additions(tables: &mut TableRows) {
         for row in tables.get_mut(table).unwrap() {
             assert_eq!(row.pop(), Some(Value::Text("legacy_unproved".into())));
         }
+    }
+}
+
+fn remove_agent_move_additions(tables: &mut TableRows) {
+    for table in ["agent_move_refs", "agent_moves"] {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
 }
 
@@ -3149,14 +3158,11 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         "agent secrets must carry the this-computer-only mark"
     );
     assert!(
-        columns_of(&store, "remote_records").ends_with(&[column(
-            "person_id",
-            "TEXT",
-            false,
-            None,
-            false
-        )]),
-        "shared login copies may carry a person ID reported by their home"
+        columns_of(&store, "remote_records").ends_with(&[
+            column("person_id", "TEXT", false, None, false),
+            column("resource", "TEXT", false, None, false),
+        ]),
+        "shared login copies may carry a person ID and a server address reported by their home"
     );
 
     // The state vocabulary is DRIVEN rather than read off the DDL text: a CHECK

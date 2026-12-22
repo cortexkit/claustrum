@@ -119,7 +119,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
-| `verify-audit` | Check the audit log hasn't been altered | `ck auth verify-audit` |
+| `verify-audit` | Check the audit chain; add `--store` to also run SQLite `quick_check` on the same live snapshot | `ck auth verify-audit [--store]` |
 
 ## Troubleshooting
 

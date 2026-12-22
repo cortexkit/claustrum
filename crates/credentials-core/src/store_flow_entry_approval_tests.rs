@@ -2,9 +2,9 @@ use super::*;
 use crate::agent_secret::{ApprovalItem, SecretPut, USE_ENVELOPE_TAG};
 use crate::secret::SecretString;
 use crate::store::{
-    taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp,
-    DesktopBatchCheck, DesktopBatchItem, GrantOperation, PhoneOperation, SelectorKind,
-    TokenKeyWriteMode,
+    flow_entries::connect_binding, taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck,
+    DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem, GrantOperation, PhoneOperation,
+    SelectorKind, TokenKeyWriteMode,
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
@@ -1349,7 +1349,11 @@ fn bind_audits(store: &EncryptedStore) -> Vec<audit::AuditEntry> {
         .collect()
 }
 
-fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
+fn try_connect_api_key(
+    store: &EncryptedStore,
+    id: &str,
+    reference: &str,
+) -> Result<(), StoreOpError> {
     store
         .create_login_key_with_connect_ref(
             PROVIDER_CATALOG,
@@ -1360,7 +1364,11 @@ fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
             None,
             crate::admin_approval::ApprovalGuard::EXEMPT,
         )
-        .unwrap();
+        .map(|_| ())
+}
+
+fn connect_api_key(store: &EncryptedStore, id: &str, reference: &str) {
+    try_connect_api_key(store, id, reference).unwrap();
 }
 
 #[test]
@@ -1429,9 +1437,73 @@ fn flow_entry_binding_first_matching_creation_pins_every_approved_grant() {
     expected.sort_unstable();
     assert_eq!(hashes, expected);
 
-    connect_api_key(&store, "apikey:openai:second", reference);
+    let audit = store.audit_tip().unwrap();
+    assert!(matches!(
+        try_connect_api_key(&store, "apikey:openai:second", reference),
+        Err(StoreOpError::ConnectRefBound)
+    ));
+    assert!(matches!(
+        store.meta("apikey:openai:second"),
+        Err(StoreOpError::NotFound)
+    ));
+    assert_eq!(store.audit_tip().unwrap(), audit);
     assert_eq!(binding(&store, key, reference), Some(pin));
     assert_eq!(bind_audits(&store), rows);
+}
+
+#[test]
+fn connect_ref_bound_precedes_exists_even_when_key_needs_reauth() {
+    let (_root, store) = setup("connect-ref-exists");
+    let id = "apikey:openai:existing";
+    connect_api_key(&store, id, "card");
+    store.mark_needs_reauth_retaining_intent(id).unwrap();
+    assert!(matches!(
+        try_connect_api_key(&store, id, "card"),
+        Err(StoreOpError::ConnectRefBound)
+    ));
+    assert!(matches!(
+        try_connect_api_key(&store, id, "other"),
+        Err(StoreOpError::AlreadyExists)
+    ));
+}
+
+#[test]
+fn connect_ref_bound_racing_saves_commit_only_one_key() {
+    let (_root, store) = setup("connect-ref-race");
+    let before = store.read_audit(None).unwrap().len();
+    let barrier = std::sync::Barrier::new(2);
+    let save = |id| {
+        barrier.wait();
+        (id, try_connect_api_key(&store, id, "card"))
+    };
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| save("apikey:openai:a"));
+        let b = scope.spawn(|| save("apikey:openai:b"));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let pin = binding(&store, "openai", "card").unwrap();
+    for (id, result) in results {
+        if id == pin.id {
+            result.unwrap();
+            assert_eq!(pin.incarnation, store.credential_incarnation(id).unwrap());
+        } else {
+            assert!(matches!(result, Err(StoreOpError::ConnectRefBound)));
+            assert!(matches!(store.meta(id), Err(StoreOpError::NotFound)));
+        }
+    }
+    assert_eq!(store.read_audit(None).unwrap().len(), before + 1);
+}
+
+#[test]
+fn connect_ref_bound_non_flow_keys_do_not_claim_a_reference() {
+    let (_root, store) = setup("connect-ref-non-flow");
+    connect_api_key(&store, "apikey:kagi:one", "card");
+    connect_api_key(&store, "apikey:kagi:two", "card");
+    assert!(binding(&store, "kagi", "card").is_none());
+    assert!(matches!(
+        try_connect_api_key(&store, "apikey:kagi:one", "card"),
+        Err(StoreOpError::AlreadyExists)
+    ));
 }
 
 #[test]
@@ -1533,7 +1605,7 @@ fn flow_entry_approval_source_conflicts_and_explicit_credential_overrides_unboun
     assert_ne!(connect["request_id"], conflict["request_id"]);
     assert_eq!(
         plan(&store, &connect).summary(),
-        "Allow the automation release watcher to use the OpenAI (API Key) key connected on this card."
+        "Allow the automation release watcher to use the OpenAI (API Key) key you connect to it."
     );
     approve(&store, &connect);
     assert_eq!(
@@ -1649,25 +1721,120 @@ fn flow_entry_approval_bound_pair_keeps_its_source_during_reapproval() {
     );
 }
 
-#[test]
-fn flow_entry_binding_keeps_the_first_pin_even_after_removal() {
+fn connect_status(store: &EncryptedStore, flow: &FlowIdentity) -> Value {
+    store
+        .flow_install_status(&flow.install_id, flow.version, &flow.code_hash, || NOW)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn connect_ref_bound_reuses_dead_binding_without_moving_old_grants() {
     let (_root, store) = setup("flow-entry-bind-deleted");
     let key = "openai";
     let id = row(key).default_id;
-    let pending = request(&store, &call(key, "/apps"), &provider(key, Some("card")));
+    let selector = provider(key, Some("card"));
+    let original = call(key, "/apps");
+    approve(&store, &request(&store, &original, &selector));
+    let mut filed_early = call(key, "/apps");
+    filed_early.flow.install_id = "early".into();
+    let pending = request(&store, &filed_early, &selector);
     connect_api_key(&store, id, "card");
     let first = binding(&store, key, "card").unwrap();
     store
         .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
         .unwrap();
-    connect_api_key(&store, id, "card");
-    assert_ne!(store.credential_incarnation(id).unwrap(), first.incarnation);
-    assert_eq!(binding(&store, key, "card"), Some(first));
+
+    let ended =
+        json!({"items":[{"kind":"connect","name":original.name,"state":"ended","bound":true}]});
+    assert_eq!(connect_status(&store, &original.flow), ended);
+    let mut filed_after_removal = call(key, "/apps");
+    filed_after_removal.flow.install_id = "after-removal".into();
+    approve(&store, &request(&store, &filed_after_removal, &selector));
     assert_eq!(
-        refusal(&store, &pending),
-        EntryFlowError::CredentialReplaced.body()
+        connect_status(&store, &filed_after_removal.flow),
+        json!({"items":[{"kind":"connect","name":original.name,"state":"pending"}]})
     );
-    assert!(bind_audits(&store).is_empty());
+
+    connect_api_key(&store, id, "card");
+    let second = binding(&store, key, "card").unwrap();
+    assert_eq!(
+        second.incarnation,
+        store.credential_incarnation(id).unwrap()
+    );
+    assert_ne!(second.incarnation, first.incarnation);
+    assert!(!second.replaced);
+    approve(&store, &pending);
+    let granted =
+        json!({"items":[{"kind":"connect","name":original.name,"state":"granted","bound":true}]});
+    assert_eq!(connect_status(&store, &filed_early.flow), granted);
+    assert_eq!(connect_status(&store, &filed_after_removal.flow), granted);
+    assert_eq!(connect_status(&store, &original.flow), ended);
+    assert_eq!(
+        store
+            .use_flow_entry(
+                &release_call(&original, key, "/apps"),
+                PROVIDER_CATALOG,
+                || NOW
+            )
+            .await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+    assert_eq!(
+        store
+            .use_flow_entry(
+                &release_call(&filed_early, key, "/apps"),
+                PROVIDER_CATALOG,
+                || NOW
+            )
+            .await
+            .unwrap()["status"],
+        "released"
+    );
+    assert_eq!(bind_audits(&store).len(), 3);
+}
+
+#[test]
+fn connect_ref_bound_replacement_preserves_only_carried_bindings() {
+    let (_root, store) = setup("connect-ref-replace");
+    let key = "openai";
+    let id = row(key).default_id;
+    let approval = call(key, "/apps");
+    approve(
+        &store,
+        &request(&store, &approval, &provider(key, Some("card"))),
+    );
+    connect_api_key(&store, id, "card");
+    let next = record(CredentialKind::ApiKey, b"next fixture");
+    let plan = store.plan_flow_pin_carry(id, Some(&next)).unwrap().unwrap();
+    store
+        .replace_login_key_reviewed(id, &next, "conn-7", None, &[], Some(&plan))
+        .unwrap();
+    assert!(matches!(
+        try_connect_api_key(&store, "apikey:openai:other", "card"),
+        Err(StoreOpError::ConnectRefBound)
+    ));
+    assert_eq!(
+        connect_status(&store, &approval.flow)["items"][0]["state"],
+        "granted"
+    );
+
+    let next = record(CredentialKind::ApiKey, b"third fixture");
+    store
+        .replace_login_key_reviewed(id, &next, "conn-7", None, &[], None)
+        .unwrap();
+    assert_eq!(
+        connect_status(&store, &approval.flow)["items"][0]["state"],
+        "ended"
+    );
+    connect_api_key(&store, "apikey:openai:other", "card");
+    assert_eq!(
+        binding(&store, key, "card").unwrap().id,
+        "apikey:openai:other"
+    );
+    assert_eq!(
+        connect_status(&store, &approval.flow)["items"][0]["state"],
+        "ended"
+    );
 }
 
 #[test]

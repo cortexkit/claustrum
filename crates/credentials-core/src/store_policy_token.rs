@@ -621,6 +621,11 @@ fn policy_token_action_kind_must_belong_to_the_matching_carried_definition() {
 }
 
 pub(super) fn serving_role(conn: &Connection) -> Result<(), PolicyTokenError> {
+    if super::fleet_records::secrets::permission_mode_is_fleet(conn)
+        .map_err(|_| PolicyTokenError::StoreError)?
+    {
+        return Ok(());
+    }
     match secret_home_role_conn(conn) {
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(()),
         SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {

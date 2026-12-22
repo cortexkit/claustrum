@@ -82,8 +82,10 @@ pub(crate) fn machine_state_path(
 
 // This is the account CLI's enrollment pointer, not signing authority. Its public
 // half and optional vault id must agree with the newest live vault machine key.
+// `ck account` owns this file and adds members in its own releases, so members this
+// reader doesn't use are ignored: refusing one would stop every account token on a
+// computer that signed in with a newer `ck account`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Machine {
     account: String,
     key_id: Option<String>,

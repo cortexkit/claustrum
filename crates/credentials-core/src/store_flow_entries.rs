@@ -465,14 +465,61 @@ impl EncryptedStore {
                 != Some(pin))
     }
 
-    /// Binds approved connect grants to a newly created entry. `reference` is the
-    /// install card's `connect_ref` that the creating request carried: the first
-    /// flow-usable entry of that provider created with it is pinned, and a later
-    /// entry with the same reference never is. Call it after inserting the new
-    /// credential, inside the same transaction, before committing. `key.create`
-    /// and key-mode `login.start` use it to create a credential; `key.deposit`
-    /// also records the consumed deposit id in that transaction. Replacements
-    /// and writes without a reference never call it.
+    pub(in crate::store) fn live_connect_binding(
+        &self,
+        conn: &Connection,
+        provider: &str,
+        reference: &str,
+    ) -> rusqlite::Result<Option<EntryPin>> {
+        match connect_binding(conn, provider, reference)? {
+            Some(pin) if !self.flow_pin_is_replaced(conn, &pin)? => Ok(Some(pin)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Advisory read for a key-mode login start. Another save can still win
+    /// after this read, so completion must check again in the write transaction.
+    pub fn login_key_connect_ref_bound(
+        &self,
+        catalog: ProviderCatalog<'_>,
+        id: &str,
+        reference: &str,
+    ) -> Result<bool, StoreOpError> {
+        self.store
+            .with_conn(|conn| {
+                self.new_flow_key_connect_ref_bound(
+                    conn,
+                    catalog,
+                    id,
+                    CredentialKind::ApiKey,
+                    reference,
+                )
+            })
+            .map_err(Into::into)
+    }
+
+    /// Call in the write transaction before checking whether the new id exists.
+    pub(super) fn new_flow_key_connect_ref_bound(
+        &self,
+        conn: &Connection,
+        catalog: ProviderCatalog<'_>,
+        id: &str,
+        kind: CredentialKind,
+        reference: &str,
+    ) -> rusqlite::Result<bool> {
+        let Some(provider) = FlowProvider::for_entry(catalog, id, kind)
+            .filter(|provider| provider.location().is_some())
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .live_connect_binding(conn, provider.key, reference)?
+            .is_some())
+    }
+
+    /// Pin a newly inserted entry after the live-binding check in the same
+    /// write transaction. Reusing a dead reference does not move older grants:
+    /// only grants without a pin are waiting for this key.
     pub(super) fn bind_created_flow_entry_in_tx(
         &self,
         tx: &Transaction<'_>,
@@ -489,14 +536,13 @@ impl EncryptedStore {
         else {
             return Ok(());
         };
-        let inserted = tx.execute(
+        tx.execute(
             "INSERT INTO flow_connect_bindings (provider, connect_ref, credential_id, incarnation, fingerprint) \
-             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(provider, connect_ref) DO NOTHING",
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(provider, connect_ref) DO UPDATE SET \
+             credential_id=excluded.credential_id, incarnation=excluded.incarnation, \
+             fingerprint=excluded.fingerprint, replaced=0",
             params![provider.key, reference, pin.id, pin.incarnation, pin.fingerprint],
         )?;
-        if inserted == 0 {
-            return Ok(());
-        }
 
         let mut stmt = tx.prepare(
             "UPDATE flow_entry_grants SET credential_id=?3, incarnation=?4, fingerprint=?5 \

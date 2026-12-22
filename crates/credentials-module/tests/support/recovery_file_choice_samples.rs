@@ -11,7 +11,7 @@ const KEEP_TIME: i64 = 1_800_000_000_001;
 const FILE_TIME: i64 = 1_800_000_000_002;
 const OPEN_TIME: i64 = 1_800_000_000_000;
 const EXPIRES: i64 = 1_800_000_600_000;
-const CREATE_PROMPT: &str = "Create a recovery key for this vault";
+const CREATE_PROMPT: &str = "Create a recovery key";
 const PASSKEY_PROMPT: &str = "Make a recovery file that your passkey opens";
 
 type Steps = Vec<Value>;

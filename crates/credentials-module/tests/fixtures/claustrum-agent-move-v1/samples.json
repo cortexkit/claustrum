@@ -1,0 +1,1354 @@
+{
+  "abort-after-import": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": [
+            {
+              "digest": "9c2953b83c6e417dda41b84f5764a0f3106b66444aa57e63b434f6edd5eeba2e",
+              "endOffset": 3831,
+              "format": "claustrum-agent/1",
+              "frozen": true,
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
+              "stream": "reserved:claustrum"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.export",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "at_cut"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.diverged",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "digest": "9c2953b83c6e417dda41b84f5764a0f3106b66444aa57e63b434f6edd5eeba2e",
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.import",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.abort",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.abort",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "aborted"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "aborted"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ],
+  "abort-before-import": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": [
+            {
+              "digest": "7737f05c9ce4c9e873be6e447354523e59b2423d1dc152b9c7e005fc13ff030a",
+              "endOffset": 3831,
+              "format": "claustrum-agent/1",
+              "frozen": true,
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
+              "stream": "reserved:claustrum"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.abort",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.abort",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "aborted"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "aborted"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ],
+  "archive-and-restore": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": [
+            {
+              "digest": "42e1636eaf500293ed60875787a17274ab871fb645f8ad35c193ccdda8cc4fec",
+              "endOffset": 3831,
+              "format": "claustrum-agent/1",
+              "frozen": true,
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
+              "stream": "reserved:claustrum"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.export",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "enforced": true
+        }
+      },
+      "request": {
+        "method": "agent_data.release",
+        "params": {
+          "archive": "cccccccccccccccccccccccccccccccc",
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "at_cut"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.diverged",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "digest": "42e1636eaf500293ed60875787a17274ab871fb645f8ad35c193ccdda8cc4fec",
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.import",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ],
+          "sourceCutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.activate",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ],
+          "sourceCutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "released"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "activated"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ],
+  "move-with-app": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": [
+            {
+              "digest": "14cc474a903f8acae32dbc81f7a7d6a10845f7e086345daa8a779fcf89d04393",
+              "endOffset": 3831,
+              "format": "claustrum-agent/1",
+              "frozen": true,
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
+              "stream": "reserved:claustrum"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.export",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "at_cut"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.diverged",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "digest": "14cc474a903f8acae32dbc81f7a7d6a10845f7e086345daa8a779fcf89d04393",
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.import",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.activate",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "enforced": true
+        }
+      },
+      "request": {
+        "method": "agent_data.release",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "holder": "test-holder",
+          "holderBox": "cccccccccccccccccccccccccccccccc",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "released"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "activated"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ],
+  "move-without-app": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": []
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": []
+        }
+      },
+      "request": {
+        "method": "agent_data.export",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "at_cut"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.diverged",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": []
+        }
+      },
+      "request": {
+        "method": "agent_data.import",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.activate",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "enforced": true
+        }
+      },
+      "request": {
+        "method": "agent_data.release",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "holder": "test-holder",
+          "holderBox": "cccccccccccccccccccccccccccccccc",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "released"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "activated"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ],
+  "restore-without-epoch": [
+    {
+      "reply": {
+        "result": {
+          "archive": true,
+          "external": false,
+          "formats": {
+            "reads": [
+              "claustrum-agent/1"
+            ],
+            "writes": {
+              "agent": "claustrum-agent/1"
+            }
+          },
+          "ref_kinds": [
+            "agent"
+          ],
+          "stores": [
+            {
+              "name": "github-app",
+              "sync_class": "agent"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.describe",
+        "params": {}
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "idle"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.busy",
+        "params": {
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "external": [],
+          "items": [
+            {
+              "digest": "6c1c62bcb765730ece8c593db3b5bbd17d02d4b96f3ffa96807aee30af786282",
+              "endOffset": 3831,
+              "format": "claustrum-agent/1",
+              "frozen": true,
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent",
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893",
+              "stream": "reserved:claustrum"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.prepare",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.export",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "enforced": true
+        }
+      },
+      "request": {
+        "method": "agent_data.release",
+        "params": {
+          "archive": "cccccccccccccccccccccccccccccccc",
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "refs": [
+            {
+              "state": "at_cut"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.diverged",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "items": [
+            {
+              "digest": "6c1c62bcb765730ece8c593db3b5bbd17d02d4b96f3ffa96807aee30af786282",
+              "dropped": {
+                "fleet_key_unavailable": 1
+              },
+              "endOffset": 3831,
+              "sessionRef": "b8f8aecd8bb1ee13b2b9a6f85c1c8893"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "agent_data.import",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ],
+          "sourceCutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {}
+      },
+      "request": {
+        "method": "agent_data.activate",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ],
+          "sourceCutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "side": "receiver"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "released"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "source"
+    },
+    {
+      "reply": {
+        "result": {
+          "step": "activated"
+        }
+      },
+      "request": {
+        "method": "agent_data.status",
+        "params": {
+          "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "refs": [
+            {
+              "ref": "agent_f1f2f3f4f5f6f7f8",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      "side": "receiver"
+    }
+  ]
+}

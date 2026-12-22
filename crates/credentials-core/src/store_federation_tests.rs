@@ -44,6 +44,7 @@ mod remote_watch {
             detected_plan: new.detected_plan,
             home_version: new.home_version,
             condition: None,
+            resource: None,
         }
     }
 
@@ -1319,6 +1320,119 @@ mod remote_watch {
             valid.identity.person_id.as_deref(),
             Some("person-synthetic-first")
         );
+    }
+
+    const ADDRESS: &str = "https://server.example.test:443/team%2fmcp";
+
+    fn mcp_row(id: &str, resource: Option<&str>) -> RemoteWatchRow {
+        let mut input = row(id);
+        input.refresh_adapter = Some("mcp".into());
+        input.resource = resource.map(str::to_owned);
+        input
+    }
+
+    #[test]
+    fn a_full_snapshot_sets_moves_and_clears_a_copy_server_address() {
+        let (_root, store) = rig("watch-mcp-address", 252);
+        let id = "oauth:mcp:server.example.test";
+        let apply = |resource: Option<&str>| full(&store, &[mcp_row(id, resource)]);
+        assert_eq!(apply(Some(ADDRESS)).inserted, 1);
+        assert_eq!(get(&store, id).mcp_resource(), Some(ADDRESS));
+        assert_eq!(apply(Some(ADDRESS)), RemoteWatchApplyResult::default());
+        let other = "https://server.example.test/other";
+        assert_eq!(apply(Some(other)).updated, 1);
+        assert_eq!(get(&store, id).mcp_resource(), Some(other));
+
+        // Retrying skipped inserts never replays an existing copy's older metadata.
+        let retry = store
+            .remote_watch_apply_audited(
+                HOME,
+                "pair",
+                &[mcp_row(id, Some(ADDRESS))],
+                RemoteWatchApplyMode::InsertOnly,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(retry, RemoteWatchApplyResult::default());
+        assert_eq!(get(&store, id).mcp_resource(), Some(other));
+
+        // A home too old to send the address leaves it unknown instead of outdated.
+        assert_eq!(apply(None).updated, 1);
+        assert_eq!(get(&store, id).mcp_resource(), None);
+        assert_eq!(apply(None), RemoteWatchApplyResult::default());
+        // The store applies the same rule as the decoder to a caller that skipped it.
+        assert_eq!(
+            apply(Some("http://server.example.test/")),
+            RemoteWatchApplyResult::default()
+        );
+        assert!(store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .all(|entry| !format!("{entry:?}").contains("server.example.test/")));
+    }
+
+    #[test]
+    fn a_token_read_and_an_operator_takeover_keep_a_copy_server_address() {
+        let (_root, store) = rig("watch-mcp-address-read", 251);
+        let id = "oauth:mcp:server.example.test";
+        let input = mcp_row(id, Some(ADDRESS));
+        assert_eq!(full(&store, std::slice::from_ref(&input)).inserted, 1);
+        let success = RemoteHomeSuccess {
+            home_version: input.home_version + 1,
+            refresh_adapter: input.refresh_adapter.clone(),
+            detected_plan: None,
+            identity: input.identity.clone(),
+            recheck_pending: false,
+        };
+        assert_eq!(
+            store
+                .remote_record_apply_success(id, &get(&store, id).incarnation, &success)
+                .unwrap(),
+            RemoteRecordWrite::Changed
+        );
+        assert_eq!(get(&store, id).mcp_resource(), Some(ADDRESS));
+        let kept = store.remote_convert_home_watch_audited(id, HOME).unwrap();
+        assert_eq!(kept.source, RemoteRecordSource::Operator);
+        assert_eq!(kept.mcp_resource(), Some(ADDRESS));
+        // A copy added by hand has never had a snapshot to take an address from.
+        let mut by_hand = new_remote("oauth:mcp:by-hand");
+        by_hand.refresh_adapter = Some("mcp".into());
+        assert_eq!(
+            store.remote_add_audited(&by_hand).unwrap().mcp_resource(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_store_from_before_server_addresses_reads_and_upgrades_its_copies_as_unknown() {
+        let (_root, sqlite) = sqlite("watch-mcp-address-behind", 250);
+        migrate_through_for_test(&sqlite, REMOTE_RESOURCE_SCHEMA_VERSION - 1).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([250; 32])).unwrap();
+        let mut by_hand = new_remote("oauth:mcp:server.example.test");
+        by_hand.refresh_adapter = Some("mcp".into());
+        let before = store.remote_add_audited(&by_hand).unwrap();
+        assert_eq!(before.mcp_resource(), None);
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO hub_login_homes \
+                     (home_member, generation, pairing_id, skipped_ids_json, reapply) \
+                     VALUES (?1, 5, 'pair', '[]', 0)",
+                    [HOME],
+                )
+            })
+            .unwrap();
+        let inventory = store.remote_inventory().unwrap();
+        assert_eq!(inventory[0].record, before);
+
+        EncryptedStore::migrate(&store.store).unwrap();
+        assert_eq!(store.remote_inventory().unwrap(), inventory);
+        // The next read of the list this vault already accepted applies it once more,
+        // because the older version could not store the addresses in it.
+        let home = store.hub_login_home_state(HOME).unwrap().unwrap();
+        assert!(home.reapply);
+        assert_eq!(home.generation.get(), 5);
     }
 
     #[test]
@@ -4092,7 +4206,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 80);
+    assert_eq!(newest_migration_version(), 82);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

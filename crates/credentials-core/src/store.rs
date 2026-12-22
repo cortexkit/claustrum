@@ -100,7 +100,9 @@ use grant_provenance::{grant_install_ms, GrantProvenance};
 mod charge_basis_store;
 #[path = "store_credentials.rs"]
 mod credentials;
-pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
+pub use charge_basis_store::{
+    charge_basis_inventory_read_only, CatalogCopyStamp, ChargeBasisInventory,
+};
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
@@ -109,7 +111,10 @@ const SECRET_PERMISSION_SCHEMA_VERSION: u32 = 77;
 const SECRET_THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 78;
 /// Shared login copies store the ChatGPT person id their home sent.
 const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 79;
-const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 80;
+/// Shared login copies store the exact MCP server address their home sent.
+pub const REMOTE_RESOURCE_SCHEMA_VERSION: u32 = 81;
+/// Card-made grants record their origin, and removals and their proofs are kept.
+const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 82;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -170,7 +175,8 @@ use audit_store::{
 };
 pub use audit_store::{
     auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_read_only,
-    verify_audit_chain_read_only,
+    verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
+    StoreVerification,
 };
 use credentials::{
     derived_account_id, normalize_record_identity, refuse_incoming_agent_ssh,
@@ -593,6 +599,9 @@ pub struct HomeWatchCandidate {
     pub identity: RecordIdentity,
     pub detected_plan: Option<crate::plan_detection::DetectedPlan>,
     pub condition: Option<Condition>,
+    /// The exact stored server address of a generic MCP login; `None` for every other
+    /// login, whose address a receiving vault derives from its own catalog.
+    pub resource: Option<String>,
     is_refreshable: bool,
 }
 
@@ -1010,6 +1019,7 @@ pub enum StoreOpError {
     ConditionHomeOwned,
     /// A create was attempted for an id that already exists (create-only default).
     AlreadyExists,
+    ConnectRefBound,
     /// An MCP login tried to use an id already bound to another resource.
     McpIdInUse,
     OwnClientIdInUse,
@@ -1267,6 +1277,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::AlreadyExists => {
                 f.write_str("credential already exists (create-only; use a CAS overwrite)")
             }
+            StoreOpError::ConnectRefBound => f.write_str("This connection already has a key."),
             StoreOpError::CasMismatch => {
                 f.write_str("compare-and-set failed: expected payload hash did not match")
             }
@@ -1611,7 +1622,12 @@ pub struct EncryptedStore {
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
     fenced_out: AtomicBool,
-    catalog_copy_confirmation: Mutex<Option<(u64, u64)>>,
+    catalog_copy_confirmation: Mutex<Option<charge_basis_store::CatalogConfirmation>>,
+    catalog_trust: crate::catalog_trust::CatalogTrustGate,
+    /// Held while the saved catalog copy is written and `catalog_trust` is told about it,
+    /// so a withdrawal seen earlier can't overwrite prices of a newer trust period. Take
+    /// it before the store's own lock, never while holding that one.
+    catalog_writes: Mutex<()>,
     // How many times this process has turned login sharing on. Write notices
     // coalesce, so a quick off-then-on leaves the setting where it started; a
     // watcher compares this count instead and still sees the turn-on.
@@ -2101,6 +2117,8 @@ pub use agent_policy_migration::{
     MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 
+#[path = "store_agent_moves.rs"]
+pub mod agent_moves;
 #[path = "store_github_app.rs"]
 mod github_app_store;
 pub use github_app_store::{
@@ -2286,6 +2304,8 @@ impl EncryptedStore {
             audit_key,
             fenced_out: AtomicBool::new(false),
             catalog_copy_confirmation: Mutex::default(),
+            catalog_trust: Default::default(),
+            catalog_writes: Mutex::default(),
             login_sharing_enables: AtomicU64::new(0),
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -2696,6 +2716,7 @@ impl EncryptedStore {
                 sync::rotate_sync_values_tx(tx, old_key, &new_key)?;
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
+                agent_moves::rotate_staging_tx(tx, old_key, &new_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
                 recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
                     .map_err(|error| rusqlite_err(&error.to_string()))?;

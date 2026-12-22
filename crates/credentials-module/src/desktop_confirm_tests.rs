@@ -273,6 +273,7 @@ fn result(frame: &Frame) -> Value {
 fn one_summary(stand: &StandIn) -> String {
     let requests = stand.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
+    crate::operator_admission::assert_portable_summary(&requests[0].summary);
     requests[0].summary.clone()
 }
 
@@ -335,7 +336,7 @@ async fn flow_entry_approval_checks_admission_and_grammar_before_resolving_a_pro
     let item = json!({"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
     let reply = route(&rig, "secret.approve", use_params(&[item], COMPUTER_FP, NOW, "version")).await;
     assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
-    assert_eq!(one_summary(&stand), "Allow the automation daily-fetch to use the App Store Connect key connected on this card.");
+    assert_eq!(one_summary(&stand), "Allow the automation daily-fetch to use the App Store Connect key you connect to it.");
 }
 
 #[tokio::test]

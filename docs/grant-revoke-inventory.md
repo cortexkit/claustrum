@@ -22,7 +22,7 @@ sudo and SSH routes.
 | Fleet bot group | `fleet_accepted_grants`, one permission pair `(grant_id,row_key)` per verified group; `fleet:<row_key>` aggregates pairs | Current-fleet management projection (`core/fleet_record_guard/inventory.rs::fleet_permission_rows`). It hides unresolved, display-mismatched and display-check-failing pairs; these are not structural exclusions for the consumer. A partially cancelled group with a surviving action still counts. | `accepted_at_ms` of each record, not the listed primary's time; operator or card when recorded at the creator, otherwise legacy-unproved. |
 | Fleet secret (agent secret or flow entry) | `fleet_accepted_grants`, one verified secret row per grant; `fleet:<row_key>` aggregates pairs | Own accepted grants only (`core/fleet_record_guard/secret_permission_rows.rs` and `secret_removal.rs`); inert off-target copies are never listed permission IDs or accepted records. The separate per-copy admin removal by grant ID is outside this consumer. | `accepted_at_ms` of each record; card or legacy-unproved. |
 
-Migration 80 adds `provenance` to all five grant tables: `card`, `operator`,
+Migration 82 adds `provenance` to all five grant tables: `card`, `operator`,
 `built_in_default`, `legacy_unproved` (the default). Do not infer the origin of a
 legacy incarnation from its principal, scope, name, holder, or an audit lookup
 key. In particular, the `grant:{op}:{kind}:{id}:{selector_kind}|{selector}` audit

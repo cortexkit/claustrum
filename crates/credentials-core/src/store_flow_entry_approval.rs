@@ -7,9 +7,9 @@ use crate::agent_secret::{
 };
 use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use crate::store::flow_entries::{
-    clean_flow_requests, connect_binding, flow_request_limit_reached, valid_connect_ref,
-    valid_token_scope_method, EntryChoice, EntryFlowError, EntryPin, FlowBindingSubject,
-    FlowProvider, GrantSource, TOKEN_SCOPE_MAX_ENTRY_BYTES,
+    clean_flow_requests, flow_request_limit_reached, valid_connect_ref, valid_token_scope_method,
+    EntryChoice, EntryFlowError, EntryPin, FlowBindingSubject, FlowProvider, GrantSource,
+    TOKEN_SCOPE_MAX_ENTRY_BYTES,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_providers::catalog::ProviderCatalog;
@@ -116,9 +116,13 @@ impl EntryRequest {
         )
     }
 
-    fn binding(&self, conn: &Connection) -> rusqlite::Result<Option<EntryPin>> {
+    fn binding(
+        &self,
+        store: &EncryptedStore,
+        conn: &Connection,
+    ) -> rusqlite::Result<Option<EntryPin>> {
         match self.source.connect_ref() {
-            Some(reference) => connect_binding(conn, &self.provider, reference),
+            Some(reference) => store.live_connect_binding(conn, &self.provider, reference),
             None => Ok(None),
         }
     }
@@ -244,11 +248,9 @@ impl EncryptedStore {
                 return Ok(Err(SecretError::InvalidParams.into()));
             }
             let bound = if let Some(reference) = reference {
-                match connect_binding(tx, provider.key, reference)? {
-                    Some(pin) if !pin.replaced => self
-                        .active_provider_flow_entry(tx, catalog, provider, &pin.id)?
-                        .filter(|active| active == &pin),
-                    _ => None,
+                match self.live_connect_binding(tx, provider.key, reference)? {
+                    Some(pin) => self.active_provider_flow_entry(tx, catalog, provider, &pin.id)?,
+                    None => None,
                 }
             } else {
                 None
@@ -308,7 +310,7 @@ impl EncryptedStore {
                 location,
                 methods: methods.clone(),
             };
-            let binding = request.binding(tx)?;
+            let binding = request.binding(self, tx)?;
             if self.check_entry_grant_conflict(
                 tx,
                 &request.flow,
@@ -556,7 +558,7 @@ impl CheckedEntryApproval<'_> {
                 &[
                     "Allow the automation ",
                     " to use the ",
-                    " key connected on this card.",
+                    " key you connect to it.",
                 ],
                 &[flow, self.provider.display_name],
             ),
@@ -681,7 +683,7 @@ impl EncryptedStore {
             }));
         }
         let request = p.request;
-        let binding = request.binding(conn)?;
+        let binding = request.binding(self, conn)?;
         let pin = request.source.pin().or(binding.as_ref());
         let Some(provider) = FlowProvider::by_key(catalog, &request.provider)
             .filter(|provider| provider.allows_signed_use(&request.host, &request.location))

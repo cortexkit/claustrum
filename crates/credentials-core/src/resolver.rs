@@ -54,8 +54,8 @@ mod source_record;
 pub use native::{CredentialManager, SecretService};
 use source_record::StoreKeyState;
 pub use source_record::{
-    key_source, key_source_with_overrides, key_source_without_store, parse_key_source_record,
-    read_key_source,
+    key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,
+    parse_key_source_record, read_key_source,
 };
 
 /// How the master key is stored for this vault.
@@ -555,14 +555,39 @@ fn resolve_with_backend(
     expected_key_id: Option<KeyId>,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
-    let data_dir_exists = config.data_dir.try_exists().map_err(MasterKeyError::Io)?;
+    let data_dir_exists = resolve_dir_exists(config)?;
     if data_dir_exists {
         // Existing store files need owner-only access even if no key can be loaded.
         ensure_vault_dir(&config.data_dir)?;
-    } else if !matches!(config.source, KeySource::OperatorPath { .. }) {
+    }
+    let key = resolve_current(config, expected_key_id, backend)?;
+    if data_dir_exists {
+        source_record::record_migration(config)?;
+    }
+    Ok(key)
+}
+
+/// Load the current master key when there is no recorded fingerprint, without
+/// changing the vault.
+pub fn resolve_read_only(config: &ResolverConfig) -> Result<MasterKey, MasterKeyError> {
+    resolve_dir_exists(config)?;
+    resolve_current(config, None, config.source.backend().as_ref())
+}
+
+fn resolve_dir_exists(config: &ResolverConfig) -> Result<bool, MasterKeyError> {
+    let exists = config.data_dir.try_exists().map_err(MasterKeyError::Io)?;
+    if !exists && !matches!(config.source, KeySource::OperatorPath { .. }) {
         // Native stores only look up keys scoped to an existing canonical directory.
         return Err(MasterKeyError::NotBootstrapped);
     }
+    Ok(exists)
+}
+
+fn resolve_current(
+    config: &ResolverConfig,
+    expected_key_id: Option<KeyId>,
+    backend: &dyn MasterKeyStore,
+) -> Result<MasterKey, MasterKeyError> {
     let key = backend
         .load_slot(&config.data_dir, KeySlot::Current)?
         .ok_or(MasterKeyError::NotBootstrapped)?;
@@ -571,9 +596,6 @@ fn resolve_with_backend(
         if loaded != expected {
             return Err(MasterKeyError::KeyMismatch { loaded, expected });
         }
-    }
-    if data_dir_exists {
-        source_record::record_migration(config)?;
     }
     Ok(key)
 }
@@ -2206,6 +2228,44 @@ mod tests {
         // No rotation in flight: db is under k1, only current is set.
         let got = resolve_for_db(&config, k1.key_id()).expect("resolve");
         assert_eq!(got.key_id(), k1.key_id());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn store_verification_read_only_resolvers_match_existing_slot_selection() {
+        let root = tmp_dir("slot-verify-store");
+        let keys = root.join("secrets");
+        ensure_vault_dir(&keys).unwrap();
+        let config = ResolverConfig {
+            data_dir: root.join("data"),
+            source: KeySource::OperatorPath {
+                path: keys.join("master.key"),
+            },
+        };
+        let current = bootstrap(&config).unwrap().key_id();
+        let next = MasterKey::generate().unwrap();
+        stage_next(&config, &next).unwrap();
+        for id in [current, next.key_id()] {
+            assert_eq!(resolve_for_db(&config, id).unwrap().key_id(), id);
+            assert_eq!(resolve_for_db_read_only(&config, id).unwrap().key_id(), id);
+        }
+        let unknown = MasterKey::generate().unwrap().key_id();
+        for result in [
+            resolve_for_db(&config, unknown),
+            resolve_for_db_read_only(&config, unknown),
+        ] {
+            assert!(
+                matches!(result, Err(MasterKeyError::NoSlotMatchesDb { expected }) if expected == unknown)
+            );
+        }
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE vault_secrets(name TEXT, key_id TEXT)")
+            .unwrap();
+        let id = crate::usable::read_db_key_id_read_only(&conn);
+        assert_eq!(id, None);
+        assert_eq!(resolve(&config, id).unwrap().key_id(), current);
+        assert_eq!(resolve_read_only(&config).unwrap().key_id(), current);
         let _ = std::fs::remove_dir_all(&root);
     }
 

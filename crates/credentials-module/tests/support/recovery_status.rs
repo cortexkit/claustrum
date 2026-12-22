@@ -11,8 +11,8 @@ mod import_samples {
     include!("recovery_import_samples.rs");
 }
 
-const DISCARD_PROMPT: &str = "Discard this vault's unfinished recovery key change";
-const REPLACE_PROMPT: &str = "Replace this vault's unreadable recovery key";
+const DISCARD_PROMPT: &str = "Discard the unfinished recovery key change";
+const REPLACE_PROMPT: &str = "Replace the unreadable recovery key";
 const SEAL_PROMPT: &str = "Make a recovery file that your passkey opens";
 const FIXED_OPENED: i64 = 1_800_000_000_000;
 const FIXED_KEPT: i64 = 1_800_000_000_001;

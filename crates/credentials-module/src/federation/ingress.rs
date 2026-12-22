@@ -894,8 +894,19 @@ struct TokenReply<'a> {
     detected_plan: Option<&'a DetectedPlan>,
 }
 
+/// The server address a snapshot row sends: the exact stored string of a generic MCP
+/// login, whose address no other vault can derive. A built-in MCP login sends none,
+/// because every vault knows its address from the catalog.
+fn wire_resource(row: &RemoteWatchRow) -> Option<&str> {
+    row.resource.as_deref().filter(|_| {
+        row.refresh_adapter.as_deref()
+            == Some(credentials_core::refresh_adapters::mcp::GENERIC_ADAPTER_NAME)
+    })
+}
+
 /// Serialize only the published watch-row fields, reusing the token reply's identity
-/// and plan encodings. The optional plan is explicitly null when unknown.
+/// and plan encodings. The optional plan is explicitly null when unknown; a missing
+/// condition or server address is omitted.
 pub fn remote_watch_logins_wire(rows: &[RemoteWatchRow]) -> Vec<Value> {
     rows.iter()
         .map(|row| {
@@ -917,6 +928,9 @@ pub fn remote_watch_logins_wire(rows: &[RemoteWatchRow]) -> Vec<Value> {
                 }
                 wire["condition"] = value;
             }
+            if let Some(resource) = wire_resource(row) {
+                wire["resource"] = json!(resource);
+            }
             wire
         })
         .collect()
@@ -934,6 +948,7 @@ pub fn remote_watch_lists_equal(left: &[RemoteWatchRow], right: &[RemoteWatchRow
                 && left.categories == right.categories
                 && left.provider_ids == right.provider_ids
                 && left.condition == right.condition
+                && wire_resource(left) == wire_resource(right)
                 && left
                     .detected_plan
                     .as_ref()
@@ -1057,6 +1072,7 @@ impl RemoteWatchProjection {
                 detected_plan: candidate.detected_plan.clone(),
                 home_version: candidate.record_version,
                 condition: candidate.condition.clone(),
+                resource: candidate.resource.clone(),
             });
         }
         rows.sort_by(|left, right| left.credential_id.cmp(&right.credential_id));

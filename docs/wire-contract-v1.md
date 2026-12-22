@@ -780,6 +780,10 @@ audit row in the same transaction before the bind succeeds. A repeated snapshot
 writes nothing. A store failure grants nothing for that member. The inventory is
 not consulted when authorizing a read.
 
+The [local MCP server key samples](../crates/credentials-module/tests/fixtures/local-server-key-v1/)
+show the adapter's bind and scoped read before approval, with the approved key
+reference, and after the reference is removed.
+
 #### Approval wording
 
 The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.1.json` and its companion `declared-grants-v3.1.SHA256SUMS`. The published v1, v2 and v3 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.1 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_1_vectors_add_the_installation_token_case_and_refusals`.
@@ -860,6 +864,11 @@ Company AI gateway credentials below). The three top-level fields are served tog
   Those two code fields are null together when no string code was observed. The
   vault never evaluates this evidence. `invalid_key: null` means the descriptor is
   known but no invalid-key observation is recorded.
+
+xAI API-key records (`apikey:xai` and labeled variants) allow `api.grok.com` and
+`api.x.ai`; see the [Grok developer quickstart](https://docs.grok.com/developers/quickstart).
+Key validation still uses `https://api.x.ai/v1/models`. The additional host is not
+allowed for xAI OAuth tokens.
 
 Login records with the following refresh adapters carry `hosts` alone, without
 `auth` or `invalid_key`. The lookup uses the refresh adapter, not the credential id.
@@ -1095,14 +1104,28 @@ for the same record: a nonempty array of exact receiving host names from this va
 gateway settings, catalog or registry, in served order. Otherwise the field is
 omitted, not null or `[]`. This applies equally to local and remote rows, including
 labeled ids. Like the descriptor, it is a read-time projection, never a stored
-routing fact; no remote descriptor is trusted or sent across federation.
+routing fact. A home sends no hosts and no descriptor. For a shared copy, the vault
+derives them itself, from its own catalog or, for a generic MCP login, from the server
+URL described next.
 
-For a local generic MCP login, `hosts` contains only the host of its sealed server
-URL. Local generic and built-in MCP login rows disclosed with read or list coverage
-also carry `resource`: the exact OAuth server resource URL, including its path.
-It is omitted on other credentials. `ck auth list --json` includes the same URL on
-local MCP rows. A resource change moves the `view` used by `auth.watch_scoped`;
-watch notices still carry only digests, so consumers re-list to read the URL.
+For a generic MCP login, `hosts` contains only the host of its server URL. Generic and
+built-in MCP login rows disclosed with read or list coverage also carry `resource`:
+the exact OAuth server resource URL, including its path. It is omitted on other
+credentials and on rows the caller can neither read nor list. A resource change moves
+the `view` used by `auth.watch_scoped`; watch notices still carry only digests, so
+consumers re-list to read the URL.
+
+A shared copy carries the same `resource` and `hosts` as the login on its home. The URL
+of a built-in MCP login comes from this vault's catalog. Only a generic MCP login
+itself knows its URL, so the home sends it on the [shared login list](#hub-login-lists)
+and this vault stores it with the copy after checking it. The copy omits both members
+while its URL is not known: when the home is too old to send it or sent an unusable one,
+or when the copy was added by hand with `ck auth remote add`, because the token reply
+that command uses names no server. The URL describes the login and grants nothing: the
+home still decides every token request, and an app must still compare the exact URL.
+
+`ck auth list --json` includes the same URL on local MCP rows. It lists no shared
+copies, so read a copy's URL from `credential.list_scoped` or `connectors.list`.
 
 Three additive fields are present on every current row:
 
@@ -1172,7 +1195,11 @@ latest claim in force starts at `established_at_ms` inclusive and ends at
 `until_ms` exclusive, if supplied. An unknown basis falls through, just like
 an absent claim; it does not restore an older claim for the same key. The vault
 never infers billing from a price or a display name. It reads a saved copy of
-the claims, not the network, when listing. `credential.get_scoped` is unchanged.
+the claims, not the network, when listing. Before using that copy, it checks
+Model Catalog's trust file (see the operator runbook). Claims that were withdrawn,
+or whose trust can't be checked, are treated as absent, so both fields are omitted
+unless there is an override. Watches fire when this changes. `credential.get_scoped`
+is unchanged.
 
 `token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
 a signed integer in Unix milliseconds. It appears only when the vault has an end-date
@@ -1763,7 +1790,7 @@ is `statement_outdated/permanent`, and different live values are
 no live sync items needs no `items`. Setting the mark on a name with live sync
 items deletes copies on other computers, so at Careful and Locked it requires
 `operator.confirm` with the summary
-`Keep <credential-id> on this computer only and delete it from your other computers`.
+`Stop syncing <credential-id> and delete it from all other computers`.
 If the name gains live items between the confirmation and the write, the write
 refuses `approval_stale` and changes nothing. A name with no live sync items
 never prompts. The offline CLI cannot confirm, so at Careful and Locked it
@@ -1821,7 +1848,7 @@ with the same refusals: a set that no longer matches is `not_found/permanent`,
 a missing set is `statement_outdated/permanent`, and different live values are
 `sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
 items requires `operator.confirm` with the summary
-`Keep secret <name> on this computer only and delete it from your other computers`.
+`Stop syncing secret <name> and delete it from all other computers`.
 A secret that never synced is only marked, with no notes and no prompt.
 Clearing the mark requires the same confirmation as clearing a key's mark and
 then publishes the secret again. `items` is accepted only when setting the mark;
@@ -2713,7 +2740,8 @@ cache identity. JWTs are never persisted or logged.
 The enrollment pointer is the owner-only, no-follow regular file
 `~/.local/state/cortexkit/account/machine.json`. Its account/key id must be enrolled,
 and its public key and optional `vault_key_id` must agree with the highest live
-`signing:ck-account-machine:<n>` record. Missing, unsafe, malformed, unenrolled or
+`signing:ck-account-machine:<n>` record. The vault ignores members it doesn't use, so
+a newer `ck account` can add some. Missing, unsafe, malformed, unenrolled or
 mismatched state refuses `account_login_required`/`auth_required`: run
 `ck account login`. The file cannot grant signing authority or substitute another
 private key.
@@ -2957,6 +2985,23 @@ Each login row contains:
 | `detected_plan` | The same detected-plan object as the token reply, or null. |
 | `home_version` | The home's record version. |
 | `condition` | When set, `{reason, since_ms, action_url?}`; otherwise omitted. The reporter is never sent. |
+| `resource` | The exact stored server URL of a generic MCP login (`refresh_adapter` `mcp`). Omitted, never null, on every other row, including built-in MCP logins, whose URL each vault has in its catalog. Homes older than this field omit it. |
+
+A member keeps `resource` byte for byte, and only on an `mcp` row whose value passes the
+same check as the URL of a local MCP sign-in: an absolute `https` URL, or `http` on a
+loopback address, without user info, fragment, whitespace or backslash. Any other
+`resource`, including `null` or a value that is not a string, is dropped without
+rejecting the row. The member logs the login id once, never the value, because a URL can
+name a workspace. A full snapshot is authoritative: a changed URL replaces the stored one
+and an absent one clears it to not known. A URL change alone triggers a snapshot, like
+the condition changes below.
+
+A copy made before its vault could store the URL gains it without pairing or signing in
+again. A home resends its list when it restarts, so updating the home is enough if the
+member is already up to date. If the home was updated first, the member already accepted a
+list whose URLs it ignored. Its store upgrade therefore marks every home for one more
+application of the list the hub currently holds, at the generation already accepted and
+under the same pairing, key and sharing checks as any other.
 
 Members ignore unknown login-row fields. A member keeps `identity.person_id` only on a
 ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
@@ -2988,12 +3033,14 @@ by `ck auth remote add` does not carry provider ids, so a hand-added copy starts
 without them and keeps its member-local set. Hand-added copies can forward condition
 mutations but do not display a condition from the home. Converting a watched copy to
 operator ownership removes its condition because it will not receive the home's clears.
+A converted copy keeps the `resource` it had, but no longer follows a later change.
 
 The member watches keys ending in `.{member_box}`. It normally applies only a
 generation greater than the last it committed for that home. Restoration after
-locally re-enabling sharing and insertion of previously blocked copies may use the
-same generation from a point read. A valid newer `ended` removes that home's
-automatic copies, never operator copies. A missing key, delete, purge, bucket reset,
+locally re-enabling sharing or after the store upgrade described above, and insertion of
+previously blocked copies, may use the same generation: the member then reads the home's
+current value from the hub directly instead of waiting for a new one. A valid newer
+`ended` removes that home's automatic copies, never operator copies. A missing key, delete, purge, bucket reset,
 hub outage, invalid value or failed open is not an `ended`. A snapshot itself grants
 no access: every `federation.remote_token` is checked by the home under the current
 pairing and grants.
@@ -4975,7 +5022,7 @@ runs local checks only, not a network probe.
 | 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
 | 4 | Require the current member and open the envelope for that member | `not_found` for a wrong member or unopenable envelope; `secret_setup_incomplete` if the vault's member id or deposit key is unusable (permanent) |
 | 5 | Verify the plaintext, exact field names and values | `invalid_fields` or `invalid_field` (permanent; `field` names only the catalog field) |
-| 6 | Create at the catalog default id, with `:<label>` if present | `exists` (permanent) if any record occupies the id, otherwise `{id, incarnation}` |
+| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation}` |
 | any | Store or audit failure | `store_error` (transient) |
 
 The digest covers `deposit_id`, `enc`, ciphertext and AAD, with the same framing
@@ -4983,8 +5030,9 @@ as `secret.deposit`. Tombstones store the target credential id, or `agent_secret
 for Fonso secret deposits. An identical resend advances the phone observation but
 does not write another credential, tombstone, binding or audit row. Creation writes
 the record, provider ids, categories, tombstone and any binding for `connect_ref`
-in one fenced transaction. It audits `Put` with actor `fed-phone:<fingerprint>`
-and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
+in one fenced transaction. A `connect_ref_bound` refusal writes none of these, so
+the refused deposit id is not consumed. A successful creation audits `Put` with actor
+`fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
 group; add it in Settings.
@@ -5546,7 +5594,7 @@ The selector form does not look up a Fonso secret. Its checks are ordered:
 | 2 | Grammar, including at most one selector, `connect_ref` only with `provider`, a required list of 1–5 distinct methods, and an HTTP target with no `query` or trailing slash except `/` | transport `invalid_params`, or `limit_exceeded` (`context_overflow`) for an existing size limit |
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
-| 5 | For `provider`, use a live binding first; otherwise choose among its local, active, flow-usable entries | A live binding or a usable exact `credential` makes a `cred` request. Without a live binding: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
+| 5 | For `provider`, use a live binding to an active, flow-usable entry first; treat a dead binding as absent and otherwise choose among local, active, flow-usable entries | A usable bound entry or a usable exact `credential` makes a `cred` request. When choosing among entries: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
 | 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
@@ -5589,14 +5637,16 @@ the fleet key book. The local trusted Desktop can commit an unsigned v2 envelope
 under the existing fleet confirmation rules. After the switch, pending v1
 connection statements are superseded and refused with `mode_changed`; pending v1
 credential statements keep their existing superseded refusal. See the
-[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2/README.md).
+[connection flow samples](../crates/credentials-module/tests/fixtures/connect-flow-v2.1/README.md).
 
 On a trusted desktop with confirmation enabled, a single local entry envelope
 can be approved even when Fonso secrets live on another member. Approval checks
 the pin and conflicts again in the write transaction. It refuses
 `credential_replaced` (permanent) if the pinned material changed or disappeared,
 and `provider_not_flow_usable` (permanent) if the signed host or location no
-longer matches the catalog. An identical-byte overwrite does not replace a pin;
+longer matches the catalog. A `connect` statement does not name a particular key:
+approval pins the grant to the live binding at approval time, or leaves the grant
+unpinned if the binding is dead or absent. An identical-byte overwrite does not replace a pin;
 this does not apply to a token-key replacement that changes its incarnation.
 Without a confirmed carry, a replacement marks existing pins replaced even if
 the old bytes are later restored. Fonso secret approvals and entry approvals do
@@ -5786,14 +5836,16 @@ Each pair gets the first applicable state:
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
 
-For a connection grant, the vault checks the binding for the exact `(provider, connect_ref)`:
+For a connection grant, the vault checks the grant's own pin, not the current
+binding for the reference:
 
-- No binding: `pending`, with no `bound` member.
-- The binding matches the grant's pin and the key can serve: `granted`, with `bound: true`.
-- The binding matches and the same key incarnation still exists but cannot currently serve,
+- No pin: `pending`, with no `bound` member.
+- The pin still names the current key and the key can serve: `granted`, with `bound: true`.
+- The pin still names the current key but the key cannot currently serve,
   for example if it needs re-sign-in: `pending`, with `bound: true`.
-- The key was removed, the binding is marked replaced, or the pin no longer matches the
-  grant or current key: `ended`, with `bound: true`.
+- The key was removed, the grant is marked replaced, or the pin no longer
+  matches the current key: `ended`, with `bound: true`. Reusing the reference
+  does not revive that grant or let it release the new key.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
@@ -6650,7 +6702,7 @@ and the vault's health counts.
 | `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
 | `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
 | `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
-| `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login (including copies). Omitted when unavailable. |
+| `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login. A copy of a generic MCP login carries the URL its home sent. Omitted when unavailable, including on a copy whose URL is [not known](#hub-login-lists). |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
 | `scopes?` | Sorted granted OAuth scopes on a local Google Workspace or Slack sign-in. |
@@ -8197,7 +8249,8 @@ The manifest also advertises action-pair support as `policy-token-action/v1`.
 Before using the cache or making any GitHub request, the vault reads the mode
 in its preparation transaction, then applies these checks in both modes:
 
-1. The vault must serve as Single or Home; other roles get `not_found`/`permanent`.
+1. The vault must serve as Single or Home, or have completed the secrets switch
+   to fleet mode. Forwarding vaults get `not_found`/`permanent`.
    A request that does not decode (including unknown fields) gets transport
    `invalid_params` on a serving vault.
 2. The attested caller must have a persisted exact `policy_token` grant on
@@ -8383,13 +8436,29 @@ legs only.
 See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
 for mints and refusals in both modes.
 
+### GitHub App presence
+
+`github_app.present` is a Query for `reserved:plexus` only. It accepts the
+closed request `{"app_id":"20"}`: a positive GitHub App id in canonical decimal
+string form. The result is `{"present":true}` only if exactly one active,
+installed, vault-attested `github_app:` row here has that id. Unpublished,
+inactive, and unattested rows do not count. This checks the local vault only;
+it does not mint a token or require a policy or token grant.
+
+Other callers receive the uniform `result.error` with `not_found` and
+`permanent`, even for malformed parameters. For `reserved:plexus`, malformed
+parameters return the `invalid_params` transport error and a failed store
+read returns `result.error` with `store_error` and `transient`. See the
+[recorded request and reply samples](../crates/credentials-module/tests/fixtures/github-app-present-v1/).
+
 ### GitHub App installation repositories
 
 `credential.installation_repositories` is a Query advertised by the
 `installation-repositories/v1` capability. It takes the closed request
 `{"credential_id":"github_app:example-app"}`. Only attested `reserved:aft` and
 `reserved:plexus` callers with a persisted exact `policy_token` grant on that
-GitHub App credential may use it on a Single or Home vault. A `read` grant
+GitHub App credential may use it on a Single or Home vault, or a vault that
+has completed the secrets switch to fleet mode. A `read` grant
 does not suffice and is not required. No signed policy, binding, or approval
 is required: the listing is used to discover repositories before binding.
 
@@ -8428,7 +8497,8 @@ request from an admitted caller on a serving vault is a transport
 
 ### Request broker action approval
 
-`policy.request_action` is a Mutate operation on the Single or Home vault. It
+`policy.request_action` is a Mutate operation on a Single or Home vault, or a
+vault that has completed the secrets switch to fleet mode. It
 is never relayed and never contacts GitHub. Only `reserved:aft` and
 `reserved:plexus` may call it, with a persisted exact `policy_token` grant on the
 `github_app:<slug>` identity. The request is one of two closed objects:
@@ -8519,12 +8589,14 @@ or its audit row.
 
 ### Approve a broker action
 
-`policy.approve_action` is a Mutate operation on the Single or Home vault. It
-admits an authenticated `fed-phone:` route marked `peer_build: "production"`,
-an authenticated `fed-app:` route with current approval-key proof, or the trusted
-desktop while its development approval switch is on. A caller without one of
-these carriers gets the desktop carrier refusal (§ 20). A paired approver must
-have a current pairing and a registered approval key for that pairing.
+`policy.approve_action` is a Mutate operation. It admits an authenticated
+`fed-phone:` route marked `peer_build: "production"` or an authenticated
+`fed-app:` route with current approval-key proof on a Single or Home vault.
+The trusted desktop, while its development approval switch is on, may also
+approve on a vault that has completed the secrets switch to fleet mode.
+A caller without one of these carriers gets the desktop carrier refusal
+(§ 20). A paired approver must have a current pairing and a registered
+approval key for that pairing.
 
 The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
 values are strict and unpadded. If present, `card_ref` is 1–64 ASCII graphic bytes;
@@ -9126,7 +9198,12 @@ the exact webhook URL for that slot, and an expiry. Its refusals use the
 | `relay_reply_invalid` | permanent | Unexpected success status or invalid slot reply |
 | `audit_write_failed` | permanent | The relay opened a slot but recording the audit row failed; the unused slot expires |
 
-Create complete requires the serving daemon. It validates the Fonso id and optional
+Manifest preparation, relay slot opening, create complete, install check,
+relay retry and webhook rotation serve on Single and Home vaults and on any
+vault that has completed the secrets switch to fleet mode. These operations
+use the authenticated `admin_op` route and the master-key challenge and MAC
+described above. Create complete requires the serving daemon. It validates
+the Fonso id and optional
 relay slot and checks that the Fonso has no App before POSTing the manifest code
 to GitHub's conversion endpoint. The code is 1–128 ASCII letters, digits,
 underscores or hyphens. A conversion reply over 64 KiB is not accepted. The reply
@@ -9150,6 +9227,8 @@ The following failures return `admin_refused`:
 | `agent_invalid` | permanent | Fonso id is not in registry form |
 | `invalid_params` | permanent | Malformed code or relay slot; reported inside the `admin_refused` transport Error |
 | `github_app_agent_exists` | permanent | The Fonso already has an App before conversion |
+| `invalid_state` | permanent | The Fonso's GitHub App data is frozen for the named move |
+| `agent_held_elsewhere` | permanent | The Fonso's App data was released; create or bind its GitHub App on its current computer, or restore the archive first |
 | `relay_unavailable` | transient | The precheck could not finish; no conversion was attempted |
 | `github_app_code_invalid` | permanent | GitHub returned a client error other than a rate limit |
 | `github_app_conversion_unknown` | permanent | GitHub conversion was not confirmed, including `429` and `403` with `Retry-After` or `X-RateLimit-Remaining: 0`. Check GitHub before deleting the App. Do not reuse the code. |
@@ -9198,6 +9277,11 @@ App preserves its attestation and claim on the Fonso. Replacing it clears the Ap
 attestation and slot; removing it also frees the slug. Either write deletes the
 companion in the same transaction if the outgoing App was attested and had a
 relay slot. A hand-added App has no managed companion to delete.
+During a prepared move, App replacement, removal, invalidation, logout,
+reactivation, rotation and explicit binding changes refuse `invalid_state`
+and name the cut. Existing policy tokens can still be minted. After release,
+explicit creation or binding for that Fonso refuses `agent_held_elsewhere`
+until a move back or restore activates here.
 
 Retry and rotation require the serving daemon. They check the App's state and
 run under the `github_app:<slug>` lock, using the App id and slot recorded at
@@ -9223,6 +9307,74 @@ already saved. The boolean `repeated_put` is true when this run re-sent a
 pending secret that an earlier run may already have sent. Each committed
 rotation step records a keyed digest in its audit row. Relay-token mints do not
 write an `account_token` audit row.
+
+#### Moving a Fonso's GitHub App
+
+The vault advertises `agent-data/v1` and serves all ten operations on its
+`agent-data` internal bulk service. Only a daemon-attested, unscoped
+`reserved:entorhinal` route is admitted. Requests, `result` replies, ERROR
+frames, state transitions and whole-request idempotency follow
+`cortexkit-role-agent-data` 0.5.1. The vault is a required participant; it
+handles `agent` refs in store `github-app` (sync class `agent`), supports
+archive release, and does not accept carried streams. A Fonso with no
+App produces no stream. A creation, pending installation or staged webhook
+rotation makes the Fonso busy.
+
+`prepare` freezes the Fonso and admits the `reserved:claustrum` stream to
+Backup and Restore. Its `sessionRef` uses `cortexkit-role-llm-runner` 0.10.48's
+shared `session_ref(&SessionIdentity { … })` helper, with runner `claustrum`,
+harness `agent`, and session `<agent_id>:<source cutId>`. For a regular move,
+the source cut is `cutId`. `export` confirms coverage to the cut.
+The format `claustrum-agent/1` starts with `ck-claustrum-agent/1` and a line
+feed, followed by one canonical JSON envelope. The fleet epoch seals the App
+record and its webhook companion, if any, in vault domain
+`ck-claustrum-agent-move/v1`. The authenticated context includes the original
+cut, Fonso, credential id and App id. Module `fleet.epoch_open` cannot open it.
+
+The destination checks the cut digest and stages the App under its own vault
+master key. It reserves the Fonso and any staged App slug until activation or
+abort. Creating even an unrelated App can be deferred while a slug is reserved:
+GitHub reveals the new App's slug only after consuming the one-use code.
+Only activation makes the App, companion and exact Plexus
+`policy_token` grant live, together. A move carrying an App can import only on
+a vault that can [mint bot tokens locally](#policy-narrowed-github-token): a
+standalone vault, the computer that serves forwarded secret requests, or any
+vault whose secret permission mode is `fleet`. Otherwise import refuses `participant_failed`
+with reason `bot_tokens_not_served_here` before the claim changes. A move with
+no App is unaffected. A missing epoch refuses `unavailable` on a move. A
+restore from an archive derives the stream's `sessionRef` from `sourceCutId`
+but sends the restore's current `cutId` on `session.read`.
+
+For cut-bound reads, a transport failure or a door refusal of `unavailable`,
+`cut_import_pending`, `cut_not_published` or `lease_unavailable` returns
+retryable `cut_not_ready`. A caller must bound its retries: an unknown cut may
+never be published.
+Only `cut_item_missing` confirms absence of the optional App stream identified
+by the request's computed `sessionRef`. All other door refusals, including
+`cut_takeover_closed` and unfamiliar codes in well-formed error bodies, are
+terminal. On `import`, `cut_digest_mismatch`, `verify_failed` and malformed
+bytes in a decoded success reply return `digest_mismatch`. Other terminal
+refusals return `participant_failed` with a fixed reason that does not copy
+door messages or details. Import stages nothing if a read fails. On `diverged`,
+terminal read failures mark only the affected refs `unknown`; other refs are
+compared and returned in request order. An unsupported App format still returns
+`incompatible_version` on either operation.
+
+If the archived epoch is unavailable, import succeeds with
+`dropped: {"fleet_key_unavailable": 1}`; that Fonso restores without its App.
+Divergence compares App id and key digest, not vault-local row metadata. The
+role accepts `sourceCutId` only on archive `import`, `activate` and `abort`,
+not on `diverged`. An archive `diverged` request therefore cannot identify the
+original cut's vault stream. When the door confirms the computed stream is
+absent, `diverged` reports `advanced` if a local App exists and `at_cut`
+otherwise. Import still checks for conflicts with the archived App before
+staging it.
+
+`release` on the source removes the App and companion, revokes their grants
+and drops cached policy tokens. Its durable tombstone returns `enforced: true`
+even for a Fonso that had no App. This move does not sync the records outside
+the session door or forward policy-token mints to another computer. See the
+[recorded participant samples](../crates/credentials-module/tests/fixtures/claustrum-agent-move-v1/).
 
 Sign and derive require the newest manifest to have no paired policy. Sign requires
 the next policy version and, if a policy is stored, the same bindings as the head,
@@ -10150,10 +10302,10 @@ epoch has retired by delivery time.
    row, with the separate summary below.
 3. If the route is still live, ask the supervisor for `operator.confirm` on
    channel 0, with its `route_channel` and `route_epoch`, no `kind` or
-   `operation`, and the `summary` exactly `Create a recovery key for this vault`
-    for creation, `Replace this vault's recovery key` for readable replacement,
-    or `Replace this vault's unreadable recovery key` for unreadable replacement.
-    Only `confirmed` proceeds.
+   `operation`, and the `summary` exactly `Create a recovery key` for creation,
+   `Replace the recovery key` for readable replacement, or
+   `Replace the unreadable recovery key` for unreadable replacement.
+   Only `confirmed` proceeds.
 4. Re-read the store: check for a pending row, then read the confirmed key
    (distinguishing an unreadable key from other read failures). Refuse if the
     confirmed state differs from the baseline, including an unreadable row
@@ -10292,7 +10444,7 @@ last kept id from the audit log without opening the key.
 `{"method":"recovery.key_change_discard","params":{}}`. After admission and
 parameter validation, the vault checks for a pending row. If present, it asks
 the supervisor for the same `operator.confirm` as prepare, with summary
-`Discard this vault's unfinished recovery key change`. After confirmation, it
+`Discard the unfinished recovery key change`. After confirmation, it
 takes the recovery change lock and checks the store lease. It restores the
 wrap for the confirmed key if it can open that key. The pending deletion and
 `recovery_key_change_discarded` audit row (actor `operator_app:alfonso-desktop`)
@@ -10586,9 +10738,9 @@ padding, non-alphabet characters and nonzero trailing bits.
    computer check or a write.
 6. On the still-live route, ask the supervisor for `operator.confirm` on
    channel 0, with the summary for the baseline:
-   - No key: `Use your other computers' recovery key on this vault`
-   - Readable key: `Replace this vault's recovery key with your other computers' key`
-   - Unreadable key: `Replace this vault's unreadable recovery key with your other computers' key`
+   - No key: `Use the recovery key from your other computers`
+   - Readable key: `Replace the recovery key with the one from your other computers`
+   - Unreadable key: `Replace the unreadable recovery key with the one from your other computers`
 
    Only `confirmed` proceeds. The approval refusal mapping, including
    `reason` and `retry_after_ms` where present, is the same as desktop
@@ -10679,7 +10831,7 @@ those bytes as sent. Treat the password as a secret.
    through the check, if any, and the blocking seal. After hand-off, a closed
    route does not release the permit early.
 3. For the kept key, ask for `operator.confirm` as in § 19c, with `summary`
-   exactly `Make a password-protected file of this vault's recovery key`.
+   exactly `Make a password-protected file of the recovery key`.
    Before sealing, check that the route is still live. Under the recovery
    change lock, recheck for a pending change and the same readable kept key.
    Seal the file and commit `recovery_key_exported` before returning it.
@@ -10862,9 +11014,10 @@ material is never included in diagnostics or replies.
 The two [this-computer-only setters](#adminset_this_computer_only) and
 `admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target
 and reviewed-set refusals before any prompt, the same `operator.confirm` prompt
-at Careful and Locked (for example `Keep <credential-id> on this computer only and
-delete it from your other computers` when the name has live sync items, and the
-prompt for clearing a mark), and the same recheck in the write's transaction.
+at Careful and Locked (for example,
+`Stop syncing <credential-id> and delete it from all other computers` when the
+name has live sync items), and the same recheck in the write's transaction.
+Clearing a mark also uses the same prompt as on `admin.op`.
 A declined prompt answers `approval_declined/permanent` and an unavailable one
 `approval_unavailable/transient`, with nothing changed. `admin.secret_put` v3 is
 applied like v2 and only marks a create. Recorded Desktop samples of these
@@ -10883,10 +11036,11 @@ Verify it's you (Touch ID, Windows Hello or a password). Missing
 or protected ids keep their normal refusals without prompting. For an existing,
 removable id, the vault asks the daemon on the request's channel and epoch with
 `kind: "operation"` and `operation: "admin.remove"`. It shows:
-`Delete the sign-in <credential id> from this computer. This can't be undone.` If the id cannot fit
+`Delete the sign-in <credential id>. This can't be undone.` If the id cannot fit
 in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
-“Delete a stored sign-in from this computer. This can't be undone.”
-When `items` is supplied, both prompts say “all your computers” instead.
+`Delete a stored sign-in. This can't be undone.`
+When `items` is supplied, both prompts add `from all your computers` to the
+deletion sentence.
 The final write checks the set again in its transaction.
 
 | Refusal | Class | Reason |
@@ -11621,17 +11775,31 @@ groups. The `login.watch` outcome reports an actual drop.
 `connect_ref` is a string of 1–128 bytes from `A-Za-z0-9._:-`. A malformed
 reference (including `null`), a reference on a browser or device session, or a
 reference with `replace: true` gives the permanent result refusal `invalid_params`.
-When a key session completes, the first new flow-usable key created with that
-`(provider, connect_ref)` pins the pair and binds any approved grants for it in
-the credential's transaction, before the provider-id write. Each newly bound
-grant adds one `FlowGrantBind` audit row with the login actor. A later key with
-the same pair cannot change the pin, even if the first entry has been removed.
-A key without a flow-usable catalog auth descriptor can be created with a
-reference but writes no binding. Without a reference there is no binding.
+A vault advertising `connect-ref-bound/v1` refuses to start a key session for a
+flow-usable provider if the pair `(provider, connect_ref)` already has a live
+binding. The refusal is `connect_ref_bound` (permanent), before `exists` and
+without creating a session. A binding is live if it is not marked replaced
+and its id, incarnation and fingerprint still match a local entry, even if
+the key needs re-sign-in.
+
+When a key session completes, the vault checks the reference again in the
+credential's write transaction. If a live binding appeared in the meantime,
+the session ends with `connect_ref_bound` instead of saving another key. If
+the binding is dead or absent, the new flow-usable key pins the pair and binds
+only approved grants that have no pin yet. Each newly bound grant adds one
+`FlowGrantBind` audit row with the login actor. An older grant keeps its own
+pin when the reference is reused. A key without a flow-usable catalog auth
+descriptor can be created with a reference but writes no binding. Without a
+reference there is no binding.
 
 The [connect card media samples](../crates/credentials-module/tests/fixtures/connect-media-v1/README.md)
 show `media` alongside `connect_ref` at `"ask"`: keeping and dropping the default
 group in a key session, creating a token key, and refusing `media: null`.
+The [labelled connection samples](../crates/credentials-module/tests/fixtures/login-connect-label-v1/README.md)
+show how Desktop sign-in and phone deposit add a second key to an unbound connection
+without replacing the provider's default key.
+The [connection binding samples](../crates/credentials-module/tests/fixtures/connect-ref-bound-v1/README.md)
+show refusal, deposit replay, and reuse after removal.
 
 The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
 desktop). A start, including a replacement, discovers pinned authorization-server
@@ -11791,6 +11959,7 @@ carry no diagnostic text or class:
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
 | `callback_invalid` | The token endpoint rejected the accepted code. |
 | `key_rejected` | The API-key validator rejected the key. |
+| `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |
 | `provider_error` | The provider request, reply or post-token step failed; this includes three consecutive failed device polls. |
@@ -11805,6 +11974,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | Code | Class | Fixed message |
 |---|---|---|
 | `invalid_params` | `permanent` | The login parameters are invalid. |
+| `connect_ref_bound` | `permanent` | This connection already has a key. |
 | `exists` | `permanent` | A credential already exists for this id. |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
@@ -11950,16 +12120,27 @@ row without groups. Regenerate it with the desktop samples command above.
 `crates/credentials-module/tests/fixtures/mcp-remote-key-v1/` records the remote
 MCP key create, its connector inventory and scoped replies, and refusals for
 invalid names and a duplicate create.
+The [local MCP server key samples](../crates/credentials-module/tests/fixtures/local-server-key-v1/)
+record the Desktop create for a server environment variable, the duplicate and
+gateway-name refusals, and the inventory row without groups.
 
 ### `key.create`
 
 Like `apikey.create`, this mutation requires a local route with the daemon's
 `operator_app` stamp (§ 20). Send the closed object
-`{provider, label?, fields, connect_ref?, replace?, media?, items?}`. The label is 1–64
+`{provider, label?, fields, connect_ref?, replace?, media?, items?, this_computer_only?}`. The label is 1–64
 bytes of `A-Za-z0-9._-`. The connection reference is 1–128 bytes of
 `A-Za-z0-9._:-`. It cannot be combined with `replace: true`; optional
 members cannot be `null`. `items` is valid only on replacement and is required
 when replacing a synced name.
+
+With `token-key-local-create/v1` in the vault's provided capabilities, a standalone
+App Store Connect creation can include `this_computer_only: true`. The vault sets
+and audits the mark before preparing any sync item, in the same transaction as
+the key. The success reply is unchanged. Check the mark on the returned incarnation
+in `connectors.list`. Omit the field for normal creation. `false`, `null`, another
+provider, a connection reference or replacement with this field gives
+`invalid_params` (permanent). Never retry a local-only save without the field.
 
 `fields` contains exactly the names advertised by `login.providers`. For App
 Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10
@@ -11984,9 +12165,11 @@ tokens. The operation audits `Put` on create and `Overwrite` on replace, with
 `conn-<channel>` as actor. The first flow-usable entry created with a given
 `(provider, connect_ref)` pins that pair and binds any approved grants for it
 in the same transaction. Each newly bound grant adds one `FlowGrantBind` row
-with the same actor. A later creation with the same pair does not change the
-pin, even if the first entry has been removed. Creation without a reference
-and replacement do not create a binding; a confirmed replacement can move an
+with the same actor. A later creation with the same pair is refused if the
+binding is live, before checking the id for `exists`. This writes no
+credential, binding, provider ids, audit row or sync item. If the binding is
+dead, the new key takes the reference and only grants without a pin are bound.
+Creation without a reference and replacement do not create a binding; a confirmed replacement can move an
 existing pin to the new incarnation. The operation does not mint a token or write a
 `TokenKeyMint` audit row.
 
@@ -11997,6 +12180,7 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `wrong_provider_mode` | The provider does not offer a multi-field key. |
 | `invalid_fields` | A field name is missing or extra. |
 | `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
+| `connect_ref_bound` | The flow-usable key's connection reference already has a live binding. |
 | `exists` | Creation would occupy an id already held by any kind of record. |
 | `not_found` | The id is absent, is not a token key when replacing, or the supplied reviewed sync set is no longer current. |
 | `statement_outdated` | A replacement without `items` names a token key that exists and is synced. Nothing is changed. |
@@ -12117,6 +12301,7 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. |
 | Batch of secret-use requests | `Approve {n} requests to use secrets: {name}, {name}, …` |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
+| Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
 | Bot binding | `Apply the bot repository changes for {n} bots.` |
 | Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |

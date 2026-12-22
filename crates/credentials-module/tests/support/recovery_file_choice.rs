@@ -16,7 +16,7 @@ use credentials_core::{
 };
 
 const PASSWORD: &str = "fixture-password";
-const PASSWORD_PROMPT: &str = "Make a password-protected file of this vault's recovery key";
+const PASSWORD_PROMPT: &str = "Make a password-protected file of the recovery key";
 const PASSKEY_CREDENTIAL: [u8; 3] = [1, 2, 3];
 const PASSKEY_PRF: [u8; 32] = [19; 32];
 

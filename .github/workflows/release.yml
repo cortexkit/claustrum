@@ -72,6 +72,7 @@ jobs:
       checked_sha: ${{ steps.checked.outputs.sha }}
       asset_matrix: ${{ steps.platforms.outputs.matrix }}
       requires_core: ${{ steps.core.outputs.requires_core }}
+      store_format: ${{ steps.core.outputs.store_format }}
     steps:
       - name: Require a tag for a manual release
         if: github.event_name == 'workflow_dispatch' && !inputs.rehearse
@@ -185,7 +186,8 @@ jobs:
         run: |
           set -euo pipefail
           requires_core=$(python3 scripts/release-manifest.py)
-          printf 'requires_core=%s\n' "$requires_core" >> "$GITHUB_OUTPUT"
+          store_format=$(python3 scripts/release-manifest.py --store-format)
+          printf 'requires_core=%s\nstore_format=%s\n' "$requires_core" "$store_format" >> "$GITHUB_OUTPUT"
 
       - name: Create the release if it does not exist
         if: ${{ !inputs.rehearse }}
@@ -251,8 +253,10 @@ jobs:
       - name: Generate release manifest
         env:
           REQUIRES_CORE: ${{ steps.core.outputs.requires_core }}
+          STORE_FORMAT: ${{ steps.core.outputs.store_format }}
         run: |
-          printf '{"requires_core":"%s"}\n' "$REQUIRES_CORE" > release-manifest.json
+          printf '{"requires_core":"%s","stores":{"store.db":%s}}\n' \
+            "$REQUIRES_CORE" "$STORE_FORMAT" > release-manifest.json
 
       - name: Upload release manifest
         if: ${{ !inputs.rehearse }}
@@ -493,6 +497,9 @@ jobs:
         env:
           CK_BUILD_REV: ${{ steps.rev.outputs.sha }}
         run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static"
+          fi
           if [[ "$RUNNER_OS" == Linux ]]; then
             # aws-lc's C code would otherwise use the runner's newer glibc headers.
             cargo zigbuild --locked --release --target "$LINUX_RUST_TARGET.2.28" --bin ck-claustrum --bin ck-auth
@@ -653,6 +660,15 @@ jobs:
           trap cleanup EXIT
           cp dist/*.zip "$t/"
           (cd "$t" && for z in *.zip; do extract "$z"; done)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            if ! command -v dumpbin.exe >/dev/null; then
+              vswhere='/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
+              tool=$("$vswhere" -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe' | tr -d '\r' | sort -r | sed -n '1p')
+              test -n "$tool"
+              export PATH="$(dirname "$(cygpath -u "$tool")"):$PATH"
+            fi
+            python3 scripts/check_windows_imports.py "$t"/*.exe
+          fi
           for b in ck-claustrum ck-auth; do
             smoke_binary="$(ckdev_binary "$t/$b$ext" "$t")"
             v=$("$smoke_binary" --version)
@@ -771,6 +787,7 @@ jobs:
         env:
           ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
           REQUIRES_CORE: ${{ needs.prepare.outputs.requires_core }}
+          STORE_FORMAT: ${{ needs.prepare.outputs.store_format }}
         run: |
           set -euo pipefail
           platforms=$(jq -er '.include[].platform' <<< "$ASSET_MATRIX")
@@ -806,6 +823,11 @@ jobs:
           require_file release-manifest.json
           if ! jq -es --arg core "$REQUIRES_CORE" 'length == 1 and .[0].requires_core == $core' release-manifest.json >/dev/null; then
             echo "REFUSING: release-manifest.json does not match the minimum core version $REQUIRES_CORE." >&2
+            exit 1
+          fi
+          # Without this declaration `ck upgrade` makes no copy before a one-way store update.
+          if ! jq -es --argjson format "$STORE_FORMAT" '.[0].stores == {"store.db": $format}' release-manifest.json >/dev/null; then
+            echo "REFUSING: release-manifest.json does not declare store.db at format $STORE_FORMAT." >&2
             exit 1
           fi
 

@@ -9,6 +9,9 @@ pub enum TokenKeyWriteMode<'a> {
     Create {
         media: Option<bool>,
     },
+    CreateLocal {
+        media: Option<bool>,
+    },
     Connect {
         catalog: ProviderCatalog<'a>,
         reference: &'a str,
@@ -91,6 +94,11 @@ impl EncryptedStore {
             record.payload.expose(),
         ));
         let created = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let TokenKeyWriteMode::Connect { catalog, reference, .. } = mode {
+                if self.new_flow_key_connect_ref_bound(tx, catalog, id, record.kind, reference)? {
+                    return Ok(Err(StoreOpError::ConnectRefBound));
+                }
+            }
             if let TokenKeyWriteMode::ReplaceReviewed { items } = mode {
                 if let Err(error) = self.prepare_person_sync_change_tx(tx, SyncName::Credential(id), items)? {
                     return Ok(Err(error));
@@ -108,10 +116,17 @@ impl EncryptedStore {
                     tx.execute("DELETE FROM credential_provider_ids WHERE credential_id = ?1", [id])?;
                     false
                 }
-                TokenKeyWriteMode::Create { media } | TokenKeyWriteMode::Connect { media, .. } => {
+                TokenKeyWriteMode::Create { media } | TokenKeyWriteMode::CreateLocal { media } | TokenKeyWriteMode::Connect { media, .. } => {
                     let dropped = MediaKeysForNewKeys::filter_defaults(tx, &mut categories, media)?;
                     if let Err(error) = self.insert_prepared_record_in_tx(tx, id, &record, now, Some(&categories))? {
                         return Ok(Err(error));
+                    }
+                    // Set the mark before projecting the new record for sync. A
+                    // separate setter would let a publisher observe the key first.
+                    if matches!(mode, TokenKeyWriteMode::CreateLocal { .. }) {
+                        if let Err(error) = self.mark_credential_write_tx(tx, id, &record, AuditCtx::route_admin(op, actor))? {
+                            return Ok(Err(error));
+                        }
                     }
                     dropped
                 }

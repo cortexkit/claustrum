@@ -735,7 +735,7 @@
               "op": "operator.confirm",
               "route_channel": 7,
               "route_epoch": 1,
-              "summary": "Allow the automation daily-fetch to use the Anthropic (API Key) key connected on this card."
+              "summary": "Allow the automation daily-fetch to use the Anthropic (API Key) key you connect to it."
             }
           },
           "reply": {
@@ -1367,7 +1367,7 @@
               "op": "operator.confirm",
               "route_channel": 7,
               "route_epoch": 1,
-              "summary": "Allow the automation daily-fetch to use the Anthropic (API Key) key connected on this card."
+              "summary": "Allow the automation daily-fetch to use the Anthropic (API Key) key you connect to it."
             }
           },
           "reply": {

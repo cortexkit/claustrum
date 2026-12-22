@@ -1,0 +1,195 @@
+{
+  "capabilities": {
+    "provides": [
+      "token-key-local-create/v1"
+    ]
+  },
+  "cases": [
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "this_computer_only": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "this_computer_only": null
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "this_computer_only": "true"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "replace": true,
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "connect_ref": "fixture",
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "items": [],
+        "provider": "appstoreconnect",
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "other",
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "duplicate": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "exists",
+              "message": "The requested item already exists."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "params": {
+        "fields": "<synthetic fields>",
+        "provider": "appstoreconnect",
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "tokenkey:appstoreconnect",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "duplicate": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "exists",
+              "message": "The requested item already exists."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "params": {
+        "fields": "<synthetic fields>",
+        "label": "release",
+        "provider": "appstoreconnect",
+        "this_computer_only": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "tokenkey:appstoreconnect:release",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ]
+}

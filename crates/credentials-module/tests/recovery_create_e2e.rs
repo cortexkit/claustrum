@@ -144,10 +144,7 @@ async fn desktop_imported_words_recover_the_master_key_on_a_copy() {
     );
     let corr = daemon.send(route, &import).await;
     let prompt = daemon
-        .read_prompt_with_summary(
-            route,
-            "Use your other computers' recovery key on this vault",
-        )
+        .read_prompt_with_summary(route, "Use the recovery key from your other computers")
         .await;
     daemon.approve(prompt).await;
     let reply = daemon.reply(route, corr).await;

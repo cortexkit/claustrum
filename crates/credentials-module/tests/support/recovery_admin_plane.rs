@@ -7,8 +7,8 @@ use credentials_core::{
 
 const ADMIN: u16 = 2;
 const EPOCH: u32 = 1;
-const CREATE_PROMPT: &str = "Create a recovery key for this vault";
-const REPLACE_PROMPT: &str = "Replace this vault's recovery key";
+const CREATE_PROMPT: &str = "Create a recovery key";
+const REPLACE_PROMPT: &str = "Replace the recovery key";
 
 fn admin_rig(routes: RouteEpochs) -> Rig {
     let rig = rig_at(|_| routes);

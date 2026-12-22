@@ -1412,6 +1412,19 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE remote_records ADD COLUMN person_id TEXT;",
     },
     Migration {
+        version: super::agent_moves::SCHEMA_VERSION,
+        statements: include_str!("agent_moves.sql"),
+    },
+    // A home updated before this vault has already sent the addresses, in a login list
+    // this vault accepted while it could not store them. Marking every home for one
+    // re-apply reads that same list again, so the copies need not wait for the home's
+    // next change. The re-apply clears the mark and passes every normal check.
+    Migration {
+        version: super::REMOTE_RESOURCE_SCHEMA_VERSION,
+        statements: "ALTER TABLE remote_records ADD COLUMN resource TEXT; \
+          UPDATE hub_login_homes SET reapply = 1;",
+    },
+    Migration {
         version: GRANT_REVOCATION_SCHEMA_VERSION,
         statements: include_str!("grant_revocation.sql"),
     },
@@ -1470,7 +1483,7 @@ pub fn migrate_through_for_test(store: &SqliteStore, version: u32) -> Result<(),
 
 #[cfg(test)]
 impl EncryptedStore {
-    /// Seed a grant as a writer before migration 80 would have written it. Keep
+    /// Seed a grant as a writer before migration 82 would have written it. Keep
     /// the row, audit entry, and generation bump in one transaction.
     pub(crate) fn create_pre_provenance_grant_for_test(
         &self,
@@ -2118,5 +2131,12 @@ pub(super) fn configure_durability(store: &SqliteStore) -> Result<(), StoreError
             conn.pragma_update(None, "fullfsync", "ON")?;
             conn.pragma_update(None, "checkpoint_fullfsync", "ON")
         })
-        .map_err(|error| StoreError::Backend(error.to_string()))
+        .map_err(|error| StoreError::Backend(error.to_string()))?;
+    // A full drive flush per commit stalls every other program on a developer's Mac, and
+    // test stores are thrown away. This code is not compiled into the vault.
+    #[cfg(any(test, feature = "test-support"))]
+    if !crate::test_support::keeps_drive_flush() {
+        store.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)?;
+    }
+    Ok(())
 }

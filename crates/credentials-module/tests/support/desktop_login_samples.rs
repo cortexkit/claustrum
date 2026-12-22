@@ -17,6 +17,9 @@ mod connect_media_samples;
 #[path = "labelled_key_samples.rs"]
 mod labelled_key_samples;
 
+#[path = "connect_label_samples.rs"]
+mod connect_label_samples;
+
 #[path = "desktop_mcp_signin_samples.rs"]
 mod mcp_signin_samples;
 

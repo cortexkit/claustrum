@@ -431,13 +431,17 @@ fn assert_no_session(rig: &Rig) {
 }
 
 fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use credentials_core::agent_secret::{
-        ApprovalEnvelope, ApprovalItem, FlowIdentity, SecretFlowApproval, UseTarget,
-        USE_ENVELOPE_TAG,
-    };
-    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp, EntryApprovalSelector};
-    use sha2::{Digest, Sha256};
+    approve_named_connect(rig, provider, "review-key", reference);
+}
+
+fn approve_named_connect(
+    rig: &Rig,
+    provider: &str,
+    name: &str,
+    reference: &str,
+) -> credentials_core::agent_secret::FlowIdentity {
+    use credentials_core::agent_secret::{FlowIdentity, SecretFlowApproval, UseTarget};
+    use credentials_core::store::EntryApprovalSelector;
 
     let fingerprint = "00000000000000000000000000000011";
     let now = 1_700_000_000_000;
@@ -455,16 +459,17 @@ fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
     store
         .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
+    let flow = FlowIdentity {
+        flow_id: "release watcher".into(),
+        version: 3,
+        code_hash: "0a".repeat(32),
+        install_id: "install-one".into(),
+    };
     let requested = store
         .request_entry_flow_approval(
             &SecretFlowApproval {
-                name: "review-key".into(),
-                flow: FlowIdentity {
-                    flow_id: "release watcher".into(),
-                    version: 3,
-                    code_hash: "0a".repeat(32),
-                    install_id: "install-one".into(),
-                },
+                name: name.into(),
+                flow: flow.clone(),
                 target: UseTarget::ApiKey {
                     scheme: "https".into(),
                     query: None,
@@ -482,6 +487,18 @@ fn approve_connect(rig: &Rig, provider: &str, reference: &str) {
             || now,
         )
         .unwrap();
+    approve_connection_request(rig, &requested, now);
+    flow
+}
+
+fn approve_connection_request(rig: &Rig, requested: &Value, now: i64) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{ApprovalEnvelope, ApprovalItem, USE_ENVELOPE_TAG};
+    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp};
+    use sha2::{Digest, Sha256};
+
+    let fingerprint = "00000000000000000000000000000011";
+    let store = &rig.store;
     let statement = URL_SAFE_NO_PAD
         .decode(requested["statement_b64url"].as_str().unwrap())
         .unwrap();

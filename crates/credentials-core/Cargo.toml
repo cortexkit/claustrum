@@ -1,6 +1,6 @@
 [package]
 name = "credentials-core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -92,6 +92,9 @@ claustrum-model = { path = "../claustrum-model" }
 claustrum-providers = { path = "../claustrum-providers" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_jcs = "0.2"
+cortexkit-role-agent-data = "=0.5.1"
+cortexkit-role-llm-runner = { workspace = true }
 subc-jsonc = { workspace = true }
 subc-config = { workspace = true }
 aft-secret-rules = { workspace = true }
@@ -104,6 +107,7 @@ cortexkit-lease = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-paths = { workspace = true }
 cortexkit-fleet-records = "=0.2.0"
+fusiform-protocol = { workspace = true }
 cingulate-grant = "=0.4.0"
 rusqlite = { workspace = true }
 # tokio for the engine's per-credential single-flight async lock (sync feature is

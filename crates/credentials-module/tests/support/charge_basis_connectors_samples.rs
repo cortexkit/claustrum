@@ -71,6 +71,7 @@ fn catalog(rig: &Rig, version: u64, openai_method_basis: &str) {
     rig.store
         .save_catalog_copy(&CatalogCopy {
             rates_version: version,
+            trust_id: None,
             fetched_at_ms: 25,
             timelines: CatalogTimelines::new(
                 vec![

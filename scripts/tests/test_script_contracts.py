@@ -51,6 +51,17 @@ def workspace_core_version():
     return match.group(1)
 
 
+def workspace_store_format():
+    match = re.search(r'(?m)^store_format = (\d+)$', text('Cargo.toml'))
+    if match is None:
+        raise AssertionError('Cargo.toml is missing workspace.metadata.release.store_format')
+    return int(match.group(1))
+
+
+def release_manifest_body():
+    return {'requires_core': workspace_core_version(), 'stores': {'store.db': workspace_store_format()}}
+
+
 def shell_function(path, name):
     source = text(path)
     start = source.index(name + '() {')
@@ -168,7 +179,8 @@ class ScriptContracts(unittest.TestCase):
         self.bin.mkdir()
         self.env = dict(os.environ, HOME=os.fspath(self.root), REPO='scratch/repo',
                         PATH=os.fspath(self.bin) + ':' + os.environ['PATH'], OPERATOR_GH_FALLBACK_PATHS='',
-                        REQUIRES_CORE=workspace_core_version())
+                        REQUIRES_CORE=workspace_core_version(),
+                        STORE_FORMAT=str(workspace_store_format()))
 
     def executable(self, name, body):
         path = self.bin / name
@@ -880,7 +892,7 @@ sys.exit(101)
             (assets / name).write_bytes(payload)
             digest = hashlib.sha256(payload).hexdigest()
             (assets / (name + '.sha256')).write_text(f'{digest}  {name}\n')
-        (assets / 'release-manifest.json').write_text(json.dumps({'requires_core': workspace_core_version()}))
+        (assets / 'release-manifest.json').write_text(json.dumps(release_manifest_body()))
         self.executable('gh', '''case "$*" in
           *"--json body"*) echo "Permanent notes plus release-specific instructions.";;
           *"release download"*)
@@ -955,6 +967,19 @@ sys.exit(101)
                 result = self.run_shell(step['run'], env, cwd=self.root)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('release-manifest.json does not match the minimum core version', result.stdout)
+
+    def test_release_asset_gate_rejects_a_missing_or_wrong_store_declaration(self):
+        assets = self.uploaded_release()
+        step = self.release_step('Verify uploaded asset names and checksums')
+        env = self.release_verify_env(assets)
+        core = workspace_core_version()
+        for stores in (None, {}, {'store.db': workspace_store_format() - 1}, {'other.db': workspace_store_format()}):
+            with self.subTest(stores=stores):
+                body = {'requires_core': core} if stores is None else {'requires_core': core, 'stores': stores}
+                (assets / 'release-manifest.json').write_text(json.dumps(body))
+                result = self.run_shell(step['run'], env, cwd=self.root)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('release-manifest.json does not declare store.db at format', result.stdout)
 
     def test_release_asset_revision_refuses_a_different_checked_commit(self):
         built_sha = 'a' * 40
@@ -1056,12 +1081,14 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         output = self.root / 'core-output'
         result = self.run_shell(resolve['run'], dict(self.env, GITHUB_OUTPUT=os.fspath(output)), cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(output.read_text(), f'requires_core={version}\n')
+        self.assertEqual(output.read_text(), f'requires_core={version}\nstore_format={workspace_store_format()}\n')
         self.assertIn('python3 scripts/release-manifest.py', resolve['run'])
 
         generate = self.release_step('Generate release manifest')
         self.assertEqual(generate['env']['REQUIRES_CORE'], '${{ steps.core.outputs.requires_core }}')
-        result = self.run_shell(generate['run'], dict(self.env, REQUIRES_CORE=version), cwd=self.root)
+        self.assertEqual(generate['env']['STORE_FORMAT'], '${{ steps.core.outputs.store_format }}')
+        env = dict(self.env, REQUIRES_CORE=version, STORE_FORMAT=str(workspace_store_format()))
+        result = self.run_shell(generate['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
 
         upload = self.release_step('Upload release manifest')
@@ -1069,8 +1096,7 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REQUIRES_CORE=version)
         result = self.run_shell(upload['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual((self.root / 'uploaded-manifest').read_bytes(),
-                         f'{{"requires_core":"{version}"}}\n'.encode())
+        self.assertEqual(json.loads((self.root / 'uploaded-manifest').read_text()), release_manifest_body())
         self.assertIn('release-manifest.json', (self.root / 'upload-args').read_text())
         self.assertIn('--clobber', (self.root / 'upload-args').read_text())
 
@@ -1140,7 +1166,8 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
                      'no automatic fallback', 'key-source', 'REQUIRES subc-core ')
         for extra in ('', 'Release-specific migration instructions.'):
             env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false',
-                       RELEASE_NOTES=extra, REQUIRES_CORE=workspace_core_version())
+                       RELEASE_NOTES=extra, REQUIRES_CORE=workspace_core_version(),
+                       STORE_FORMAT=str(workspace_store_format()))
             result = self.run_shell(step['run'], env, cwd=self.root)
             self.assertEqual(result.returncode, 0, result.stdout)
             notes = (self.root / 'captured-notes').read_text()

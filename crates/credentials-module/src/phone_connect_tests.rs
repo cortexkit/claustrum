@@ -1,3 +1,4 @@
+use crate::test_support::key_deposit_aad as sender_aad;
 use credentials_core::{
     catalog::PROVIDER_CATALOG,
     kem,
@@ -72,22 +73,6 @@ async fn register(rig: &Rig) -> (String, Vec<u8>) {
 fn outer(deposit: &str, provider: &str) -> Value {
     json!({"deposit_id":deposit,"member_id":SELF_MEMBER,"provider":provider,
         "enc_b64url":sc_b64(&[0; 32]),"ciphertext_b64url":"AA"})
-}
-
-fn sender_aad(params: &Value) -> String {
-    // Encode the sender's JSON independently of the store, including the optional members.
-    let aad = [
-        "connect_ref",
-        "deposit_id",
-        "label",
-        "member_id",
-        "provider",
-    ]
-    .into_iter()
-    .filter_map(|key| params.get(key).map(|value| format!("\"{key}\":{value}")))
-    .collect::<Vec<_>>()
-    .join(",");
-    format!("{{{aad}}}")
 }
 
 fn sealed(keys: &(String, Vec<u8>), mut request: Value, plaintext: &[u8], info: &[u8]) -> Value {
@@ -297,7 +282,7 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
     assert_eq!(
         one_summary(&stand),
         format!(
-            "Allow the automation daily-fetch to use the {} key connected on this card.",
+            "Allow the automation daily-fetch to use the {} key you connect to it.",
             row.display_name
         )
     );
@@ -1213,7 +1198,7 @@ async fn flow_pin_carry_does_not_authorize_a_grant_added_during_prompt() {
 }
 
 #[tokio::test]
-async fn flow_pin_carry_delete_then_create_does_not_move_a_binding() {
+async fn flow_pin_carry_delete_then_create_frees_the_reference_but_moves_no_grant() {
     let (rig, _) = setup(true, true, confirmed()).await;
     let (ask, _, old_incarnation) = prepare_shared_flow_with_two_entries(&rig).await;
     rig.store.remove_audited(SHARED_BOUND_ID, AuditCtx::admin(AuditOp::Remove)).unwrap();
@@ -1224,7 +1209,16 @@ async fn flow_pin_carry_delete_then_create_does_not_move_a_binding() {
     ).unwrap();
     let new_incarnation = rig.store.credential_incarnation(SHARED_BOUND_ID).unwrap();
     assert_ne!(old_incarnation, new_incarnation);
-    assert_eq!(request_shared_flow(&rig, &ask), carry_choice_required());
+    // The new key takes the reference, so a new request offers it, but only with a new approval.
+    let reply = request_shared_flow(&rig, &ask);
+    let (_, statement) = shared_flow_statement(&ask, &reply);
+    assert_eq!(statement["credential"]["incarnation"], new_incarnation);
+    let approved: Vec<String> = db(&rig).prepare("SELECT incarnation FROM flow_entry_grants").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(approved, [old_incarnation]);
+    let earlier = shared_flow_release_params(&shared_flow_requests().0);
+    let refused = result(&rig.route(SHARED_FLOW_CHANNEL, "secret.use", earlier).await);
+    assert!(refused.get("status").is_none(), "{refused}");
 }
 
 #[tokio::test]

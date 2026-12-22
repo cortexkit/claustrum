@@ -116,7 +116,7 @@ fn render_item(effect: &WideningEffect, names: &BTreeMap<Principal, String>) -> 
         }
         WideningEffect::Revive(id) => format!("Revive {id}"),
         WideningEffect::KeepOnlyHere(id) => {
-            format!("Keep {id} on this computer only and delete it from your other computers")
+            format!("Stop syncing {id} and delete it from all other computers")
         }
         WideningEffect::Switch { name, enabled } => {
             format!("Turn {} {name}", if *enabled { "on" } else { "off" })

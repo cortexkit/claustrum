@@ -242,6 +242,8 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         .into_iter()
         .chain(
             [
+                "agent_move_refs",
+                "agent_moves",
                 "first_verified_fleet",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",

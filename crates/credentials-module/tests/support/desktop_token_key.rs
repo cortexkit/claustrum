@@ -45,6 +45,7 @@ async fn refused(rig: &Rig, params: Value, code: &str, field: Option<&str>) -> V
     match code {
         "not_found" => error["message"] = json!("The requested item was not found."),
         "exists" => error["message"] = json!("The requested item already exists."),
+        "connect_ref_bound" => error["message"] = json!("This connection already has a key."),
         "statement_outdated" => {
             error["message"] = json!(credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE)
         }
@@ -83,6 +84,83 @@ fn connector<'a>(list: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|row| row["id"] == id)
         .unwrap()
+}
+
+#[tokio::test]
+async fn desktop_token_key_local_create_is_atomic() {
+    let rig = desktop().await;
+    super::commit_tests::start_sync(&rig.store);
+    let mut local = create_params();
+    local["this_computer_only"] = json!(true);
+    let mut cases = Vec::new();
+    for (field, value) in [
+        ("this_computer_only", json!(false)),
+        ("this_computer_only", Value::Null),
+        ("this_computer_only", json!("true")),
+        ("replace", json!(true)),
+        ("connect_ref", json!("fixture")),
+        ("items", json!([])),
+        ("provider", json!("other")),
+    ] {
+        let mut bad = local.clone();
+        bad[field] = value;
+        let reply = refused(&rig, bad.clone(), "invalid_params", None).await;
+        bad["fields"] = json!("<synthetic fields>");
+        cases.push(json!({"params":bad,"reply":reply}));
+    }
+    for (label, id) in [
+        (None, ID),
+        (Some("release"), "tokenkey:appstoreconnect:release"),
+    ] {
+        let mut params = local.clone();
+        if let Some(label) = label {
+            params["label"] = json!(label);
+        }
+        let (incarnation, reply) = created(&rig, params.clone(), id).await;
+        let list = snapshot(&rig).2;
+        let row = connector(&list, id);
+        assert_eq!(row["incarnation"], incarnation);
+        assert_eq!(row["this_computer_only"], true);
+        assert!(row.get("sync").is_none());
+        assert!(rig
+            .store
+            .sync_items_for("credential", id)
+            .unwrap()
+            .is_none());
+        let duplicate = refused(&rig, params.clone(), "exists", None).await;
+        params["fields"] = json!("<synthetic fields>");
+        cases.push(json!({"params":params,"reply":reply,"duplicate":duplicate}));
+    }
+    let mut shared = create_params();
+    shared["label"] = json!("shared");
+    let id = "tokenkey:appstoreconnect:shared";
+    created(&rig, shared, id).await;
+    assert_eq!(
+        rig.store
+            .sync_items_for("credential", id)
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Record only this feature's capability, so adding another one to the vault
+    // doesn't change bytes that readers have pinned.
+    const CAPABILITY: &str = "token-key-local-create/v1";
+    let mut provides = crate::manifest("claustrum", None)
+        .capabilities
+        .unwrap()
+        .provides;
+    provides.retain(|capability| capability == CAPABILITY);
+    assert_eq!(provides, [CAPABILITY]);
+    let output = json!({"capabilities":{"provides":provides},"cases":cases});
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/token-key-local-create-v1/cases.json");
+    let bytes = serde_json::to_string_pretty(&output).unwrap() + "\n";
+    assert!(!bytes.contains("PRIVATE KEY"));
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -205,7 +283,7 @@ async fn desktop_token_key_is_hidden_from_connector_category_grants() {
 }
 
 #[tokio::test]
-async fn desktop_token_key_create_binds_only_the_first_matching_pair() {
+async fn desktop_token_key_create_refuses_a_second_key_for_the_bound_pair() {
     let rig = desktop().await;
     approve_connect(&rig, PROVIDER, "card");
     let mut plain = create_params();
@@ -224,7 +302,11 @@ async fn desktop_token_key_create_binds_only_the_first_matching_pair() {
     connect["connect_ref"] = json!("card");
     let (incarnation, _) = created(&rig, connect.clone(), ID).await;
     connect["label"] = json!("second");
-    created(&rig, connect, "tokenkey:appstoreconnect:second").await;
+    refused(&rig, connect, "connect_ref_bound", None).await;
+    assert!(matches!(
+        rig.store.meta("tokenkey:appstoreconnect:second"),
+        Err(StoreOpError::NotFound)
+    ));
     assert_eq!(binding_count(), 1);
     assert_eq!(db.query_row(
         "SELECT credential_id, incarnation FROM flow_connect_bindings WHERE provider=?1 AND connect_ref='card'",

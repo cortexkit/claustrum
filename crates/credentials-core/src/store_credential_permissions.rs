@@ -110,9 +110,12 @@ impl EncryptedStore {
     /// Open display metadata even for non-active records. Each row, including its
     /// categories and incarnation, must come from the same snapshot as its envelope.
     pub fn connector_inventory(&self) -> Result<ConnectorInventory, StoreOpError> {
-        self.store
+        let mut inventory = self
+            .store
             .with_read(|conn| self.connector_inventory_in_snapshot(conn))
-            .map_err(StoreOpError::from)
+            .map_err(StoreOpError::from)?;
+        self.withhold_untrusted_catalog(&mut inventory.charge_basis);
+        Ok(inventory)
     }
 
     fn connector_inventory_in_snapshot(

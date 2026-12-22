@@ -50,7 +50,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+        "summary": "Stop syncing apikey:sync-listing and delete it from all other computers"
       },
       "params": {
         "credential_id": "apikey:sync-listing",
@@ -75,7 +75,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+        "summary": "Stop syncing apikey:sync-listing and delete it from all other computers"
       },
       "params": {
         "credential_id": "apikey:sync-listing",
@@ -104,7 +104,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep apikey:sync-listing on this computer only and delete it from your other computers"
+        "summary": "Stop syncing apikey:sync-listing and delete it from all other computers"
       },
       "params": {
         "credential_id": "apikey:sync-listing",
@@ -378,7 +378,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+        "summary": "Stop syncing secret sync-listing-secret and delete it from all other computers"
       },
       "params": {
         "items": [
@@ -403,7 +403,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+        "summary": "Stop syncing secret sync-listing-secret and delete it from all other computers"
       },
       "params": {
         "items": [
@@ -432,7 +432,7 @@
         "op": "operator.confirm",
         "route_channel": 7,
         "route_epoch": 1,
-        "summary": "Keep secret sync-listing-secret on this computer only and delete it from your other computers"
+        "summary": "Stop syncing secret sync-listing-secret and delete it from all other computers"
       },
       "params": {
         "items": [

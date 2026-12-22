@@ -1,10 +1,11 @@
 //! Status, inventory, audit, event, and usability-report commands.
 
 use super::{
-    admin_client, has_flag, optional, print_read_grants, resolve_store_key, resolver,
-    resolver_config, store_path, AdminOpBody, CliError, EncryptedStore, GlobalArgs, StoreOpError,
-    ADMIN_OP_SCHEMA_V1,
+    admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
+    resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
+    GlobalArgs, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
+use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
     request_admin_status_with_schema(global).map(|(result, _)| result)
@@ -1385,11 +1386,16 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
     .map_err(CliError::MasterKey)?;
     drop(conn);
 
-    match credentials_core::store::verify_audit_chain_read_only(&db, &key) {
-        Ok(None) => {
-            println!("audit chain verified: intact");
-            Ok(())
-        }
+    audit_chain_result(credentials_core::store::verify_audit_chain_read_only(
+        &db, &key,
+    ))?;
+    println!("audit chain verified: intact");
+    Ok(())
+}
+
+fn audit_chain_result(result: Result<Option<i64>, StoreOpError>) -> Result<(), CliError> {
+    match result {
+        Ok(None) => Ok(()),
         Ok(Some(seq)) => Err(CliError::Io(format!(
             "audit chain BROKEN at seq {seq} (tamper detected)"
         ))),
@@ -1403,6 +1409,94 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
         )),
         Err(e) => Err(CliError::Store(e)),
     }
+}
+
+pub(super) fn cmd_verify_audit_store(globals: &ParsedOptions) -> Result<(), CliError> {
+    let checks = (|| {
+        let (data_dir, _) = resolve_data_dir(globals)?;
+        let db = store_path_in(&data_dir);
+        let mut conn = credentials_core::usable::open_store_read_only(&db)
+            .map_err(|e| CliError::Io(e.to_string()))?;
+        let observed_id = credentials_core::usable::read_db_key_id_read_only(&conn);
+        let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
+        // A bad custody record or unavailable key is an audit failure, not a reason to
+        // skip SQLite. Source discovery can reuse the connection for legacy vaults.
+        let key = resolver::key_source_for_open_store(&data_dir, key_path.as_deref(), &conn)
+            .and_then(|source| {
+                let config = resolver::ResolverConfig { data_dir, source };
+                match observed_id {
+                    Some(id) => resolver::resolve_for_db_read_only(&config, id),
+                    None => resolver::resolve_read_only(&config),
+                }
+            });
+        credentials_core::store::verify_store_snapshot(&mut conn, observed_id, key)
+            .map_err(|e| CliError::Io(format!("could not start a read snapshot: {e}")))
+    })();
+
+    let (database, audit) = match checks {
+        Ok(checks) => (
+            match checks.database {
+                StoreDatabaseCheck::Ok => Ok(()),
+                StoreDatabaseCheck::Damage(messages) => Err(CliError::Io(format!(
+                    "SQLite reported damage: {}; change nothing and send a \
+                     `ck-claustrum doctor check --json` report first",
+                    messages.join("; ")
+                ))),
+                StoreDatabaseCheck::Unfinished(e) => {
+                    Err(CliError::Io(format!("could not run: {e}")))
+                }
+            },
+            snapshot_audit_result(checks.audit),
+        ),
+        Err(e) => (
+            Err(CliError::Io(format!("could not run: {e}"))),
+            Err(CliError::Io(
+                "could not run without a store read snapshot".into(),
+            )),
+        ),
+    };
+
+    match &database {
+        Ok(()) => println!("database check: ok"),
+        Err(e) => eprintln!("database check: {}", check_detail(e)),
+    }
+    match &audit {
+        Ok(()) => println!("audit chain verified: intact"),
+        Err(e) => eprintln!("audit check: {}", check_detail(e)),
+    }
+    // Keep the master-key exit code if resolution failed, even when SQLite also failed.
+    match audit.err().or_else(|| database.err()) {
+        Some(e) => Err(CliError::Reported(e.exit_code())),
+        None => Ok(()),
+    }
+}
+
+fn check_detail(error: &CliError) -> String {
+    error.to_string().lines().collect::<Vec<_>>().join("; ")
+}
+
+fn snapshot_audit_result(
+    result: Result<Option<i64>, StoreAuditCheckError>,
+) -> Result<(), CliError> {
+    match result {
+        Ok(seq) => audit_chain_result(Ok(seq)),
+        Err(StoreAuditCheckError::Store(e)) => audit_chain_result(Err(e)),
+        Err(StoreAuditCheckError::MasterKey(e)) => Err(CliError::MasterKey(e)),
+        Err(StoreAuditCheckError::KeyChanged) => Err(CliError::Io(
+            "master-key rotation changed the store's key id; run the command again".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verify_store_tells_operator_to_retry_after_rotation() {
+    let e = snapshot_audit_result(Err(StoreAuditCheckError::KeyChanged)).unwrap_err();
+    assert_eq!(e.exit_code(), std::process::ExitCode::FAILURE);
+    assert_eq!(
+        e.to_string(),
+        "master-key rotation changed the store's key id; run the command again"
+    );
 }
 
 #[cfg(test)]

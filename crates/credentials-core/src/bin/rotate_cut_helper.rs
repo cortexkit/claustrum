@@ -96,6 +96,37 @@ fn main() {
     let record =
         VaultRecord::new_static(CredentialKind::ApiKey, "operator", b"secret".to_vec(), None);
     store.create("cred", &record).expect("seed credential");
+    if std::env::var_os("CK_ROTATE_TEST_WITH_AGENT_MOVE").is_some() {
+        use cortexkit_role_agent_data::Op;
+        use credentials_core::store::agent_moves::{fixtures, SourceWork};
+        let mut source_descriptor = descriptor.clone();
+        let source_root = data_dir.join("source");
+        std::fs::create_dir(&source_root).expect("source fixture directory");
+        source_descriptor.backend = StorageBackend::Sqlite {
+            path: source_root.join("store.db").to_string_lossy().into_owned(),
+        };
+        let source = open_sqlite(&source_descriptor).expect("open source fixture");
+        EncryptedStore::migrate(&source).expect("migrate source fixture");
+        let source = EncryptedStore::open(source, MasterKey::generate().unwrap())
+            .expect("open source fixture key");
+        source
+            .seed_agent_move_epoch_for_tests(fixtures::BOX)
+            .unwrap();
+        store
+            .seed_agent_move_epoch_for_tests(fixtures::BOX)
+            .unwrap();
+        fixtures::provision(&source);
+        let prepare = fixtures::request(Op::Prepare, fixtures::CUT, serde_json::json!({}));
+        let SourceWork::Items(items) = source.agent_move_begin_prepare(&prepare).unwrap() else {
+            panic!("first prepare");
+        };
+        store
+            .agent_move_import(
+                &fixtures::request(Op::Import, fixtures::CUT, serde_json::json!({})),
+                &items,
+            )
+            .unwrap();
+    }
 
     // The new key.
     let k2 = MasterKey::generate().expect("csprng");

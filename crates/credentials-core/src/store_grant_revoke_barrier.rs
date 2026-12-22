@@ -207,7 +207,7 @@ pub(super) fn partition_read_grants(
     } else {
         BTreeSet::new()
     };
-    let exempt = if schema >= 80 {
+    let exempt = if schema >= super::GRANT_REVOCATION_SCHEMA_VERSION {
         let mut stmt = conn.prepare(
             "SELECT selector_kind, selector, operation FROM read_grants
              WHERE principal_kind = ?1 AND principal_id = ?2

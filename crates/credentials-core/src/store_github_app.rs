@@ -18,6 +18,26 @@ pub(super) const AGENT_EXISTS: &str =
 const COMPANION_PREFIX: &str = "opaque:github-app-webhook:";
 const INSTALL_PENDING_SCHEMA: u32 = 66;
 
+pub(super) fn github_app_operator_role(conn: &Connection) -> Result<(), StoreOpError> {
+    match super::policy_token::serving_role(conn) {
+        Ok(()) => Ok(()),
+        Err(super::PolicyTokenError::NotFound) => match secret_home_role_conn(conn) {
+            super::SecretHomeRole::Remote { home_member } => {
+                Err(StoreOpError::SecretHomeElsewhere { home_member })
+            }
+            super::SecretHomeRole::RemoteSetupIncomplete { self_member } => {
+                Err(StoreOpError::SecretRemoteSetupIncomplete {
+                    remedy_member: self_member,
+                })
+            }
+            _ => Err(StoreOpError::NotFound),
+        },
+        Err(_) => Err(StoreOpError::Store(
+            "could not read the GitHub App serving role".into(),
+        )),
+    }
+}
+
 pub(super) fn install_pending_column(schema: u32) -> &'static str {
     if schema >= INSTALL_PENDING_SCHEMA {
         "github_app_install_pending"
@@ -28,6 +48,31 @@ pub(super) fn install_pending_column(schema: u32) -> &'static str {
 
 pub fn is_github_app_companion_id(id: &str) -> bool {
     id.starts_with(COMPANION_PREFIX)
+}
+
+pub(super) fn github_app_companion_id(slug: &str) -> String {
+    format!("{COMPANION_PREFIX}{slug}")
+}
+
+pub(super) fn github_app_companion_slug(id: &str) -> Option<&str> {
+    id.strip_prefix(COMPANION_PREFIX)
+}
+
+pub(super) fn webhook_is_pending(record: &VaultRecord) -> Option<bool> {
+    if record.kind != CredentialKind::Opaque {
+        return None;
+    }
+    let webhook: WebhookRecord = serde_json::from_slice(record.payload.expose()).ok()?;
+    if webhook.current.expose().is_empty()
+        || webhook.pending_put_confirmed && webhook.pending.is_none()
+        || webhook
+            .pending
+            .as_ref()
+            .is_some_and(|secret| secret.expose().is_empty())
+    {
+        return None;
+    }
+    Some(webhook.pending.is_some())
 }
 
 pub fn check_github_app_companion_id(id: &str) -> Result<(), StoreOpError> {
@@ -136,6 +181,10 @@ pub struct GitHubAppInstallMaterial {
 }
 
 impl EncryptedStore {
+    pub fn check_github_app_operator_role(&self) -> Result<(), StoreOpError> {
+        self.store
+            .with_read(|conn| Ok(github_app_operator_role(conn)))?
+    }
     /// Open only the material needed to sign an App JWT. A vault-created App has
     /// no installation token yet, and a failed open must not quarantine the row.
     pub(super) fn open_github_app_material(
@@ -192,10 +241,47 @@ impl EncryptedStore {
             .with_conn(|conn| github_app_agent_exists_conn(conn, agent))?)
     }
 
+    /// Check the cut before consuming a one-use GitHub manifest code.
+    pub fn github_app_creation_check(&self, agent: &str) -> Result<bool, StoreOpError> {
+        self.store.with_read(|conn| {
+            if let Err(error) = super::agent_moves::check_conversion(conn, agent) {
+                return Ok(Err(error));
+            }
+            Ok(github_app_agent_exists_conn(conn, agent).map_err(super::gh_admin::sql))
+        })?
+    }
+
+    pub fn github_app_rotation_check(&self, slug: &str) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            Ok(super::agent_moves::check_app_mutation(
+                conn,
+                &format!("github_app:{slug}"),
+            ))
+        })?
+    }
+
     pub fn github_app_for_agent(&self, agent: &str) -> Result<GitHubAppForAgent, StoreOpError> {
         self.store
             .with_read(|conn| github_app_for_agent_conn(conn, agent))?
             .ok_or(StoreOpError::NotFound)
+    }
+
+    /// Only a published, vault-attested App held on this computer counts.
+    pub fn github_app_present(&self, app_id: u64) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) = 1 FROM (
+                    SELECT 1 FROM credentials
+                     WHERE github_app_id = ?1 AND state = 'active'
+                       AND credential_id = 'github_app:' || github_app_slug
+                       AND github_app_created_at_ms IS NOT NULL AND github_app_agent IS NOT NULL
+                       AND github_app_install_pending = 0
+                     LIMIT 2
+                )",
+                [app_id.to_string()],
+                |row| row.get(0),
+            )
+        })?)
     }
 
     /// The install check can open an unpublished App's key only when the stored
@@ -256,10 +342,7 @@ impl EncryptedStore {
         actor: &str,
     ) -> Result<(), StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
-            if !matches!(
-                secret_home_role_conn(tx),
-                super::SecretHomeRole::Single | super::SecretHomeRole::Home { .. }
-            ) {
+            if github_app_operator_role(tx).is_err() {
                 return Ok(Err(StoreOpError::NotFound));
             }
             let pending = tx
@@ -383,18 +466,14 @@ impl EncryptedStore {
         ));
 
         self.fenced_write_or_refuse(|tx| {
-            use super::SecretHomeRole;
-            match secret_home_role_conn(tx) {
-                SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
-                SecretHomeRole::Remote { home_member } => {
-                    return Ok(Err(StoreOpError::SecretHomeElsewhere { home_member }))
-                }
-                SecretHomeRole::RemoteSetupIncomplete { self_member } => {
-                    return Ok(Err(StoreOpError::SecretRemoteSetupIncomplete {
-                        remedy_member: self_member,
-                    }))
-                }
-                SecretHomeRole::StoreError => return Err(rusqlite::Error::InvalidQuery),
+            if let Err(error) = github_app_operator_role(tx) {
+                return Ok(Err(error));
+            }
+            if let Err(error) = super::agent_moves::check_agent_mutation(tx, agent) {
+                return Ok(Err(error));
+            }
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, &id) {
+                return Ok(Err(error));
             }
             let id_taken: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id IN (?1, ?2)) \
@@ -596,6 +675,9 @@ impl EncryptedStore {
             record.payload.expose(),
         ));
         self.fenced_write_or_refuse(|tx| {
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, &relay.app) {
+                return Ok(Err(error));
+            }
             let changed = tx.execute(
                 "UPDATE credentials SET record_version = ?2, key_id = ?3, envelope = ?4, updated_at_ms = ?5 \
                  WHERE credential_id = ?1 AND record_version = ?6 AND incarnation = ?7 AND state = 'active' \

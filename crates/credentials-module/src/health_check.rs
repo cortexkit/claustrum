@@ -46,7 +46,7 @@ pub(crate) fn health_report(
     } else if !health.store_readable {
         Some("store unreadable: cannot serve any credential (check disk / lease)".to_string())
     } else if health.needs_reauth > 0 || health.corrupt > 0 || health.token_ends_soon > 0 {
-        let advice = crate::needs_action_summary(health);
+        let advice = crate::health_summary::needs_action_summary(health);
         if advice.is_empty() {
             // An ending-soon id can be too long for even the shortest advice.
             Some(format!(

@@ -197,8 +197,8 @@ supervisor core first by construction. The binaries live in
 `~/.local/share/cortexkit/bin/`, with `ck-auth` also symlinked into `~/.local/bin/` for the
 `ck` dispatcher.
 
-**Claustrum releases require subc-core (the supervisor core), version 0.24.123 or newer.**
-Before installing v0.5.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
+**Claustrum releases require subc-core (the supervisor core), version 0.25.8 or newer.**
+Before installing v0.6.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
 `reserved: true` and a `sqlite` storage section. `reserved: true` means only the process
@@ -1236,8 +1236,8 @@ entries advertised with media defaults, not to browser or device logins.
 At `"approve"`, `ck auth` prints `waiting for you to verify it's you: <summary>`
 when its preview says the vault will ask. The preview is advisory; the vault
 checks again at commit and refuses effects that the operator did not confirm.
-The confirmation is Verify it's you (Touch ID, Windows Hello or a password) on
-the machine where the command runs, not an approval card on the phone.
+The confirmation is Verify it's you (Touch ID, Windows Hello or a password).
+If the prompt appears on another device, check the asking computer's name.
 
 | When an admin operation widens | Operations |
 |---|---|
@@ -1664,6 +1664,22 @@ the last fetch is more than 24 hours old. A claim can come into effect without
 a version change. Once a fetch is due, a status reply alone does not confirm
 the copy; the prices fetch must succeed.
 
+Model Catalog can withdraw data it has already served. It records this in
+`fusiform/catalog-trust.json`, next to the vault's data directory, and the vault
+checks that file before using the saved copy. If the file says the data was
+withdrawn, belongs to another trust period or cannot be read, listings omit the
+billing answers that came from Model Catalog, and status omits the
+`catalog_copy_*` fields. The vault fetches the prices again on its own. Billing
+overrides, logins, tokens and secrets are not affected.
+
+An older Model Catalog writes no such file. The running vault then uses the
+saved copy once Model Catalog has answered a status request, and keeps using it
+during an outage. Commands that read the store without the daemon cannot ask, so
+they show only overrides while the file is missing. After a downgrade to an
+older Model Catalog, the vault waits for freshly fetched prices. If the last
+thing it saw was a withdrawal, a downgrade does not end it, even after a restart:
+only a Model Catalog that reports its data as verified does.
+
 When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
 reported by the other verified computers, if at least one reported and they all
 agree. It is `null` when no verified peer has reported or the peers disagree.
@@ -1801,12 +1817,27 @@ These findings do not apply changes automatically.
 Every durable mutation is recorded in a tamper-evident, HMAC-keyed audit chain.
 
 ```sh
-ck auth verify-audit    # safe while the daemon runs
-ck auth audit           # safe while the daemon runs
+ck auth verify-audit         # audit chain only
+ck auth verify-audit --store # SQLite and the audit chain in one live snapshot
+ck auth audit                # list audit entries
 ```
 
-`verify-audit` takes no lease, so it runs against a live vault. Four outcomes, deliberately
-distinct; the middle two are configuration problems, not tampering:
+`verify-audit` takes no writer lease, so it runs against a live vault. Use `--store`
+after an unexpected shutdown when you want to check more than the chain. It runs
+SQLite `quick_check` and checks the audit chain against the same read-only snapshot,
+including committed writes still in the WAL. It reports each check separately and
+exits nonzero unless both pass. If a master-key rotation races the check, run it again.
+
+`database check: ok` means SQLite completed its structural check; `quick_check`
+does not compare every index with its table. If SQLite reports damage, change
+nothing and send a report from [`ck doctor`](#ck-doctor) first. The standalone
+module command is `ck-claustrum doctor check --json`.
+`database check: could not run` means the check did not
+finish, not that SQLite confirmed damage or found the store sound. Neither form
+of `verify-audit` can detect missing entries at the end of the chain without an
+[independent record of the last entry](#detecting-a-truncated-chain).
+
+Audit outcomes include:
 
 | outcome | meaning |
 |---------|---------|
@@ -1814,14 +1845,6 @@ distinct; the middle two are configuration problems, not tampering:
 | `audit chain BROKEN at seq N` | the chain fails at N; inspect from there |
 | `no master key slot holds the key this vault is sealed under` | wrong key or wrong vault, not tampering |
 | `this vault has no audit key` | nothing to verify against; not an empty chain |
-
-The chain is tamper-evident against edits, reorders and inserts, but not against
-TRUNCATION: an attacker with write access can delete a suffix and the prefix still verifies.
-Detecting that needs an external anchor. The running daemon publishes the global tip in its
-health body as `auditSeq` and `auditTipMac`; a witness that records the pair over time
-detects truncation. The check is not "the sequence never decreases": a truncation followed by
-fresh appends returns the sequence to an old value, and only the MAC at that sequence differs.
-The MAC observed at a given sequence must be stable forever.
 
 `audit` lists entries (seq, op, credential, actor, any alarm, and the payload
 hash when the row carries one), lease-free. A flagged row prints its reason in
@@ -1831,6 +1854,16 @@ are the detection signals. A `sign` row carries the signed bytes' plain SHA-256
 (lowercase hex) as its final column, so an operator script can compare it with
 the challenge bytes and use `ck auth sign --audit-seq` to identify the row. An
 alarm row is a durable record surfaced on demand, not a live notification.
+
+#### Detecting a truncated chain
+
+The chain is tamper-evident against edits, reorders and inserts, but not against
+TRUNCATION: an attacker with write access can delete a suffix and the prefix still verifies.
+Detecting that needs an external anchor. The running daemon publishes the global tip in its
+health body as `auditSeq` and `auditTipMac`; a witness that records the pair over time
+detects truncation. The check is not "the sequence never decreases": a truncation followed by
+fresh appends returns the sequence to an old value, and only the MAC at that sequence differs.
+The MAC observed at a given sequence must be stable forever.
 
 ### Why a credential stopped working
 
@@ -2237,14 +2270,19 @@ password manager, keep a password-protected export with the password stored sepa
 or make a passkey file through Alfonso on your desktop or paired phone.
 
 Use the Alfonso desktop app to create or replace a recovery key while the
-vault is running and Verify it's you is available on this computer. Approve the prompt
-once, then save a passkey file, a password-protected file, or the 24 words.
+vault is running and Verify it's you is available. Approve `Create a recovery key`
+or `Replace the recovery key` once, then save a passkey file, a password-protected
+file, or the 24 words. If the prompt arrives on another device, check the asking
+computer's name beside it.
 Keep the copy and its id when the app confirms that the key was kept. If the
 confirm reply is lost or the app reports an unfinished change, keep both the
 new and old copies and follow the stop, wait, start and status procedure above.
 If the change is still pending after restart, use the repair below. That
 repair voids the new copy from the unfinished attempt. The phone cannot create
 or replace a key.
+
+To export an already kept key as a password-protected file, approve
+`Make a password-protected file of the recovery key`.
 
 **In a terminal**, use `ck auth recovery-key create` or
 `ck auth recovery-key export --to <file>` with the vault running or stopped.
@@ -2301,9 +2339,9 @@ that vault. The command discards the unfinished change, restoring the wrap for t
 previously confirmed key if it can, then starts a new replacement. Save the new words
 and confirm `Saved` as for `create`.
 
-The Alfonso desktop app can make both repairs with the vault running: discard
-an unfinished change without creating a key, or replace a kept key that the
-vault cannot open. Both repairs require this computer's confirmation.
+The Alfonso desktop app can make both repairs with the vault running. Approve
+`Discard the unfinished recovery key change` to discard the change without creating
+a key, or `Replace the unreadable recovery key` to replace a kept key the vault cannot open.
 
 `create --to` and `export --to` write a new password-protected file outside the
 vault data directory, in an existing parent directory. Neither overwrites a
@@ -2354,6 +2392,9 @@ an unreadable key can also import. Enter the 24 words, choose a password-protect
 and enter its password, or choose a passkey file and use its recovery passkey. The passkey
 file can have been made on the desktop or on a paired phone. The vault checks that the
 supplied key matches the other computers' id before asking you to approve the system prompt.
+The prompt reads `Use the recovery key from your other computers`, or, if a key
+is already kept, `Replace the recovery key with the one from your other computers`
+or `Replace the unreadable recovery key with the one from your other computers`.
 If the key is already kept and no change is pending, the vault returns status without
 prompting or writing again.
 

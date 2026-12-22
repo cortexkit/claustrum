@@ -128,6 +128,149 @@ fn token_end_remedy(id: &str, ended: bool, trailing_span: bool) -> String {
     }
 }
 
+const MAX_DOCTOR_HEALTH_IDS: usize = 3;
+const HEALTH_LOGIN_TEMPLATE: &str = "ck auth login --provider <provider> --id <id> --replace";
+
+pub(crate) fn health_login_command(id: &str) -> Option<String> {
+    login_command(id, command_id(id)?)
+}
+
+fn append_health_ids(
+    detail: &mut String,
+    ids: &[String],
+    shown: usize,
+    total: usize,
+    sanitize: fn(&str) -> String,
+) {
+    if shown == 0 {
+        return;
+    }
+    detail.push_str(": ");
+    for (i, id) in ids.iter().take(shown).enumerate() {
+        if i > 0 {
+            detail.push_str(", ");
+        }
+        detail.push_str(&sanitize(id));
+    }
+    if shown < total {
+        detail.push_str(&format!(" and {} more", total - shown));
+    }
+}
+
+fn health_action_count(n: usize, compact_counts: bool) -> String {
+    if compact_counts && n > 9999 {
+        "9999+".to_string()
+    } else {
+        n.to_string()
+    }
+}
+
+pub(crate) fn needs_action_summary(health: &VaultHealth) -> String {
+    let render = |login_ids, corrupt_ids, command: &str, command_count, compact_counts| {
+        let mut summary = String::new();
+        if health.corrupt > 0 {
+            let count = health_action_count(health.corrupt, compact_counts);
+            let subject = if health.corrupt == 1 {
+                "credential"
+            } else {
+                "credentials"
+            };
+            summary.push_str(&format!(
+                "{count} {subject} can't be read and must be added again"
+            ));
+            append_health_ids(
+                &mut summary,
+                &health.corrupt_ids,
+                corrupt_ids,
+                health.corrupt,
+                summary_id,
+            );
+            summary.push('.');
+        }
+        if health.needs_reauth > 0 {
+            if !summary.is_empty() {
+                summary.push(' ');
+            }
+            let count = health_action_count(health.needs_reauth, compact_counts);
+            let (subject, scope) = if health.needs_reauth == 1 {
+                ("login needs", "it")
+            } else {
+                ("logins need", "each one")
+            };
+            if command_count > 0 {
+                summary.push_str(&format!("Sign in again ({count} logins)"));
+                if command_count < health.needs_reauth {
+                    summary.push_str(". ck doctor lists the others");
+                }
+                summary.push_str(&format!(": `{command}`"));
+                return summary;
+            }
+            summary.push_str(&format!("{count} {subject} signing in again"));
+            append_health_ids(
+                &mut summary,
+                &health.needs_reauth_ids,
+                login_ids,
+                health.needs_reauth,
+                summary_id,
+            );
+            summary.push_str(&format!(
+                ". Signing in again usually fixes {scope}: run `{command}`"
+            ));
+        }
+        summary
+    };
+    let login_ids = health.needs_reauth_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
+    let corrupt_ids = health.corrupt_ids.len().min(MAX_DOCTOR_HEALTH_IDS);
+    let mut commands: Vec<_> = health
+        .needs_reauth_ids
+        .iter()
+        .take(login_ids)
+        .filter_map(|id| health_login_command(id))
+        .collect();
+    if health.needs_reauth > 1 {
+        commands.retain(|cmd| fits(&render(0, 0, cmd, 1, false)));
+        for n in (1..=commands.len()).rev() {
+            let spans = commands[..n].join("`; `");
+            for shown in (0..=corrupt_ids).rev() {
+                let summary = render(0, shown, spans.as_str(), n, false);
+                if fits(&summary) {
+                    return with_token_end(&summary, health).unwrap_or(summary);
+                }
+            }
+        }
+    }
+    let command = commands
+        .first()
+        .map_or(HEALTH_LOGIN_TEMPLATE, String::as_str);
+    if health.token_ends_soon > 0 {
+        let full = render(login_ids, corrupt_ids, command, 0, false);
+        if let Some(summary) = with_token_end(&full, health) {
+            return summary;
+        }
+    }
+    // Drop corrupt ids before login ids. Prefer the actual command to an id
+    // list, but try the list again if a template is the only command that fits.
+    let id_counts = (0..=corrupt_ids)
+        .rev()
+        .map(|shown| (login_ids, shown))
+        .chain((0..login_ids).rev().map(|shown| (shown, 0)));
+    for (login_ids, corrupt_ids) in id_counts {
+        let summary = render(login_ids, corrupt_ids, command, 0, false);
+        if fits(&summary) {
+            return summary;
+        }
+    }
+    if !commands.is_empty() {
+        for shown in (0..=login_ids).rev() {
+            let summary = render(shown, 0, HEALTH_LOGIN_TEMPLATE, 0, false);
+            if fits(&summary) {
+                return summary;
+            }
+        }
+    }
+    render(0, 0, HEALTH_LOGIN_TEMPLATE, 0, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

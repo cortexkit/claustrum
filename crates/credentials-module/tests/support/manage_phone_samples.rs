@@ -621,6 +621,7 @@ fn seed_inventory(rig: &Rig) {
     rig.store
         .save_catalog_copy(&CatalogCopy {
             rates_version: 1,
+            trust_id: None,
             fetched_at_ms: 25,
             timelines: CatalogTimelines::new(
                 vec![claim("plus", "subscription_included")],

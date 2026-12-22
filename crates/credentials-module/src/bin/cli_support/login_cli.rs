@@ -1054,8 +1054,6 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
                 .with_prompt(prompt)
                 .interact()
                 .map_err(|e| CliError::Io(format!("reading API key: {e}")))?
-                .trim()
-                .to_string()
         };
 
         // The account id is NOT secret, so it is read as visible input, after the key.

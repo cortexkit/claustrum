@@ -306,3 +306,27 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     org_id_header: None,
     account_id_prompt: None,
 }];
+
+// The MCP endpoints are regional too: https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server
+// The Token token= authorization prefix is supplied by the connector, not the vault.
+pub(super) const CONNECTORS: &[ApiKeyProvider] = &[ApiKeyProvider {
+    key: "pagerduty",
+    fusiform_provider_id: None,
+    auth: None,
+    hosts: &["api.eu.pagerduty.com", "api.pagerduty.com", "mcp.eu.pagerduty.com", "mcp.pagerduty.com"],
+    hosts_doc: "https://docs.pagerduty.com/get-started/service-regions",
+    invalid_key: None,
+    default_provider_ids: &[],
+    display_name: "PagerDuty",
+    default_id: "apikey:pagerduty",
+    dashboard_url: "https://support.pagerduty.com/main/docs/api-access-keys",
+    placeholder: "My Profile > User Settings > Create API User Token",
+    entry: KeyEntry::AsPasted,
+    validation: KeyValidation::Unvalidated {
+        reason: "PagerDuty keys belong to US or EU regions, so a single-region check can reject a valid key",
+    },
+    categories: &[CredentialCategory::Connector],
+    serves: &[],
+    org_id_header: None,
+    account_id_prompt: None,
+}];

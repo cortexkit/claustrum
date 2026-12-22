@@ -1527,6 +1527,19 @@ used.
   API calls outside the listed AI tools. Like its sibling Token Plan skips, it
   is a documented skip and no probe was sent.
 
+## PagerDuty connector
+
+PagerDuty is a service connector, not a model provider. Its [user token
+instructions](https://support.pagerduty.com/main/docs/api-access-keys) place
+creation under My Profile > User Settings > Create API User Token. Its
+[authentication documentation](https://developer.pagerduty.com/docs/authentication)
+specifies `Authorization: Token token=<key>`; the connector supplies the header
+and prefix, while the vault stores the bare token. PagerDuty documents separate
+[US and EU REST hosts](https://docs.pagerduty.com/get-started/service-regions)
+and [MCP hosts](https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server).
+The key is unchecked at login because a single-region check can reject a key
+from the other region. No live request was made.
+
 ## Fusiform provider skips
 
 This table mirrors `FUSIFORM_PROVIDER_SKIPS` in the catalog. An uncovered provider

@@ -325,7 +325,7 @@ pub enum KeyEntry {
 pub struct ApiKeyProvider {
     pub key: &'static str,
     /// Published Fusiform provider id for joining display facts, independent of routing ids.
-    /// `None` only for a row in `PENDING_FUSIFORM_PROVIDER_IDS`.
+    /// `None` only for a pending row or a non-model connector.
     pub fusiform_provider_id: Option<&'static str>,
     pub default_provider_ids: &'static [&'static str],
     pub display_name: &'static str,
@@ -354,6 +354,9 @@ pub struct ApiKeyProvider {
 /// to reach the vendored provider list.
 /// Remove a row from this list when assigning its published id; mapped rows cannot stay here.
 pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
+
+/// Hosted service connectors do not have model-provider identities in Fusiform.
+pub const NON_MODEL_CONNECTOR_KEYS: &[&str] = &["pagerduty"];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1354,7 +1357,7 @@ impl ApiKeyProvider {
     /// Convert dashboard input to the value consumers use with the row's auth scheme.
     pub fn key_for_storage<'a>(&self, input: &'a str) -> Result<Cow<'a, str>, &'static str> {
         match self.entry {
-            KeyEntry::AsPasted => Ok(Cow::Borrowed(input)),
+            KeyEntry::AsPasted => Ok(Cow::Borrowed(input.trim())),
             KeyEntry::BasicPair => {
                 let pair = input.trim();
                 let has_both_parts = pair
@@ -1785,7 +1788,11 @@ mod tests {
         }
     }
 
-    fn assert_api_key_fusiform_ids(rows: &[ApiKeyProvider], pending: &[(&str, &str)]) {
+    fn assert_api_key_fusiform_ids(
+        rows: &[ApiKeyProvider],
+        pending: &[(&str, &str)],
+        non_model: &[&str],
+    ) {
         let mut pending_keys = std::collections::BTreeSet::new();
         for &(key, reason) in pending {
             assert!(pending_keys.insert(key), "duplicate pending row: {key}");
@@ -1804,6 +1811,29 @@ mod tests {
                 "pending Fusiform row already has an id: {key}"
             );
         }
+        for &key in non_model {
+            assert!(
+                pending_keys.insert(key),
+                "duplicate or pending non-model connector: {key}"
+            );
+            let row = rows
+                .iter()
+                .find(|row| row.key == key)
+                .unwrap_or_else(|| panic!("non-model connector is not in the catalog: {key}"));
+            assert!(
+                row.fusiform_provider_id.is_none(),
+                "non-model connector already has an id: {key}"
+            );
+            assert_eq!(
+                row.categories,
+                &[CredentialCategory::Connector],
+                "non-model row is not a connector: {key}"
+            );
+            assert!(
+                row.serves.is_empty(),
+                "non-model connector serves models: {key}"
+            );
+        }
         for row in rows.iter().filter(|row| row.fusiform_provider_id.is_none()) {
             assert!(
                 pending_keys.contains(row.key),
@@ -1819,7 +1849,41 @@ mod tests {
 
     #[test]
     fn api_key_rows_reference_published_fusiform_providers() {
-        assert_api_key_fusiform_ids(API_KEY_PROVIDERS, PENDING_FUSIFORM_PROVIDER_IDS);
+        assert_api_key_fusiform_ids(
+            API_KEY_PROVIDERS,
+            PENDING_FUSIFORM_PROVIDER_IDS,
+            NON_MODEL_CONNECTOR_KEYS,
+        );
+    }
+
+    #[test]
+    fn pagerduty_key_is_a_regional_connector() {
+        let row = api_key_provider("pagerduty").expect("PagerDuty key row");
+        assert_eq!(row.default_id, "apikey:pagerduty");
+        assert_eq!(row.display_name, "PagerDuty");
+        assert_eq!(row.categories, &[CredentialCategory::Connector]);
+        assert_eq!(category_defaults("apikey:pagerduty"), ["connector"]);
+        assert_eq!(category_defaults("apikey:pagerduty:work"), ["connector"]);
+        assert_eq!(
+            row.hosts,
+            &[
+                "api.eu.pagerduty.com",
+                "api.pagerduty.com",
+                "mcp.eu.pagerduty.com",
+                "mcp.pagerduty.com"
+            ]
+        );
+        assert!(row.auth.is_none());
+        assert!(row.fusiform_provider_id.is_none());
+        assert!(matches!(row.validation, KeyValidation::Unvalidated { .. }));
+    }
+
+    #[test]
+    #[should_panic(expected = "non-model row is not a connector")]
+    fn fusiform_non_model_exemption_rejects_model_rows() {
+        let mut row = API_KEY_PROVIDERS[0];
+        row.fusiform_provider_id = None;
+        assert_api_key_fusiform_ids(&[row], &[], &[row.key]);
     }
 
     #[test]
@@ -1866,7 +1930,7 @@ mod tests {
     fn api_key_rows_reject_unknown_fusiform_provider_ids() {
         let mut row = API_KEY_PROVIDERS[0];
         row.fusiform_provider_id = Some("not-a-published-fusiform-provider");
-        assert_api_key_fusiform_ids(&[row], &[]);
+        assert_api_key_fusiform_ids(&[row], &[], &[]);
     }
 
     #[test]
@@ -1874,7 +1938,7 @@ mod tests {
     fn api_key_rows_reject_missing_fusiform_ids_unless_pending() {
         let mut row = API_KEY_PROVIDERS[0];
         row.fusiform_provider_id = None;
-        assert_api_key_fusiform_ids(&[row], &[]);
+        assert_api_key_fusiform_ids(&[row], &[], &[]);
     }
 
     #[test]
@@ -1883,6 +1947,7 @@ mod tests {
         assert_api_key_fusiform_ids(
             std::slice::from_ref(&API_KEY_PROVIDERS[0]),
             &[("kiro", "pending_fusiform_decision")],
+            &[],
         );
     }
 
@@ -1892,6 +1957,7 @@ mod tests {
         assert_api_key_fusiform_ids(
             API_KEY_PROVIDERS,
             &[("not-a-catalog-key", "pending_fusiform_decision")],
+            &[],
         );
     }
 
@@ -2612,6 +2678,10 @@ mod tests {
         (
             "searxng",
             "SearXNG is self-hosted, with instance-specific authentication and hosts",
+        ),
+        (
+            "pagerduty",
+            "PagerDuty requires Authorization: Token token=<key>, which the schemes do not express",
         ),
     ];
 
@@ -3461,6 +3531,7 @@ mod tests {
             ("loudly", &["loudly"]),
             ("ideogram", &["ideogram"]),
             ("wellsaid", &["wellsaid"]),
+            ("pagerduty", &[]),
         ];
         assert_eq!(
             API_KEY_PROVIDERS
@@ -3503,8 +3574,9 @@ mod tests {
         // Kiro, Anthropic, Inception, Cloudflare Workers AI, Kimi coding,
         // 9 search APIs, ElevenLabs, fal.ai and Replicate for media, Voyage for embeddings,
         // 46 additional media and speech APIs,
-        // and 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md).
-        assert_eq!(API_KEY_PROVIDERS.len(), 361);
+        // 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md),
+        // and the PagerDuty connector.
+        assert_eq!(API_KEY_PROVIDERS.len(), 362);
         assert_eq!(LOGIN_PROVIDERS.len(), 23);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -4075,6 +4147,7 @@ mod tests {
                     || entry.key == "kiro"
                     || entry.key == "anthropic"
                     || entry.key == "inception"
+                    || entry.key == "pagerduty"
                     || entry.key == "cloudflare-workers-ai",
                 "api-key row {} is in no category list",
                 entry.key
@@ -4153,6 +4226,7 @@ mod tests {
                     "ideogram",
                     "wellsaid",
                 ])
+                .chain(["pagerduty"])
                 .collect::<Vec<_>>()
         );
     }
@@ -4385,6 +4459,7 @@ mod tests {
                 "beatoven",
                 "soundraw",
                 "wellsaid",
+                "pagerduty",
             ]
         );
     }
@@ -5206,6 +5281,7 @@ mod source_ownership_tests {
                 ("loudly", vec![]),
                 ("ideogram", vec![]),
                 ("wellsaid", vec![]),
+                ("pagerduty", vec![]),
             ]
         );
         let login: Vec<_> = LOGIN_PROVIDERS

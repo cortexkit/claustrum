@@ -4,12 +4,20 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
     fleet_record_guard::{fleet_inventory, fleet_permission_id},
-    store::{get_sql_uint, sql_i64},
+    store::{
+        get_sql_uint,
+        grant_revoke::{
+            invalid_stored_value, is_invalid_stored_value, record_matches,
+            validate_reviewed_submission, StoredIntent,
+        },
+        sql_i64,
+    },
 };
 
 pub struct PendingLocalRevoke {
     pub record_id: String,
     pub record: Vec<u8>,
+    pub record_json: serde_json::Value,
 }
 
 pub enum LocalRevokeSubmission {
@@ -18,10 +26,17 @@ pub enum LocalRevokeSubmission {
 }
 
 impl EncryptedStore {
+    /// Wake the signer after a durable grant removal commits fleet queue work.
+    pub async fn local_fleet_revoke_ready(&self) {
+        self.local_fleet_revoke_ready.notified().await;
+    }
+
     /// Build records for intents saved before the machine ID was known.
     /// Delete local removals for revokes requested on another machine.
     pub fn prepare_local_fleet_revokes(&self, machine: &str) -> Result<(), StoreOpError> {
-        self.with_fleet_record_transaction(|tx| tx.prepare_local_revokes(machine))
+        self.with_fleet_record_transaction(|tx| tx.prepare_local_revokes(machine))?;
+        self.grant_revoke_finalization_ready.notify_one();
+        Ok(())
     }
 
     /// The next revoke to hand to Connected Devices for signing, after `after` in record id
@@ -33,40 +48,49 @@ impl EncryptedStore {
         machine: &str,
         after: &str,
     ) -> Result<Option<PendingLocalRevoke>, StoreOpError> {
-        self.store
-            .with_conn(|conn| {
-                let off_target = if crate::store::read_schema_version(conn)?
-                    >= crate::store::SECRET_PERMISSION_SCHEMA_VERSION
-                {
-                    "UNION ALL SELECT record_id, record FROM fleet_secret_off_target_removal_intents
-                     WHERE fleet_id = (SELECT value FROM settings WHERE name = ?1)
-                     AND completed_at_ms IS NULL"
-                } else {
-                    ""
-                };
-                conn.query_row(
-                    &format!(
-                        "SELECT record_id, record FROM (
-                         SELECT record_id, record FROM fleet_local_revoke_intents
-                         WHERE fleet_id = (SELECT value FROM settings WHERE name = ?1)
-                         AND machine_id = ?2 AND state = 'unsent' {off_target})
-                     WHERE record_id > ?3 ORDER BY record_id LIMIT 1"
-                    ),
-                    params![
-                        super::super::fleet_store::CURRENT_FLEET_SETTING,
-                        machine,
-                        after
-                    ],
-                    |row| {
-                        Ok(PendingLocalRevoke {
-                            record_id: row.get(0)?,
-                            record: row.get(1)?,
-                        })
-                    },
-                )
-                .optional()
-            })
-            .map_err(Into::into)
+        self.with_fleet_record_read(|snapshot| {
+            let tx = snapshot.tx;
+            let fleet = snapshot.current_fleet()?;
+            let mut stmt = tx.prepare(
+                "SELECT rowid, record_id, 0 AS off_target FROM fleet_local_revoke_intents
+                 WHERE fleet_id = ?1 AND machine_id = ?2 AND state = 'unsent' AND record_id > ?3
+                 UNION ALL
+                 SELECT rowid, record_id, 1 FROM fleet_secret_off_target_removal_intents
+                 WHERE fleet_id = ?1 AND completed_at_ms IS NULL AND record_id > ?3
+                 ORDER BY record_id",
+            )?;
+            let mut rows = stmt.query(params![fleet, machine, after])?;
+            while let Some(row) = rows.next()? {
+                // Advance the SQL cursor even when record_id itself cannot be decoded.
+                let id = row.get(1);
+                let result = id.and_then(|id: String| {
+                    let rowid = row.get(0)?;
+                    let record = if row.get(2)? {
+                        off_target_record(tx, rowid, &id)?
+                    } else {
+                        let (record, reviewed) = StoredIntent::for_submission(tx, rowid)?;
+                        if reviewed && !validate_reviewed_submission(tx, &id)? {
+                            return Ok(None);
+                        }
+                        record
+                    };
+                    let record_json =
+                        serde_json::from_slice(&record).map_err(|_| invalid_stored_value())?;
+                    Ok(Some(PendingLocalRevoke {
+                        record_id: id,
+                        record,
+                        record_json,
+                    }))
+                });
+                match result {
+                    Ok(Some(intent)) => return Ok(Some(intent)),
+                    Ok(None) => {}
+                    Err(error) if is_invalid_stored_value(&error) => warn_bad_intent(),
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(None)
+        })
     }
 
     /// Only a still-unsent intent can use a queue reply. After a machine or fleet
@@ -92,9 +116,45 @@ impl EncryptedStore {
                 params![record_id, state],
             )?;
             Ok(())
-        })
-        .map_err(Into::into)
+        })?;
+        self.grant_revoke_finalization_ready.notify_one();
+        Ok(())
     }
+}
+
+fn off_target_record(tx: &Transaction<'_>, rowid: i64, id: &str) -> rusqlite::Result<Vec<u8>> {
+    tx.query_row(
+        "SELECT record, record_digest, fleet_id, target_computer_id, grant_id, row_key
+         FROM fleet_secret_off_target_removal_intents WHERE rowid = ?1",
+        [rowid],
+        |row| {
+            let bytes: Vec<u8> = row.get(0)?;
+            let digest: String = row.get(1)?;
+            let fleet: String = row.get(2)?;
+            let target: String = row.get(3)?;
+            let cancel = Cancel::Grant {
+                grant_id: row.get(4)?,
+                row_key: row.get(5)?,
+                action_id: None,
+            };
+            if !record_matches(&bytes, &digest, |revoke| {
+                revoke.id == id
+                    && revoke.fleet_id == fleet
+                    && revoke.computers == Computers::Listed(vec![target])
+                    && revoke.cancels == [cancel]
+            }) {
+                return Err(invalid_stored_value());
+            }
+            Ok(bytes)
+        },
+    )
+}
+
+fn warn_bad_intent() {
+    tracing::warn!(
+        category = "store_integrity",
+        "stored fleet revoke intent could not be processed"
+    );
 }
 
 pub(in crate::store) struct Intent {
@@ -235,6 +295,9 @@ impl FleetRecordTransaction<'_, '_> {
             )
             .optional()?;
         if let Some((grant_id, row_key, fleet, kind, state)) = pair {
+            if kind == "reviewed" {
+                self.revoke_evidence_changed.set(true);
+            }
             // Verified delivery can prove admission even after a refusal. It does not
             // reopen the intent or run the narrowing cleanup for a refused intent.
             if state == "refused" {
@@ -395,9 +458,24 @@ impl FleetRecordTransaction<'_, '_> {
                     issued_at_ms: get_sql_uint(row, 3)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         for intent in unbuilt {
-            let (record, digest) = intent.build(&fleet, machine)?;
+            let intent = match intent {
+                Ok(intent) => intent,
+                Err(error) if is_invalid_stored_value(&error) => {
+                    warn_bad_intent();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let (record, digest) = match intent.build(&fleet, machine) {
+                Ok(built) => built,
+                Err(rusqlite::Error::InvalidQuery) => {
+                    warn_bad_intent();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             self.tx.execute(
                 "UPDATE fleet_local_revoke_intents SET machine_id = ?2, record = ?3,
                  record_digest = ?4, computers = json_array(?2), state = 'unsent'

@@ -125,11 +125,14 @@ impl FleetRecordTransaction<'_, '_> {
         now: u64,
     ) -> rusqlite::Result<()> {
         let RecordHeader { fleet_id, key, .. } = header;
-        self.tx.execute(
+        let inserted = self.tx.execute(
             "INSERT INTO fleet_secret_off_target_revokes (fleet_id, record_id, record_digest, record)
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT (fleet_id, record_id, record_digest) DO NOTHING",
             params![fleet_id, key.id, key.digest, record],
         )?;
+        if inserted != 0 {
+            self.revoke_evidence_changed.set(true);
+        }
         self.tx.execute(
             "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4

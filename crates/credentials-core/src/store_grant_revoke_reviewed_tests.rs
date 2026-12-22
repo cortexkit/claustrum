@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::fleet_records::LocalRevokeSubmission;
 use cortexkit_fleet_records::{fingerprint, Cancel, Record};
 use serde_json::json;
 
@@ -44,6 +45,257 @@ fn read_intent(store: &EncryptedStore, kind: &str) -> (String, String, Vec<u8>) 
 
 fn sql(store: &EncryptedStore, sql: &str) {
     store.with_raw_conn(|db| db.execute_batch(sql)).unwrap();
+}
+
+#[test]
+fn fleet_worker_skips_corrupt_candidates_and_finalizes_independent_applications() {
+    let (root, store) = rig("grant-revoke-fleet-worker-isolation", 71);
+    name_fleet(&store);
+    seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    let first = reviewed_request("first", GRANT);
+    let second = reviewed_request("second", SIBLING);
+    for request in [&first, &second] {
+        assert_eq!(
+            run(&store, request, Some(MACHINE), NOW),
+            GrantRevokeApplication::AwaitingProof
+        );
+    }
+    let (bad, good): (String, String) = store
+        .with_raw_conn(|db| {
+            let mut stmt =
+                db.prepare("SELECT record_id FROM fleet_local_revoke_intents ORDER BY record_id")?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((ids[0].clone(), ids[1].clone()))
+        })
+        .unwrap();
+    let bad_bytes = b"not JSON";
+    store.with_raw_conn(|db| {
+        db.execute("UPDATE fleet_local_revoke_intents SET record = ?2, record_digest = ?3 WHERE record_id = ?1",
+            params![bad, bad_bytes, fingerprint(bad_bytes)])?;
+        db.execute(
+            "INSERT INTO fleet_local_revoke_intents (record_id, grant_id, row_key, fleet_id, issued_at_ms, state)
+             VALUES ('00000000000000000000000000000000', X'ff', 'broken', ?1, 1, 'unbuilt')",
+            [FLEET],
+        )?;
+        db.execute(
+            "INSERT INTO fleet_local_revoke_intents (record_id, grant_id, row_key, fleet_id, issued_at_ms, state)
+             VALUES ('fffffffffffffffffffffffffffffffe', ?1, 'direct', ?2, 1, 'unbuilt')",
+            params![GRANT, FLEET],
+        )?;
+        Ok(())
+    }).unwrap();
+    let bad_off_target = "00000000000000000000000000000001";
+    let good_off_target = "ffffffffffffffffffffffffffffffff";
+    store
+        .with_fleet_record_transaction(|tx| {
+            // Off-target entries do not have a persisted issue-time column to compare.
+            tx.queue_off_target_removal(
+                FLEET,
+                OTHER_MACHINE,
+                GRANT,
+                Some(ROW_KEY),
+                bad_off_target,
+                NOW as u64,
+            )?;
+            tx.queue_off_target_removal(
+                FLEET,
+                OTHER_MACHINE,
+                SIBLING,
+                Some(ROW_KEY),
+                good_off_target,
+                7,
+            )
+        })
+        .unwrap();
+    sql(
+        &store,
+        "UPDATE fleet_secret_off_target_removal_intents SET target_computer_id = 'wrong'
+                 WHERE record_id = '00000000000000000000000000000001'",
+    );
+    drop(store);
+
+    let store = reopen(&root, 71);
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    assert_eq!(count(&store, "SELECT count(*) FROM fleet_local_revoke_intents WHERE typeof(grant_id) = 'blob' AND state = 'unbuilt'"), 1);
+    let mut after = String::new();
+    let mut candidates = Vec::new();
+    while let Some(intent) = store.next_local_fleet_revoke(MACHINE, &after).unwrap() {
+        after = intent.record_id;
+        candidates.push(after.clone());
+    }
+    assert_eq!(
+        candidates,
+        [
+            good.clone(),
+            "fffffffffffffffffffffffffffffffe".into(),
+            good_off_target.into()
+        ]
+    );
+    store
+        .finish_local_fleet_revoke(&good, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    store.finalize_pending_grant_revokes().unwrap();
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM grant_revoke_confirmations"),
+        1
+    );
+    let results = [&first, &second].map(|request| run(&store, request, Some(MACHINE), NOW + 100));
+    assert!(results.contains(&GrantRevokeApplication::Rejected(
+        GrantRevokeRejection::StoreIntegrity
+    )));
+    assert!(results
+        .iter()
+        .any(|result| matches!(result, GrantRevokeApplication::Confirmed(_))));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM fleet_local_revoke_intents WHERE state = 'unsent'"
+        ),
+        2
+    );
+}
+
+#[test]
+fn fleet_worker_finalization_is_idle_until_proof_or_first_terminal_cause() {
+    let (_root, store) = rig("grant-revoke-fleet-worker-finalize", 71);
+    name_fleet(&store);
+    seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    let signed = reviewed_request("signed-before-reply", GRANT);
+    let switched = reviewed_request("switched", SIBLING);
+    for request in [&signed, &switched] {
+        assert_eq!(
+            run(&store, request, Some(MACHINE), NOW),
+            GrantRevokeApplication::AwaitingProof
+        );
+    }
+    let mut writes = store.subscribe_writes();
+    store.finalize_pending_grant_revokes().unwrap();
+    assert!(!writes.has_changed().unwrap());
+    let mut record = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    let Record::Revoke(revoke) = Record::decode(&record.record).unwrap() else {
+        panic!("expected revoke")
+    };
+    if !matches!(&revoke.cancels[0], Cancel::Grant { grant_id, .. } if grant_id == GRANT) {
+        record = store
+            .next_local_fleet_revoke(MACHINE, &record.record_id)
+            .unwrap()
+            .unwrap();
+    }
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.complete_local_revoke(&record.record_id, &record.record)
+        })
+        .unwrap();
+    store
+        .finish_local_fleet_revoke(&record.record_id, LocalRevokeSubmission::Refused)
+        .unwrap();
+    store.with_raw_conn(|db| {
+        let member = format!("fed-computer:{MACHINE}");
+        db.execute("INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)", [&member])?;
+        for fleet in [FLEET, OTHER_FLEET] {
+            db.execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+                        VALUES (?1, 1, x'00', ?2, json_array(?2), 'current', 1)", params![fleet, member])?;
+        }
+        Ok(())
+    }).unwrap();
+    store.fleet_adopt(OTHER_FLEET).unwrap();
+    store.prepare_local_fleet_revokes(OTHER_MACHINE).unwrap();
+    store.fleet_adopt(FLEET).unwrap();
+    store.finalize_pending_grant_revokes().unwrap();
+    for (request, field, expected) in [
+        (
+            &signed,
+            "fleet_revoke",
+            json!({"id":record.record_id,"digest":fingerprint(&record.record)}),
+        ),
+        (&switched, "fleet_error", json!({"code":"fleet_changed"})),
+    ] {
+        let GrantRevokeApplication::Confirmed(confirmation) =
+            run(&store, request, Some(MACHINE), NOW + 100)
+        else {
+            panic!("expected the saved confirmation");
+        };
+        let body: serde_json::Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+        assert_eq!(body[field], expected);
+        assert_eq!(body["outcome"], "revoked");
+        assert_eq!(body["applied_at_ms"], NOW);
+    }
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+    let _ = writes.borrow_and_update();
+    store.finalize_pending_grant_revokes().unwrap();
+    assert!(!writes.has_changed().unwrap());
+}
+
+#[test]
+fn fleet_worker_checks_local_history_before_submitting_a_reviewed_intent() {
+    let (root, store) = rig("grant-revoke-fleet-worker-local-history", 71);
+    name_fleet(&store);
+    seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    let blocked = reviewed_request("blocked", GRANT);
+    let independent = reviewed_request("independent", SIBLING);
+    for request in [&blocked, &independent] {
+        assert_eq!(
+            run(&store, request, Some(MACHINE), NOW),
+            GrantRevokeApplication::AwaitingProof
+        );
+    }
+    let local = "00000000000000000000000000000000";
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.queue_local_grant_revoke(
+                FLEET,
+                GRANT,
+                &[ROW_KEY.into()],
+                local.into(),
+                Some(MACHINE),
+                NOW as u64,
+            )
+        })
+        .unwrap();
+    sql(
+        &store,
+        "UPDATE fleet_local_revoke_intents SET record_digest = 'wrong' WHERE kind = 'local'",
+    );
+    let independent_id: String = store.with_raw_conn(|db| {
+        db.query_row("SELECT intent_record_id FROM grant_revoke_applications WHERE revoke_id = 'independent'", [], |r| r.get(0))
+    }).unwrap();
+    drop(store);
+
+    let store = reopen(&root, 71);
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let next = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_eq!(next.record_id, independent_id);
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, &next.record_id)
+        .unwrap()
+        .is_none());
+    store
+        .finish_local_fleet_revoke(&next.record_id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    store.finalize_pending_grant_revokes().unwrap();
+    assert_eq!(
+        run(&store, &blocked, Some(MACHINE), NOW + 100),
+        GrantRevokeApplication::Rejected(GrantRevokeRejection::StoreIntegrity)
+    );
+    assert!(matches!(
+        run(&store, &independent, Some(MACHINE), NOW + 100),
+        GrantRevokeApplication::Confirmed(_)
+    ));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM fleet_local_revoke_intents WHERE state = 'unsent'"
+        ),
+        2
+    );
 }
 
 #[test]
@@ -544,6 +796,11 @@ fn pending_linkage_cannot_use_another_valid_intent_from_the_same_instant() {
         run(&store, &second, None, NOW + 1),
         GrantRevokeApplication::AwaitingProof
     );
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+    store.finalize_pending_grant_revokes().unwrap();
     assert_eq!(
         count(&store, "SELECT count(*) FROM grant_revoke_confirmations"),
         0

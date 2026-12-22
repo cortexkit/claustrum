@@ -467,6 +467,9 @@ impl EncryptedStore {
             audit_fleet(tx, &self.audit_key, AuditOp::FleetNameCurrent)?;
             Ok(true)
         })?;
+        if named {
+            self.grant_revoke_finalization_ready.notify_one();
+        }
         Ok(FleetNameCurrent {
             fleet: fleet.into(),
             named,
@@ -530,6 +533,9 @@ impl EncryptedStore {
             audit_fleet(tx, &self.audit_key, AuditOp::FleetAdopt)?;
             Ok(true)
         })?;
+        if adopted {
+            self.grant_revoke_finalization_ready.notify_one();
+        }
         Ok(FleetAdopt {
             fleet: fleet.into(),
             adopted,

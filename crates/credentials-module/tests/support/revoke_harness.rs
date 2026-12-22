@@ -104,6 +104,15 @@ impl Peer {
     }
 
     pub(super) fn start(&self, store: Arc<EncryptedStore>, counts: Arc<InvalidCounts>) -> Running {
+        self.start_with_machine(store, counts, || None)
+    }
+
+    pub(super) fn start_with_machine(
+        &self,
+        store: Arc<EncryptedStore>,
+        counts: Arc<InvalidCounts>,
+        machine: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Running {
         let worker = Consumer::new(store, counts);
         let commands = self.commands.clone();
         let (stop, cancelled) = oneshot::channel();
@@ -114,7 +123,7 @@ impl Peer {
         };
         Running(
             stop,
-            tokio::spawn(worker.run(connected, || None, cancelled)),
+            tokio::spawn(worker.run(connected, machine, cancelled)),
         )
     }
 

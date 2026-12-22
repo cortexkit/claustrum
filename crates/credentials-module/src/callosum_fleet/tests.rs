@@ -191,6 +191,18 @@ async fn poll_revoke_sender(mut run: std::pin::Pin<&mut impl std::future::Future
     .await;
 }
 
+async fn completed_revoke_pass(
+    run: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+    surface: &ReadSurface,
+) {
+    tokio::select! {
+        biased;
+        _ = run => panic!("revoke sender exited"),
+        _ = surface.fleet_carrier.revoke_pass_completed.notified() => {},
+        _ = tokio::time::sleep(Duration::from_secs(120)) => panic!("revoke pass did not finish"),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
     // Cingulate serves a cross-module envelope. Its this-computer path
@@ -202,22 +214,23 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
     assert_eq!(served["request"]["scope"], "this_computer");
     let target = &served["request"]["targets"][0];
     let method = served["method"].as_str().unwrap();
-    let mut rig =
-        RevokeRig::new(
-            target["grant_id"].as_str().unwrap(),
-            |attempt, record| match attempt {
-                0 => Err(revoke_refusal("fed_not_ready")),
-                1 => Ok(json!({"queued":true,"record_id":"wrong-record"})),
-                2 => Err(revoke_refusal("fed_not_authorized")),
-                3 => Err(callosum_unavailable()),
-                4 => Ok(json!({"queued":true,"record_id":record["id"]})),
-                _ => panic!("the accepted intent must not be sent again"),
-            },
-        )
-        .await;
+    let mut rig = RevokeRig::new(target["grant_id"].as_str().unwrap(), |attempt, record| {
+        match attempt {
+            0 => Err(revoke_refusal("fed_not_ready")),
+            1 => Ok(json!({"queued":true,"record_id":"wrong-record"})),
+            2 => Err(revoke_refusal("fed_not_authorized")),
+            3 => Ok(
+                json!({"queued":true,"record_id":record["id"],"error":{"code":"fed_bad_request"}}),
+            ),
+            4 => Err(callosum_unavailable()),
+            5 => Ok(json!({"queued":true,"record_id":record["id"]})),
+            _ => panic!("the accepted intent must not be sent again"),
+        }
+    })
+    .await;
     let retry = Duration::from_secs(60);
     let mut run = std::pin::pin!(Carrier::run_revokes(Arc::clone(&rig.surface), None, retry));
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert!(rig.calls.try_recv().is_err());
 
     let listed = rig.permissions("permissions.list", json!({})).await;
@@ -240,7 +253,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
         json!({"grants":[]})
     );
 
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     let first = rig.calls.try_recv().unwrap();
     assert_eq!(
         first.target,
@@ -266,7 +279,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
     poll_revoke_sender(run.as_mut()).await;
     assert!(rig.calls.try_recv().is_err());
     rig.bind_callosum("local-carrier").await;
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     let exact = serde_json::to_vec(&first.request).unwrap();
     assert_eq!(
         serde_json::to_vec(&rig.calls.try_recv().unwrap().request).unwrap(),
@@ -274,7 +287,10 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
     );
     assert_eq!(rig.intent(), ("unsent".into(), canonical.clone()));
 
-    for (i, state) in ["unsent", "unsent", "accepted"].into_iter().enumerate() {
+    for (i, state) in ["unsent", "unsent", "unsent", "accepted"]
+        .into_iter()
+        .enumerate()
+    {
         tokio::time::advance(retry - Duration::from_secs(1)).await;
         poll_revoke_sender(run.as_mut()).await;
         assert!(
@@ -282,7 +298,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
             "attempt {i} did not back off"
         );
         tokio::time::advance(Duration::from_secs(1)).await;
-        poll_revoke_sender(run.as_mut()).await;
+        completed_revoke_pass(run.as_mut(), &rig.surface).await;
         assert_eq!(
             serde_json::to_vec(&rig.calls.try_recv().unwrap().request).unwrap(),
             exact
@@ -297,7 +313,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
         );
     }
     rig.bind_callosum("local-carrier").await;
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert!(rig.calls.try_recv().is_err());
 }
 
@@ -326,19 +342,85 @@ async fn this_computer_revoke_startup_marks_bad_request_refused_without_restorin
         None,
         Duration::from_secs(60)
     ));
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert_eq!(
         rig.calls.try_recv().unwrap().request["method"],
         lifecycle::REVOKE_SIGN
     );
     assert_eq!(rig.intent().0, "refused");
     rig.bind_callosum("local-carrier").await;
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert!(rig.calls.try_recv().is_err());
     assert_eq!(
         rig.permissions("permissions.list", json!({})).await,
         json!({"grants":[]})
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn this_computer_revoke_restart_retries_lost_reply_but_needs_startup_outbound() {
+    let mut rig = RevokeRig::new("00000000000000000000000000000001", |_, _| {
+        Err(callosum_unavailable())
+    })
+    .await;
+    let listed = rig.permissions("permissions.list", json!({})).await;
+    rig.surface
+        .store()
+        .secret_permissions_revoke_on_machine(
+            listed["grants"][0]["id"].as_str().unwrap(),
+            "reserved:cingulate",
+            now_ms() as i64,
+            Some(MACHINE),
+        )
+        .unwrap();
+    let retry = Duration::from_secs(60);
+    {
+        let mut run = std::pin::pin!(Carrier::run_revokes(rig.surface.clone(), None, retry));
+        completed_revoke_pass(run.as_mut(), &rig.surface).await;
+    }
+    let original = rig.calls.try_recv().unwrap().request;
+    let saved = rig.intent();
+    assert_eq!(saved.0, "unsent");
+    let RevokeRig {
+        surface,
+        admin,
+        db,
+        _root,
+        ..
+    } = rig;
+    drop(admin);
+    drop(surface);
+
+    let surface = open_carrier(237, &db);
+    let (sent, mut calls) = mpsc::unbounded_channel();
+    let stub: lifecycle::Stub = Arc::new(move |call: RouteCall| {
+        let reply = json!({"queued":true,"record_id":call.request["params"]["record"]["id"]});
+        sent.send(call.request).unwrap();
+        Box::pin(ready(Ok(reply)))
+    });
+    {
+        let mut run = std::pin::pin!(Carrier::run_revokes(surface.clone(), None, retry));
+        completed_revoke_pass(run.as_mut(), &surface).await;
+        // The loop captured no outbound client. A later wake cannot supply one.
+        assert!(surface.fleet_carrier.stub.set(stub.clone()).is_ok());
+        surface.fleet_carrier.revoke_wake.notify_one();
+        completed_revoke_pass(run.as_mut(), &surface).await;
+        assert!(calls.try_recv().is_err());
+    }
+    drop(surface);
+
+    let surface = open_carrier(237, &db);
+    assert!(surface.fleet_carrier.stub.set(stub).is_ok());
+    let mut run = std::pin::pin!(Carrier::run_revokes(surface.clone(), None, retry));
+    completed_revoke_pass(run.as_mut(), &surface).await;
+    assert_eq!(calls.try_recv().unwrap(), original);
+    let state: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT state FROM fleet_local_revoke_intents", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(state, "accepted");
 }
 
 fn fingerprint(bytes: &[u8]) -> String {
@@ -2557,8 +2639,8 @@ async fn fleet_guard_pages_mixed_records_and_continues_the_cursor_after_restart(
 
 /// Connected Devices refuses `fed_bad_request`/`record_not_canonical` unless
 /// the `record` member of `callosum.fleet_revoke_sign` is the canonical
-/// record byte for byte. `submit_revoke` parses the stored canonical bytes
-/// into a `Value` and re-serializes them inside the request, which stays
+/// record byte for byte. The queue reads the stored canonical bytes into a
+/// `Value` that `submit_revoke` serializes inside the request. This stays
 /// byte-identical only while the frame encoder writes compact JSON with
 /// sorted keys. This pins the wire bytes: a real local revoke intent goes
 /// through `submit_revoke`, the captured request is encoded exactly as the
@@ -2590,7 +2672,7 @@ async fn fleet_revoke_sign_sends_the_stored_canonical_record_bytes() {
         None,
         Duration::from_secs(60)
     ));
-    poll_revoke_sender(run.as_mut()).await;
+    completed_revoke_pass(run.as_mut(), &rig.surface).await;
     let call = rig.calls.try_recv().unwrap();
     assert_eq!(call.request["method"], lifecycle::REVOKE_SIGN);
     // Encode the captured request with the same encoder OutboundClient::route_request

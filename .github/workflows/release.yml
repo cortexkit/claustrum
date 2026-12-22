@@ -203,9 +203,10 @@ jobs:
           Assets are built on the platform they run on. Each zip has a SHA-256
           sidecar holding the digest of the zip bytes.
 
-          The macOS binaries are ad-hoc signed, not notarized: a browser-downloaded
-          zip carries a quarantine attribute and Gatekeeper will refuse it.
-          Installing via curl does not apply that attribute.
+          The macOS programs are Developer ID signed and notarized, so Gatekeeper can
+          approve programs extracted from a browser-downloaded zip. A zip cannot carry
+          a stapled notarization ticket, so macOS may contact Apple to retrieve it.
+          Installing via curl does not apply a quarantine attribute.
 
           claustrum does not self-initialize. Run `ck auth bootstrap` before enabling
           the module, or the daemon will exit with 'no master key has been provisioned'.
@@ -507,38 +508,29 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
-      # Ad-hoc signature with the PINNED identifier. Default ad-hoc signing derives an
-      # identifier containing the Mach-O LC_UUID, which changes on every link, and on this
-      # fleet that silently revokes macOS privacy grants keyed to the old identifier.
-      # Pinning it keeps one stable identity across builds.
-      #
-      # NOT NOTARIZED. Gatekeeper only assesses files carrying a quarantine xattr, which
-      # the `curl | sh` install path never applies (curl does not opt into quarantine, and
-      # CLI unzip propagates none) -- measured, with a positive control proving the checker
-      # can see the attribute when it is present. A BROWSER-downloaded zip is quarantined
-      # and will be refused until a Developer ID cert exists.
-      #
-      # HARDENED RUNTIME, as in scripts/release-build.sh: without it a same-UID process can
-      # attach a debugger and read the daemon's memory (master key, unsealed credentials,
-      # launch secret). No entitlements are needed; both binaries load no unsigned
-      # libraries and use no JIT.
-      - name: Sign with pinned identifiers (macOS)
+      # The release keychain exists only for this macOS job. Missing credentials are
+      # fatal in both publications and rehearsals; there is no ad hoc fallback.
+      - name: Import Developer ID certificate
         if: runner.os == 'macOS'
+        env:
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
         run: |
-          for b in ck-claustrum ck-auth; do
-            codesign --force --sign - --options runtime --identifier "$b" "target/release/$b"
-            # Capture, then match: the runner's bash uses pipefail, so `codesign | grep -q`
-            # can fail on a good binary when grep exits before codesign finishes writing.
-            signature="$(codesign -dv "target/release/$b" 2>&1)"
-            case "$signature" in
-              *"Identifier=$b"*) ;;
-              *) echo "REFUSING: $b did not take the pinned identifier"; exit 1 ;;
-            esac
-            case "$signature" in
-              *flags=*runtime*) ;;
-              *) echo "REFUSING: $b was signed without the hardened runtime"; exit 1 ;;
-            esac
-          done
+          set -euo pipefail
+          : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?missing Developer ID certificate}"
+          : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?missing Developer ID certificate password}"
+          umask 077
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          export CERTIFICATE_PATH="$RUNNER_TEMP/developer-id.p12"
+          python3 -c 'import base64,os; open(os.environ["CERTIFICATE_PATH"], "wb").write(base64.b64decode(os.environ["DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64"], validate=True))'
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$CERTIFICATE_PATH" -k "$keychain" -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -A
+          security list-keychain -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          rm -f "$CERTIFICATE_PATH"
 
       # ANSWERED BY THE FIRST RUN: Git Bash on the windows runner has NO `zip`.
       #
@@ -562,7 +554,7 @@ jobs:
       # Every download carries the license texts of the code compiled into it. The step
       # reads crates from Cargo.lock and everything else from licenses/components.json.
       - name: Generate third-party notices
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
           target: ${{ matrix.notices_target }}
@@ -570,7 +562,34 @@ jobs:
           program-name: CortexKit Credential Vault
           output: target/notices/THIRD-PARTY-NOTICES.md
 
+      - name: Sign, package, notarize and verify macOS assets
+        if: runner.os == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          : "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"
+          export APP_STORE_CONNECT_API_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
+          umask 077
+          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$APP_STORE_CONNECT_API_KEY_PATH"
+          unset APP_STORE_CONNECT_API_KEY
+          bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM" target/notices/THIRD-PARTY-NOTICES.md
+
+      # Clean up even when import, signing, notarization or verification fails.
+      - name: Remove signing credentials
+        if: always() && runner.os == 'macOS'
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
+          keychain="$RUNNER_TEMP/developer-id.keychain-db"
+          if [[ -f "$keychain" ]]; then
+            security delete-keychain "$keychain"
+          fi
+
       - name: Package assets
+        if: runner.os != 'macOS'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -629,7 +648,7 @@ jobs:
           rm "$out/$notices"
 
       - name: Check the notices in the daemon archive
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
           target: ${{ matrix.notices_target }}
@@ -639,7 +658,7 @@ jobs:
           archive: dist/ck-claustrum-${{ matrix.platform }}.zip
 
       - name: Check the notices in the CLI archive
-        uses: cortexkit/commons/.github/actions/third-party-notices@f2b7e501a87a7f6d119086b331c7743406807ded
+        uses: cortexkit/commons/.github/actions/third-party-notices@b8c9cef42b81dba891102af55617177ae4618d07
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
           target: ${{ matrix.notices_target }}

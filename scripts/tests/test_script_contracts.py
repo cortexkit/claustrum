@@ -799,6 +799,302 @@ sys.exit(101)
         for step in ('Package assets', 'Upload to the release', 'Upload rehearsal archives'):
             self.assertLess(names.index(check['name']), names.index(step))
 
+    def prepare_macos_release(self):
+        source = self.root / 'source'
+        source.mkdir()
+        for binary in ('ck-claustrum', 'ck-auth'):
+            program = source / binary
+            program.write_text('release bytes for ' + binary)
+            program.chmod(0o755)
+        notices = self.root / 'THIRD-PARTY-NOTICES.md'
+        notices.write_text('third-party notices\n')
+        runner_temp = self.root / 'runner-temp'
+        runner_temp.mkdir()
+        key = self.root / 'notary-key.p8'
+        key.write_text('test-private-key')
+        key.chmod(0o600)
+        env = dict(self.env,
+                   RUNNER_TEMP=os.fspath(runner_temp),
+                   APP_STORE_CONNECT_API_KEY_PATH=os.fspath(key),
+                   APP_STORE_CONNECT_API_KEY_ID='test-key-id',
+                   APP_STORE_CONNECT_API_ISSUER_ID='test-issuer-id',
+                   TRACE=os.fspath(self.root / 'trace'))
+
+        self.executable('security', '''
+record() { printf '%s' "$1" >> "$TRACE"; shift; printf ' <%s>' "$@" >> "$TRACE"; echo >> "$TRACE"; }
+record security "$@"
+[ "${1:-}" = find-identity ] || exit 99
+case "${STUB_IDENTITIES:-one}" in
+  none) echo '     0 valid identities found' ;;
+  two)
+    echo '  1) AAAA "Developer ID Application: CortexKit One (TEAM1)"'
+    echo '  2) BBBB "Developer ID Application: CortexKit Two (TEAM2)"' ;;
+  *) echo '  1) AAAA "Developer ID Application: CortexKit (TEAM123)"' ;;
+esac
+''')
+        self.executable('codesign', '''
+record() { printf '%s' "$1" >> "$TRACE"; shift; printf ' <%s>' "$@" >> "$TRACE"; echo >> "$TRACE"; }
+record codesign "$@"
+for program; do :; done
+case "${1:-}" in
+  --force)
+    [ "${STUB_SIGN_FAILURE:-}" != 1 ] || { echo 'stub signing failure' >&2; exit 1; }
+    ;;
+  --verify)
+    if [ "${STUB_FINAL_STRICT:-}" = 1 ] && [[ "$program" == "$RUNNER_TEMP/"* ]]; then
+      echo 'stub strict verification failure' >&2
+      exit 1
+    fi
+    if [[ "$*" == *'--check-notarization --test-requirement==notarized'* ]]; then
+      [ -f "$program.quarantine" ] || { echo 'quarantine was not set' >&2; exit 1; }
+      [ "${STUB_NOTARIZED_CHECK:-}" != fail ] || { echo 'stub: not notarized' >&2; exit 1; }
+    fi
+    ;;
+  -dvvv)
+    mode="${STUB_SIGNATURE:-ok}"
+    if [[ "$program" == "$RUNNER_TEMP/"* ]] && [ -n "${STUB_FINAL_SIGNATURE:-}" ]; then
+      mode="$STUB_FINAL_SIGNATURE"
+    fi
+    identifier="$(basename "$program")"
+    [ "$mode" != wrong-identifier ] || identifier=wrong-identifier
+    flags='flags=0x10000(runtime)'
+    [ "$mode" != no-runtime ] || flags='flags=0x0'
+    authority='Authority=Developer ID Application: CortexKit (TEAM123)'
+    [ "$mode" != no-authority ] || authority='Authority=Apple Development: Test Only'
+    team=TEAM123
+    [ "$mode" != no-team ] || team='not set'
+    {
+      echo "Executable=$program"
+      echo "Identifier=$identifier"
+      echo "CodeDirectory v=20500 size=1234 $flags"
+      echo "$authority"
+      echo "TeamIdentifier=$team"
+    } >&2
+    [ "$mode" = no-timestamp ] || echo 'Timestamp=1 Jan 2026 at 00:00:00' >&2
+    ;;
+  -d)
+    [ "${STUB_ENTITLEMENTS:-}" != 1 ] || echo '<dict><key>com.apple.security.cs.allow-jit</key></dict>'
+    ;;
+  *) exit 99 ;;
+esac
+''')
+        self.executable('xattr', '''
+printf 'xattr' >> "$TRACE"; printf ' <%s>' "$@" >> "$TRACE"; echo >> "$TRACE"
+for program; do :; done
+: > "$program.quarantine"
+''')
+        self.executable('xcrun', '''
+record() { printf '%s' "$1" >> "$TRACE"; shift; printf ' <%s>' "$@" >> "$TRACE"; echo >> "$TRACE"; }
+record xcrun "$@"
+if [ "${1:-} ${2:-}" = 'notarytool submit' ]; then
+  archive="$3"
+  python3 -c 'import hashlib, pathlib, sys; archive = pathlib.Path(sys.argv[1]); print(archive.name, hashlib.sha256(archive.read_bytes()).hexdigest(), file=open(sys.argv[2], "a"))' \
+    "$archive" "$HOME/submitted-digests"
+  status="${STUB_NOTARY_STATUS:-Accepted}"
+  submission="submission-$(basename "$archive" .zip)"
+  python3 -c 'import json, sys; print(json.dumps(dict(id=sys.argv[1], status=sys.argv[2], message="stub response")))' "$submission" "$status"
+  [ "${STUB_SUBMIT_FAIL:-}" != 1 ] || exit 1
+elif [ "${1:-} ${2:-}" = 'notarytool log' ]; then
+  echo "Apple notary log for $3"
+else
+  exit 99
+fi
+''')
+        return env
+
+    def run_macos_release(self, env, target='darwin-arm64'):
+        arguments = [ROOT / 'scripts/macos-sign-notarize.sh', self.root / 'source', self.root / 'dist',
+                     target, self.root / 'THIRD-PARTY-NOTICES.md']
+        command = 'bash ' + ' '.join(repr(os.fspath(argument)) for argument in arguments)
+        return self.run_shell(command, env, cwd=self.root)
+
+    def test_macos_release_signs_notarizes_and_checksums_the_same_zip_bytes(self):
+        env = self.prepare_macos_release()
+        result = self.run_macos_release(env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        dist = self.root / 'dist'
+        expected = [f'{binary}-darwin-arm64.zip{suffix}'
+                    for binary in ('ck-auth', 'ck-claustrum') for suffix in ('', '.sha256')]
+        self.assertEqual(sorted(path.name for path in dist.iterdir()), sorted(expected))
+        submitted = dict(line.split(' ', 1) for line in (self.root / 'submitted-digests').read_text().splitlines())
+        for binary in ('ck-claustrum', 'ck-auth'):
+            archive = dist / f'{binary}-darwin-arm64.zip'
+            payload = archive.read_bytes()
+            digest = hashlib.sha256(payload).hexdigest()
+            self.assertEqual(submitted[archive.name], digest)
+            self.assertEqual((dist / (archive.name + '.sha256')).read_text(), f'{digest}  {archive.name}\n')
+            with zipfile.ZipFile(archive) as zipped:
+                self.assertEqual(zipped.read(binary), (self.root / 'source' / binary).read_bytes())
+                self.assertEqual(zipped.read('THIRD-PARTY-NOTICES.md'), b'third-party notices\n')
+
+        trace = (self.root / 'trace').read_text()
+        self.assertEqual(trace.count('xcrun <notarytool> <submit>'), 2)
+        self.assertEqual(trace.count('codesign <--verify> <--strict> <--check-notarization> <--test-requirement==notarized>'), 2)
+        for binary in ('ck-claustrum', 'ck-auth'):
+            self.assertIn(f'codesign <--force> <--options> <runtime> <--timestamp> <--sign> '
+                          f'<Developer ID Application: CortexKit (TEAM123)> <--identifier> <{binary}>', trace)
+            check = next(line for line in trace.splitlines()
+                         if line.startswith('codesign <--verify> <--strict> <--check-notarization> <--test-requirement==notarized>') and line.endswith(f'/{binary}>'))
+            self.assertIn(os.fspath(self.root / 'runner-temp'), check)
+            quarantine = next(line for line in trace.splitlines()
+                              if line.startswith('xattr <-w> <com.apple.quarantine>') and line.endswith(f'/{binary}>'))
+            self.assertLess(trace.index(quarantine), trace.index(check))
+        self.assertNotIn('test-private-key', result.stdout)
+        self.assertNotIn('test-private-key', trace)
+
+    def test_macos_release_requires_secrets_and_exactly_one_developer_identity(self):
+        env = self.prepare_macos_release()
+        for variable, message in (
+                ('APP_STORE_CONNECT_API_KEY_PATH', 'missing App Store Connect API key file'),
+                ('APP_STORE_CONNECT_API_KEY_ID', 'missing App Store Connect API key ID'),
+                ('APP_STORE_CONNECT_API_ISSUER_ID', 'missing App Store Connect API issuer ID')):
+            with self.subTest(missing=variable):
+                broken = dict(env)
+                broken.pop(variable)
+                result = self.run_macos_release(broken)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+
+        broken = dict(env, APP_STORE_CONNECT_API_KEY_PATH=os.fspath(self.root / 'absent-key.p8'))
+        result = self.run_macos_release(broken)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('API key file is not readable', result.stdout)
+
+        for count in ('none', 'two'):
+            with self.subTest(identities=count):
+                result = self.run_macos_release(dict(env, STUB_IDENTITIES=count))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('exactly one valid Developer ID Application signing identity', result.stdout)
+        self.assertFalse((self.root / 'dist').exists())
+
+    def test_macos_release_refuses_bad_signatures_before_packing(self):
+        env = self.prepare_macos_release()
+        cases = (
+            ({'STUB_SIGNATURE': 'wrong-identifier'}, 'signed under the wrong identifier'),
+            ({'STUB_SIGNATURE': 'no-runtime'}, 'without the hardened runtime'),
+            ({'STUB_SIGNATURE': 'no-authority'}, 'lacks Developer ID Application authority'),
+            ({'STUB_SIGNATURE': 'no-team'}, 'does not carry one Developer ID Team ID'),
+            ({'STUB_SIGNATURE': 'no-timestamp'}, 'lacks a secure signature timestamp'),
+            ({'STUB_ENTITLEMENTS': '1'}, 'must carry no entitlements'),
+        )
+        for overrides, message in cases:
+            with self.subTest(message=message):
+                result = self.run_macos_release(dict(env, **overrides))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertFalse((self.root / 'dist').exists())
+
+    def test_macos_release_prints_apples_log_and_refuses_a_rejected_zip(self):
+        env = self.prepare_macos_release()
+        result = self.run_macos_release(dict(env, STUB_NOTARY_STATUS='Invalid'))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('notarization was not accepted', result.stdout)
+        self.assertIn('status: Invalid', result.stdout)
+        self.assertIn('Apple notary log for submission-ck-claustrum-darwin-arm64', result.stdout)
+        self.assertIn('xcrun <notarytool> <log> <submission-ck-claustrum-darwin-arm64>',
+                      (self.root / 'trace').read_text())
+        self.assertFalse(list((self.root / 'dist').glob('*.sha256')))
+
+    def test_macos_release_refuses_a_bad_program_from_the_finished_zip(self):
+        env = self.prepare_macos_release()
+        cases = (
+            ({'STUB_FINAL_STRICT': '1'}, 'stub strict verification failure'),
+            ({'STUB_FINAL_SIGNATURE': 'no-authority'}, 'lacks Developer ID Application authority'),
+            ({'STUB_FINAL_SIGNATURE': 'no-team'}, 'does not carry one Developer ID Team ID'),
+            ({'STUB_NOTARIZED_CHECK': 'fail'}, 'stub: not notarized'),
+        )
+        for overrides, message in cases:
+            with self.subTest(message=message):
+                shutil.rmtree(self.root / 'dist', ignore_errors=True)
+                for path in (self.root / 'runner-temp').glob('claustrum-notarization.*'):
+                    shutil.rmtree(path)
+                result = self.run_macos_release(dict(env, **overrides))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertFalse(list((self.root / 'dist').glob('*.sha256')))
+
+    def test_release_macos_notarizes_before_checksum_and_either_upload(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        assets = workflow['jobs']['assets']
+        steps = {step.get('name'): step for step in assets['steps']}
+        names = list(steps)
+        imported = steps['Import Developer ID certificate']
+        signed = steps['Sign, package, notarize and verify macOS assets']
+        cleanup = steps['Remove signing credentials']
+
+        self.assertEqual(imported['if'], "runner.os == 'macOS'")
+        self.assertEqual(set(imported['env']), {
+            'DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64',
+            'DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD',
+        })
+        for variable, message in (
+                ('DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64', 'missing Developer ID certificate'),
+                ('DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD', 'missing Developer ID certificate password')):
+            self.assertIn('"${' + variable + ':?' + message + '}"', imported['run'])
+        self.assertIn('security import "$CERTIFICATE_PATH" -k "$keychain"', imported['run'])
+        self.assertIn('security set-key-partition-list', imported['run'])
+
+        self.assertEqual(signed['if'], "runner.os == 'macOS'")
+        self.assertEqual(signed['env'], {
+            'APP_STORE_CONNECT_API_KEY': '${{ secrets.APP_STORE_CONNECT_API_KEY }}',
+            'APP_STORE_CONNECT_API_KEY_ID': '${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}',
+            'APP_STORE_CONNECT_API_ISSUER_ID': '${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}',
+            'PLATFORM': '${{ matrix.platform }}',
+        })
+        self.assertIn(': "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"', signed['run'])
+        self.assertIn('unset APP_STORE_CONNECT_API_KEY', signed['run'])
+        self.assertIn('bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM"', signed['run'])
+        self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
+
+        # Both publication and rehearsal reach the same signing lane. An ad hoc
+        # package cannot bypass it through the old cross-platform packing step.
+        for step in (imported, signed):
+            self.assertNotIn('rehearse', step['if'])
+        self.assertNotIn('continue-on-error', signed)
+        self.assertNotIn('--sign -', signed['run'])
+        self.assertLess(names.index('Build release binaries'), names.index(imported['name']))
+        self.assertLess(names.index(imported['name']), names.index('Generate third-party notices'))
+        self.assertLess(names.index('Generate third-party notices'), names.index(signed['name']))
+        for upload in ('Upload to the release', 'Upload rehearsal archives'):
+            self.assertLess(names.index(signed['name']), names.index(upload))
+            self.assertLess(names.index(cleanup['name']), names.index(upload))
+
+        self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
+        self.assertIn('rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"', cleanup['run'])
+        self.assertIn('security delete-keychain "$keychain"', cleanup['run'])
+
+        source = text('scripts/macos-sign-notarize.sh')
+        self.assertNotIn('--sign -', source)
+        execution = source[source.index('# Pin the identifiers'):]
+        self.assertLess(execution.index('codesign --force --options runtime --timestamp'),
+                        execution.index('zip -q "$name.zip"'))
+        self.assertLess(execution.index('zip -q "$name.zip"'), execution.index('notarize "$archive"'))
+        self.assertLess(execution.index('notarize "$archive"'), execution.index('shasum -a 256'))
+        self.assertIn('codesign --verify --strict --check-notarization --test-requirement="=notarized" "$program"', source)
+        self.assertIn("xattr -w com.apple.quarantine", source)
+        self.assertNotIn('stapler staple', source)
+
+    def test_release_secret_expansions_refuse_before_touching_apple_tools(self):
+        imported = self.release_step('Import Developer ID certificate')
+        for certificate, password, message in (
+                ('', 'password', 'missing Developer ID certificate'),
+                ('Y2VydGlmaWNhdGU=', '', 'missing Developer ID certificate password')):
+            with self.subTest(message=message):
+                env = dict(self.env, RUNNER_TEMP=os.fspath(self.root),
+                           DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64=certificate,
+                           DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD=password)
+                result = self.run_shell(imported['run'], env, cwd=self.root)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+        self.assertFalse((self.root / 'developer-id.p12').exists())
+
+        signed = self.release_step('Sign, package, notarize and verify macOS assets')
+        env = dict(self.env, RUNNER_TEMP=os.fspath(self.root), APP_STORE_CONNECT_API_KEY='')
+        result = self.run_shell(signed['run'], env, cwd=self.root)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('missing App Store Connect API key', result.stdout)
+        self.assertFalse((self.root / 'notary-key.p8').exists())
+
     def test_release_rehearsal_cannot_touch_github_releases(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         inputs = workflow['on']['workflow_dispatch']['inputs']
@@ -824,10 +1120,13 @@ sys.exit(101)
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
-                     'Build release binaries', 'Package assets', 'Verify packaged versions and revisions',
+                     'Build release binaries', 'Verify packaged versions and revisions',
                      'Require the module documentation page', 'Package module page and checksum',
                      'Verify uploaded asset names and checksums'):
             self.assertNotIn('if', steps[name], name)
+        # The shared packager still runs in every non-macOS rehearsal. macOS uses
+        # its signing, notarization and packaging lane in both rehearsal and release.
+        self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
         self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], real_only)
         for name, artifact_name, path in (('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
                                           ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'dist/')):
@@ -1212,7 +1511,7 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         self.assertNotIn('there is no keychain', source)
         self.executable('gh', 'case "$*" in *"release view"*) exit 1;; *"release create"*) while [ "$#" -gt 0 ]; do case "$1" in --notes-file) cp "$2" "$HOME/captured-notes"; exit $?;; --notes) printf "%s\\n" "$2" > "$HOME/captured-notes"; exit 0;; esac; shift; done; exit 1;; *) exit 1;; esac')
         step = self.release_step('Create the release if it does not exist')
-        permanent = ('SHA-256', 'sidecar', 'ad-hoc signed, not notarized', 'quarantine',
+        permanent = ('SHA-256', 'sidecar', 'Developer ID signed and notarized', 'quarantine',
                      'Gatekeeper', 'curl', 'does not self-initialize', 'ck auth bootstrap',
                      'Credential Manager', 'Secret Service', '--key-path', 'CK_MASTER_KEY_PATH',
                      'no automatic fallback', 'key-source', 'REQUIRES subc-core ')

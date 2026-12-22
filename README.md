@@ -83,6 +83,8 @@ supervisor core), version 0.25.8 or newer.** Before installing v0.6.0, run `ck u
 to get that core. This applies whether you install with `ck setup claustrum` or from the release page.
 
 Public releases support Apple Silicon Macs, plus Linux and Windows on x64 and ARM64.
+The macOS programs are Developer ID signed and notarized, so Gatekeeper can approve a
+program extracted from a browser-downloaded ZIP; macOS may contact Apple for its ticket.
 For manual downloads, see the [release asset names](docs/operator-runbook.md#release-assets).
 
 - [Operator runbook](docs/operator-runbook.md): install, master key, logins, grants and

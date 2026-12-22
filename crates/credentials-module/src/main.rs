@@ -24361,6 +24361,8 @@ mod tests {
     ///             local store (login list or manifest report): fixed text, member or
     ///             home id and generation/sequence integers only; never the value
     ///   warn!     hub login pairing removal failed: fixed retry text only
+    ///   warn!     shared login listed without its unusable server address: home member
+    ///             id and validated credential id, once per login; never the address
     ///   error!    hub login writer for a recipient stopped and restarted: fixed text
     ///             and member id only
     ///   info!     login-sharing config apply recovered: path and fixed text only
@@ -24502,7 +24504,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 60, 0),
+            (3, 4, 1, 61, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24678,6 +24680,7 @@ mod tests {
             ("debug".into(), "target: \"federation\", home = %aad.home, %id, \"hub login row rejected; existing row unchanged\"".into()),
             ("warn".into(), "target: \"federation\", \"hub login pairing removal failed; retrying\"".into()),
             ("warn".into(), "target: \"federation\", %home, \"hub login pairing removal failed; retrying\"".into()),
+            ("warn".into(), "target: \"federation\", %home, %id, \"shared login carries an unusable server address; listed without it\"".into()),
             ("warn".into(), "target: \"federation\", %home, generation = generation.get(), accepted = state.generation.get(), \"hub login list older than the accepted one; dropped\"".into()),
             ("warn".into(), "target: \"federation\", %home, \"hub login apply failed; retrying\"".into()),
         ]);

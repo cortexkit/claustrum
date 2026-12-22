@@ -320,13 +320,13 @@ mod tests {
             ("tokenkey:appstoreconnect:declined", None, Some(false), true),
             (
                 "tokenkey:appstoreconnect:connect-absent",
-                Some("card"),
+                Some("card-one"),
                 None,
                 true,
             ),
             (
                 "tokenkey:appstoreconnect:connect-yes",
-                Some("card"),
+                Some("card-two"),
                 Some(true),
                 false,
             ),

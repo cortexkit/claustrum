@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use credentials_core::{
     admin_ops::GitHubBindingChange,
     agent_policy::{
-        github_default_rule_set, policy_sha256, AgentPolicy, Approval, Class, Identity, Kind,
+        github_default_rule_set, github_rule_set_for_test, policy_sha256, AgentPolicy, Approval,
+        Class, Identity, Kind,
     },
     federation::NewRemoteRecord,
     fleet_record_guard::{
@@ -898,7 +899,9 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
 
 #[tokio::test]
 async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_pair() {
-    let (mut rig, _, digest) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let (mut rig, _, digest) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
+    });
     let fleet = FleetGrantFixture::new(&rig);
     let keys = fleet.keys.reconcile(&rig.store, &fleet.guard).unwrap();
     let start = rig
@@ -958,7 +961,9 @@ async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_p
 
 #[tokio::test(start_paused = true)]
 async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
-    let (mut rig, _, _) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
+    let (mut rig, _, _) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
+    });
     let fleet = FleetGrantFixture::new(&rig);
     let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
     assert_eq!(
@@ -1430,20 +1435,10 @@ async fn policy_token_narrows_pull_request_files_to_one_repository_and_read_perm
     );
 }
 
-fn rules_with_fallback() -> credentials_core::agent_policy::RuleSet {
-    let bytes = include_bytes!("../../credentials-core/policy-defaults/github-2026.12.7.json");
-    let mut rules: Value = serde_json::from_slice(bytes).unwrap();
-    rules["source"] = json!({
-        "release": "cortexkit-defaults-2026.12.7",
-        "sha256": policy_sha256(bytes),
-    });
-    serde_json::from_value(rules).unwrap()
-}
-
 #[tokio::test]
 async fn policy_token_fallback_read_gets_exactly_the_seven_read_permissions() {
     let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
-        *rules = rules_with_fallback();
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
     });
     // The caller may also name the published action. It doesn't change the scope.
     let mut request = params_with_published_action(

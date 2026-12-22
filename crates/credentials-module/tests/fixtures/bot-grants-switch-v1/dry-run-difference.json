@@ -143,6 +143,12 @@
     },
     {
       "credential_id": "github_app:fixture-00",
+      "kind": "github.repo.read_other",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
       "kind": "github.search.code",
       "resource": "github:example-org/fixture-00-00",
       "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
@@ -358,6 +364,13 @@
       "action": "github.repo.get",
       "credential_id": "github_app:fixture-00",
       "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-00-00",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
+    },
+    {
+      "action": "github.repo.read_other",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "04419c85b09e95dc34f4cd04bfb5fdf4d0611e1139295af761cde7a47268a083",
       "resource": "github:example-org/fixture-00-00",
       "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-00"
     },
@@ -543,6 +556,12 @@
     },
     {
       "credential_id": "github_app:fixture-00",
+      "kind": "github.repo.read_other",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "credential_id": "github_app:fixture-00",
       "kind": "github.search.code",
       "resource": "github:example-org/fixture-00-01",
       "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
@@ -758,6 +777,13 @@
       "action": "github.repo.get",
       "credential_id": "github_app:fixture-00",
       "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-00-01",
+      "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
+    },
+    {
+      "action": "github.repo.read_other",
+      "credential_id": "github_app:fixture-00",
+      "definition_digest": "04419c85b09e95dc34f4cd04bfb5fdf4d0611e1139295af761cde7a47268a083",
       "resource": "github:example-org/fixture-00-01",
       "row_key": "agent:agent_0000000000000000|bot:github_app:100|repository:github:example-org/fixture-00-01"
     },
@@ -943,6 +969,12 @@
     },
     {
       "credential_id": "github_app:fixture-01",
+      "kind": "github.repo.read_other",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "credential_id": "github_app:fixture-01",
       "kind": "github.search.code",
       "resource": "github:example-org/fixture-01-00",
       "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
@@ -1158,6 +1190,13 @@
       "action": "github.repo.get",
       "credential_id": "github_app:fixture-01",
       "definition_digest": "a287d5850f77faa962b925b23092270ded62651ea4d76c24c558427b5680fe9e",
+      "resource": "github:example-org/fixture-01-00",
+      "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
+    },
+    {
+      "action": "github.repo.read_other",
+      "credential_id": "github_app:fixture-01",
+      "definition_digest": "04419c85b09e95dc34f4cd04bfb5fdf4d0611e1139295af761cde7a47268a083",
       "resource": "github:example-org/fixture-01-00",
       "row_key": "agent:agent_0000000000000001|bot:github_app:101|repository:github:example-org/fixture-01-00"
     },
@@ -1207,7 +1246,7 @@
   "excluded_groups": [
     {
       "group": {
-        "digest": "cf9159fb022a32fba92ac9d65e58adf4bbb9ad3aa08f67dc0d3bf0488ef50fd2",
+        "digest": "0a42104adfbe89cfaadb5d769bd8a120fc81739f0e14d816943274137fcb3dcc",
         "effect": "read",
         "id": "github.group.read",
         "label": "Read"
@@ -1222,7 +1261,7 @@
       "kind": "difference"
     }
   ],
-  "policy_sha256": "d85aefd78686eba003c50db6da79c8fd80513afeec9192cc3288a2ab247b9e27",
+  "policy_sha256": "a8c504ab50263cc8dc6c853ec84850bc37eb81557069fbbaf511d39948e412b8",
   "policy_version": 8,
   "preview_digest": "50ef9318c298e4c70364d5db38145bda6efae0e00fbc9e7ec54f914d6ca8cab9",
   "ready": false,

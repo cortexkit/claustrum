@@ -124,7 +124,7 @@ fn activate_policy(
         root_key_id: key_id.into(),
         rule_sets: BTreeMap::from([(
             "github".into(),
-            github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap(),
+            github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap(),
         )]),
         bindings,
     };

@@ -80,6 +80,9 @@ pub(crate) const V1_3: Version<'static> = Version {
 pub(crate) const LATER_READ: &str = "github.later.get";
 
 pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3];
+/// The version whose groups the vault writes into new grants. It only decides what is
+/// offered: grants of every carried version stay valid.
+const GRANTED_VERSION: Version<'static> = V1_3;
 
 /// Compiled actions and groups for a release's carried GitHub vocabulary versions.
 /// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
@@ -293,10 +296,11 @@ impl CarriedGithubVocabulary {
 }
 
 impl CarriedGithubVocabulary {
+    /// The groups that the policy migration and new bot grants offer.
     pub(crate) fn migration_groups(&self) -> impl Iterator<Item = &GithubActionGroup<'static>> {
         self.groups
             .iter()
-            .filter(|group| group.version == V1_2.kind)
+            .filter(|group| group.version == GRANTED_VERSION.kind)
     }
 
     pub(crate) fn member_kinds(&self, member: &GithubGroupMember<'_>) -> Option<&BTreeSet<&str>> {

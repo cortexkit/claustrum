@@ -778,6 +778,11 @@ resulting bindings through `bot_grants`.
    `ck auth github-app record-fonsos --dry-run`, then the same command without
    `--dry-run`. Apps saved by hand need this once, or the next step refuses them
    with `no_holder`. Resolve every refused App before going on.
+   Also check that the signed policy uses the GitHub rules release
+   `cortexkit-defaults-2026.12.7` or later. An older policy lacks the kind
+   `github.repo.read_other`, so the dry run excludes the group Read and reports
+   differences. Derive and sign a policy with
+   `--rules-release cortexkit-defaults-2026.12.7` first.
 4. **Dry run.** Run `ck auth policy migrate dry-run`. Review the policy version
    and hash, row count, byte size, excluded groups and differences. Do not start
    unless the store converges and there are zero differences. An excluded group
@@ -833,9 +838,9 @@ During the freeze, policy list and export still work. Policy changes, moves and
 proposal approval are refused, but the live token decision still reacts to
 activation reports; another computer reporting an older pair can narrow minting
 and invalidate the batch. After the switch, keep the exact GitHub vocabulary
-v1.2 groups and their member digests carried by the vault. Changing or withdrawing
-v1.2 would take **every migrated row** out of effect at once. New vocabulary
-must ship as a new version, not an edit to v1.2.
+v1.3 groups and their member digests carried by the vault. Changing or withdrawing
+v1.3 would take **every migrated row** out of effect at once. New vocabulary
+must ship as a new version, not an edit to v1.3.
 
 The [bot-grants switch producer samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
 show dry-run, status and grant delivery replies from a test vault, without

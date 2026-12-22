@@ -24,7 +24,7 @@ const MISSING_READ: &str = "github.pull_request.review_comments";
 use crate::switch_samples as samples;
 
 fn release() -> RuleSet {
-    github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap()
+    github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap()
 }
 
 fn bindings(bots: usize, repos: usize) -> Vec<Binding> {
@@ -633,7 +633,7 @@ fn migration_freeze_refuses_policy_writers_and_derive_but_not_policy_reads() {
 
 fn published() -> Value {
     serde_json::from_slice(include_bytes!(
-        "../../../test-vectors/github-vocabulary-v1.2/github-vocabulary.json"
+        "../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json"
     ))
     .unwrap()
 }
@@ -764,7 +764,7 @@ fn converged_v8_shape_previews_37_rows_writes_nothing_and_preserves_every_member
     }
     assert_eq!(every_table_row(&store.store), before);
     install_preview(&store, &report);
-    assert_reader_parity(&store, &policy, 56);
+    assert_reader_parity(&store, &policy, 57);
 }
 
 #[test]
@@ -833,6 +833,22 @@ fn missing_read_causes_both_kind_and_action_differences_but_is_not_a_difference(
     }
 }
 
+#[test]
+fn a_policy_without_the_fallback_read_is_not_ready_to_migrate() {
+    // The group Read would add the fallback read, which this policy doesn't allow.
+    let (_dir, store) = taxonomy_tests::rig("migration-before-fallback", 87);
+    let rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.6").unwrap();
+    setup(&store, rules, bindings(1, 1));
+    let report = run(&store);
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["reason"]["kind"], "difference", "{report}");
+    assert_eq!(report["excluded_groups"][0]["group"]["label"], "Read");
+    assert_eq!(
+        report["excluded_groups"][0]["kinds"],
+        json!(["github.repo.read_other"])
+    );
+}
+
 fn denied_send(keep: Option<&str>) -> RuleSet {
     let published = published();
     let actions = published["actions"].as_array().unwrap();
@@ -881,7 +897,7 @@ fn excluded_send_group_passes_when_all_remaining_actions_keep_their_pairs() {
     assert_eq!(report["differences"], json!([]));
     assert_eq!(report["rows"][0]["groups"].as_array().unwrap().len(), 2);
     install_preview(&store, &report);
-    assert_reader_parity(&store, &policy, 43);
+    assert_reader_parity(&store, &policy, 44);
 }
 
 #[test]

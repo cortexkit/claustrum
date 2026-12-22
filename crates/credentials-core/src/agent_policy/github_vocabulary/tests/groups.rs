@@ -212,8 +212,35 @@ fn v1_2_carry_pin_keeps_the_published_version() {
         CARRIED_VERSIONS
             .iter()
             .any(|version| version.kind == "github-vocabulary/v1.2"),
-        "dropping v1.2 would stop every migrated grant row from resolving"
+        "dropping v1.2 would stop every grant that names its groups from resolving"
     );
+}
+
+#[test]
+fn new_grants_use_the_v1_3_groups_and_the_version_stays_carried() {
+    assert!(
+        CARRIED_VERSIONS
+            .iter()
+            .any(|version| version.kind == "github-vocabulary/v1.3"),
+        "dropping v1.3 would stop every migrated grant row from resolving"
+    );
+    let document: Value = serde_json::from_slice(PUBLISHED_V1_3).unwrap();
+    let published: Vec<_> = document["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            (
+                group["id"].as_str().unwrap(),
+                group["digest"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let offered: Vec<_> = DEFAULT_GITHUB_VOCABULARY
+        .migration_groups()
+        .map(|group| (group.id, group.digest.as_str()))
+        .collect();
+    assert_eq!(offered, published);
 }
 
 #[test]

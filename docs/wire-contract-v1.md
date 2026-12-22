@@ -4482,6 +4482,8 @@ Read, Change, Send. Then show the labels of surviving actions not covered by
 those groups, ordered by action id and deduplicated. A fully migrated row reads
 `Read, Change, Send`. If one Send member is removed, show the remaining Send
 action labels instead of `Send`, unless another grant still covers that member.
+If one Read member is removed, the [fallback action](#fallback-kind) is not in
+effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
@@ -10186,15 +10188,17 @@ In both modes the guard accepts `grant-payload/v2` as well as v1. A v2 delivery
 does not itself change mode. A group resolves only by exact id and recomputed
 digest in the carried vocabulary. The group digest is SHA-256 of the RFC 8785
 JSON Canonicalization Scheme encoding of
-`{members, matcher_version}`, where `members` is the list of v1.2 `(id,
+`{members, matcher_version}`, where `members` is the list of the group's `(id,
 definition_digest)` pairs sorted by id then digest. A known group's wrong label
 or effect is `display_mismatch`. If a group does not resolve, a not-yet-accepted
 grant stays held as `vocabulary_unknown`: none of its rows takes effect and its
 `replaces` list is not applied. If a group in an already accepted record later
 stops resolving, all rows of that record go out of effect, but prior
 replacements stay in force. Only restoring the exact group brings its rows
-back. Changing or withdrawing the pinned GitHub vocabulary v1.2 would take
-every migrated row out of effect at once; additions belong to a new version.
+back. The migration and new bot grants use the groups of GitHub vocabulary v1.3;
+grants that name the v1.2 groups stay valid. Changing or withdrawing the pinned
+v1.3 would take every migrated row out of effect at once; additions belong to a
+new version.
 
 In grants mode an incoming grant that would bind a repository already held by
 another Fonso is refused as a whole, including a mixed grant with other valid

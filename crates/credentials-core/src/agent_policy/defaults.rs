@@ -112,6 +112,12 @@ pub(crate) fn github_rule_set_for_named_release(release: &str) -> Result<RuleSet
     load_release(artifact)
 }
 
+/// An embedded release by name, for tests that need one other than the default.
+#[cfg(any(test, feature = "test-support"))]
+pub fn github_rule_set_for_test(release: &str) -> RuleSet {
+    github_rule_set_for_named_release(release).unwrap()
+}
+
 pub(super) fn github_rule_set_for_release(
     release: &str,
     sha256: &str,

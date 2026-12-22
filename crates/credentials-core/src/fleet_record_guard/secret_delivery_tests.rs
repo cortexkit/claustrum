@@ -27,6 +27,8 @@ mod secret_preparation_tests;
 mod secret_release_tests;
 #[path = "secret_removal_tests.rs"]
 mod secret_removal_tests;
+#[path = "secret_suppression_tests.rs"]
+mod secret_suppression_tests;
 #[path = "secret_switch_tests.rs"]
 mod secret_switch_tests;
 

@@ -128,7 +128,13 @@ fn settle(
         },
     ) {
         Ok(verified) => match (verified.record, verified.payload) {
-            (Record::Grant(_), Some(payload)) => {
+            (Record::Grant(grant), Some(payload)) => {
+                let Computers::Listed(computers) = &grant.computers else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                let verified = decode_grant_payload(&grant, computers, Some(&payload))
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                tx.remember_verified_grant(&grant.id, &grant.fleet_id, &verified)?;
                 tx.keep_inert_copy(header, first_computer, incoming.raw, &payload)?;
             }
             (Record::Revoke(_), None) => {

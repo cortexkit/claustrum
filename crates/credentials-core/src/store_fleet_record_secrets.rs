@@ -739,6 +739,7 @@ impl FleetRecordTransaction<'_, '_> {
                 WHERE record_id = ?1 AND flow_install_id IS NULL)))", [&grant.key.id],
         )?;
         self.discard_other_digests(&grant.key)?;
+        self.suppress_accepted_grant(grant)?;
         Ok(true)
     }
 }

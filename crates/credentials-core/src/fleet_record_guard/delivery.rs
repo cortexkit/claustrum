@@ -258,6 +258,10 @@ pub(super) fn settle_held(
             );
             match result {
                 Ok(verified) => {
+                    // The detached payload decoded at stage one is authenticated only here.
+                    if let (Record::Grant(grant), Some(payload)) = (&verified.record, &payload) {
+                        tx.remember_verified_grant(&grant.id, &grant.fleet_id, payload)?;
+                    }
                     if is_secret {
                         secret.verified.insert(container.hash.as_str());
                     }
@@ -521,6 +525,8 @@ fn accept_migration(
         return Ok(false);
     }
     tx.switch_migration_batch(grant)?;
+    // Compare the frozen expansion before hiding any of this batch's accepted rows.
+    tx.suppress_accepted_grant(grant)?;
     Ok(true)
 }
 

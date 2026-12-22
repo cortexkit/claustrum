@@ -188,6 +188,179 @@ fn held_for(store: &EncryptedStore, key: &RecordKey, expected: &str) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn suppression_after_migration_hold_keeps_the_inventory_check_and_switch() {
+    use crate::fleet_record_guard::{fleet_inventory, fleet_permission_id};
+    use crate::store::grant_revoke::{
+        GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke,
+    };
+
+    for cause in [
+        "paused",
+        "inventory",
+        "policy_changed",
+        "bot_changed",
+        "drift",
+    ] {
+        let (_dir, store) = taxonomy_tests::rig("migration-suppression", 90);
+        let policy = setup(&store, release(), bindings(1, 1));
+        let batch = Batch::start(&store);
+        let binding = &policy.bindings[0];
+        let row_key = bot_grant_row_key(&binding.agent, "100", &binding.resources[0]);
+        let guard = if cause == "drift" {
+            FleetRecordGuard::without_groups_for_test(MACHINE.into())
+        } else {
+            FleetRecordGuard::new(MACHINE.into())
+        };
+        let reports = Reports::default();
+        let (other, bytes) = unrelated(&batch, &"1".repeat(32));
+        match cause {
+            "paused" => store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+                        [FLEET],
+                    )
+                })
+                .map(|_| ())
+                .unwrap(),
+            "inventory" => assert_eq!(
+                deliver(&guard, &store, &bytes, &reports).await.state,
+                ResultState::Applied
+            ),
+            "policy_changed" => store
+                .with_raw_conn(|conn| conn.execute("DELETE FROM gh_manifest_activations", []))
+                .map(|_| ())
+                .unwrap(),
+            "bot_changed" => store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "UPDATE credentials SET github_app_id = '101' WHERE github_app_id = '100'",
+                        [],
+                    )
+                })
+                .map(|_| ())
+                .unwrap(),
+            _ => (),
+        }
+        deliver(&guard, &store, &batch.signed(), &reports).await;
+        held_for(&store, &batch.key, cause);
+        let application = store
+            .apply_grant_revoke(
+                &GrantRevokeRequest {
+                    account: "box_fixture",
+                    revoke_id: "review",
+                    module: "claustrum",
+                    grant_id: &fleet_permission_id(&row_key),
+                    granted_at_ms: None,
+                    requested_at_ms: NOW as i64,
+                    device_checked: false,
+                    fleet: Some(ReviewedGrantRevoke {
+                        grant_id: &batch.key.id,
+                        row_key: &row_key,
+                        fleet_id: None,
+                    }),
+                },
+                Some(MACHINE),
+            )
+            .unwrap();
+        let GrantRevokeApplication::Confirmed(confirmation) = application else {
+            panic!("expected confirmation")
+        };
+        let confirmation: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+        assert_eq!(
+            confirmation["outcome"],
+            if cause == "inventory" {
+                "kept_regranted"
+            } else {
+                "not_found"
+            }
+        );
+        assert_eq!(confirmation.as_object().unwrap().len(), 4);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        if cause == "inventory" {
+            let revoke = Record::Revoke(records::Revoke {
+                id: "2".repeat(32),
+                fleet_id: FLEET.into(),
+                issuer: "claustrum".into(),
+                computers: records::Computers::Fleet,
+                issued_at_ms: NOW,
+                cancels: vec![records::Cancel::Grant {
+                    grant_id: other.id,
+                    row_key: None,
+                    action_id: None,
+                }],
+            });
+            let revoke = fixtures::signed(
+                &revoke,
+                None,
+                &Signer::Device {
+                    fingerprint: records::fingerprint(&book().0.public_key),
+                },
+                &signing_key(),
+            );
+            assert_eq!(
+                deliver(&guard, &store, &revoke, &reports).await.state,
+                ResultState::Applied
+            );
+        } else if cause == "paused" {
+            store.fleet_records_caught_up(FLEET, 0).unwrap();
+        } else if cause == "policy_changed" {
+            store
+                .with_raw_conn(|conn| activation(conn, MACHINE, 8))
+                .unwrap();
+        } else if cause == "bot_changed" {
+            store
+                .with_raw_conn(|conn| {
+                    conn.execute(
+                        "UPDATE credentials SET github_app_id = '100' WHERE github_app_id = '101'",
+                        [],
+                    )
+                })
+                .unwrap();
+        }
+        guard
+            .recheck(
+                &store,
+                || NOW + 1,
+                Recheck::LocalChange,
+                ready(Some(book())),
+                &reports,
+            )
+            .await
+            .unwrap();
+        let held = store.fleet_held_record(&batch.key).unwrap().unwrap();
+        assert_eq!(held.phase, RecordPhase::Accepted, "{cause}");
+        assert_eq!(
+            store.migration_status(NOW as i64 + 1).unwrap().phase,
+            "switched"
+        );
+        store
+            .with_fleet_record_read(|tx| {
+                assert!(fleet_inventory(tx, NOW + 1)?.is_empty());
+                assert_eq!(
+                    tx.local_removals(FLEET)?,
+                    [(batch.key.id.clone(), row_key.clone())]
+                );
+                assert_eq!(
+                    tx.test_query(
+                        "SELECT count(*) FROM grant_revoke_narrowed_pairs",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    tx.test_query("SELECT count(*) FROM fleet_local_revoke_intents", [], |r| r
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 fn unrelated(batch: &Batch, id: &str) -> (RecordKey, Vec<u8>) {
     let mut input = fixtures::grant_input(id.into(), MACHINE);
     input.rows[0].holder = Holder::Agent {

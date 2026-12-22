@@ -69,7 +69,11 @@ impl FleetRecordTransaction<'_, '_> {
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
         // A verified device signature establishes authority, not the approval route.
-        self.accept_bot_grant(grant, hash, answer, GrantProvenance::LegacyUnproved)
+        if !self.accept_bot_grant(grant, hash, answer, GrantProvenance::LegacyUnproved)? {
+            return Ok(false);
+        }
+        self.suppress_accepted_grant(grant)?;
+        Ok(true)
     }
 
     pub(crate) fn accept_policy_migration_grant(

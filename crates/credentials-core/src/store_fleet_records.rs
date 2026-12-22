@@ -35,6 +35,8 @@ mod secret_head_stamps;
 pub(crate) mod secret_switch;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
+#[path = "store_fleet_record_suppression.rs"]
+mod suppression;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{

@@ -2189,12 +2189,13 @@ mod receipt_tests {
     fn grant_revoke_barrier_holds_a_replay_under_a_saved_grant() {
         for flow in [false, true] {
             let (_root, store) = setup("receipt-revocations-pending");
-            let (table, repeat): (_, fn(&_, &[u8], i64, &Cell<u32>) -> _) = if flow {
+            let repeat = if flow { forward_flow } else { forward };
+            let table = if flow {
                 flow_grant(&store, "saved");
-                ("secret_flow_grants", forward_flow)
+                "secret_flow_grants"
             } else {
                 agent_grant(&store, "saved", "permanent", 0);
-                ("secret_grants", forward)
+                "secret_grants"
             };
             let seals = Cell::new(0);
             assert_eq!(repeat(&store, &aad(), NOW, &seals), Ok(sealed(1)));

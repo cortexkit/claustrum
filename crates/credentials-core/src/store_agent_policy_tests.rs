@@ -219,6 +219,8 @@ fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
     assert_eq!(reply["default_permissions"]["issues"], "write");
     assert_eq!(reply["default_permissions"]["pull_requests"], "write");
     for bad in [
+        "agent_ab64ea0",
+        "agent_ab64ea087",
         "agent_ab64ea0873bbee0",
         "agent_ab64ea0873bbee0ca",
         "agent_Ab64ea0873bbee0c",

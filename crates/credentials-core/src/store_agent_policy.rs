@@ -309,7 +309,7 @@ impl EncryptedStore {
     ) -> Result<serde_json::Value, StoreOpError> {
         if !valid_github_app_agent(agent) {
             return Err(StoreOpError::Encode(
-                "agent_invalid: expected agent_ followed by 16 lowercase hex digits".into(),
+                "agent_invalid: expected agent_ followed by 8 or 16 lowercase hex digits".into(),
             ));
         }
         let (app, policy) = self

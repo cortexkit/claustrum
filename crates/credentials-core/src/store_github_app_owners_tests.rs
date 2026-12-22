@@ -255,10 +255,12 @@ fn migration_reasons(store: &EncryptedStore) -> BTreeSet<String> {
 
 #[test]
 fn recording_copies_the_signed_owner_once_and_a_second_run_writes_nothing() {
+    // The registry's earliest ids have 8 digits and are still in use.
+    let early = "agent_00c0ffee".to_owned();
     let (_dir, store) = signed_rig(
         "app-owner-record",
         31,
-        vec![binding(&agent(1), "first"), binding(&agent(2), "second")],
+        vec![binding(&agent(1), "first"), binding(&early, "second")],
     );
     let first = hand_saved(&store, "first", 101);
     let second = hand_saved(&store, "second", 102);
@@ -285,7 +287,7 @@ fn recording_copies_the_signed_owner_once_and_a_second_run_writes_nothing() {
         report["apps"][0],
         json!({"credential_id": first, "agent": agent(1), "outcome": "recorded"})
     );
-    for (id, agent) in [(&first, agent(1)), (&second, agent(2))] {
+    for (id, agent) in [(&first, agent(1)), (&second, early.clone())] {
         let (recorded, at, slot) = owner(&store, id);
         assert_eq!(recorded, Some(agent));
         assert!((started..=now_ms()).contains(&at.unwrap()));
@@ -295,7 +297,7 @@ fn recording_copies_the_signed_owner_once_and_a_second_run_writes_nothing() {
         owner_audits(&store),
         [
             (first.clone(), format!("test-admin/owner:{}", agent(1))),
-            (second, format!("test-admin/owner:{}", agent(2))),
+            (second, format!("test-admin/owner:{early}")),
         ]
     );
 

@@ -9391,7 +9391,7 @@ use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webho
 | `admin.github_app_record_fonsos` | `dry_run` (boolean) | `{dry_run, policy_version, policy_sha256, recorded, already_recorded, refused, apps}` (below) |
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
-followed by 16 lowercase hexadecimal digits, and `policy_unavailable` if it
+followed by 8 or 16 lowercase hexadecimal digits, and `policy_unavailable` if it
 cannot read the governing policy. For a Fonso without an App, it uses the
 [current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
 policy exists. The CLI checks that the Fonso is live before using its display

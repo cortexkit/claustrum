@@ -203,7 +203,7 @@ impl GitHubAppAdmin {
     ) -> AdminOutcome {
         if !valid_github_app_agent(agent) {
             return refusal(
-                "agent_invalid/permanent: expected agent_ followed by 16 lowercase hex digits",
+                "agent_invalid/permanent: expected agent_ followed by 8 or 16 lowercase hex digits",
             );
         }
         if !valid_manifest_code(code.expose()) || slot.is_some_and(|slot| !valid_relay_slot(slot)) {
@@ -303,7 +303,7 @@ impl GitHubAppAdmin {
     ) -> AdminOutcome {
         if !valid_github_app_agent(agent) {
             return refusal(
-                "agent_invalid/permanent: expected agent_ followed by 16 lowercase hex digits",
+                "agent_invalid/permanent: expected agent_ followed by 8 or 16 lowercase hex digits",
             );
         }
         let deadline = match self.admit(engine).await {

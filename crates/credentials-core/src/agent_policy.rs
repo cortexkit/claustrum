@@ -246,10 +246,11 @@ fn definition_digest<T: Serialize>(
 }
 
 /// The registry id that an App creation request may attest. Existing policy
-/// bindings also accept older agent names and do not use this check.
+/// bindings also accept older agent names and do not use this check. The registry's
+/// ids have 16 hex digits, but its earliest ones have 8 and are still in use.
 pub fn valid_github_app_agent(agent: &str) -> bool {
     agent.strip_prefix("agent_").is_some_and(|id| {
-        id.len() == 16
+        matches!(id.len(), 8 | 16)
             && id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

@@ -170,7 +170,7 @@ fn create_args(args: &[String]) -> Result<CreateArgs, CliError> {
         .ok_or_else(|| usage("--agent is required"))?;
     if !valid_github_app_agent(agent) {
         return Err(usage(
-            "--agent must be agent_ followed by 16 lowercase hex digits",
+            "--agent must be agent_ followed by 8 or 16 lowercase hex digits",
         ));
     }
     let org = values.get("--org").copied();

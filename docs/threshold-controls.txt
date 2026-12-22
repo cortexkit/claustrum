@@ -1,5 +1,6 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
 GRANT_REVOKE_WAIT_LIMIT crates/credentials-module/src/grant_revoke_wait.rs grant_revoke_barrier_category_refusal_is_uniform_and_handle_batch_does_not_wait
+MAX_RETRY_DELAY crates/credentials-module/src/grant_revoke_consumer.rs immediate_bus_failures_retry_with_a_capped_backoff
 MAX_REVOKE_ID_BYTES crates/credentials-core/src/store_grant_revoke.rs opaque_id_bounds_and_request_binding_do_not_change_permissions
 QUICK_CHECK_MAX_MESSAGES crates/credentials-core/src/store_audit.rs store_quick_check_reports_five_messages_and_caps_the_sixth
 TOKEN_REUSE_MIN_MS crates/credentials-core/src/store_token_serving.rs token_key_reuse_and_ttl_boundaries

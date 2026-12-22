@@ -1643,7 +1643,7 @@ fn release_2_migrations_follow_release_1_and_keep_existing_rows_and_grants() {
         .create_audited("apikey:zai", &api_record(), AuditCtx::admin(AuditOp::Put))
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "broca",
             SelectorKind::Exact,

@@ -393,7 +393,7 @@ fn migration_16_adds_only_an_empty_tier_table_and_behind_readers_tolerate_absenc
     assert_eq!(version, 15);
     assert_eq!(offline, before);
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "reader",
             SelectorKind::Exact,

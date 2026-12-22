@@ -494,7 +494,7 @@ mod tests {
             )
             .unwrap();
         store
-            .create_read_grant_audited(
+            .create_pre_provenance_grant_for_test(
                 "reserved",
                 "existing-consumer",
                 SelectorKind::Exact,

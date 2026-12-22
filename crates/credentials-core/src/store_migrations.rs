@@ -1468,6 +1468,67 @@ pub fn migrate_through_for_test(store: &SqliteStore, version: u32) -> Result<(),
     Ok(())
 }
 
+#[cfg(test)]
+impl EncryptedStore {
+    /// Seed a grant as a writer before migration 80 would have written it. Keep
+    /// the row, audit entry, and generation bump in one transaction.
+    pub(crate) fn create_pre_provenance_grant_for_test(
+        &self,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        ctx: AuditCtx<'_>,
+    ) -> Result<(), StoreOpError> {
+        let now = now_ms();
+        self.fenced_write(|tx| {
+            if let Err(error) = validate_read_grant(
+                principal_kind,
+                principal_id,
+                selector_kind,
+                selector,
+                operation,
+            ) {
+                return Ok(Err(error));
+            }
+            let changed = tx.execute(
+                "INSERT INTO read_grants \
+                 (principal_kind, principal_id, selector_kind, selector, operation, created_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+                rusqlite::params![
+                    principal_kind,
+                    principal_id,
+                    selector_kind.as_str(),
+                    selector,
+                    operation.as_str(),
+                    now
+                ],
+            )?;
+            if changed == 0 {
+                return Ok(Err(StoreOpError::AlreadyExists));
+            }
+            append_audit_tx(
+                tx,
+                &self.audit_key,
+                &AuditRecord {
+                    op: ctx.op,
+                    credential_id: Some(format!(
+                        "grant:{}:{principal_kind}:{principal_id}:{}|{selector}",
+                        operation.as_str(),
+                        selector_kind.as_str()
+                    )),
+                    payload_hash: None,
+                    actor: ctx.actor.to_string(),
+                    alarm: ctx.alarm,
+                },
+            )?;
+            bump_grants_generation_tx(tx)?;
+            Ok(Ok(()))
+        })?
+    }
+}
+
 fn migration_10_conversion(row: &Schema9GrantRow) -> Option<&'static Migration10Conversion> {
     MIGRATION_10_CONVERSION_TABLE.iter().find(|entry| {
         row.selector_kind == "prefix"

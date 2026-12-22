@@ -908,7 +908,7 @@ fn migration_44_preserves_every_step_43_row_and_leaves_plan_starts_unknown() {
         .set_plan_audited(id, Some("plus"), AuditCtx::admin(AuditOp::SetPlan))
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "upgrade-reader",
             SelectorKind::Exact,
@@ -1157,7 +1157,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         )
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "striatum",
             SelectorKind::Category,
@@ -1279,7 +1279,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         .unwrap();
     store.create("github_app:sample", &api_record()).unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "migration-fixture",
             SelectorKind::Exact,
@@ -1433,7 +1433,7 @@ fn migration_53_broker_action_adds_only_its_table_to_a_step_52_copy() {
         )
         .unwrap();
     store
-        .create_read_grant_audited(
+        .create_pre_provenance_grant_for_test(
             "reserved",
             "aft",
             SelectorKind::Exact,

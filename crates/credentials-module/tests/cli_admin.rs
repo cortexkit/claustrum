@@ -76,6 +76,9 @@ mod declared_grants_cli;
 #[path = "support/manifest_cli.rs"]
 mod manifest_cli;
 
+#[path = "support/github_app_record_fonsos_cli.rs"]
+mod github_app_record_fonsos_cli;
+
 #[path = "support/remote_grant_reach_cli.rs"]
 mod remote_grant_reach_cli;
 

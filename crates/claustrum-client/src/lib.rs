@@ -463,7 +463,8 @@ pub struct ListedGitHubApp {
     /// Decimal App ID kept as a string so it can be used without precision loss.
     pub app_id: String,
     pub slug: String,
-    /// Present with `created_at_ms` and `agent` only for a vault-created App.
+    /// Present with `created_at_ms` and `agent` when the vault attests the App's owner:
+    /// it created the App, or recorded the owner from the signed permission policy.
     pub created_by: Option<String>,
     pub created_at_ms: Option<u64>,
     pub agent: Option<String>,

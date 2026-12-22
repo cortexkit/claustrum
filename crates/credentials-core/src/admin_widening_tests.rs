@@ -309,7 +309,7 @@ fn every_admin_variant_matches_the_widening_table() {
         .unwrap();
     put_secret(&store, MARKED_SECRET, true);
     let rows = [
-        (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
+        (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate github_app_record_fonsos grant_create grant_revoke"),
         (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move set_charge_basis"),
         (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_dev_desktop_approvals_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set secret_set_this_computer_only"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
@@ -337,7 +337,7 @@ fn every_admin_variant_matches_the_widening_table() {
                 "transfer_id": "fixture", "replace": false, "enabled": true, "force": true, "media": true,
                 "service": "custom-work", "categories": [], "provider_ids": [], "base_url": "",
                 "auth_header": "", "auth_scheme": "", "headers": [], "clear_identity": false,
-                "record": api_record(), "audit_op": "put", "handle_hash": "fixture", "handle": "",
+                "dry_run": true, "record": api_record(), "audit_op": "put", "handle_hash": "fixture", "handle": "",
                 "principal_id": "fixture", "principal_kind": "reserved", "selector_kind": "exact",
                 "selector": KEY, "operation": "read", "credential_prefix": KEY,
                 "change": {"action": "remove", "repo": "fixture/repo"},

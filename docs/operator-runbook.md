@@ -682,6 +682,35 @@ instead of relay retry: it resumes with the same candidate. The old secret's
 10-minute grace period starts when the relay first accepts the candidate. A
 repeated `PUT` is not guaranteed to preserve that grace period.
 
+### Record which Fonso a hand-saved App belongs to
+
+An App made with `ck auth github-app create` records its Fonso. An App saved with
+`ck auth put` does not, although the signed bot permission policy already pairs it
+with one. On the vault computer, run:
+
+```text
+ck auth github-app record-fonsos --dry-run
+ck auth github-app record-fonsos
+```
+
+The first command shows what would be recorded and writes nothing. The second asks,
+then records; pass `--yes` without a terminal. Both work through the running vault
+or under the offline lease, and `--json` prints the report as JSON. The owner comes
+only from the active policy, whose signature the vault checks again. A recorded
+Fonso is never replaced, so a repeated run changes nothing. An App that cannot be
+recorded is listed with its reason, the others are still recorded, and the command
+exits 1.
+
+Once its Fonso is recorded, a hand-saved App behaves like a created one:
+
+- Its app id and slug stay fixed; a refresh no longer updates them.
+- The signed policy cannot bind it to a different Fonso while one is recorded.
+- Replacing its key clears the recorded Fonso, app id and slug. After the next
+  refresh, run `record-fonsos` again.
+- It moves with its Fonso to another computer. Service Connections gets a
+  `policy_token` grant for it there, as it does for a created App, even if it had
+  none here. The move carries no other grants of the App.
+
 ### Change signed GitHub bindings
 
 In policy mode, on the vault computer, run one of:
@@ -745,13 +774,17 @@ resulting bindings through `bot_grants`.
    grants rather than manifest bindings; and that Plexus reads the grants-mode
    `manifest.propose_binding` replies. At filing time the vault also requires
    Cingulate to advertise `grant-payload-v2/v1`.
-3. **Dry run.** Run `ck auth policy migrate dry-run`. Review the policy version
+3. **Record the Fonso of older Apps.** Run
+   `ck auth github-app record-fonsos --dry-run`, then the same command without
+   `--dry-run`. Apps saved by hand need this once, or the next step refuses them
+   with `no_holder`. Resolve every refused App before going on.
+4. **Dry run.** Run `ck auth policy migrate dry-run`. Review the policy version
    and hash, row count, byte size, excluded groups and differences. Do not start
    unless the store converges and there are zero differences. An excluded group
    alone is not a failure if every allowed kind and allowed group-member action
    still has coverage and every row retains a group. Fix refusals as described
    below, then rerun the dry run.
-4. **Freeze and file.** Run `ck auth policy migrate start` and confirm. `start`
+5. **Freeze and file.** Run `ck auth policy migrate start` and confirm. `start`
    checks again under the writer and freezes the version it actually read, not
    necessarily the dry-run version. Confirm the frozen version and hash with
    `ck auth policy migrate status --json` and note the grant id and payload
@@ -760,7 +793,7 @@ resulting bindings through `bot_grants`.
    bring the reader up and retry. A lost filing reply can be retried with `start`
    while at least one hour remains; it sends the same bytes and grant id. An open
    filed card or an answered card is not filed again.
-5. **Approve and verify.** Review the grant card in Cingulate and approve it on
+6. **Approve and verify.** Review the grant card in Cingulate and approve it on
    an eligible device. `answered, waiting for the signed record` means the feed
    saw approval but the signed delivery has not arrived: check Connected Devices
    and do not file again. `received, held: <reason>` means the record arrived but
@@ -773,7 +806,7 @@ resulting bindings through `bot_grants`.
    checks with a fresh batch. `received, refused: window_ended` is final for
    that batch. Verify `phase: switched` and `received, applied` before leaving,
    then verify the Service Connections bindings and a bot call.
-6. **Cancel or restore.** Before the switch, run `ck auth policy migrate cancel`
+7. **Cancel or restore.** Before the switch, run `ck auth policy migrate cancel`
    and confirm to unfreeze policy. Use this after a decline, expiry, or
    `migration_batch_closed`; rerun the dry run before starting a new batch.
    `status` and `start` retry withdrawals only for known card IDs. An unknown
@@ -790,7 +823,8 @@ Dry-run remedies:
 |---|---|
 | `policy_not_converged`, `policy_rollout_pending` | Pair the newest manifest and finish rollout. Check `ck auth manifest list` and `ck auth policy list` for the ready, newest, and currently reported pairs; have computers report the paired version. |
 | `once_kind`, `permission_map`, `difference`, `no_group` | Review the named kind, action, permission maps or excluded group. Resolve the mismatch in policy before migration; do not broaden permissions just to get a passing dry run. |
-| `bot_missing`, `no_holder`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's Fonso as its recorded holder. |
+| `no_holder` | The App was saved by hand and its Fonso is not recorded. Run `ck auth github-app record-fonsos`, then rerun the dry run. |
+| `bot_missing`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's Fonso as its recorded holder. |
 | `no_current_fleet`, `no_machine_id` | Set up the current fleet in Connected Devices. If the local machine id is missing, restart the vault module and check again. |
 | `inventory_not_empty` | Revoke every named `grant_id` and `row_key` **on this computer** in Permissions, then rerun the dry run. Paused rows also count; pausing is not removal. |
 | `rows_zero`, `rows_over_limit`, `row_duplicate`, `bytes_over_limit`, `payload_undecodable` | Verify there are distinct concrete repository bindings and that the batch fits 64 rows and 65,536 canonical bytes. The switch does not support splitting the batch. |
@@ -938,7 +972,7 @@ the pairing); revocation needs no lookup.
 The secrets switch moves a vault's secret permissions from the vault holding
 the secrets, which other computers forward to, to device-signed records every
 computer applies (`fleet`). It is one-way. Switch each computer with one
-command, in one sitting, at the Mac:
+command, in one sitting, at that computer:
 
 1. **Bot permissions first.** Finish
    [Move existing bot permissions to fleet grants](#move-existing-bot-permissions-to-fleet-grants)
@@ -2074,6 +2108,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `github_app.create_complete` | Record a committed GitHub App creation, including its attestation and any webhook companion; the payload holds a keyed digest. The initial relay PUT adds no row. |
 | `github_app.installed` | Publish an App after GitHub confirms installation. The visibility change commits with this audit row; repeated checks don't add a row. |
 | `github_app.relay_retry` | Record a confirmed retry of the existing relay slot; the payload holds a keyed digest. |
+| `github_app.owner_record` | Record which Fonso a hand-saved GitHub App belongs to, from the active signed bot permission policy. The target is the App and the actor ends in `/owner:<Fonso id>`; the payload holds a keyed digest of the App, the Fonso and the policy. |
 | `account.backup_enable_token` | Issue a backup-enable token after the person confirms. Records the reserved principal and audience, not the name or token. |
 | `github_app.webhook_rotate` | Record a committed rotation step (stage the candidate, record relay confirmation, or promote after the GitHub update); the payload holds a keyed digest. |
 | `gh_binding_change` | Record the operator's atomic GitHub binding change after the two usual signing ceremonies. The subject is `gh-binding\|remove\|<repo>`, `gh-binding\|move\|<repo>`, or `gh-binding\|app\|<agent>`; `payload_hash` is SHA-256 of the serialized preview. |

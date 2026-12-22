@@ -278,6 +278,8 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | GitHubAppRelaySlotOpen { .. }
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
+        // The signed policy already lets the recorded Fonso use the App.
+        | GitHubAppRecordFonsos { .. }
         | RecoveryPasskeyPhoneRequest { .. }
         | RecoveryPasskeyPhoneStatus { .. }
         | RecoveryKeyCreatePrepare { .. }
@@ -597,6 +599,7 @@ impl AdminOpBody {
             | RecoveryKeyCreateConfirm { .. }
             | GitHubAppRelayRetry { .. }
             | GitHubAppWebhookRotate { .. }
+            | GitHubAppRecordFonsos { .. }
             | GrantCreate { .. }
             | GrantRevoke { .. }
             | GrantCreateV2 { .. }

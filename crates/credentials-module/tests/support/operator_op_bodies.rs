@@ -92,6 +92,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ),
         ("github_app_relay_retry", json!({"slug":"fixture"})),
         ("github_app_webhook_rotate", json!({"slug":"fixture"})),
+        ("github_app_record_fonsos", json!({"dry_run":true})),
         (
             "agent_policy_sign",
             json!({"policy_bytes":"","manifest_version":1,"approver":"fixture"}),

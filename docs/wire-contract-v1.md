@@ -1221,12 +1221,18 @@ A local `github_app:<slug>` row covered by `read` or `list` carries
 refresh has recorded these values from the matched installation. A vault-created
 App carries the pair from creation, plus `created_by: "vault"`, an integer
 `created_at_ms` (Unix epoch milliseconds), and `agent` (the Fonso's registry id).
+A hand-added App carries the same three members once the operator records its owner
+from the active signed bot permission policy (`admin.github_app_record_fonsos`).
+`created_by: "vault"` therefore means that the vault attests the owner, either from
+creating the App or from the signed policy; it does not say that the vault created
+the App. `created_at_ms` is when the vault recorded the owner: at creation, or when
+the operator recorded it.
 The three attestation members are either all present or all absent; the Rust
 client rejects partial or ill-typed attestations. `app_id` is the App's ID, not
 the installation's ID, and is a canonical decimal string (`[1-9][0-9]*`).
 `slug` is the suffix of the credential ID. Refresh never changes an attested
-identity; for hand-added Apps, refresh without valid App metadata keeps the
-recorded pair. The member is omitted before a hand-added App records a pair,
+identity, however it was attested. For hand-added Apps without an attestation,
+refresh without valid App metadata keeps the recorded pair. The member is omitted before a hand-added App records a pair,
 after an admin overwrite until a refresh records a new pair, on rows reached
 only through other operations (including `policy_token`), and on remote rows.
 The webhook companion does not appear in credential inventory.
@@ -9155,8 +9161,8 @@ Other migration refusals and their classes:
 | `migration_batch_closed` | permanent | Batch past delivery, its expected record finally refused, its card declined, expired or withdrawn, or less than one hour left for a needed re-file; cancel before starting a new batch |
 | `not_frozen` | permanent | `cancel` with no active frozen batch |
 | `already_switched` | permanent | `start` or `cancel` after the switch |
-| `policy_frozen` | permanent | Policy sign or derive, manifest storage, bot proposal approval or a binding move during the freeze |
-| `grants_mode` | permanent | Policy sign or derive, manifest storage, binding moves, legacy proposal approval or `policy.request_action` for a bot after the switch |
+| `policy_frozen` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, bot proposal approval or a binding move during the freeze |
+| `grants_mode` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, binding moves, legacy proposal approval or `policy.request_action` for a bot after the switch |
 
 `start` checks the card capability before freezing. It stores a 24-hour batch
 for this computer in the current fleet, with `issuer:"claustrum"`,
@@ -9372,7 +9378,7 @@ refuse the same permanent code for the reserved namespace and for the legacy id
 when it is the configured root.
 
 These `admin_op` operations use the master-key challenge and MAC above. They
-use `v: 1` and create a Fonso's GitHub App or manage its webhook relay:
+use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webhook relay:
 
 | Operation | Parameters besides `v` | Result |
 |---|---|---|
@@ -9382,6 +9388,7 @@ use `v: 1` and create a Fonso's GitHub App or manage its webhook relay:
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
+| `admin.github_app_record_fonsos` | `dry_run` (boolean) | `{dry_run, policy_version, policy_sha256, recorded, already_recorded, refused, apps}` (below) |
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
 followed by 16 lowercase hexadecimal digits, and `policy_unavailable` if it
@@ -9390,6 +9397,38 @@ cannot read the governing policy. For a Fonso without an App, it uses the
 policy exists. The CLI checks that the Fonso is live before using its display
 name or the operator's `--name` override. Prepare's `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
+
+Record Fonsos fills in the owner of each GitHub App that was saved by hand. For
+every `github` binding of the active policy it writes the binding's `agent` as the
+owner of the App named by `identity`, with the current time as `created_at_ms`. All
+of them, and one `github_app.owner_record` audit row for each, commit in one
+transaction. It never replaces an owner and never sets a relay slot. The policy
+is the ready pair that the policy migration dry run checks, and its digest and
+signature are verified again against the current policy root. `recorded`,
+`already_recorded` and `refused` are counts. `apps` has one entry per binding:
+`{credential_id, agent, outcome}`, where `outcome` is `recorded`, `already_recorded`
+or `refused`. A refused entry adds `reason` and, for the two reasons that name another
+record, `conflicts_with`. With `dry_run: true` the reply is the same, but nothing is
+written, and `recorded` means that a real run would record it. It also runs under
+the offline lease.
+
+| `reason` | Condition |
+|---|---|
+| `owner_differs` | Another Fonso is recorded; `conflicts_with` is its id |
+| `agent_has_other_app` | The Fonso already owns another App; `conflicts_with` is its credential id |
+| `app_missing` | This vault has no such credential |
+| `app_not_active` | The credential is not `active` |
+| `app_identity_missing` | No refresh has recorded the App's id and slug yet |
+| `app_install_pending` | GitHub has not confirmed the installation |
+| `app_key_unusable` | The record has no usable private key and client id |
+| `agent_invalid` | The policy names the Fonso by something other than its registry id |
+| `agent_move_in_progress` | The Fonso or the App is frozen for a move to another computer |
+| `agent_held_elsewhere` | The Fonso was moved to another computer |
+| `policy_app_has_two_agents`, `policy_agent_has_two_apps` | The policy pairs one App with two Fonsos, or one Fonso with two Apps |
+
+The whole operation refuses, with class `permanent` and nothing written, with
+`policy_not_converged` if no policy is active, `policy_unavailable` if the active one
+does not verify, `policy_frozen` during a policy migration, and `grants_mode` after it.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,

@@ -1,0 +1,407 @@
+{
+  "steps": [
+    {
+      "case": "create",
+      "method": "apikey.create",
+      "params": {
+        "key": "<api-key>",
+        "name": "mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:mcp-env-acme-files:FILES_TOKEN",
+            "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "case": "duplicate",
+      "method": "apikey.create",
+      "params": {
+        "key": "<api-key>",
+        "name": "mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "exists",
+              "message": "The requested item already exists."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "case": "gateway_name",
+      "method": "apikey.create",
+      "params": {
+        "key": "<api-key>",
+        "name": "mcp-env-acme-gw-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "gateway_name"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "connectors.list",
+      "params": {},
+      "reply": {
+        "body": {
+          "result": {
+            "rows": [
+              {
+                "added_at_ms": 1755000000000,
+                "groups": [],
+                "id": "apikey:mcp-env-acme-files:FILES_TOKEN",
+                "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "kind": "api_key",
+                "label": "FILES_TOKEN",
+                "name": "apikey:mcp-env-acme-files:FILES_TOKEN",
+                "permissions": [],
+                "setup": [
+                  {
+                    "state": "done",
+                    "step": "key",
+                    "where": "computer"
+                  }
+                ],
+                "status": {
+                  "state": "ok"
+                }
+              }
+            ],
+            "version": "d8e68155d1b1146cb39dfc4fb5cbcd10eaa156892285321af75ae938184e54c9",
+            "watch": true
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "bind": {
+        "reply": {
+          "body": {
+            "op": "route.bind"
+          },
+          "frame": "Response"
+        },
+        "request": {
+          "caller": {
+            "approved_declarations_digest": "approved",
+            "authority_epoch": 1,
+            "claim": "own",
+            "first_party": false,
+            "incarnation": "local-server-example",
+            "origin": "release",
+            "spawn": 1
+          },
+          "epoch": 1,
+          "identity": {
+            "harness": "fixture",
+            "session": "session"
+          },
+          "op": "route.bind",
+          "principal": {
+            "kind": "reserved",
+            "module_id": "mcp-stdio-adapter"
+          },
+          "route_channel": 8,
+          "target": {
+            "kind": "tool_provider",
+            "module_id": "claustrum"
+          }
+        }
+      },
+      "case": "no_reference",
+      "method": "credential.get_scoped",
+      "params": {
+        "credential_id": "apikey:mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "bind": {
+        "reply": {
+          "body": {
+            "op": "route.bind"
+          },
+          "frame": "Response"
+        },
+        "request": {
+          "caller": {
+            "approved_declarations_digest": "approved",
+            "authority_epoch": 1,
+            "claim": "own",
+            "first_party": false,
+            "incarnation": "local-server-example",
+            "origin": "release",
+            "settings_credentials": {
+              "generation": 1,
+              "refs": [
+                "apikey:mcp-env-acme-files:FILES_TOKEN"
+              ]
+            },
+            "spawn": 1
+          },
+          "epoch": 2,
+          "identity": {
+            "harness": "fixture",
+            "session": "session"
+          },
+          "op": "route.bind",
+          "principal": {
+            "kind": "reserved",
+            "module_id": "mcp-stdio-adapter"
+          },
+          "route_channel": 8,
+          "target": {
+            "kind": "tool_provider",
+            "module_id": "claustrum"
+          }
+        }
+      },
+      "case": "approved_reference",
+      "method": "credential.get_scoped",
+      "params": {
+        "credential_id": "apikey:mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "credential_id": "apikey:mcp-env-acme-files:FILES_TOKEN",
+            "expires_at_ms": null,
+            "payload": "<api-key>",
+            "record_version": 1
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "bind": {
+        "reply": {
+          "body": {
+            "op": "route.bind"
+          },
+          "frame": "Response"
+        },
+        "request": {
+          "caller": {
+            "approved_declarations_digest": "approved",
+            "authority_epoch": 1,
+            "claim": "own",
+            "first_party": false,
+            "incarnation": "local-server-example",
+            "origin": "release",
+            "spawn": 1
+          },
+          "epoch": 1,
+          "identity": {
+            "harness": "fixture",
+            "session": "session"
+          },
+          "op": "route.bind",
+          "principal": {
+            "kind": "reserved",
+            "module_id": "plexus"
+          },
+          "route_channel": 9,
+          "target": {
+            "kind": "tool_provider",
+            "module_id": "claustrum"
+          }
+        }
+      },
+      "case": "other_module",
+      "method": "credential.get_scoped",
+      "params": {
+        "credential_id": "apikey:mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "bind": {
+        "reply": {
+          "body": {
+            "op": "route.bind"
+          },
+          "frame": "Response"
+        },
+        "request": {
+          "caller": {
+            "approved_declarations_digest": "approved",
+            "authority_epoch": 1,
+            "claim": "own",
+            "first_party": false,
+            "incarnation": "local-server-example",
+            "origin": "release",
+            "settings_credentials": {
+              "generation": 2,
+              "refs": []
+            },
+            "spawn": 1
+          },
+          "epoch": 3,
+          "identity": {
+            "harness": "fixture",
+            "session": "session"
+          },
+          "op": "route.bind",
+          "principal": {
+            "kind": "reserved",
+            "module_id": "mcp-stdio-adapter"
+          },
+          "route_channel": 8,
+          "target": {
+            "kind": "tool_provider",
+            "module_id": "claustrum"
+          }
+        }
+      },
+      "case": "server_removed",
+      "inventory": {
+        "method": "connectors.list",
+        "params": {},
+        "reply": {
+          "body": {
+            "result": {
+              "rows": [
+                {
+                  "added_at_ms": 1755000000000,
+                  "groups": [],
+                  "id": "apikey:mcp-env-acme-files:FILES_TOKEN",
+                  "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "kind": "api_key",
+                  "label": "FILES_TOKEN",
+                  "name": "apikey:mcp-env-acme-files:FILES_TOKEN",
+                  "permissions": [],
+                  "setup": [
+                    {
+                      "state": "done",
+                      "step": "key",
+                      "where": "computer"
+                    }
+                  ],
+                  "status": {
+                    "state": "ok"
+                  }
+                }
+              ],
+              "version": "d8e68155d1b1146cb39dfc4fb5cbcd10eaa156892285321af75ae938184e54c9",
+              "watch": true
+            }
+          },
+          "frame": "Response"
+        }
+      },
+      "method": "credential.get_scoped",
+      "params": {
+        "credential_id": "apikey:mcp-env-acme-files:FILES_TOKEN"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "bind": {
+        "reply": {
+          "body": {
+            "op": "route.bind"
+          },
+          "frame": "Response"
+        },
+        "request": {
+          "caller": {
+            "approved_declarations_digest": "approved",
+            "authority_epoch": 1,
+            "claim": "own",
+            "first_party": false,
+            "incarnation": "local-server-example",
+            "origin": "release",
+            "settings_credentials": {
+              "generation": 3,
+              "refs": [
+                "opaque:acme-files"
+              ]
+            },
+            "spawn": 1
+          },
+          "epoch": 4,
+          "identity": {
+            "harness": "fixture",
+            "session": "session"
+          },
+          "op": "route.bind",
+          "principal": {
+            "kind": "reserved",
+            "module_id": "mcp-stdio-adapter"
+          },
+          "route_channel": 8,
+          "target": {
+            "kind": "tool_provider",
+            "module_id": "claustrum"
+          }
+        }
+      },
+      "case": "opaque_reference",
+      "method": "credential.get_scoped",
+      "params": {
+        "credential_id": "opaque:acme-files"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ],
+  "v": "ck-local-server-key-samples/v1"
+}

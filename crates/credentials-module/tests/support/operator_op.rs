@@ -200,8 +200,19 @@ impl Rig {
         app: Option<&str>,
         scope: Option<ScopeStamp>,
     ) {
+        let peer = RouteBindPeer::new().with_operator_app(app.map(|app| OperatorApp::new(app, 1)));
+        self.bind_on((CHANNEL, epoch), principal, peer, scope).await;
+    }
+
+    pub(super) async fn bind_on(
+        &self,
+        (channel, epoch): (u16, u32),
+        principal: Principal,
+        peer: RouteBindPeer,
+        scope: Option<ScopeStamp>,
+    ) -> (Value, Frame) {
         let mut bind = serde_json::to_value(ModuleControlRequest::RouteBind {
-            route_channel: CHANNEL,
+            route_channel: channel,
             epoch,
             target: subc_protocol::RouteTarget::ToolProvider {
                 module_id: credentials_core::contract::MODULE_ID.into(),
@@ -215,7 +226,6 @@ impl Rig {
             call_mode: None,
         })
         .unwrap();
-        let peer = RouteBindPeer::new().with_operator_app(app.map(|app| OperatorApp::new(app, 1)));
         bind.as_object_mut().unwrap().extend(
             serde_json::to_value(peer)
                 .unwrap()
@@ -237,7 +247,9 @@ impl Rig {
         handle_control_request(request, &writer, &self.surface, &self.admin, &self.routes)
             .await
             .unwrap();
-        assert_eq!(replies.try_recv().unwrap().header.ty, FrameType::Response);
+        let reply = replies.try_recv().unwrap();
+        assert_eq!(reply.header.ty, FrameType::Response);
+        (bind, reply)
     }
 
     pub(super) async fn bind_desktop(&self) {

@@ -456,7 +456,12 @@ impl Carrier {
         let Some(keys) = keybook::read(&callosum, guard, store).await else {
             return true;
         };
-        if store.settle_fleet_card_answers(&keys, now).is_err() {
+        if store
+            .settle_fleet_card_answers_with_clock(&keys, now, || {
+                i64::try_from(now_ms()).unwrap_or(i64::MAX)
+            })
+            .is_err()
+        {
             tracing::warn!("fleet card answers could not be verified");
             return true;
         }

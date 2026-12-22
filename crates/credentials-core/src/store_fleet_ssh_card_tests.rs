@@ -508,12 +508,14 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     file_with_approvals(&store, &first, "card-1");
     let answer = envelope(&first, &statement, "once", &approver_fingerprint());
     let installed_at = NOW + 2;
-    grant_provenance::with_install_clock(
-        grant_provenance::writer_clock(&root.join("store.db"), installed_at),
-        || {
-            feed_and_settle(&store, SSH_MACHINE, allow_record("card-1", &answer));
-        },
-    );
+    feed(&store, allow_record("card-1", &answer));
+    store
+        .settle_fleet_card_answers_with_clock(
+            &keys(&store, SSH_MACHINE),
+            NOW,
+            grant_provenance::writer_clock(&root.join("store.db"), installed_at),
+        )
+        .unwrap();
     assert_eq!(
         count(
             &store,

@@ -603,10 +603,20 @@ impl EncryptedStore {
         keys: &impl KeyBook,
         selection_at_ms: i64,
     ) -> Result<(), SecretError> {
+        self.settle_fleet_card_answers_with_clock(keys, selection_at_ms, grant_install_ms)
+    }
+
+    /// Sample the installation clock under the writer lease, separately from selection.
+    pub fn settle_fleet_card_answers_with_clock(
+        &self,
+        keys: &impl KeyBook,
+        selection_at_ms: i64,
+        install_clock: impl FnOnce() -> i64,
+    ) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
             // The caller looked for waiting cards before loading the key book. That
             // time can select answers but cannot date the grants installed here.
-            let installed_at_ms = grant_install_ms();
+            let installed_at_ms = install_clock();
             let waiting: Vec<(String, String, Vec<u8>, Vec<u8>)> = {
                 let mut rows = tx.prepare(
                     "SELECT a.card_id, a.request_id, a.envelope, a.signature FROM secret_pending_answers a

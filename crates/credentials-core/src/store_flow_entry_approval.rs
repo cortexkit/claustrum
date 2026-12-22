@@ -556,7 +556,7 @@ impl CheckedEntryApproval<'_> {
                 &[
                     "Allow the automation ",
                     " to use the ",
-                    " key connected on this card.",
+                    " key you connect to it.",
                 ],
                 &[flow, self.provider.display_name],
             ),

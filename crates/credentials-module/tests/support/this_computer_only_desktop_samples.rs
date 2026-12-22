@@ -144,6 +144,7 @@ async fn with_prompt(
         _ = &mut request => panic!("{op} returned before confirmation"),
         prompt = asked.recv() => prompt.unwrap(),
     };
+    crate::operator_admission::assert_portable_summary(&prompt.summary);
     let prompt = serde_json::to_value(prompt).unwrap();
     assert_eq!(prompt["op"], "operator.confirm");
     assert_eq!(
@@ -369,7 +370,7 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     .await;
     assert_eq!(
         case["confirmation"]["summary"],
-        format!("Keep {KEY_ID} on this computer only and delete it from your other computers")
+        format!("Stop syncing {KEY_ID} and delete it from all other computers")
     );
     assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
     assert!(key_marked(&rig, KEY_ID));
@@ -418,9 +419,7 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     .await;
     assert_eq!(
         case["confirmation"]["summary"],
-        format!(
-            "Keep secret {SECRET_NAME} on this computer only and delete it from your other computers"
-        )
+        format!("Stop syncing secret {SECRET_NAME} and delete it from all other computers")
     );
     assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
     assert!(secret_marked(&rig, SECRET_NAME));
@@ -544,7 +543,7 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     .await;
     assert_eq!(
         case["confirmation"]["summary"],
-        format!("Keep {KEY_ID} on this computer only and delete it from your other computers")
+        format!("Stop syncing {KEY_ID} and delete it from all other computers")
     );
     assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
     assert!(key_marked(&paused, KEY_ID));
@@ -560,9 +559,7 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     .await;
     assert_eq!(
         case["confirmation"]["summary"],
-        format!(
-            "Keep secret {SECRET_NAME} on this computer only and delete it from your other computers"
-        )
+        format!("Stop syncing secret {SECRET_NAME} and delete it from all other computers")
     );
     assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
     assert!(secret_marked(&paused, SECRET_NAME));

@@ -1475,7 +1475,7 @@ fn flow_entry_approval_source_conflicts_and_explicit_credential_overrides_unboun
     assert_ne!(connect["request_id"], conflict["request_id"]);
     assert_eq!(
         plan(&store, &connect).summary(),
-        "Allow the automation release watcher to use the OpenAI (API Key) key connected on this card."
+        "Allow the automation release watcher to use the OpenAI (API Key) key you connect to it."
     );
     approve(&store, &connect);
     assert_eq!(

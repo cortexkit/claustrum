@@ -21,7 +21,7 @@ use crate::{
 
 pub(crate) const STATUS: &str = "recovery.status";
 pub(crate) const DISCARD: &str = "recovery.key_change_discard";
-const DISCARD_SUMMARY: &str = "Discard this vault's unfinished recovery key change";
+const DISCARD_SUMMARY: &str = "Discard the unfinished recovery key change";
 
 pub(crate) async fn serve(
     method: &str,

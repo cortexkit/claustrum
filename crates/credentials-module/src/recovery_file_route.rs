@@ -24,7 +24,7 @@ use crate::{
 };
 
 pub(crate) const PASSWORD_FILE_CREATE: &str = "recovery.password_file_create";
-const PASSWORD_SUMMARY: &str = "Make a password-protected file of this vault's recovery key";
+const PASSWORD_SUMMARY: &str = "Make a password-protected file of the recovery key";
 const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
 const MAX_EXPORT_PASSWORD_BYTES: usize = 1_024;
 

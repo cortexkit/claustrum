@@ -67,6 +67,7 @@ pub enum GhManifestProposalError {
     },
     BoundToOtherAgent,
     HolderNotBound,
+    FleetUnnamed,
     RepositoryPendingOtherAgent,
     GrantsMode,
     StaleBase,
@@ -121,6 +122,22 @@ pub(super) fn setup_root_credential_id(conn: &Connection) -> rusqlite::Result<Op
         |row| row.get::<_, String>(0),
     ).optional()?;
     Ok(id.filter(|id| is_policy_root_id(id)))
+}
+
+/// What policy mode requires before a proposal: the one-tap switch first, then a root,
+/// a manifest and this vault's own member id. Without that id, the Agent Foundational
+/// Toolkit (AFT) on this computer cannot report that it uses the resulting manifest.
+/// Grants mode signs no manifest, so a caller must read the mode first, in the same
+/// transaction.
+pub(super) fn policy_mode_refusal(
+    conn: &Connection,
+) -> rusqlite::Result<Option<GhManifestProposalError>> {
+    if one_tap_status(conn) != "on" {
+        return Ok(Some(GhManifestProposalError::OneTapDisabled));
+    }
+    Ok(setup_root_credential_id(conn)?
+        .is_none()
+        .then_some(GhManifestProposalError::ManifestSetupIncomplete))
 }
 
 fn has_ahead_activation(conn: &Connection, version: i64) -> rusqlite::Result<bool> {
@@ -234,13 +251,20 @@ impl EncryptedStore {
         })
     }
 
-    /// Propose and approve require an active signing root, a stored base and this
-    /// vault's own federation member id. Without that id, the local manifest
-    /// consumer (AFT) cannot report activation of the resulting version.
-    pub fn check_gh_manifest_setup(&self) -> Result<(), GhManifestProposalError> {
-        match self.store.with_conn(setup_root_credential_id) {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(GhManifestProposalError::ManifestSetupIncomplete),
+    /// Refuse a proposal before any outbound call. The mode and what policy mode
+    /// requires come from one snapshot. A pass decides nothing: the write transaction
+    /// reads the mode again.
+    pub fn check_binding_proposal_setup(&self) -> Result<(), GhManifestProposalError> {
+        let refusal = self.store.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            if authorization_mode(&tx)? == Some(AuthorizationMode::Grants) {
+                return Ok(None);
+            }
+            policy_mode_refusal(&tx)
+        });
+        match refusal {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) => Err(error),
             Err(_) => Err(GhManifestProposalError::StoreError),
         }
     }
@@ -253,13 +277,18 @@ impl EncryptedStore {
     ) -> Result<PreparedGhManifestProposal, GhManifestProposalError> {
         self.store.with_conn(|conn| {
             use GhManifestProposalError as Error;
+            // One snapshot, so a switch to grants mode cannot fall between the mode and
+            // the setup that only policy mode needs.
+            let conn = &conn.unchecked_transaction()?;
+            let mode = authorization_mode(conn)?;
+            if mode == Some(AuthorizationMode::Grants) {
+                return Ok(Err(Error::GrantsMode));
+            }
             if setup_root_credential_id(conn)?.is_none() {
                 return Ok(Err(Error::ManifestSetupIncomplete));
             }
-            match authorization_mode(conn)? {
-                Some(AuthorizationMode::Grants) => return Ok(Err(Error::GrantsMode)),
-                Some(AuthorizationMode::Policy) => {}
-                None => return Ok(Err(Error::StoreError)),
+            if mode.is_none() {
+                return Ok(Err(Error::StoreError));
             }
             let (version, bytes, hash): (i64, Vec<u8>, String) = conn.query_row(
                 "SELECT version,manifest_bytes,manifest_sha256 FROM gh_manifests ORDER BY version DESC LIMIT 1",

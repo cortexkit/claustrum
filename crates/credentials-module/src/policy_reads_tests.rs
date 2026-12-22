@@ -592,6 +592,29 @@ async fn policy_watch_grants_ignores_a_mismatched_report() {
 }
 
 #[tokio::test]
+async fn policy_reads_in_grants_mode_answer_nothing_if_no_policy_was_ever_stored() {
+    let mut rig = Rig::new();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    assert_eq!(
+        rig.call("plexus", OP_POLICY_ACTIVE, json!({})).await,
+        json!({"version":null,"policy_sha256":null,"manifest_version":null,"policy_text":null})
+    );
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress.open(&rig, 1, 13).await;
+    policy_notice(&mut rig, 13, 1, ABSENT, &ABSENT).await;
+}
+
+#[tokio::test]
+async fn policy_active_and_watch_refuse_a_stored_policy_without_a_recorded_switch() {
+    assert_frozen_policy_damage_is_refused(
+        "DROP TRIGGER agent_policy_migration_no_delete_switched;
+         DELETE FROM agent_policy_migration;",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn policy_active_and_watch_refuse_missing_or_unreadable_frozen_policy() {
     for damage in [
         "DROP TRIGGER agent_policies_no_delete; DELETE FROM agent_policies WHERE version = 1;",

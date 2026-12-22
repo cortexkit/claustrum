@@ -507,11 +507,11 @@ fn policy_read<T>(
     after_role();
     match authorization_mode(&tx)? {
         Some(AuthorizationMode::Grants) => {
-            let frozen = project_frozen(read_frozen_policy(&tx)?);
+            let frozen = read_frozen_policy(&tx)?.map(project_frozen);
             tx.commit()?;
             return Ok(AgentPolicyRead {
                 role,
-                ready: Some(frozen),
+                ready: frozen,
                 rollout: None,
             });
         }
@@ -554,7 +554,18 @@ fn read_ready_policy(
         .transpose()
 }
 
-fn read_frozen_policy(conn: &Connection) -> rusqlite::Result<ActiveAgentPolicy> {
+/// `None` only for a vault that never had a policy. If a policy or a migration is on
+/// record, a missing switched policy is damage and stays an error.
+fn read_frozen_policy(conn: &Connection) -> rusqlite::Result<Option<ActiveAgentPolicy>> {
+    let ever_had_policy: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_policies) \
+             OR EXISTS(SELECT 1 FROM agent_policy_migration)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !ever_had_policy {
+        return Ok(None);
+    }
     let (version, digest): (i64, String) = conn.query_row(
         "SELECT policy_version, policy_sha256 FROM agent_policy_migration \
          WHERE singleton = 1 AND phase = 'switched'",
@@ -566,7 +577,7 @@ fn read_frozen_policy(conn: &Connection) -> rusqlite::Result<ActiveAgentPolicy> 
     if policy.policy_sha256 != digest || policy_sha256(policy.policy_text.as_bytes()) != digest {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    Ok(policy)
+    Ok(Some(policy))
 }
 
 fn read_policy(conn: &Connection, version: i64) -> rusqlite::Result<ActiveAgentPolicy> {

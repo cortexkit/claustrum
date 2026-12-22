@@ -91,6 +91,7 @@ fn store_refusal(error: GhManifestProposalError) -> ProposeAnswer {
         Error::ManifestSetupIncomplete => refusal("manifest_setup_incomplete", "permanent"),
         Error::BoundToOtherAgent => refusal("bound_to_other_agent", "permanent"),
         Error::HolderNotBound => refusal("holder_not_bound", "permanent"),
+        Error::FleetUnnamed => refusal("fleet_unnamed", "transient"),
         Error::RepositoryPendingOtherAgent => {
             refusal("repository_pending_other_agent", "permanent")
         }
@@ -125,10 +126,9 @@ fn preflight(
         SecretHomeRole::StoreError => return Err(refusal("store_error", "transient")),
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
     }
-    if !store.manifest_one_tap_enabled() {
-        return Err(refusal("one_tap_disabled", "transient"));
-    }
-    store.check_gh_manifest_setup().map_err(store_refusal)?;
+    store
+        .check_binding_proposal_setup()
+        .map_err(store_refusal)?;
     Ok(params)
 }
 

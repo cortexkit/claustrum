@@ -421,9 +421,17 @@ fn gh_manifest_proposal_home_setup_requires_active_root_version_and_self_member(
         if missing != "member" {
             add_member(&store);
         }
+        assert_eq!(
+            store.check_binding_proposal_setup(),
+            Err(GhManifestProposalError::OneTapDisabled),
+            "{missing}: the one-tap refusal comes first"
+        );
+        store
+            .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
+            .unwrap();
         let before = snapshot(&store);
         assert_eq!(
-            store.check_gh_manifest_setup(),
+            store.check_binding_proposal_setup(),
             Err(GhManifestProposalError::ManifestSetupIncomplete),
             "{missing}"
         );
@@ -436,7 +444,7 @@ fn gh_manifest_proposal_home_setup_requires_active_root_version_and_self_member(
     }
     let (_root, store) = ready("manifest-setup-complete");
     let before = snapshot(&store);
-    store.check_gh_manifest_setup().unwrap();
+    store.check_binding_proposal_setup().unwrap();
     store.prepare_gh_manifest_proposal(input(REPO)).unwrap();
     assert_eq!(snapshot(&store), before);
 }

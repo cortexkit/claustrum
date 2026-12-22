@@ -180,6 +180,31 @@ async fn grants_proposal_applies_after_lost_reply_and_reproposes_after_revoke() 
 }
 
 #[tokio::test]
+async fn grants_proposal_without_a_named_fleet_refuses_and_writes_nothing() {
+    let (_dir, store) = taxonomy_tests::rig("grant-proposal-fleet-unnamed", 85);
+    let (policy, _) = switched(&store).await;
+    let now = NOW as i64;
+    let request = input(&policy.bindings[0], 100);
+    let old = pending(&store, &request, now);
+    for unnamed in [
+        "UPDATE settings SET value = '' WHERE name = 'fleet.current'",
+        "DELETE FROM settings WHERE name = 'fleet.current'",
+    ] {
+        store
+            .with_raw_conn(|conn| conn.execute(unnamed, []))
+            .unwrap();
+        let before = every_table_row(&store.store);
+        // The open proposal is past its deadline, so a later refusal would expire it first.
+        assert!(matches!(
+            propose(&store, &request, now + DAY_MS + 1),
+            Err(ProposalError::FleetUnnamed)
+        ));
+        assert_eq!(every_table_row(&store.store), before);
+    }
+    assert_eq!(status(&store, &old.grant_id).0, "pending");
+}
+
+#[tokio::test]
 async fn grants_proposal_card_and_expiry_end_states_never_reopen() {
     let (_dir, store) = taxonomy_tests::rig("grant-proposal-feed", 87);
     let (policy, _) = switched(&store).await;

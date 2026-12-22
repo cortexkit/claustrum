@@ -760,6 +760,14 @@ when computer reports are missing or mismatched.
 New repository proposals use grant cards, and Service Connections reads the
 resulting bindings through `bot_grants`.
 
+The two modes need different things to add a repository. Policy mode signs a new
+manifest, so it needs the policy root, a stored manifest and, for approval on a
+phone, `ck auth manifest one-tap on`. Grants mode signs nothing with that root: the
+card you approve is the permission. There, neither the one-tap setting nor a policy
+root, manifest or policy has any effect on proposing, approving, listing or using a
+bot permission. A proposal in grants mode does need a current fleet: if it reports
+`fleet_unnamed`, set up the current fleet in Connected Devices, then try again.
+
 1. **Snapshot.** Take and verify a restorable vault backup using
    [Backups and restore](#10-backups-and-restore) before starting. Confirm that
    you also have the Service Connections recovery procedure in case you must
@@ -2865,9 +2873,11 @@ Active reports are committed locally and published through the hub, not forwarde
 to the home through Callosum. Existing vault shares use
 `all_declared`, so newly declared operations are exposed on the next catalog read.
 
-Keep `manifest.one_tap` off (its default) until the phone has the app build that reads
-the binding statement. This setting gates proposing only; the other manifest
-operations, including approving an already-pending proposal, work while it is off.
+In policy mode, keep `manifest.one_tap` off (its default) until the phone has the app
+build that reads the binding statement. This setting gates proposing only; the other
+manifest operations, including approving an already-pending proposal, work while it is
+off. It has no effect in grants mode, where a repository is approved on a grant card and
+no manifest is signed.
 The wire forms and admission rules are in
 [the manifest-binding contract](wire-contract-v1.md#17-github-manifest-bindings-and-activation).
 

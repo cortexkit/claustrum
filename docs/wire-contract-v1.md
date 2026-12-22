@@ -7288,9 +7288,13 @@ terminal `Error` frame with `detail.class: "permanent"`. An unreachable home giv
 checking its pairing, with the same terminal `ERROR` as `auth.watch_scoped`.
 Both operations are declared in the peer-sharing `vault` share.
 
-`manifest.one_tap` is **off by default**. Missing means off; a malformed setting
+`manifest.one_tap` applies only to `policy` mode, where it decides whether one
+approval on a phone may replace the signing ceremony. In `grants` mode nothing is
+signed with the policy root, so the setting has no effect:
+see [Proposing a repository in grants mode](#proposing-a-repository-in-grants-mode).
+It is **off by default**. Missing means off; a malformed setting
 is unreadable and treated as off. After the principal check, while the setting is
-off, `manifest.propose_binding` refuses `one_tap_disabled`/`transient` before any
+off in `policy` mode, `manifest.propose_binding` refuses `one_tap_disabled`/`transient` before any
 outbound call, emitting no statement and writing no row. Every other manifest
 operation works regardless, including approval of an already-pending proposal,
 latest, watch, report_active, active_status, import and sign. The operator controls
@@ -7307,11 +7311,12 @@ one audit row and repeating the current value writes none.
 - `repo`: `owner/name`, each part 1–100 characters from `[A-Za-z0-9._-]`, neither
   `.` nor `..`.
 
-Grammar is checked before any outbound call. The home needs an active configured
-policy root (`policy_root_credential`; legacy `signing:gh-manifest-root:1` on
-migrated installs), a stored manifest version and its own federation member id.
-Otherwise propose or approve refuses
-`manifest_setup_incomplete`/`permanent`.
+Grammar is checked before any outbound call. In `policy` mode the home needs an
+active configured policy root (`policy_root_credential`; legacy
+`signing:gh-manifest-root:1` on migrated installs), a stored manifest version and
+its own federation member id. Otherwise propose or approve refuses
+`manifest_setup_incomplete`/`permanent`. If the one-tap setting is also off,
+propose refuses `one_tap_disabled`. In `grants` mode propose needs none of these.
 
 A proposal has a 60 s deadline. Exhaustion during the identity check gives
 `identity_unavailable`; later exhaustion gives `github_unavailable`, with nothing
@@ -7373,16 +7378,34 @@ The success result is exactly
 
 #### Proposing a repository in grants mode
 
-`manifest.propose_binding` keeps the same parameters, home, setup, identity,
-installation and one-tap checks. It builds neither a manifest nor a manifest
+The modes differ in what authorizes a repository. In `policy` mode it is a
+manifest signed by the policy root; the one-tap setting lets an approval on a phone
+start that signing. In `grants` mode it is the grant card a person approves, and no
+root key signs anything. So in `grants` mode the one-tap setting, a policy
+root, a manifest, a policy and the vault's own federation member id have no effect
+on proposing, filing, approving, listing or serving a bot permission. A vault that
+has none of them takes a proposal through to an issued token, and never refuses
+`one_tap_disabled` or `manifest_setup_incomplete`.
+
+`manifest.propose_binding` keeps the same parameters and its home, identity and
+installation checks. It builds neither a manifest nor a manifest
 binding statement, and does not check the newest manifest for a binding,
-`stale_base` or `not_reproducible`. An insertion prepared in policy mode but
-serialized after the switch writes no manifest proposal; the caller retries it
-once through the grants-mode path. One-tap or manual approval of a pre-switch
-proposal is refused `grants_mode`/`permanent` after the switch.
+`stale_base` or `not_reproducible`.
+
+The write transaction reads the mode again and decides. An insertion prepared in
+policy mode but serialized after the switch writes no manifest proposal; the vault
+continues it once through the grants-mode path, whatever the one-tap setting or
+root is by then. If the transaction finds `policy` mode after an earlier check found
+`grants`, it writes nothing and gives policy mode's refusals in their usual order:
+`one_tap_disabled`, then `manifest_setup_incomplete`. If neither applies it gives
+`store_error`/`transient`, and a retry runs in policy mode. One-tap or
+manual approval of a pre-switch proposal is refused `grants_mode`/`permanent`
+after the switch.
 
 The recorded bot holder must be non-null and equal `agent_id`, else
-`holder_not_bound`/`permanent`. If the holder's pause-independent inventory
+`holder_not_bound`/`permanent`. The vault's current fleet must have an id, else
+`fleet_unnamed`/`transient`, with nothing written: a grant belongs to one fleet, and
+a retry works once Connected Devices has named it. If the holder's pause-independent inventory
 covers every pair in Read, Change and Send for this repository, even across
 multiple grants, the success result is `{status:"already_bound"}`. Another
 holder's winning inventory (including paused rows) gives
@@ -7624,8 +7647,8 @@ In addition, callers outside each operation's admitted principal receive uniform
 
 | Operation | Class | Codes and conditions |
 |---|---|---|
-| `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete`; `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` |
-| `manifest.propose_binding` | `transient` | `one_tap_disabled`; `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
+| `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete` (`policy` mode only); `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` (`policy` mode only); `holder_not_bound` and `repository_pending_other_agent` (`grants` mode only) |
+| `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
 | `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
 | `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
 | `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |
@@ -8362,7 +8385,9 @@ member. The vault reads the mode and policy in the same snapshot. `policy.watch`
 reports the frozen version and digest. Computer reports do not affect either
 value; the switch commit wakes the watch, which sends a notice if the served
 value or rollout changes. A missing or unreadable frozen policy is
-`store_error`/`transient`, not an empty policy.
+`store_error`/`transient`, not an empty policy. Only a vault in grants mode that
+has never stored a policy or started a migration has nothing to serve: there all four
+`policy.active` members are null, as are both policy members of `policy.watch`.
 
 `policy.watch` uses WATCH delivery and the shared local inventory watch contract:
 one subscription per route, a shared maximum of 64, `STREAM_END` on replacement or

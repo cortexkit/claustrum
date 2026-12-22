@@ -48,7 +48,8 @@ impl Rig {
 
 fn rig(missing: &str) -> Rig {
     let (surface, store, path, root) = crate::tests::tmp_surface_with_store(201);
-    if missing != "root" {
+    let without = |part: &str| missing == part || missing == "all policy setup";
+    if !without("root") {
         store
             .put_legacy_manifest_root_for_tests(
                 &VaultRecord::new_static(
@@ -61,7 +62,7 @@ fn rig(missing: &str) -> Rig {
             )
             .unwrap();
     }
-    if missing != "member" {
+    if !without("member") {
         store
             .set_federation_self_member_audited(
                 "fed-computer:22222222222222222222222222222222",
@@ -69,12 +70,14 @@ fn rig(missing: &str) -> Rig {
             )
             .unwrap();
     }
-    if missing != "version" {
+    if !without("version") {
         store_bytes(&store, 28, V28);
     }
-    store
-        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
-        .unwrap();
+    if !without("one-tap") {
+        store
+            .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
+            .unwrap();
+    }
     let installations: Value = serde_json::from_slice(INSTALLATIONS).unwrap();
     let credential = OAuthCredential {
         access_token: "previous-token".to_owned().into(),
@@ -478,6 +481,16 @@ async fn manifest_propose_setup_and_credential_refusals_write_nothing() {
         assert_eq!(http.calls.load(Ordering::SeqCst), 0);
         assert_eq!(snapshot(&rig), before);
     }
+    let bare = rig("all policy setup");
+    let before = snapshot(&bare);
+    let http = HttpStub::new(vec![]);
+    assert_refusal(
+        propose(&bare, &IdentityStub::good(), &http).await,
+        "one_tap_disabled",
+        "transient",
+    );
+    assert_eq!(http.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(snapshot(&bare), before);
     for change in [
         "DELETE FROM credentials WHERE credential_id='github_app:plex-alfonso'",
         "UPDATE credentials SET state='needs_reauth' WHERE credential_id='github_app:plex-alfonso'",
@@ -1124,11 +1137,9 @@ async fn manifest_propose_cutover_after_preparation_never_inserts_a_manifest_pro
     assert_eq!(snapshot(&rig), before);
 }
 
-#[tokio::test]
-async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_bytes() {
-    use crate::tests::federation_fixture_support::{
-        self as support, Ledger, Reply, SharedCallosumStandIn,
-    };
+/// Sign a filed card's record as a paired phone does when the person approves it, then
+/// deliver it to this vault.
+async fn deliver_approved(rig: &Rig, record: &[u8], payload: &[u8]) {
     use credentials_core::{
         fleet_record_guard::{
             FleetRecordGuard, FleetReport, KeyBookSnapshot, ReportSink, ResultState,
@@ -1141,6 +1152,340 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
     impl ReportSink for IgnoreReports {
         fn enqueue(&self, _: FleetReport) {}
     }
+
+    let key = p256::ecdsa::SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let public = key.verifying_key().to_encoded_point(false);
+    let guard = FleetRecordGuard::new(GRANT_MACHINE.into());
+    let keys = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![DeviceObservation {
+                device_fingerprint: "1".repeat(32),
+                pairing_id: "proposal-fixture".into(),
+                approval_key_fingerprint: credentials_core::agent_policy::policy_sha256(
+                    public.as_bytes(),
+                ),
+                approval_public_key: Some(public.as_bytes().to_vec()),
+                fleet_records: true,
+                fleet_since_ms: 1,
+            }],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: NOW as u64,
+    }
+    .reconcile(&rig.store, &guard)
+    .unwrap();
+    let signed = sign_filed_grant(record, payload, &key);
+    let result = guard
+        .deliver(
+            &rig.store,
+            &signed,
+            || NOW as u64,
+            std::future::ready(Some(keys)),
+            &IgnoreReports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.state, ResultState::Applied, "{result:?}");
+}
+
+fn grants_target<'a>(
+    broker: Option<(&'a OutboundClient, &'a Arc<PhoneRequests>)>,
+) -> ProposalTarget<'a> {
+    ProposalTarget {
+        deadline: Instant::now() + PROPOSE_DEADLINE,
+        machine: Some(GRANT_MACHINE),
+        broker,
+    }
+}
+
+fn policy_setup_rows(rig: &Rig) -> i64 {
+    rig.with_raw_conn(|conn| {
+        conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM credentials WHERE credential_id LIKE 'signing:policy-root:%'
+                       OR credential_id LIKE 'signing:gh-manifest-root:%')
+                  + (SELECT COUNT(*) FROM gh_manifests) + (SELECT COUNT(*) FROM gh_manifest_proposals)
+                  + (SELECT COUNT(*) FROM agent_policies) + (SELECT COUNT(*) FROM agent_policy_migration)
+                  + (SELECT COUNT(*) FROM settings
+                     WHERE name IN ('manifest.one_tap', 'policy_root_credential'))",
+            [],
+            |row| row.get(0),
+        )
+    })
+    .unwrap()
+}
+
+async fn plexus_reads(rig: &Rig, method: &str) -> Value {
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(plexus()));
+    let caller = crate::federation::RouteCaller::Principal(caller);
+    serde_json::from_slice(&wire(rig, caller, method, json!({})).await.1).unwrap()
+}
+
+#[tokio::test]
+async fn manifest_propose_grants_mode_goes_from_proposal_to_plan_without_policy_setup() {
+    use crate::tests::federation_fixture_support::{self as support, Reply, SharedCallosumStandIn};
+    use credentials_core::store::{
+        AuthorizationMode, GrantOperation, MigrationCardAnswer, PolicyTokenRequest, SelectorKind,
+    };
+
+    let rig = rig("all policy setup");
+    seed_bot_holder(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    assert_eq!(policy_setup_rows(&rig), 0);
+    let nothing =
+        json!({"version":null,"policy_sha256":null,"manifest_version":null,"policy_text":null});
+    assert_eq!(
+        plexus_reads(&rig, "policy.active").await,
+        json!({"result": nothing})
+    );
+
+    let root = support::temp_root("grants-without-policy-setup");
+    let stand = SharedCallosumStandIn::start(&root).await;
+    stand.set_catalog_modules(vec![
+        json!({"module_id":"cingulate", "capabilities":{"provides":["grant-payload-v2/v1"]}}),
+    ]);
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.request",
+        Reply::Ok(json!({"elicitation_id":"grant-card-1"})),
+    );
+    let outbound =
+        OutboundClient::for_daemon(stand.connection_file(), "claustrum", Some("access-nonce"));
+    let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
+    let propose = || async {
+        let Ok(p) = preflight(&rig.store, Some(&plexus()), &params()) else {
+            panic!("grants mode needs no policy setup");
+        };
+        reply(
+            checked_proposal(
+                Arc::clone(&rig.store),
+                p,
+                &IdentityStub::good(),
+                Ok(&HttpStub::good()),
+                grants_target(Some((&outbound, &phone))),
+                || NOW,
+                None,
+            )
+            .await,
+        )
+    };
+
+    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let filed = propose().await;
+    let id = filed["grant_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{filed}"));
+    assert_eq!(
+        (&filed["status"], &filed["card_id"]),
+        (&json!("pending"), &json!("grant-card-1"))
+    );
+    assert_eq!(propose().await, filed, "a repeat reuses the open card");
+    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
+
+    rig.store
+        .apply_consent_answers_page(
+            0,
+            1,
+            true,
+            &[],
+            &[MigrationCardAnswer::Answered {
+                card_id: "grant-card-1",
+                grant_id: Some(id),
+                declined: false,
+            }],
+            || NOW,
+        )
+        .unwrap();
+    let (record, payload): (Vec<u8>, Vec<u8>) = rig
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT record_bytes, payload_bytes FROM bot_grant_proposals WHERE grant_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    deliver_approved(&rig, &record, &payload).await;
+    assert_eq!(propose().await, json!({"status":"already_bound"}));
+
+    let app = "github_app:plex-alfonso";
+    let repo = REPO.to_ascii_lowercase();
+    let active = plexus_reads(&rig, "bot_grants.active").await;
+    assert_eq!(active["result"]["mode"], "grants");
+    assert_eq!(
+        active["result"]["bindings"],
+        json!([{"service":"github", "agent":AGENT, "identity":app, "resources":[repo]}])
+    );
+    let permission = format!("fleet:agent:{AGENT}|bot:github_app:4617236|repository:github:{repo}");
+    let listed = rig.store.secret_permissions_list(None, NOW).unwrap();
+    assert!(
+        listed["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == permission),
+        "{listed}"
+    );
+
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            "plexus",
+            SelectorKind::Exact,
+            app,
+            GrantOperation::PolicyToken,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let vocabulary: Value = serde_json::from_slice(include_bytes!(
+        "../../../test-vectors/github-vocabulary-v1/github-vocabulary.json"
+    ))
+    .unwrap();
+    let comment = vocabulary["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "comment")
+        .unwrap();
+    let request: PolicyTokenRequest = serde_json::from_value(json!({
+        "identity":app, "service":"github", "kind":"add_issue_comment", "resource":repo,
+        "action":"comment", "action_digest":comment["definition_digest"],
+    }))
+    .unwrap();
+    let plan = || {
+        rig.store
+            .prepare_policy_token("plexus", Some(&request), || NOW)
+    };
+    let (issued, mode) = plan().unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(mode, AuthorizationMode::Grants);
+    assert_eq!(issued.repositories, [repo.as_str()]);
+    assert!(!issued.permissions.is_empty());
+
+    let revoked = rig
+        .store
+        .secret_permissions_revoke_on_machine(&permission, "test", NOW, Some(GRANT_MACHINE))
+        .unwrap();
+    assert_eq!(revoked["outcome"], "revoked");
+    assert!(plan().is_err());
+    assert_eq!(policy_setup_rows(&rig), 0, "nothing was set up on the way");
+}
+
+#[tokio::test]
+async fn manifest_propose_write_transaction_decides_after_the_mode_changes() {
+    use crate::tests::federation_fixture_support::wait_for_signal;
+
+    const NO_ONE_TAP: &str = "DELETE FROM settings WHERE name = 'manifest.one_tap';";
+    const NO_ROOT: &str = "DELETE FROM settings WHERE name = 'policy_root_credential';
+         DELETE FROM credentials WHERE credential_id = 'signing:gh-manifest-root:1';";
+    let pending = json!("pending");
+    for (from, to, removed, before_preparation, expected) in [
+        (
+            "policy",
+            "grants",
+            [NO_ONE_TAP, NO_ROOT].as_slice(),
+            false,
+            None,
+        ),
+        ("policy", "grants", &[NO_ONE_TAP, NO_ROOT], true, None),
+        (
+            "grants",
+            "policy",
+            &[NO_ONE_TAP, NO_ROOT],
+            false,
+            Some(("one_tap_disabled", "transient")),
+        ),
+        (
+            "grants",
+            "policy",
+            &[NO_ROOT],
+            false,
+            Some(("manifest_setup_incomplete", "permanent")),
+        ),
+        (
+            "grants",
+            "policy",
+            &[],
+            false,
+            Some(("store_error", "transient")),
+        ),
+    ] {
+        let rig = rig("");
+        seed_bot_holder(&rig);
+        rig.store.set_authorization_mode_for_test(from).unwrap();
+        let change_mode = || {
+            rig.with_raw_conn(|conn| conn.execute_batch(&removed.concat()))
+                .unwrap();
+            rig.store.set_authorization_mode_for_test(to).unwrap();
+        };
+        let Ok(p) = preflight(&rig.store, Some(&plexus()), &params()) else {
+            panic!("the early check must pass in {from} mode");
+        };
+        if before_preparation {
+            change_mode();
+        }
+        let (started, writer_started) = tokio::sync::oneshot::channel();
+        let (release_writer, release) = std::sync::mpsc::channel();
+        let store = Arc::clone(&rig.store);
+        let job = tokio::spawn(async move {
+            checked_proposal(
+                store,
+                p,
+                &IdentityStub::good(),
+                Ok(&HttpStub::good()),
+                grants_target(None),
+                || NOW,
+                Some(WriterGate { started, release }),
+            )
+            .await
+        });
+        wait_for_signal(writer_started).await.unwrap();
+        if !before_preparation {
+            change_mode();
+        }
+        let before = snapshot(&rig);
+        release_writer.send(()).unwrap();
+        let answer = reply(job.await.unwrap());
+        let proposals: i64 = rig
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM bot_grant_proposals", [], |row| {
+                    row.get(0)
+                })
+            })
+            .unwrap();
+        match expected {
+            None => {
+                assert_eq!(answer["status"], pending, "{from} to {to}: {answer}");
+                assert_eq!(proposals, 1);
+            }
+            Some((code, class)) => {
+                assert_eq!(answer, json!({"error":{"code":code,"class":class}}));
+                assert_eq!(proposals, 0);
+            }
+        }
+        assert_eq!(snapshot(&rig), before);
+    }
+}
+
+#[tokio::test]
+async fn manifest_propose_grants_mode_refuses_an_unnamed_fleet_as_transient() {
+    let rig = rig("all policy setup");
+    seed_bot_holder(&rig);
+    rig.with_raw_conn(|conn| conn.execute("DELETE FROM settings WHERE name = 'fleet.current'", []))
+        .unwrap();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    assert_refusal(
+        propose(&rig, &IdentityStub::good(), &HttpStub::good()).await,
+        "fleet_unnamed",
+        "transient",
+    );
+}
+
+#[tokio::test]
+async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_bytes() {
+    use crate::tests::federation_fixture_support::{
+        self as support, Ledger, Reply, SharedCallosumStandIn,
+    };
 
     let rig = rig("");
     seed_bot_holder(&rig);
@@ -1285,44 +1630,10 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
     sample["grant"]["record_b64url"] = json!(URL_SAFE_NO_PAD.encode(scrubbed_record));
     switch_samples::pin("proposal-consent-request", &sample);
 
-    let key = p256::ecdsa::SigningKey::from_bytes((&[5; 32]).into()).unwrap();
-    let public = key.verifying_key().to_encoded_point(false);
-    let guard = FleetRecordGuard::new(GRANT_MACHINE.into());
-    let keys = KeyBookSnapshot {
-        devices: DeviceSnapshot {
-            devices: vec![DeviceObservation {
-                device_fingerprint: "1".repeat(32),
-                pairing_id: "proposal-fixture".into(),
-                approval_key_fingerprint: credentials_core::agent_policy::policy_sha256(
-                    public.as_bytes(),
-                ),
-                approval_public_key: Some(public.as_bytes().to_vec()),
-                fleet_records: true,
-                fleet_since_ms: 1,
-            }],
-            self_app: None,
-        },
-        paired_boxes: Default::default(),
-        peer_versions: vec![],
-        observed_at_ms: NOW as u64,
-    }
-    .reconcile(&rig.store, &guard)
-    .unwrap();
     let record = URL_SAFE_NO_PAD
         .decode(requests()[0]["grant"]["record_b64url"].as_str().unwrap())
         .unwrap();
-    let signed = sign_filed_grant(&record, &old_payload, &key);
-    let result = guard
-        .deliver(
-            &rig.store,
-            &signed,
-            || NOW as u64,
-            std::future::ready(Some(keys)),
-            &IgnoreReports,
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.state, ResultState::Applied, "{result:?}");
+    deliver_approved(&rig, &record, &old_payload).await;
     let response = propose().await;
     assert_eq!(response, json!({"status":"already_bound"}));
     switch_samples::pin("proposal-already-bound", &crate::wrap_result(response));

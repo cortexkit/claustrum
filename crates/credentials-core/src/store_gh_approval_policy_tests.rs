@@ -500,7 +500,7 @@ fn configured_policy_root_rejects_missing_and_sign_granted_ordinary_keys_in_ever
             );
         }
         assert_eq!(
-            store.check_gh_manifest_setup(),
+            store.check_binding_proposal_setup(),
             Err(GhManifestProposalError::ManifestSetupIncomplete)
         );
         refuses(&store, &op, NOW, SecretError::ManifestSetupIncomplete);

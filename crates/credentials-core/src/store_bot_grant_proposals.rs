@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use super::{
     agent_policy_migration::{MigrationFilingOutcome, MIGRATION_DELIVERY_WINDOW_MS},
     fleet_records::{FleetRecordTransaction, RecordKey},
-    gh_proposals::{one_tap_status, setup_root_credential_id},
+    gh_proposals::policy_mode_refusal,
     policy_token::{authorization_mode, bot_grant_row_key, AuthorizationMode},
     store_agent_secrets::secret_home_role_conn,
     EncryptedStore, GhManifestProposalError as Error, GhManifestProposalInput, SecretHomeRole,
@@ -42,6 +42,8 @@ pub struct BotGrantCard {
 
 impl EncryptedStore {
     /// Insert or reuse an open proposal after the caller has checked identity and installation.
+    /// A person's approved card authorizes the grant and no root signs it, so grants mode
+    /// needs neither the one-tap switch nor a policy root, manifest or policy.
     pub fn propose_bot_grant(
         &self,
         input: &GhManifestProposalInput,
@@ -60,14 +62,14 @@ impl EncryptedStore {
                 }
                 SecretHomeRole::StoreError => return Ok(Err(Error::StoreError)),
             }
-            if authorization_mode(tx)? != Some(AuthorizationMode::Grants) {
-                return Ok(Err(Error::StoreError));
-            }
-            if one_tap_status(tx) != "on" {
-                return Ok(Err(Error::OneTapDisabled));
-            }
-            if setup_root_credential_id(tx)?.is_none() {
-                return Ok(Err(Error::ManifestSetupIncomplete));
+            match authorization_mode(tx)? {
+                Some(AuthorizationMode::Grants) => {}
+                // The caller saw grants mode earlier. Give policy mode's own refusals;
+                // if none applies, a retry starts over on the policy-mode path.
+                Some(AuthorizationMode::Policy) => {
+                    return Ok(Err(policy_mode_refusal(tx)?.unwrap_or(Error::StoreError)));
+                }
+                None => return Ok(Err(Error::StoreError)),
             }
             self.propose_bot_grant_tx(tx, input, machine, clock())
         })
@@ -88,7 +90,7 @@ impl EncryptedStore {
         let records = FleetRecordTransaction::for_read(tx, self);
         let fleet = records.current_fleet()?;
         if fleet.is_empty() {
-            return Ok(Err(Error::StoreError));
+            return Ok(Err(Error::FleetUnnamed));
         }
         let repo = input.repo.to_ascii_lowercase();
         let key = bot_grant_row_key(&input.agent_id, &app_id, &repo);

@@ -845,6 +845,10 @@ case "${1:-}" in
       echo 'stub strict verification failure' >&2
       exit 1
     fi
+    if [[ "$*" == *'--check-notarization --test-requirement==notarized'* ]]; then
+      [ -f "$program.quarantine" ] || { echo 'quarantine was not set' >&2; exit 1; }
+      [ "${STUB_NOTARIZED_CHECK:-}" != fail ] || { echo 'stub: not notarized' >&2; exit 1; }
+    fi
     ;;
   -dvvv)
     mode="${STUB_SIGNATURE:-ok}"
@@ -870,10 +874,6 @@ case "${1:-}" in
     ;;
   -d)
     [ "${STUB_ENTITLEMENTS:-}" != 1 ] || echo '<dict><key>com.apple.security.cs.allow-jit</key></dict>'
-    ;;
-  --test-requirement=*)
-    [ -f "$program.quarantine" ] || { echo 'quarantine was not set' >&2; exit 1; }
-    [ "${STUB_NOTARIZED_CHECK:-}" != fail ] || { echo 'stub: not notarized' >&2; exit 1; }
     ;;
   *) exit 99 ;;
 esac
@@ -929,12 +929,12 @@ fi
 
         trace = (self.root / 'trace').read_text()
         self.assertEqual(trace.count('xcrun <notarytool> <submit>'), 2)
-        self.assertEqual(trace.count('codesign <--test-requirement==notarized>'), 2)
+        self.assertEqual(trace.count('codesign <--verify> <--strict> <--check-notarization> <--test-requirement==notarized>'), 2)
         for binary in ('ck-claustrum', 'ck-auth'):
             self.assertIn(f'codesign <--force> <--options> <runtime> <--timestamp> <--sign> '
                           f'<Developer ID Application: CortexKit (TEAM123)> <--identifier> <{binary}>', trace)
             check = next(line for line in trace.splitlines()
-                         if line.startswith('codesign <--test-requirement==notarized>') and line.endswith(f'/{binary}>'))
+                         if line.startswith('codesign <--verify> <--strict> <--check-notarization> <--test-requirement==notarized>') and line.endswith(f'/{binary}>'))
             self.assertIn(os.fspath(self.root / 'runner-temp'), check)
             quarantine = next(line for line in trace.splitlines()
                               if line.startswith('xattr <-w> <com.apple.quarantine>') and line.endswith(f'/{binary}>'))
@@ -1070,7 +1070,7 @@ fi
                         execution.index('zip -q "$name.zip"'))
         self.assertLess(execution.index('zip -q "$name.zip"'), execution.index('notarize "$archive"'))
         self.assertLess(execution.index('notarize "$archive"'), execution.index('shasum -a 256'))
-        self.assertIn('codesign --test-requirement="=notarized" --verify "$program"', source)
+        self.assertIn('codesign --verify --strict --check-notarization --test-requirement="=notarized" "$program"', source)
         self.assertIn("xattr -w com.apple.quarantine", source)
         self.assertNotIn('stapler staple', source)
 

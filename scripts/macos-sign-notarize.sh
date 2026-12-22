@@ -117,11 +117,14 @@ verify_notarized_archive() {
   verify_signature "$program" "$binary"
 
   # A fresh, never-executed copy receives the same quarantine attribute a browser
-  # download would carry. spctl's install assessment is not reliable for a bare
-  # command-line program, so codesign asks Apple's online service for the notarized
-  # requirement instead. This is why the check needs the accepted notarization above.
+  # download would carry. makes codesign ask Apple's online service.
+  # Without it, the `notarized` requirement fails for a notarized bare program too,
+  # because this computer has no ticket for it yet.
   xattr -w com.apple.quarantine '0081;00000000;Safari;' "$program"
-  codesign --test-requirement="=notarized" --verify "$program"
+  codesign --verify --strict --check-notarization --test-requirement="=notarized" "$program" || {
+    echo "REFUSING: Apple did not confirm notarization of $binary from $archive" >&2
+    exit 1
+  }
   rm -rf "$check_dir"
 }
 

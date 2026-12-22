@@ -125,7 +125,12 @@ pub(crate) fn serve<'a>(
             biased;
             // Dropping operator.confirm withdraws the prompt through its control
             // client. The exchange is not detached, so this also drops pending HTTP.
-            _ = pending.cancelled.wait_for(|cancelled| *cancelled) => Ok(()),
+            // A cancelled call still needs a last frame: the daemon keeps one of the
+            // route's request slots taken until it sees one. A closed route gets none.
+            _ = pending.cancelled.wait_for(|cancelled| *cancelled) => {
+                let last = crate::cancelled_watch_frame(header)?;
+                crate::send_live_operator_frame(writer, header, routes, last).await
+            }
             done = async {
                 let result = match confirm_and_mint(surface, admin, caller, &params, header).await {
                     Ok(token) => crate::wrap_result(token),

@@ -555,6 +555,9 @@ async fn backup_enable_cancel_and_close_withdraw_without_redeeming_and_release_g
         first.closed().await;
         assert_eq!(rig.queued(), 5, "cancelled request did not redeem");
         assert!(rig.audit_rows().is_empty());
+        if kind == FrameType::Cancel {
+            crate::assert_cancelled_watch(&rig.reply(1).await, CHANNEL, EPOCH, 1);
+        }
         assert!(matches!(
             rig.replies.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)

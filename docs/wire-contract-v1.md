@@ -2821,7 +2821,8 @@ returns `approval_declined`/`permanent` with `reason` and, for backoff, the supp
 `retry_after_ms`. An unavailable prompt returns `approval_unavailable`/`transient`
 with `reason` (for example `timeout`, `no_presence`, or `unsupported_platform`).
 Cancelling the request or closing its route withdraws a pending prompt and does not
-redeem the challenge. The exchange does not continue in a detached task.
+redeem the challenge. The exchange does not continue in a detached task. A cancelled
+request ends with the route `Error` `cancelled`; a closed route gets no reply.
 
 After confirmation, the vault checks the grant again. If removed, the call returns
 `not_found` without redeeming. Otherwise it signs and redeems the challenge. A 409

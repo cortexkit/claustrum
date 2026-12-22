@@ -9304,6 +9304,8 @@ legacy grant row except connection items (`retired` lists the ids per table)
 and consumed every request filed while forwarding (`consumed_requests`). The
 re-approval card is filed afterwards by the Approvals pass
 (`card_filing: "approvals_feed"`), which `start` wakes but does not wait for.
+Each record on it, on a single or a batch card, has `decision:"keep_existing"`,
+because it asks to keep a permission that the vault granted before the switch.
 A second `start` refuses `already_switched`.
 
 `status` reads only the store and also runs offline under the lease. `mode` is
@@ -10113,7 +10115,7 @@ and action support checks, in that order.
 | `resource_invalid` | final | Not reported |
 | `grant_fleet_scope` | final | Not reported |
 | `keep_existing_not_covered` (first delivery) | final | Not reported |
-| `keep_existing_not_covered` (held batch cancelled or replaced by a newer batch) | final | `refused`, `keep_existing_not_covered` when finalized in recheck; later replays repeat this answer |
+| `keep_existing_not_covered` (held batch cancelled or replaced by a newer batch, or held record of a discarded secrets switch run) | final | `refused`, `keep_existing_not_covered` when finalized in recheck; later replays repeat this answer |
 | `display_mismatch` | final | `refused`, `display_mismatch` for a held record only |
 | `signature_invalid` | final for the container, not the record | Not reported |
 | `signer_removed` | final for the container, not the record | `refused`, `signer_removed` |
@@ -10163,8 +10165,13 @@ by grant id. All eligible rows for the winning holder can take effect. Rows for
 other holders are `bound_to_other_agent` until the winner has no surviving
 rows. Both rules apply to v1 and v2 rows alike.
 
-Stage one only passes a `keep_existing` grant when its record id matches the
-active batch in phase `frozen`. A foreign issuer still fails `issuer_invalid`
+Two kinds of card use `decision:"keep_existing"`: the bot migration card and the
+re-approval card of the secrets switch. All other cards that the vault files use
+`decision:"use"`. Stage one only passes a `keep_existing` grant for bots when its
+record id matches the active batch in phase `frozen`, and one for secrets or saved
+keys only when this vault prepared that record id in one of its own secrets switch
+runs. The ids of a committed run stay stored, so the rule gives the same answer
+after a restart and after the switch is complete. A foreign issuer still fails `issuer_invalid`
 first. A verified delivery past its deadline ends `window_ended` without
 reserving the id. For a verified, not-late batch the guard checks the following
 conditions in its writer transaction, in order; the first failure sets the

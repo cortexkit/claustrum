@@ -44,7 +44,12 @@ pub(super) fn classify<'a>(incoming: &'a Delivery<'_>, machine: &str) -> Option<
         }
         if computers.len() != 1
             || !matches!(incoming.signer, Some(Signer::Device { .. }))
-            || payload.decision() != Decision::Use
+            // The other computer decides whether its own switch covers a `keep_existing`
+            // record. Here either decision only becomes a listed copy without authority.
+            || !matches!(
+                payload.decision(),
+                Decision::Use | Decision::KeepExisting
+            )
         {
             return Some(OffTarget::Refuse);
         }

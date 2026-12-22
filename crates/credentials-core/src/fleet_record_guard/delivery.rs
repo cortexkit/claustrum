@@ -154,9 +154,14 @@ impl<'a> Delivery<'a> {
         {
             return Err("resource_invalid");
         }
-        if payload.decision() == Decision::KeepExisting
-            && (is_secret || env.migration_id != Some(grant.id.as_str()))
-        {
+        // Keeping existing permissions is only for what this vault itself asked to keep: its
+        // frozen bot migration, or the records of its own secrets switch.
+        let covered = if is_secret {
+            env.secret_switch_records.contains(&grant.id)
+        } else {
+            env.migration_id == Some(grant.id.as_str())
+        };
+        if payload.decision() == Decision::KeepExisting && !covered {
             return Err("keep_existing_not_covered");
         }
         if is_secret {

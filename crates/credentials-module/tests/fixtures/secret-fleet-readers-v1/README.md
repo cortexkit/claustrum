@@ -114,6 +114,10 @@ The secrets switch's re-approval card as the filing pass sends it
 (behind `grant-card-batch/v1`) for two mapped permissions; `single-record` is the
 ordinary card when one permission maps.
 
+These two cards are superseded: their payloads say `decision:"use"`, but the vault now
+files `decision:"keep_existing"`. Use the
+[v1.1 cards](../secret-fleet-readers-v1.1/switch-cards.json).
+
 ## Not here
 
 The Secrets page listing's new optional members (an inert copy's target computer and

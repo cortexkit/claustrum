@@ -2,6 +2,7 @@
 //! reports; this module does not expose a wire operation or grant permissions.
 
 use std::{
+    collections::BTreeSet,
     future::Future,
     sync::{Mutex, MutexGuard},
 };
@@ -120,6 +121,8 @@ struct Evaluation<'a> {
     machine: &'a str,
     fleet: &'a str,
     migration_id: Option<&'a str>,
+    /// The record ids of this vault's own secrets switch runs.
+    secret_switch_records: BTreeSet<String>,
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
@@ -346,6 +349,7 @@ impl FleetRecordGuard {
                     machine: &self.machine,
                     fleet: &tx.current_fleet()?,
                     migration_id: migration_id.as_deref(),
+                    secret_switch_records: tx.secret_switch_record_ids()?,
                     now,
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,

@@ -73,6 +73,35 @@ impl FleetRecordGuard {
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
     ) -> Result<BuiltSecretPermission, SecretError> {
+        self.build_permission(Decision::Use, fleet_id, issued_at_ms, replaces, input)
+    }
+
+    /// The same record for a permission this vault already granted before its secrets switch:
+    /// the person is asked to keep it, not to allow something new. The guard accepts it only
+    /// for a record of one of this vault's own switch runs.
+    pub(super) fn build_kept_secret_permission(
+        &self,
+        fleet_id: &str,
+        issued_at_ms: i64,
+        input: SecretPermissionInput<'_>,
+    ) -> Result<BuiltSecretPermission, SecretError> {
+        self.build_permission(
+            Decision::KeepExisting,
+            fleet_id,
+            issued_at_ms,
+            Vec::new(),
+            input,
+        )
+    }
+
+    fn build_permission(
+        &self,
+        decision: Decision,
+        fleet_id: &str,
+        issued_at_ms: i64,
+        replaces: Vec<String>,
+        input: SecretPermissionInput<'_>,
+    ) -> Result<BuiltSecretPermission, SecretError> {
         let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
@@ -85,7 +114,7 @@ impl FleetRecordGuard {
             GrantInput {
                 grant_id: record_id.clone(),
                 issuer: "claustrum".into(),
-                decision: Decision::Use,
+                decision,
                 rows: vec![row],
                 computers: computers.clone(),
                 expires_at_ms,

@@ -640,7 +640,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Discard every uncommitted run: its prepared records become inactive and cancelled,
-    /// so a container signed for one is refused `not_prepared`, and its baseline is cleared.
+    /// so a container signed for one is refused, and its baseline is cleared.
     /// Call it in its own transaction after a refusal once preparation has begun; a rerun
     /// then records a new baseline and prepares fresh records. Returns the discarded run ids.
     pub fn reset_open_secret_switch_runs(&self, now_ms: u64) -> rusqlite::Result<Vec<String>> {
@@ -732,6 +732,16 @@ impl FleetRecordTransaction<'_, '_> {
                     .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })
             .transpose()
+    }
+
+    /// The ids of every record this vault prepared in a secrets switch run that is open or
+    /// committed. A committed run is never deleted, so its ids stay covered after the switch
+    /// completes, across restarts.
+    pub(crate) fn secret_switch_record_ids(&self) -> rusqlite::Result<BTreeSet<String>> {
+        self.tx
+            .prepare_cached("SELECT record_id FROM secret_switch_run_records")?
+            .query_map([], |r| r.get(0))?
+            .collect()
     }
 
     /// Whether this vault still holds the exact prepared record, active and acceptable now.

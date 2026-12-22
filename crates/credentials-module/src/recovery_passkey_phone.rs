@@ -113,8 +113,16 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         store: &Arc<EncryptedStore>,
         outbound: &OutboundClient,
         machine: Option<&str>,
+        subject_names: bool,
     ) -> Result<Value, credentials_core::store::StoreOpError> {
-        crate::access_cingulate::start_policy_migration(store, outbound, &self, machine).await
+        crate::access_cingulate::start_policy_migration(
+            store,
+            outbound,
+            &self,
+            machine,
+            subject_names,
+        )
+        .await
     }
 
     async fn withdraw_migration_cards(

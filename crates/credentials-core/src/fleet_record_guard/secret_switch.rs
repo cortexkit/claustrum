@@ -196,7 +196,7 @@ impl FleetRecordGuard {
                 methods,
             },
         };
-        self.build_secret_permission(fleet, now, Vec::new(), input)
+        self.build_kept_secret_permission(fleet, now, input)
     }
 
     /// Read the mode, role, current fleet and inventory, and map and build every record a

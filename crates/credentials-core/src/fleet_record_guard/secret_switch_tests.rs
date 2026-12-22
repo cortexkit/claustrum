@@ -4,7 +4,7 @@ use crate::fleet_record_guard::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_
 use crate::store::fleet_records::{SecretSwitchRefusal, SwitchOutcome, VerifiedHead};
 use crate::store::MigrationFilingOutcome;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const HEAD_B: &str = "agent_example_b";
 const FLOW_HASH: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
@@ -318,7 +318,7 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
                 1 + SECRET_GRANT_DELIVER_WINDOW_MS as u64
             );
             let payload: Value = serde_json::from_slice(payload).unwrap();
-            assert_eq!(payload["decision"], "use");
+            assert_eq!(payload["decision"], "keep_existing");
             assert_eq!(payload["rows"].as_array().unwrap().len(), 1);
             payload["rows"][0]["holder"].clone()
         })
@@ -639,11 +639,10 @@ fn a_switched_vault_prepares_nothing() {
     );
 }
 
-#[tokio::test]
-async fn approved_switch_records_apply_through_the_guard_after_commit_and_catch_up() {
-    let (_dir, _, store) = forwarded_rig();
+/// A forwarding vault with one agent, one flow and one saved-key permission.
+fn three_permissions() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+    let (dir, descriptor, store) = forwarded_rig();
     app(&store, "demo", "20418", Some(AGENT));
-    let guard = FleetRecordGuard::new(MACHINE.into());
     agent_grant(
         &store,
         "a-head",
@@ -654,26 +653,189 @@ async fn approved_switch_records_apply_through_the_guard_after_commit_and_catch_
         "",
     );
     flow_grant(&store, "h-flow", "install-flow", Some("[\"GET\"]"));
+    saved_key_grants(&store);
+    (dir, descriptor, store)
+}
+
+/// The ids of the grants whose permission is listed, after checking that each is usable now.
+fn in_effect(guard: &FleetRecordGuard, store: &EncryptedStore, now: i64) -> BTreeSet<String> {
+    let usable: BTreeSet<String> = store
+        .with_fleet_record_read(|tx| guard.fleet_secret_use_candidates(tx, now as u64, |_, _| true))
+        .unwrap()
+        .into_iter()
+        .map(|state| state.key.id)
+        .collect();
+    let listed = store.secret_permissions_list(None, now).unwrap()["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["fleet"]["grant_id"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(usable, listed);
+    usable
+}
+
+#[tokio::test]
+async fn approved_switch_records_apply_after_catch_up_and_stay_in_effect_across_restarts() {
+    let (_dir, descriptor, store) = three_permissions();
+    let guard = FleetRecordGuard::new(MACHINE.into());
     let preparation = prepare_switch(&guard, &store, 1).unwrap();
     let (body, _) = card_body(&store, &preparation.run_id);
     let records = card_records(&body.unwrap());
-    assert_eq!(check(&guard, &store, &preparation.run_id, 2), Ok(()));
-    commit_switch(&store, 2);
-    assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+    assert_eq!(records.len(), 3);
+    let ids: BTreeSet<String> = records.iter().map(|(r, _)| record_key(r).id).collect();
+    for (_, payload) in &records {
+        let payload: Value = serde_json::from_slice(payload).unwrap();
+        assert_eq!(payload["decision"], "keep_existing");
+    }
 
     let signer = key(52);
+    let keys = || vec![public(&signer, None)];
     let book = Book {
-        keys: vec![public(&signer, None)],
+        keys: keys(),
         calls: &Cell::new(0),
     };
     let reports = Reports::default();
-    for (record, payload) in &records {
-        let bytes = signed(record, Some(payload), &device(&signer), &signer);
+    let containers: Vec<_> = records
+        .iter()
+        .map(|(record, payload)| signed(record, Some(payload), &device(&signer), &signer))
+        .collect();
+    // One record arrives before the commit and the rest before catch-up. All are held.
+    for (index, bytes) in containers.iter().enumerate() {
+        if index == 1 {
+            guard
+                .commit_secret_switch(&store, &preparation.run_id, 2)
+                .unwrap()
+                .unwrap();
+        }
         assert_eq!(
-            deliver(&guard, &store, &bytes, 3, &book, &reports).await,
+            deliver(&guard, &store, bytes, 2, &book, &reports).await,
+            answer("awaiting_switch")
+        );
+    }
+
+    let store = restart(store, &descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    recheck(&guard, &store, 3, keys()).await;
+    assert!(in_effect(&guard, &store, 3).is_empty());
+    assert!(store.record_fleet_caught_up(Some(FLEET), 3).unwrap());
+    recheck(&guard, &store, 3, keys()).await;
+    assert_eq!(in_effect(&guard, &store, 3), ids);
+
+    // The switch is complete now. Neither a restart, a recheck nor a redelivery ends them.
+    let store = restart(store, &descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    assert_eq!(in_effect(&guard, &store, 4), ids);
+    recheck(&guard, &store, 4, keys()).await;
+    for bytes in &containers {
+        assert_eq!(
+            deliver(&guard, &store, bytes, 4, &book, &reports).await,
             applied()
         );
     }
+    assert_eq!(in_effect(&guard, &store, 4), ids);
+}
+
+#[tokio::test]
+async fn keep_existing_is_refused_for_every_secret_record_the_switch_did_not_prepare() {
+    let (_dir, descriptor, store) = three_permissions();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let discarded = prepare_switch(&guard, &store, 1).unwrap();
+    let (body, _) = card_body(&store, &discarded.run_id);
+    let mut refused = card_records(&body.unwrap());
+    let run = prepare_switch(&guard, &store, 1).unwrap();
+    let mut foreign = super::secret_input(77);
+    foreign.decision = Decision::KeepExisting;
+    refused.push(grant(foreign, 1, UNTIL));
+
+    let signer = key(52);
+    let reports = Reports::default();
+    let check = |store: EncryptedStore, now: u64| {
+        let (refused, signer, reports) = (&refused, &signer, &reports);
+        async move {
+            let guard = FleetRecordGuard::new(MACHINE.into());
+            for (record, payload) in refused {
+                let bytes = signed(record, Some(payload), &device(signer), signer);
+                assert_eq!(
+                    guard
+                        .deliver(&store, &bytes, || now, unexpected_keybook(), reports)
+                        .await
+                        .unwrap(),
+                    answer("keep_existing_not_covered")
+                );
+                assert!(store
+                    .fleet_held_record(&record_key(record))
+                    .unwrap()
+                    .is_none());
+            }
+            store
+        }
+    };
+    let store = check(store, 2).await;
+    guard
+        .commit_secret_switch(&store, &run.run_id, 2)
+        .unwrap()
+        .unwrap();
+    assert!(store.record_fleet_caught_up(Some(FLEET), 3).unwrap());
+    let store = check(restart(store, &descriptor), 3).await;
+    assert!(in_effect(&guard, &store, 3).is_empty());
+}
+
+#[tokio::test]
+async fn a_paired_computer_lists_another_computers_switch_record_without_authority() {
+    let (_dir, _, store) = three_permissions();
+    let switching = FleetRecordGuard::new(MACHINE.into());
+    let run = prepare_switch(&switching, &store, 1).unwrap();
+    let (body, _) = card_body(&store, &run.run_id);
+    let mut records = card_records(&body.unwrap());
+    let kept = records.len();
+    // An ordinary permission for the same computer is listed the same way.
+    records.push(grant(super::secret_input(78), 1, UNTIL));
+
+    let (_paired_dir, descriptor, paired) = super::secret_rig();
+    let guard = FleetRecordGuard::new(OTHER.into());
+    let signer = key(52);
+    let reports = Reports::default();
+    let calls = Cell::new(0);
+    for (record, payload) in &records {
+        let bytes = signed(record, Some(payload), &device(&signer), &signer);
+        // The signer is not known yet, so the copy waits for a later recheck.
+        let book = Book {
+            keys: vec![],
+            calls: &calls,
+        };
+        assert_eq!(
+            deliver(&guard, &paired, &bytes, 2, &book, &reports).await,
+            answer("wrong_computer")
+        );
+    }
+    assert!(paired
+        .fleet_secret_inert_listing()
+        .unwrap()
+        .copies
+        .is_empty());
+
+    let paired = restart(paired, &descriptor);
+    let guard = FleetRecordGuard::new(OTHER.into());
+    recheck(&guard, &paired, 3, vec![public(&signer, None)]).await;
+    let listed: BTreeSet<_> = paired
+        .fleet_secret_inert_listing()
+        .unwrap()
+        .copies
+        .into_iter()
+        .map(|copy| {
+            assert_eq!(copy.target_computer_id, MACHINE);
+            assert!(!copy.removed);
+            copy.key.id
+        })
+        .collect();
+    assert_eq!(listed.len(), kept + 1);
+    assert_eq!(
+        listed,
+        records.iter().map(|(r, _)| record_key(r).id).collect()
+    );
+    assert!(in_effect(&guard, &paired, 3).is_empty());
+    assert!(reports.sent().is_empty());
 }
 
 #[test]

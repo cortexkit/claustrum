@@ -17,5 +17,5 @@
   "module": "claustrum",
   "scope": "fleet-grant",
   "scope_label": "Read, Change, Post a comment, Edit a comment, Edit the bot's last comment, Open an issue, Edit an issue, its labels or assignees, Open a pull request, Edit a pull request title or description, Mark a pull request ready for review, Submit a pull request review, Add a reaction, Reopen an issue or pull request, Reply to a review comment",
-  "subject_label": "example-org/demo"
+  "subject_label": "demo in example-org/demo"
 }

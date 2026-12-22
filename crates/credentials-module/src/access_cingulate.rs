@@ -1,6 +1,10 @@
 //! File consent cards and consume their settlements through the daemon's outbound client.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
@@ -9,14 +13,16 @@ use credentials_core::{
         grant_card_record_id, AccessAnswer, AccessRequestFiling, BotGrantProposal, EncryptedStore,
         GhManifestProposalError, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
         MigrationStart, MigrationWithdrawalRetry, MigrationWithdrawalStatus, StoreOpError,
+        MAX_SUBJECT_NAME_SCALARS,
     },
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
+use subc_protocol::manifest::is_display_safe_char;
 use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
-    admin_surface::grant_cards_advertised,
+    admin_surface::{grant_cards_advertised, subject_names_advertised},
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::broker_action_clock,
@@ -62,29 +68,40 @@ impl<'a> Cingulate<'a> {
         serde_json::from_value(body).ok()
     }
 
-    async fn file_migration(&self, id: &str, filing: MigrationFiling) -> GrantFilingReply {
+    async fn file_migration(
+        &self,
+        id: &str,
+        filing: MigrationFiling,
+        names: Option<&Arc<EncryptedStore>>,
+    ) -> GrantFilingReply {
         if filing.retry && filing.deliver_until_ms <= broker_action_clock()() {
             return GrantFilingReply::Failed;
         }
         GrantFilingReply::from_result(
-            self.request_grant(id, filing.record_bytes, filing.payload_bytes)
+            self.request_grant(id, filing.record_bytes, filing.payload_bytes, names)
                 .await,
         )
     }
 
+    /// `names` is the store to read the subjects' names from, given only when Approvals
+    /// accepts them.
     async fn request_grant(
         &self,
         id: &str,
         record_bytes: Vec<u8>,
         payload_bytes: Vec<u8>,
+        names: Option<&Arc<EncryptedStore>>,
     ) -> Result<Value, OutboundError> {
-        let params = json!({
+        let mut params = json!({
             "kind": "grant", "dedup_key": id,
             "grant": {
                 "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(record_bytes),
                 "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(payload_bytes),
             },
         });
+        if let Some(store) = names {
+            attach_subject_names(store, &mut params).await;
+        }
         // No `expires_in_ms`, on a first filing or a refresh: Approvals then expires
         // the card at the record's `deliver_until_ms` and keeps it on refresh. A
         // lifetime computed on this clock could land past that deadline on
@@ -172,6 +189,73 @@ impl<'a> Cingulate<'a> {
     }
 }
 
+/// Add `grant.subject_names` to a grant card: what a person calls each bot and saved key in
+/// its rows. The names are read again for each filing and only shown; the signed record and
+/// payload bytes stay as they are. A card is filed without the member rather than not at all.
+async fn attach_subject_names(store: &Arc<EncryptedStore>, params: &mut Value) {
+    let grant = params["grant"].clone();
+    let names = migration_store_call(store, move |store| subject_names(store, &grant)).await;
+    if let Ok(Some(names)) = names {
+        params["grant"]["subject_names"] = json!(names);
+    }
+}
+
+/// The name of every bot and saved key in the card's rows by its exact `subject.id`, or
+/// `None` when the card has none, offers alternatives, or one of them has no usable name.
+fn subject_names(
+    store: &EncryptedStore,
+    grant: &Value,
+) -> Result<Option<BTreeMap<String, String>>, StoreOpError> {
+    let Some(ids) = named_subjects(grant) else {
+        return Ok(None);
+    };
+    let mut names = BTreeMap::new();
+    for id in ids {
+        let name = match id.split_once(':') {
+            Some(("github_app", app_id)) => store.bot_name(app_id)?,
+            Some(("credential", key_id)) => crate::connectors::saved_key_text(store, key_id)?,
+            _ => None,
+        };
+        let Some(name) = name.filter(|name| valid_subject_name(name)) else {
+            return Ok(None);
+        };
+        names.insert(id, name);
+    }
+    Ok((!names.is_empty()).then_some(names))
+}
+
+/// The distinct ids of the bot and saved-key subjects in the rows of an ordinary or batch
+/// grant card. Secrets already carry their name as their id.
+fn named_subjects(grant: &Value) -> Option<BTreeSet<String>> {
+    if grant.get("alternatives").is_some() {
+        return None;
+    }
+    let entries = match grant.get("records") {
+        Some(records) => records.as_array()?.as_slice(),
+        None => std::slice::from_ref(grant),
+    };
+    let mut ids = BTreeSet::new();
+    for entry in entries {
+        let payload = BASE64_URL_SAFE_NO_PAD
+            .decode(entry["payload_b64url"].as_str()?)
+            .ok()?;
+        let payload: Value = serde_json::from_slice(&payload).ok()?;
+        for row in payload["rows"].as_array()? {
+            let subject = &row["subject"];
+            if matches!(subject["kind"].as_str()?, "bot" | "credential") {
+                ids.insert(subject["id"].as_str()?.to_owned());
+            }
+        }
+    }
+    Some(ids)
+}
+
+/// Approvals refuses a filing with a name outside these bounds.
+fn valid_subject_name(name: &str) -> bool {
+    (1..=MAX_SUBJECT_NAME_SCALARS).contains(&name.chars().count())
+        && name.chars().all(is_display_safe_char)
+}
+
 enum GrantFilingReply {
     Filed(String),
     Unknown,
@@ -241,6 +325,10 @@ pub(crate) async fn file_bot_grant_proposal(
     if !catalog.as_ref().is_ok_and(grant_cards_advertised) {
         return Ok(());
     }
+    let names = catalog
+        .as_ref()
+        .is_ok_and(subject_names_advertised)
+        .then_some(store);
     let cingulate = Cingulate::new(outbound);
     if current.attempted
         && !matches!(
@@ -266,7 +354,12 @@ pub(crate) async fn file_bot_grant_proposal(
     };
     let result = tokio::time::timeout_at(
         deadline,
-        cingulate.request_grant(&proposal.grant_id, claim.record_bytes, claim.payload_bytes),
+        cingulate.request_grant(
+            &proposal.grant_id,
+            claim.record_bytes,
+            claim.payload_bytes,
+            names,
+        ),
     )
     .await;
     let outcome = match result {
@@ -464,13 +557,14 @@ pub(crate) async fn start_policy_migration(
     outbound: &OutboundClient,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
+    subject_names: bool,
 ) -> Result<Value, StoreOpError> {
     let cingulate = Cingulate::new(outbound);
     let result = {
         // Only starts serialize with each other. Cancel can commit while a claim's
         // request is in flight, and the reply then cannot restore the retired batch.
         let _start = phone.migration_start_lock.lock().await;
-        start_batch(store, &cingulate, phone, machine).await
+        start_batch(store, &cingulate, phone, machine, subject_names).await
     };
     withdraw_migration_cards(store, Some(outbound), None, None).await;
     result.map(|summary| json!(summary))
@@ -481,6 +575,7 @@ async fn start_batch(
     cingulate: &Cingulate<'_>,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
+    subject_names: bool,
 ) -> Result<MigrationStart, StoreOpError> {
     let machine = machine.map(str::to_owned);
     let wake = Arc::clone(phone.wake());
@@ -512,7 +607,8 @@ async fn start_batch(
         migration_store_call(store, move |store| store.claim_migration_filing(&id, clock)).await?;
     let id = batch.grant_id;
     let updated = if let Some(claim) = claim {
-        let outcome = cingulate.file_migration(&id, claim).await;
+        let names = subject_names.then_some(store);
+        let outcome = cingulate.file_migration(&id, claim, names).await;
         let clock = broker_action_clock();
         migration_store_call(store, move |store| {
             store.record_migration_filing(&id, outcome.outcome(), clock)
@@ -702,7 +798,7 @@ fn card_filing_reply(result: Result<Value, OutboundError>) -> GrantFilingReply {
 }
 
 /// File the re-approval card of a committed secrets switch, from the body fixed when the
-/// run was prepared. A filing whose reply was lost is retried only after the feed has been
+/// run was prepared, with its subjects' names added for display. A filing whose reply was lost is retried only after the feed has been
 /// read (`feed_read`), and the feed is read again after the retry's reply, so a card that
 /// settled meanwhile is recorded and never filed again.
 async fn file_switch_card(
@@ -738,13 +834,16 @@ async fn file_switch_card(
         return;
     }
     let clock = broker_action_clock();
-    let Ok(Some(attempt)) = store_call(store, move |store| {
+    let Ok(Some(mut attempt)) = store_call(store, move |store| {
         store.claim_secret_switch_card_filing(clock(), feed_read)
     })
     .await
     else {
         return;
     };
+    if catalog.as_ref().is_ok_and(subject_names_advertised) {
+        attach_subject_names(store, &mut attempt.body).await;
+    }
     let reply = card_filing_reply(cingulate.call_raw("consent.request", attempt.body).await);
     let run_id = attempt.run_id;
     let recorded = store_call(store, move |store| {

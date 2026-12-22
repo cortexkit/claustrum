@@ -4516,7 +4516,7 @@ changing the row `id`. The fields are:
 | `module`, `scope` | `claustrum`, `fleet-grant` |
 | `id` | `fleet:` followed by the `row_key`; use the returned id to revoke |
 | `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
-| `subject_label` | The repository's `owner/name`, decoded from the stored resource key |
+| `subject_label` | `<bot name> in <owner>/<repository>`, for example `example-one-alfonso in example-org/demo`. The bot name is the slug of the one active GitHub App with the row's app id. The repository comes from the stored resource key. If there is no valid name (see [Display names on grant cards](#display-names-on-grant-cards)), the label is only the repository |
 | `scope_label` | Group and remaining action labels as described below, joined with `, ` |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
@@ -9399,6 +9399,8 @@ legacy grant row except connection items (`retired` lists the ids per table)
 and consumed every request filed while forwarding (`consumed_requests`). The
 re-approval card is filed afterwards by the Approvals pass
 (`card_filing: "approvals_feed"`), which `start` wakes but does not wait for.
+Each record on it, on a single or a batch card, has `decision:"keep_existing"`,
+because it asks to keep a permission that the vault granted before the switch.
 A second `start` refuses `already_switched`.
 
 `status` reads only the store and also runs offline under the lease. `mode` is
@@ -10208,7 +10210,7 @@ and action support checks, in that order.
 | `resource_invalid` | final | Not reported |
 | `grant_fleet_scope` | final | Not reported |
 | `keep_existing_not_covered` (first delivery) | final | Not reported |
-| `keep_existing_not_covered` (held batch cancelled or replaced by a newer batch) | final | `refused`, `keep_existing_not_covered` when finalized in recheck; later replays repeat this answer |
+| `keep_existing_not_covered` (held batch cancelled or replaced by a newer batch, or held record of a discarded secrets switch run) | final | `refused`, `keep_existing_not_covered` when finalized in recheck; later replays repeat this answer |
 | `display_mismatch` | final | `refused`, `display_mismatch` for a held record only |
 | `signature_invalid` | final for the container, not the record | Not reported |
 | `signer_removed` | final for the container, not the record | `refused`, `signer_removed` |
@@ -10260,8 +10262,13 @@ by grant id. All eligible rows for the winning holder can take effect. Rows for
 other holders are `bound_to_other_agent` until the winner has no surviving
 rows. Both rules apply to v1 and v2 rows alike.
 
-Stage one only passes a `keep_existing` grant when its record id matches the
-active batch in phase `frozen`. A foreign issuer still fails `issuer_invalid`
+Two kinds of card use `decision:"keep_existing"`: the bot migration card and the
+re-approval card of the secrets switch. All other cards that the vault files use
+`decision:"use"`. Stage one only passes a `keep_existing` grant for bots when its
+record id matches the active batch in phase `frozen`, and one for secrets or saved
+keys only when this vault prepared that record id in one of its own secrets switch
+runs. The ids of a committed run stay stored, so the rule gives the same answer
+after a restart and after the switch is complete. A foreign issuer still fails `issuer_invalid`
 first. A verified delivery past its deadline ends `window_ended` without
 reserving the id. For a verified, not-late batch the guard checks the following
 conditions in its writer transaction, in order; the first failure sets the
@@ -11859,7 +11866,8 @@ For a migration or a grants-mode proposal the vault uses the same route, only
 when Cingulate advertises `grant-payload-v2/v1`. It commits a filing claim with
 `last_attempt_ms` before any call, and only records the reply while the batch or
 proposal still matches. It sends `consent.request` with exactly
-`{kind:"grant", dedup_key, grant:{record_b64url, payload_b64url}}`; `dedup_key`
+`{kind:"grant", dedup_key, grant:{record_b64url, payload_b64url}}`, and
+[`grant.subject_names`](#display-names-on-grant-cards) when Approvals accepts it; `dedup_key`
 is the grant id and the two unpadded base64url strings are the stored unsigned
 record and payload bytes. Neither initial filing nor refresh sends
 `expires_in_ms`. Omitting it expires the card at `deliver_until_ms` and keeps
@@ -11878,6 +11886,51 @@ later filing reply for that id applies the tombstone in the same transaction.
 Outcomes for all card kinds and the page cursor commit together before the
 vault acknowledges it. The feed carries no signature and never applies a
 grant: only the signed `fleet.record_deliver` container can do that.
+
+##### Display names on grant cards
+
+`grant.subject_names` is an optional member of a grant card's `consent.request`.
+It is a JSON object. Each key is the exact `subject.id` of a row. Each value is
+the name that Approvals shows for that subject:
+
+```json
+{"github_app:20418":"example-one-alfonso"}
+```
+
+**The member is not signed.** Use it only to show the card. Do not use it to
+make a decision. The record bytes, the payload bytes and `dedup_key` are the same
+with the member and without it.
+
+| Subject kind | Name |
+|---|---|
+| `bot` | The slug of the one active GitHub App with that app id |
+| `credential` | The text of the saved key's `connectors.list` row: `name (label)`, or `name` if the row has no `label` |
+| Other kinds | No entry. A secret's `subject.id` already contains its name |
+
+These rules apply:
+
+- The vault sends the member only when module `cingulate` provides the capability
+  `grant-subject-names/v1` in the daemon's `catalog.list`. An older Approvals
+  refuses unknown members. If the vault cannot read the capability, it does not
+  send the member.
+- Each name has 1 to 64 Unicode scalars. Each scalar passes
+  `subc_protocol::manifest::is_display_safe_char`, so control characters are not
+  permitted.
+- All or none: the member has one entry for each different `bot` and `credential`
+  id in the card's rows. If one of these ids has no valid name, the vault does
+  not send the member. The vault does not send an empty object.
+- Each key is the id of a row on the same card. Approvals refuses other keys.
+- On a batch card, the member is beside `grant.records` and applies to all records.
+- A card with `grant.alternatives` does not have the member.
+- A missing name does not prevent the filing. The vault files the card without
+  the member.
+- The vault reads the names again each time it files the card. The same stored
+  state gives the same names. If an App has a new slug, Approvals sees changed
+  content for the same `dedup_key`, withdraws the open card and files a new card.
+
+The member applies to the migration card, the card for one new repository
+(`manifest.propose_binding` in grants mode) and the card of the secrets switch.
+See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-subject-names-v1/).
 
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
 |---|---|---|---|

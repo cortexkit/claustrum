@@ -2155,6 +2155,10 @@ mod gh_proposals;
 mod bot_grant_proposals;
 pub use bot_grant_proposals::{BotGrantCard, BotGrantProposal, BotGrantProposalOutcome};
 
+#[path = "store_bot_names.rs"]
+mod bot_names;
+pub use bot_names::MAX_SUBJECT_NAME_SCALARS;
+
 #[path = "store_registered_providers.rs"]
 mod registered_providers;
 

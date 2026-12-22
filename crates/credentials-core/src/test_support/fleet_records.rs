@@ -48,6 +48,32 @@ pub fn action(id: &str, version: &str) -> Action {
     }
 }
 
+/// A bot row as the vault's own grant cards carry it: every action group on one repository.
+pub fn bot_row(agent_id: &str, app_id: &str, repository: &str) -> RowInput {
+    RowInput {
+        holder: Holder::Agent {
+            agent_id: agent_id.into(),
+            workers: None,
+        },
+        subject: Subject {
+            kind: SubjectKind::Bot,
+            id: format!("github_app:{app_id}"),
+            destination: None,
+        },
+        resource: Some(Resource {
+            kind: ResourceKind::Repository,
+            key: format!("github:{repository}"),
+            label: repository.into(),
+        }),
+        actions: Vec::new(),
+        methods: None,
+        groups: crate::agent_policy::github_vocabulary::DEFAULT_GITHUB_VOCABULARY
+            .migration_groups()
+            .map(|group| group.grant_group())
+            .collect(),
+    }
+}
+
 pub fn grant_input(grant_id: String, machine: &str) -> GrantInput {
     GrantInput {
         grant_id,

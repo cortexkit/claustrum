@@ -1014,7 +1014,7 @@ fn shortened(text: &str, width: usize) -> String {
 
 /// A row the way `connectors.list` names it, `name (label)`, or its id when nothing
 /// else names it. Each part is cleaned by [`sanitized`].
-fn row_text(words: Option<&RowWords>, id: &str) -> String {
+pub(crate) fn row_text(words: Option<&RowWords>, id: &str) -> String {
     let named = words.filter(|words| words.named(id)).and_then(|words| {
         let name = sanitized(&words.name)?;
         Some(match words.label.as_deref().and_then(sanitized) {

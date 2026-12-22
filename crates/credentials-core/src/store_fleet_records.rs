@@ -509,6 +509,10 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    pub(super) fn connection(&self) -> &rusqlite::Connection {
+        self.tx
+    }
+
     pub(crate) fn active_app_agent(
         &self,
         app_id: &str,

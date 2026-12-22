@@ -1657,9 +1657,10 @@ fn help_verb(verb: &str) -> String {
              registered default contains it, login refuses before storing; repair\n\
              the default with ck auth provider set --service <service>.\n\
              \n\
-             Providers: anthropic, openai, xai, google, gmail, antigravity, github-copilot,\n\
-               kimi, cursor, devin, snowflake, digitalocean, notion, linear, atlassian,\n\
-               canva, stripe, vercel, figma, supabase, plus API keys\n\
+             Providers: anthropic, openai, xai, google, antigravity, github-copilot,\n\
+               kimi, meta, cursor, devin, snowflake, digitalocean, google-workspace,\n\
+               slack, notion, linear, atlassian, canva, stripe, vercel, figma,\n\
+               supabase, mcp, plus API keys\n\
              (zai, openrouter, deepseek, groq, cloudflare-workers-ai, ...) and web-search\n\
              keys (tavily, kagi, exa, parallel, brave, firecrawl, jina, tinyfish, searxng).\n\
              SearXNG keys are optional: store one only if your instance requires an API key.\n\
@@ -3829,6 +3830,23 @@ fn resolver_config(global: &GlobalArgs) -> ResolverConfig {
 
 #[cfg(test)]
 mod tests {
+
+    /// People and scripts copy these names into `--provider`, so the list must match
+    /// the sign-ins the vault offers.
+    #[test]
+    fn login_help_lists_every_sign_in_provider_and_no_other() {
+        let help = super::help_verb("login");
+        let (_, list) = help.split_once("Providers: ").unwrap();
+        let (list, _) = list.split_once(", plus API keys").unwrap();
+        let mut listed: Vec<_> = list.split(',').map(str::trim).collect();
+        let mut offered: Vec<_> = credentials_core::catalog::LOGIN_PROVIDERS
+            .iter()
+            .map(|entry| entry.key)
+            .collect();
+        listed.sort_unstable();
+        offered.sort_unstable();
+        assert_eq!(listed, offered);
+    }
 
     #[test]
     fn no_browser_flag_refuses_the_platform_browser_spawn() {

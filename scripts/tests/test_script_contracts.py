@@ -691,8 +691,8 @@ sys.exit(101)
         entries = json.loads(self.release_matrix())['include']
         self.assertEqual({entry['platform']: entry['notices_target'] for entry in entries}, {
             'darwin-arm64': 'aarch64-apple-darwin',
-            'linux-x64': 'x86_64-unknown-linux-gnu',
-            'linux-arm64': 'aarch64-unknown-linux-gnu',
+            'linux-x64': 'x86_64-unknown-linux-gnu.2.28',
+            'linux-arm64': 'aarch64-unknown-linux-gnu.2.28',
             'windows-x64': 'x86_64-pc-windows-msvc',
             'windows-arm64': 'aarch64-pc-windows-msvc',
         })
@@ -705,6 +705,7 @@ sys.exit(101)
         self.assertEqual(generate['with'], {
             'manifest-paths': 'crates/credentials-module/Cargo.toml',
             'target': '${{ matrix.notices_target }}',
+            'linker': '${{ matrix.notices_linker }}',
             'program-name': 'CortexKit Credential Vault',
             'output': 'target/notices/THIRD-PARTY-NOTICES.md',
         })

@@ -4,6 +4,8 @@ version = "0.6.0"
 edition = "2021"
 publish = false
 license = "MIT"
+# The release's license texts link here where a linked part asks for the source.
+repository = "https://github.com/cortexkit/claustrum"
 description = "The claustrum subc module: registers a reserved ManagementSurface, serves the anonymous read surface (credential.get/status/report_auth_failure) over the subc wire, and runs the master-key-gated admin surface (put/import/invalidate/rotate_master_key) off the runtime channel."
 
 # A library whose ONE module is the outbound client, so the federation test binary can

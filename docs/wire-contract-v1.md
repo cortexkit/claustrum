@@ -779,6 +779,10 @@ audit row in the same transaction before the bind succeeds. A repeated snapshot
 writes nothing. A store failure grants nothing for that member. The inventory is
 not consulted when authorizing a read.
 
+The [local MCP server key samples](../crates/credentials-module/tests/fixtures/local-server-key-v1/)
+show the adapter's bind and scoped read before approval, with the approved key
+reference, and after the reference is removed.
+
 #### Approval wording
 
 The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.1.json` and its companion `declared-grants-v3.1.SHA256SUMS`. The published v1, v2 and v3 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.1 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_1_vectors_add_the_installation_token_case_and_refusals`.
@@ -12057,6 +12061,9 @@ row without groups. Regenerate it with the desktop samples command above.
 `crates/credentials-module/tests/fixtures/mcp-remote-key-v1/` records the remote
 MCP key create, its connector inventory and scoped replies, and refusals for
 invalid names and a duplicate create.
+The [local MCP server key samples](../crates/credentials-module/tests/fixtures/local-server-key-v1/)
+record the Desktop create for a server environment variable, the duplicate and
+gateway-name refusals, and the inventory row without groups.
 
 ### `key.create`
 

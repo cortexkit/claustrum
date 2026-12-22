@@ -1,5 +1,8 @@
 use super::*;
 use crate::operator_op_tests::desktop_samples::sample;
+use subc_protocol::peer::{
+    CallerAttestation, CallerClaim, CallerOrigin, RouteBindPeer, SettingsCredentials,
+};
 
 const KEY: &str = "fixture-private-desktop-key";
 const HEADER_VALUE: &str = "fixture-fixed-header-value";
@@ -448,6 +451,187 @@ async fn mcp_remote_key_samples_are_producer_generated_and_pinned() {
                 include_bytes!("../fixtures/mcp-remote-key-v1/README.md"),
             ),
             ("mcp-remote-key.json", bytes.as_bytes()),
+        ],
+    );
+}
+
+async fn local_settings_read(
+    rig: &Rig,
+    case: &str,
+    route: Route,
+    module: &str,
+    settings: Option<SettingsCredentials>,
+    id: &str,
+    served: bool,
+) -> Value {
+    let mut caller = CallerAttestation::new(
+        "local-server-example",
+        1,
+        1,
+        CallerClaim::Own,
+        false,
+        CallerOrigin::Release,
+        "approved",
+    )
+    .unwrap();
+    if let Some(settings) = settings {
+        caller = caller.with_settings_credentials(settings);
+    }
+    let peer = RouteBindPeer::new().with_caller(Some(caller));
+    let (bind, ack) = rig.bind_on(route, reserved(module), peer, None).await;
+    let method = "credential.get_scoped";
+    let params = json!({"credential_id": id});
+    let mut replies = request_on(rig, route, 1, method, params.clone()).await;
+    let frame = next_reply(&mut replies, method).await;
+    assert_eq!(frame.header.ty, FrameType::Response, "{case}");
+    let mut reply = sample(&frame);
+    let result = &mut reply["body"]["result"];
+    if served {
+        assert_eq!(result["credential_id"], id, "{case}");
+        assert!(
+            result["payload"] == json!(KEY.as_bytes()),
+            "{case}: wrong key bytes"
+        );
+        result["payload"] = json!("<api-key>");
+    } else {
+        assert_eq!(result["error"]["code"], "not_found", "{case}");
+    }
+    json!({
+        "case": case,
+        "bind": {"request": bind, "reply": sample(&ack)},
+        "method": method,
+        "params": params,
+        "reply": reply,
+    })
+}
+
+async fn local_key_inventory(rig: &Rig, id: &str) -> Value {
+    let method = "connectors.list";
+    let params = json!({});
+    let frame = raw_reply(rig, method, params.clone()).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let reply = sample(&frame);
+    let rows = reply["body"]["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(rows[0]["groups"], json!([]));
+    json!({"method": method, "params": params, "reply": reply})
+}
+
+#[tokio::test]
+async fn local_server_key_samples_are_producer_generated_and_pinned() {
+    const NAME: &str = "mcp-env-acme-files:FILES_TOKEN";
+    const ID: &str = "apikey:mcp-env-acme-files:FILES_TOKEN";
+    const ADAPTER: &str = "mcp-stdio-adapter";
+    const OPAQUE_ID: &str = "opaque:acme-files";
+    let rig = key_rig();
+    bind_desktop(&rig).await;
+
+    let method = "apikey.create";
+    let mut params = named(NAME);
+    let success = created(&rig, method, params.clone(), ID).await;
+    let exists = refused(&rig, method, params.clone(), "exists").await;
+    params["key"] = json!("<api-key>");
+    let mut gateway_params = named("mcp-env-acme-gw-files:FILES_TOKEN");
+    let gateway = refused(&rig, method, gateway_params.clone(), "gateway_name").await;
+    gateway_params["key"] = json!("<api-key>");
+
+    // The inventory version covers the row's creation time and incarnation.
+    rig.store
+        .force_credential_incarnation_for_test(ID, INCARNATION);
+    rig.db()
+        .execute(
+            "UPDATE credentials SET created_at_ms = 1755000000000 WHERE credential_id = ?1",
+            [ID],
+        )
+        .unwrap();
+    let inventory = local_key_inventory(&rig, ID).await;
+
+    const ADAPTER_CHANNEL: u16 = CHANNEL + 1;
+    let no_reference = local_settings_read(
+        &rig,
+        "no_reference",
+        (ADAPTER_CHANNEL, EPOCH),
+        ADAPTER,
+        None,
+        ID,
+        false,
+    )
+    .await;
+    let referenced = local_settings_read(
+        &rig,
+        "approved_reference",
+        (ADAPTER_CHANNEL, EPOCH + 1),
+        ADAPTER,
+        Some(SettingsCredentials::new(1, [ID]).unwrap()),
+        ID,
+        true,
+    )
+    .await;
+    let other_module = local_settings_read(
+        &rig,
+        "other_module",
+        (CHANNEL + 2, EPOCH),
+        "plexus",
+        None,
+        ID,
+        false,
+    )
+    .await;
+    let mut removed = local_settings_read(
+        &rig,
+        "server_removed",
+        (ADAPTER_CHANNEL, EPOCH + 2),
+        ADAPTER,
+        Some(SettingsCredentials::new(2, Vec::<String>::new()).unwrap()),
+        ID,
+        false,
+    )
+    .await;
+    removed["inventory"] = local_key_inventory(&rig, ID).await;
+    assert_eq!(removed["inventory"], inventory);
+
+    rig.store
+        .create(
+            OPAQUE_ID,
+            &VaultRecord::new_static(CredentialKind::Opaque, "fixture", b"inert".to_vec(), None),
+        )
+        .unwrap();
+    let opaque = local_settings_read(
+        &rig,
+        "opaque_reference",
+        (ADAPTER_CHANNEL, EPOCH + 3),
+        ADAPTER,
+        Some(SettingsCredentials::new(3, [OPAQUE_ID]).unwrap()),
+        OPAQUE_ID,
+        false,
+    )
+    .await;
+
+    let corpus = json!({
+        "v": "ck-local-server-key-samples/v1",
+        "steps": [
+            {"case": "create", "method": method, "params": params, "reply": success},
+            {"case": "duplicate", "method": method, "params": params, "reply": exists},
+            {"case": "gateway_name", "method": method, "params": gateway_params, "reply": gateway},
+            inventory,
+            no_reference,
+            referenced,
+            other_module,
+            removed,
+            opaque,
+        ],
+    });
+    let bytes = serde_json::to_string_pretty(&corpus).unwrap() + "\n";
+    assert!(!bytes.contains(KEY));
+    super::desktop_samples::pin_samples(
+        "local-server-key-v1",
+        &[
+            (
+                "README.md",
+                include_bytes!("../fixtures/local-server-key-v1/README.md"),
+            ),
+            ("local-server-key.json", bytes.as_bytes()),
         ],
     );
 }

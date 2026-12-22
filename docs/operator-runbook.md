@@ -766,7 +766,8 @@ phone, `ck auth manifest one-tap on`. Grants mode signs nothing with that root: 
 card you approve is the permission. There, neither the one-tap setting nor a policy
 root, manifest or policy has any effect on proposing, approving, listing or using a
 bot permission. A proposal in grants mode does need a current fleet: if it reports
-`fleet_unnamed`, set up the current fleet in Connected Devices, then try again.
+`fleet_unnamed`, Agents and Projects has not named the fleet yet. Service Connections
+tries again by itself.
 
 1. **Snapshot.** Take and verify a restorable vault backup using
    [Backups and restore](#10-backups-and-restore) before starting. Confirm that

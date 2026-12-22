@@ -7405,7 +7405,7 @@ after the switch.
 The recorded bot holder must be non-null and equal `agent_id`, else
 `holder_not_bound`/`permanent`. The vault's current fleet must have an id, else
 `fleet_unnamed`/`transient`, with nothing written: a grant belongs to one fleet, and
-a retry works once Connected Devices has named it. If the holder's pause-independent inventory
+a retry works once Agents and Projects has named it. If the holder's pause-independent inventory
 covers every pair in Read, Change and Send for this repository, even across
 multiple grants, the success result is `{status:"already_bound"}`. Another
 holder's winning inventory (including paused rows) gives

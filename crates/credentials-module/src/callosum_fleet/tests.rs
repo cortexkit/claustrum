@@ -2708,3 +2708,248 @@ async fn fleet_revoke_sign_sends_the_stored_canonical_record_bytes() {
         "outbound fleet_revoke_sign must carry the stored canonical record bytes verbatim"
     );
 }
+
+/// Connected Devices with every device list held until the test answers it. `None` fails
+/// that read. Peers are always readable and every report is queued.
+struct HeldKeybook {
+    reads: mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Option<Value>>>,
+    reports: mpsc::UnboundedReceiver<Value>,
+}
+
+impl HeldKeybook {
+    fn attach(surface: &Arc<ReadSurface>) -> Self {
+        let (read, reads) = mpsc::unbounded_channel();
+        let (report, reports) = mpsc::unbounded_channel();
+        let stub: lifecycle::Stub =
+            Arc::new(
+                move |call: RouteCall| match call.request["method"].as_str().unwrap() {
+                    keybook::DEVICES => {
+                        let (reply, answered) = tokio::sync::oneshot::channel();
+                        let _ = read.send(reply);
+                        Box::pin(async move {
+                            answered
+                                .await
+                                .ok()
+                                .flatten()
+                                .ok_or_else(callosum_unavailable)
+                        })
+                    }
+                    keybook::PEERS => Box::pin(ready(Ok(json!({"peers":[]})))),
+                    REPORT => {
+                        let _ = report.send(call.request["params"].clone());
+                        Box::pin(ready(Ok(json!({"queued":true}))))
+                    }
+                    _ => panic!("unexpected method"),
+                },
+            );
+        assert!(surface.fleet_carrier.stub.set(stub).is_ok());
+        Self { reads, reports }
+    }
+
+    async fn read(&mut self) -> tokio::sync::oneshot::Sender<Option<Value>> {
+        self.reads.recv().await.expect("carrier stopped")
+    }
+}
+
+async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
+    std::future::poll_fn(|cx| {
+        assert!(future.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_start_reads_the_keybook_on_a_healthy_vault_until_one_read_succeeds() {
+    let (surface, _, _, _, _root) = scoped_rig_with_db(241);
+    let surface = ready_surface(surface);
+    let mut keybook = HeldKeybook::attach(&surface);
+    let retry = Duration::from_secs(60);
+    let run = Carrier::start(&surface, None, retry).await.unwrap();
+    assert!(
+        keybook.reads.try_recv().is_err(),
+        "the main loop is not running yet, so nothing may ask for the KeyBook"
+    );
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+
+    keybook.read().await.send(None).unwrap();
+    let failed_at = tokio::time::Instant::now();
+    let second = keybook.read().await;
+    let waited = failed_at.elapsed();
+    assert!(waited >= retry && waited < retry * 2, "{waited:?}");
+    second.send(Some(json!({"devices":[]}))).unwrap();
+    assert!(
+        tokio::time::timeout(retry * 5, keybook.reads.recv())
+            .await
+            .is_err(),
+        "a healthy vault needs only one successful read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(242);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let kept = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let gone = SigningKey::from_bytes((&[6; 32]).into()).unwrap();
+    let (kept_row, gone_row) = (phone_row(&db, 1, &kept), phone_row(&db, 2, &gone));
+    let fingerprints = [&kept_row, &gone_row]
+        .map(|row| row["approval_key_fingerprint"].as_str().unwrap().to_owned());
+    let guard = surface.fleet_record_guard().unwrap();
+    let both = json!({"devices":[kept_row.clone(), gone_row]});
+    assert!(keybook::reconcile(guard, &store, &both, &json!({"peers":[]}), 10).is_some());
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    // A recovery restore leaves the counted keys in exactly this state.
+    assert_eq!(
+        conn.execute(
+            "UPDATE fleet_counted_device_keys SET state = 'unreconciled', restored_at_ms = 70",
+            [],
+        )
+        .unwrap(),
+        2
+    );
+    let states = || {
+        fingerprints.each_ref().map(|fingerprint| {
+            conn.query_row(
+                "SELECT state FROM fleet_counted_device_keys WHERE fingerprint = ?1",
+                [fingerprint],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        })
+    };
+    let restored = ["unreconciled", "unreconciled"].map(str::to_owned);
+
+    let mut keybook = HeldKeybook::attach(&surface);
+    let run = Carrier::start(&surface, None, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(states(), restored);
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    let first = keybook.read().await;
+    let now = now_ms();
+    let (grant, bytes) = fixtures::device_grant(
+        fixtures::grant_input(format!("{:032x}", 1), MACHINE),
+        FLEET,
+        now,
+        now + 60_000,
+        &kept,
+    );
+    let delivery_params = params(&bytes);
+    let mut delivery = std::pin::pin!(deliver(&surface, &delivery_params));
+    poll_pending(delivery.as_mut()).await;
+    assert!(
+        keybook.reads.try_recv().is_err(),
+        "a delivery waits for the first attempt instead of overtaking it"
+    );
+    first.send(None).unwrap();
+    let ((), ()) = tokio::join!(delivery, async {
+        keybook.read().await.send(None).unwrap();
+    });
+    let answer = || store.fleet_held_record(&grant).unwrap().unwrap().answer;
+    assert_eq!(answer().reason.as_deref(), Some("keybook_unavailable"));
+    assert_eq!(states(), restored);
+
+    // Storing the delivery wakes the carrier, which still owes a successful read.
+    let reply = Some(json!({"devices":[kept_row]}));
+    keybook.read().await.send(reply.clone()).unwrap();
+    // The changed keys wake it once more, so the result above is committed by now.
+    keybook.read().await.send(reply).unwrap();
+    assert_eq!(states(), ["counting", "not_counting"].map(str::to_owned));
+    let history = store
+        .with_fleet_record_transaction(|tx| tx.removed_keys())
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[&fingerprints[1]].removed_at_ms, 70);
+    assert_eq!(answer().state, ResultState::Applied);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them_after_it() {
+    let seed = 243;
+    let (surface, _, store, db, _root) = scoped_rig_with_db(seed);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    install_bot(&store, &db);
+    let signer = SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+    let devices = json!({"devices":[phone_row(&db, 1, &signer)]});
+    let mut stub = CarrierStub::attach(&surface, devices.clone(), json!({"peers":[]}), false);
+    let now = now_ms();
+    let (key, bytes) = fixtures::device_grant(
+        fixtures::grant_input(format!("{:032x}", 1), MACHINE),
+        FLEET,
+        now,
+        now + 60_000,
+        &signer,
+    );
+    deliver(&surface, &params(&bytes)).await;
+    stub.report(&key, 1, "applied", None).await;
+    drop(surface);
+    drop(store);
+
+    let surface = open_carrier(seed, &db);
+    let mut keybook = HeldKeybook::attach(&surface);
+    let applied = |seq: u64| json!({"record_id":key.id,"record_digest":key.digest,"state":"applied","seq":seq});
+    let run = Carrier::start(&surface, None, Duration::from_secs(60))
+        .await
+        .unwrap();
+    // An adoption interrupted by the restart relies on this handoff: signing may follow it.
+    assert_eq!(keybook.reports.recv().await.unwrap(), applied(1));
+    assert!(keybook.reads.try_recv().is_err());
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    keybook.read().await.send(None).unwrap();
+    let second = keybook.read().await;
+    assert!(
+        keybook.reports.try_recv().is_err(),
+        "a failed read must not send the unchanged results again"
+    );
+    second.send(Some(devices)).unwrap();
+    assert_eq!(keybook.reports.recv().await.unwrap(), applied(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_secret_approval_waits_for_the_first_keybook_attempt_after_a_start() {
+    let (surface, admin, store, _, _root) = scoped_rig_with_db(244);
+    let surface = ready_surface(surface);
+    store
+        .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
+        .unwrap();
+    store
+        .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
+        .unwrap();
+    admin.record_bind_at(
+        95,
+        1,
+        Principal::Reserved {
+            module_id: "callosum".into(),
+        },
+        &format!("fed-phone:{}", "ab".repeat(16)),
+    );
+    assert!(matches!(admin.route_caller(95), RouteCaller::Phone(_)));
+    let mut keybook = HeldKeybook::attach(&surface);
+    let run = Carrier::start(&surface, None, Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    // Without the wait, one poll carries either request to its refusal.
+    let mut approve = std::pin::pin!(routed_reply(
+        &surface,
+        &admin,
+        95,
+        "secret.approve",
+        json!({})
+    ));
+    poll_pending(approve.as_mut()).await;
+    let list = routed_reply(&surface, &admin, 95, "secret.list", json!({})).await;
+    assert_eq!(list.0, FrameType::Response);
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    let first = keybook.read().await;
+    poll_pending(approve.as_mut()).await;
+    // A failed attempt releases it too: the wait must not become an outage.
+    first.send(None).unwrap();
+    assert_eq!(approve.await.0, FrameType::Response);
+    let again = routed_reply(&surface, &admin, 95, "secret.approve", json!({})).await;
+    assert_eq!(again.0, FrameType::Response);
+}

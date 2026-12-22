@@ -1,5 +1,5 @@
 use std::{
-    future::pending,
+    future::{pending, ready},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -14,7 +14,7 @@ use credentials_core::{
 };
 use serde_json::{json, Value};
 use tokio::{
-    sync::{oneshot, Notify},
+    sync::{oneshot, watch, Notify, OwnedMutexGuard},
     time::{sleep_until, Instant},
 };
 
@@ -40,10 +40,14 @@ async fn revoke_store_work<T: Send + 'static>(
 #[derive(Default)]
 pub(crate) struct Carrier {
     tail: Mutex<Option<oneshot::Receiver<()>>>,
-    pub(crate) serial: tokio::sync::Mutex<()>,
+    pub(crate) serial: Arc<tokio::sync::Mutex<()>>,
     wake: Notify,
     pub(crate) revoke_wake: Arc<Notify>,
     adoption_pending: AtomicBool,
+    /// Set by `start` until a re-evaluation has succeeded with a KeyBook read since then.
+    startup_read_pending: AtomicBool,
+    /// True from `start` until its first KeyBook attempt has ended, successfully or not.
+    first_attempt_pending: watch::Sender<bool>,
     #[cfg(test)]
     pub(super) stub: std::sync::OnceLock<Stub>,
     #[cfg(test)]
@@ -134,7 +138,83 @@ impl Ticket {
     }
 }
 
+/// Held from before the first served request until the first KeyBook attempt has ended.
+/// Dropping it also releases the waiting requests if the carrier task is cancelled.
+struct StartupHold {
+    surface: Arc<ReadSurface>,
+    _serial: OwnedMutexGuard<()>,
+}
+
+impl StartupHold {
+    async fn acquire(surface: &Arc<ReadSurface>) -> Self {
+        let carrier = &surface.fleet_carrier;
+        carrier.first_attempt_pending.send_replace(true);
+        Self {
+            surface: Arc::clone(surface),
+            _serial: Arc::clone(&carrier.serial).lock_owned().await,
+        }
+    }
+}
+
+impl Drop for StartupHold {
+    fn drop(&mut self) {
+        self.surface
+            .fleet_carrier
+            .first_attempt_pending
+            .send_replace(false);
+    }
+}
+
 impl Carrier {
+    /// Re-evaluate the fleet records with the local store alone, then return the
+    /// carrier's task. `None` means that the store failed.
+    ///
+    /// A KeyBook read can need replies that only the daemon's main loop hands over, so it
+    /// happens in the returned task, which must be spawned and never awaited before that
+    /// loop runs. Until the first read attempt has ended, the task keeps `serial`: record
+    /// signing, deliveries and fleet changes then see its result, as they would if the
+    /// daemon had waited for it.
+    pub(crate) async fn start(
+        surface: &Arc<ReadSurface>,
+        client: Option<OutboundClient>,
+        retry_interval: Duration,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let carrier = &surface.fleet_carrier;
+        let writes = surface.subscribe_writes();
+        let hold = StartupHold::acquire(surface).await;
+        let callosum = carrier.callosum(client.as_ref());
+        if !carrier
+            .recheck_with_keys(surface, &callosum, Recheck::Startup, ready(None))
+            .await
+        {
+            return None;
+        }
+        carrier.startup_read_pending.store(true, Ordering::Relaxed);
+        let surface = Arc::clone(surface);
+        Some(async move {
+            let rechecked_at = now_ms();
+            // A successful read turns this into a `Startup` re-evaluation. A failed one must
+            // not send every report again: the pass above has just queued them all.
+            surface
+                .fleet_carrier
+                .recheck(&surface, client.as_ref(), Recheck::Retry)
+                .await;
+            drop(hold);
+            Self::run(surface, client, retry_interval, writes, rechecked_at).await;
+        })
+    }
+
+    /// Wait until the first KeyBook attempt after the start has ended. Returns at once when
+    /// it already has, and after a failed attempt too.
+    pub(crate) async fn first_attempt_ended(&self) {
+        // The sender lives in `self`, so the wait cannot fail.
+        let _ = self
+            .first_attempt_pending
+            .subscribe()
+            .wait_for(|pending| !pending)
+            .await;
+    }
+
     fn callosum(&self, client: Option<&OutboundClient>) -> Callosum {
         Callosum {
             client: client.cloned(),
@@ -244,13 +324,8 @@ impl Carrier {
         else {
             return transient("store_error");
         };
-        self.recheck_with_keys(
-            surface,
-            &callosum,
-            Recheck::LocalChange,
-            std::future::ready(Some(keys)),
-        )
-        .await;
+        self.recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
+            .await;
         if !proved {
             return json!({"error":{"code":"key_not_proven","class":"permanent"}});
         }
@@ -271,24 +346,21 @@ impl Carrier {
             self.adoption_pending.store(true, Ordering::Relaxed);
             self.wake.notify_one();
         }
-        let trigger = if self.adoption_pending() {
-            Recheck::Adopted
-        } else {
-            trigger
-        };
         let sink = Sink {
             callosum: callosum.clone(),
             surface,
         };
         let keys = keys.await;
+        let have_keys = keys.is_some();
+        let trigger = if self.adoption_pending() {
+            Recheck::Adopted
+        } else if have_keys && self.startup_read_pending.load(Ordering::Relaxed) {
+            Recheck::Startup
+        } else {
+            trigger
+        };
         if guard
-            .recheck(
-                surface.store(),
-                now_ms,
-                trigger,
-                std::future::ready(keys),
-                &sink,
-            )
+            .recheck(surface.store(), now_ms, trigger, ready(keys), &sink)
             .await
             .is_err()
         {
@@ -296,6 +368,9 @@ impl Carrier {
             return false;
         }
         self.adoption_pending.store(false, Ordering::Relaxed);
+        if have_keys {
+            self.startup_read_pending.store(false, Ordering::Relaxed);
+        }
         true
     }
 
@@ -371,7 +446,7 @@ impl Carrier {
         surface: Arc<ReadSurface>,
         client: Option<OutboundClient>,
         retry_interval: Duration,
-        mut writes: tokio::sync::watch::Receiver<()>,
+        mut writes: watch::Receiver<()>,
         mut last_rechecked: u64,
     ) {
         let Some(guard) = surface.fleet_record_guard() else {
@@ -388,6 +463,7 @@ impl Carrier {
             let work = guard.recheck_work(surface.store(), last_rechecked);
             let needs_retry = recheck_failed
                 || answers_waiting
+                || carrier.startup_read_pending.load(Ordering::Relaxed)
                 || carrier.adoption_pending()
                 || work.as_ref().map_or(true, |work| work.retry);
             let deadline = work

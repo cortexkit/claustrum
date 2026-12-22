@@ -1195,28 +1195,16 @@ where
     admin.home().attach_outbound(outbound.clone());
     admin.attach_phone_requests(routes.phone_requests().clone());
     surface.remote().attach_outbound(outbound.clone());
-    let guard_writes = surface.subscribe_writes();
-    let guard_started_at = callosum_fleet::now_ms();
-    if !surface
-        .fleet_carrier
-        .recheck(
-            &surface,
-            Some(&outbound),
-            credentials_core::fleet_record_guard::Recheck::Startup,
-        )
-        .await
-    {
-        return Err(ModuleError::Message(
-            "fleet guard startup re-evaluation failed".into(),
-        ));
-    }
-    let _fleet_guard = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run(
-        Arc::clone(&surface),
+    // Never await an outbound call here: on the registration channel its claim reply
+    // arrives through the main loop below.
+    let fleet_carrier = callosum_fleet::Carrier::start(
+        &surface,
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
-        guard_writes,
-        guard_started_at,
-    )));
+    )
+    .await
+    .ok_or_else(|| ModuleError::Message("fleet guard startup re-evaluation failed".into()))?;
+    let _fleet_guard = AbortOnDrop(tokio::spawn(fleet_carrier));
     let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
         Arc::clone(&surface),
         Some(outbound.clone()),
@@ -2856,6 +2844,11 @@ async fn dispatch_request(
                 )
                 .await
             } else {
+                // A fleet approval is checked against the stored approval keys. The first
+                // KeyBook read after a start may be about to retire one of them.
+                if request.method == "secret.approve" {
+                    surface.fleet_carrier.first_attempt_ended().await;
+                }
                 admin
                     .serve_phone(&phone, &request.method, &request.params)
                     .await

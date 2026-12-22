@@ -323,6 +323,10 @@ fn a_recorded_app_moves_with_its_fonso_and_keeps_its_identity_on_refresh() {
         32,
         vec![binding(fixtures::AGENT, "mover")],
     );
+    // Moving an App seals it with the fleet's key.
+    store
+        .seed_agent_move_epoch_for_tests(&format!("fed-computer:{MACHINE}"))
+        .unwrap();
     let id = hand_saved(&store, "mover", 101);
     let prepare = |cut: &str| {
         let request = fixtures::request(Op::Prepare, cut, json!({}));

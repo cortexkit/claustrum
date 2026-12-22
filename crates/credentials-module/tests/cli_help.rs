@@ -313,6 +313,18 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     assert_eq!(json["mode"], "forwarded", "{path}: {json}");
                 }
             }
+            "github-app record-fonsos" => {
+                // It takes --json. Without a terminal it writes only with --yes, so it
+                // refuses on that, never on the flag.
+                let output = home.run(AUTH, &args);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(!output.status.success(), "{path}: {output:?}");
+                assert!(output.stdout.is_empty(), "{path}: {output:?}");
+                assert!(
+                    stderr.contains("requires --yes") && !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+            }
             "login" => {
                 // --json selects the sign-in's JSON reply. Without a terminal, login
                 // still needs --provider, so it refuses on that, never on the flag.

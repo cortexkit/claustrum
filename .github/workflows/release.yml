@@ -72,6 +72,7 @@ jobs:
       checked_sha: ${{ steps.checked.outputs.sha }}
       asset_matrix: ${{ steps.platforms.outputs.matrix }}
       requires_core: ${{ steps.core.outputs.requires_core }}
+      store_format: ${{ steps.core.outputs.store_format }}
     steps:
       - name: Require a tag for a manual release
         if: github.event_name == 'workflow_dispatch' && !inputs.rehearse
@@ -185,7 +186,8 @@ jobs:
         run: |
           set -euo pipefail
           requires_core=$(python3 scripts/release-manifest.py)
-          printf 'requires_core=%s\n' "$requires_core" >> "$GITHUB_OUTPUT"
+          store_format=$(python3 scripts/release-manifest.py --store-format)
+          printf 'requires_core=%s\nstore_format=%s\n' "$requires_core" "$store_format" >> "$GITHUB_OUTPUT"
 
       - name: Create the release if it does not exist
         if: ${{ !inputs.rehearse }}
@@ -251,8 +253,10 @@ jobs:
       - name: Generate release manifest
         env:
           REQUIRES_CORE: ${{ steps.core.outputs.requires_core }}
+          STORE_FORMAT: ${{ steps.core.outputs.store_format }}
         run: |
-          printf '{"requires_core":"%s"}\n' "$REQUIRES_CORE" > release-manifest.json
+          printf '{"requires_core":"%s","stores":{"store.db":%s}}\n' \
+            "$REQUIRES_CORE" "$STORE_FORMAT" > release-manifest.json
 
       - name: Upload release manifest
         if: ${{ !inputs.rehearse }}
@@ -783,6 +787,7 @@ jobs:
         env:
           ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
           REQUIRES_CORE: ${{ needs.prepare.outputs.requires_core }}
+          STORE_FORMAT: ${{ needs.prepare.outputs.store_format }}
         run: |
           set -euo pipefail
           platforms=$(jq -er '.include[].platform' <<< "$ASSET_MATRIX")
@@ -818,6 +823,11 @@ jobs:
           require_file release-manifest.json
           if ! jq -es --arg core "$REQUIRES_CORE" 'length == 1 and .[0].requires_core == $core' release-manifest.json >/dev/null; then
             echo "REFUSING: release-manifest.json does not match the minimum core version $REQUIRES_CORE." >&2
+            exit 1
+          fi
+          # Without this declaration `ck upgrade` makes no copy before a one-way store update.
+          if ! jq -es --argjson format "$STORE_FORMAT" '.[0].stores == {"store.db": $format}' release-manifest.json >/dev/null; then
+            echo "REFUSING: release-manifest.json does not declare store.db at format $STORE_FORMAT." >&2
             exit 1
           fi
 

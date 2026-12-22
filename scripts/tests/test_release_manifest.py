@@ -40,6 +40,21 @@ class ReleaseManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "plain X.Y.Z"):
             release_manifest.read_required_core(path)
 
+    def store_format(self, value: str) -> int:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "Cargo.toml"
+        path.write_text(f"[workspace.metadata.release]\nstore_format = {value}\n")
+        return release_manifest.read_store_format(path)
+
+    def test_reads_a_plain_store_format(self):
+        self.assertEqual(self.store_format("81"), 81)
+
+    def test_rejects_a_store_format_that_ck_would_refuse(self):
+        for value in ('"81"', "0", "-1", "8.1", ""):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "positive integer"):
+                self.store_format(value)
+
 
 if __name__ == "__main__":
     unittest.main()

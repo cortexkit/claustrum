@@ -5880,6 +5880,19 @@ fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     }
 }
 
+/// The release declares this number, and `ck upgrade` uses it to refuse an undo that would
+/// put a program back beside a store it cannot open.
+#[test]
+fn the_release_declares_the_newest_migration_as_its_store_format() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let manifest = std::fs::read_to_string(manifest).unwrap();
+    let declared: Vec<_> = manifest
+        .lines()
+        .filter_map(|line| line.strip_prefix("store_format = "))
+        .collect();
+    assert_eq!(declared, [newest_migration_version().to_string()]);
+}
+
 #[test]
 fn agent_move_migration_pins_columns() {
     let (_root, store) = super::taxonomy_tests::sqlite("agent-move-migration", 64);

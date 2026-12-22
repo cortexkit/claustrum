@@ -16,6 +16,9 @@ const THIRD_KEY: &str = "sk-synthetic-openai-third";
 #[path = "connect_label_phone_samples.rs"]
 mod phone;
 
+#[path = "connect_ref_bound_samples.rs"]
+mod bound;
+
 async fn capture(rig: &Rig, method: &str, params: Value) -> Value {
     let reply = sample(&raw_reply(rig, method, params.clone()).await);
     assert_eq!(reply["frame"], "Response", "{method}");
@@ -68,11 +71,16 @@ async fn key_session(
 
 async fn refused_start(rig: &Rig, params: Value, code: &str) -> Value {
     let audit = rig.store.audit_tip().unwrap();
+    let sessions = || {
+        let registry = rig.routes.3.registry();
+        (registry.active, registry.entries.len())
+    };
+    let before = sessions();
     let call = capture(rig, "login.start", params).await;
     let error = &call["reply"]["body"]["result"]["error"];
     assert_eq!(error["code"], code);
     assert_eq!(error["class"], "permanent");
-    assert_no_session(rig);
+    assert_eq!(sessions(), before);
     assert_eq!(rig.store.audit_tip().unwrap(), audit);
     call
 }
@@ -187,7 +195,7 @@ async fn connectors_list(rig: &Rig) -> Value {
 }
 
 async fn record_desktop() -> Vec<Value> {
-    let rig = sample_rig(3).await;
+    let rig = sample_rig(2).await;
     let mut steps = vec![capture_provider(&rig).await];
     let flow = approve_second(&rig);
     steps.extend(key_session(&rig, KEY_ID, None, DEFAULT_KEY).await);
@@ -228,8 +236,15 @@ async fn record_desktop() -> Vec<Value> {
     steps.push(granted.clone());
     steps.push(connectors_list(&rig).await);
 
-    steps.extend(key_session(&rig, THIRD, Some(REFERENCE), THIRD_KEY).await);
-    assert!(rig.store.meta(THIRD).is_ok());
+    steps.push(
+        refused_start(
+            &rig,
+            json!({"provider":PROVIDER,"id":THIRD,"replace":false,"connect_ref":REFERENCE}),
+            "connect_ref_bound",
+        )
+        .await,
+    );
+    assert!(matches!(rig.store.meta(THIRD), Err(StoreOpError::NotFound)));
     assert_second_key_bound(&rig);
     assert_eq!(binding(&rig), pin);
     let unchanged = status(&rig, &flow).await;

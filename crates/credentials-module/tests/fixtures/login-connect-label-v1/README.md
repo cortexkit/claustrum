@@ -19,8 +19,8 @@ existing key. The default `apikey:openai` is then saved without a reference.
   reference succeeds. Open `login.watch` on that session before submitting
   the new key with `login.complete`. The watch reports `done`, status is
   `granted` with `bound: true` under the original name, and `connectors.list`
-  shows both keys. A third key (`apikey:openai:extra`) also completes, but the
-  connection is still pinned to the `apikey:openai:work` record.
+  shows both keys. Starting a third key (`apikey:openai:extra`) with the same
+  reference returns `connect_ref_bound`; the connection stays pinned to `work`.
 - `key-deposit-connect-label.json` uses the paired phone route for
   `connect.describe` and `key.deposit`. Leaving out `label` returns `exists`
   without changing the default key's incarnation or version or binding the
@@ -28,7 +28,7 @@ existing key. The default `apikey:openai` is then saved without a reference.
   `id` and `incarnation` and binds the connection. An identical resend returns
   the original `id` and `incarnation` without a new audit row or a change to
   the pin. A deposit with the same label and another `deposit_id` returns
-  `exists` and leaves the pin on the new key. Registration is setup, not part of
+  `connect_ref_bound` and leaves the pin on the new key. Registration is setup, not part of
   the recording.
 
 `steps` lists calls in request order. Each `params` is the route request's

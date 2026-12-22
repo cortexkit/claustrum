@@ -45,6 +45,7 @@ async fn refused(rig: &Rig, params: Value, code: &str, field: Option<&str>) -> V
     match code {
         "not_found" => error["message"] = json!("The requested item was not found."),
         "exists" => error["message"] = json!("The requested item already exists."),
+        "connect_ref_bound" => error["message"] = json!("This connection already has a key."),
         "statement_outdated" => {
             error["message"] = json!(credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE)
         }
@@ -282,7 +283,7 @@ async fn desktop_token_key_is_hidden_from_connector_category_grants() {
 }
 
 #[tokio::test]
-async fn desktop_token_key_create_binds_only_the_first_matching_pair() {
+async fn desktop_token_key_create_refuses_a_second_key_for_the_bound_pair() {
     let rig = desktop().await;
     approve_connect(&rig, PROVIDER, "card");
     let mut plain = create_params();
@@ -301,7 +302,11 @@ async fn desktop_token_key_create_binds_only_the_first_matching_pair() {
     connect["connect_ref"] = json!("card");
     let (incarnation, _) = created(&rig, connect.clone(), ID).await;
     connect["label"] = json!("second");
-    created(&rig, connect, "tokenkey:appstoreconnect:second").await;
+    refused(&rig, connect, "connect_ref_bound", None).await;
+    assert!(matches!(
+        rig.store.meta("tokenkey:appstoreconnect:second"),
+        Err(StoreOpError::NotFound)
+    ));
     assert_eq!(binding_count(), 1);
     assert_eq!(db.query_row(
         "SELECT credential_id, incarnation FROM flow_connect_bindings WHERE provider=?1 AND connect_ref='card'",

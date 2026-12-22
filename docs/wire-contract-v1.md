@@ -5013,7 +5013,7 @@ runs local checks only, not a network probe.
 | 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
 | 4 | Require the current member and open the envelope for that member | `not_found` for a wrong member or unopenable envelope; `secret_setup_incomplete` if the vault's member id or deposit key is unusable (permanent) |
 | 5 | Verify the plaintext, exact field names and values | `invalid_fields` or `invalid_field` (permanent; `field` names only the catalog field) |
-| 6 | Create at the catalog default id, with `:<label>` if present | `exists` (permanent) if any record occupies the id, otherwise `{id, incarnation}` |
+| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation}` |
 | any | Store or audit failure | `store_error` (transient) |
 
 The digest covers `deposit_id`, `enc`, ciphertext and AAD, with the same framing
@@ -5021,8 +5021,9 @@ as `secret.deposit`. Tombstones store the target credential id, or `agent_secret
 for Fonso secret deposits. An identical resend advances the phone observation but
 does not write another credential, tombstone, binding or audit row. Creation writes
 the record, provider ids, categories, tombstone and any binding for `connect_ref`
-in one fenced transaction. It audits `Put` with actor `fed-phone:<fingerprint>`
-and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
+in one fenced transaction. A `connect_ref_bound` refusal writes none of these, so
+the refused deposit id is not consumed. A successful creation audits `Put` with actor
+`fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
 group; add it in Settings.
@@ -5584,7 +5585,7 @@ The selector form does not look up a Fonso secret. Its checks are ordered:
 | 2 | Grammar, including at most one selector, `connect_ref` only with `provider`, a required list of 1–5 distinct methods, and an HTTP target with no `query` or trailing slash except `/` | transport `invalid_params`, or `limit_exceeded` (`context_overflow`) for an existing size limit |
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
-| 5 | For `provider`, use a live binding first; otherwise choose among its local, active, flow-usable entries | A live binding or a usable exact `credential` makes a `cred` request. Without a live binding: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
+| 5 | For `provider`, use a live binding to an active, flow-usable entry first; treat a dead binding as absent and otherwise choose among local, active, flow-usable entries | A usable bound entry or a usable exact `credential` makes a `cred` request. When choosing among entries: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
 | 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
@@ -5634,7 +5635,9 @@ can be approved even when Fonso secrets live on another member. Approval checks
 the pin and conflicts again in the write transaction. It refuses
 `credential_replaced` (permanent) if the pinned material changed or disappeared,
 and `provider_not_flow_usable` (permanent) if the signed host or location no
-longer matches the catalog. An identical-byte overwrite does not replace a pin;
+longer matches the catalog. A `connect` statement does not name a particular key:
+approval pins the grant to the live binding at approval time, or leaves the grant
+unpinned if the binding is dead or absent. An identical-byte overwrite does not replace a pin;
 this does not apply to a token-key replacement that changes its incarnation.
 Without a confirmed carry, a replacement marks existing pins replaced even if
 the old bytes are later restored. Fonso secret approvals and entry approvals do
@@ -5824,14 +5827,16 @@ Each pair gets the first applicable state:
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
 
-For a connection grant, the vault checks the binding for the exact `(provider, connect_ref)`:
+For a connection grant, the vault checks the grant's own pin, not the current
+binding for the reference:
 
-- No binding: `pending`, with no `bound` member.
-- The binding matches the grant's pin and the key can serve: `granted`, with `bound: true`.
-- The binding matches and the same key incarnation still exists but cannot currently serve,
+- No pin: `pending`, with no `bound` member.
+- The pin still names the current key and the key can serve: `granted`, with `bound: true`.
+- The pin still names the current key but the key cannot currently serve,
   for example if it needs re-sign-in: `pending`, with `bound: true`.
-- The key was removed, the binding is marked replaced, or the pin no longer matches the
-  grant or current key: `ended`, with `bound: true`.
+- The key was removed, the grant is marked replaced, or the pin no longer
+  matches the current key: `ended`, with `bound: true`. Reusing the reference
+  does not revive that grant or let it release the new key.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
@@ -11758,13 +11763,22 @@ groups. The `login.watch` outcome reports an actual drop.
 `connect_ref` is a string of 1–128 bytes from `A-Za-z0-9._:-`. A malformed
 reference (including `null`), a reference on a browser or device session, or a
 reference with `replace: true` gives the permanent result refusal `invalid_params`.
-When a key session completes, the first new flow-usable key created with that
-`(provider, connect_ref)` pins the pair and binds any approved grants for it in
-the credential's transaction, before the provider-id write. Each newly bound
-grant adds one `FlowGrantBind` audit row with the login actor. A later key with
-the same pair cannot change the pin, even if the first entry has been removed.
-A key without a flow-usable catalog auth descriptor can be created with a
-reference but writes no binding. Without a reference there is no binding.
+A vault advertising `connect-ref-bound/v1` refuses to start a key session for a
+flow-usable provider if the pair `(provider, connect_ref)` already has a live
+binding. The refusal is `connect_ref_bound` (permanent), before `exists` and
+without creating a session. A binding is live if it is not marked replaced
+and its id, incarnation and fingerprint still match a local entry, even if
+the key needs re-sign-in.
+
+When a key session completes, the vault checks the reference again in the
+credential's write transaction. If a live binding appeared in the meantime,
+the session ends with `connect_ref_bound` instead of saving another key. If
+the binding is dead or absent, the new flow-usable key pins the pair and binds
+only approved grants that have no pin yet. Each newly bound grant adds one
+`FlowGrantBind` audit row with the login actor. An older grant keeps its own
+pin when the reference is reused. A key without a flow-usable catalog auth
+descriptor can be created with a reference but writes no binding. Without a
+reference there is no binding.
 
 The [connect card media samples](../crates/credentials-module/tests/fixtures/connect-media-v1/README.md)
 show `media` alongside `connect_ref` at `"ask"`: keeping and dropping the default
@@ -11772,6 +11786,8 @@ group in a key session, creating a token key, and refusing `media: null`.
 The [labelled connection samples](../crates/credentials-module/tests/fixtures/login-connect-label-v1/README.md)
 show how Desktop sign-in and phone deposit add a second key to an unbound connection
 without replacing the provider's default key.
+The [connection binding samples](../crates/credentials-module/tests/fixtures/connect-ref-bound-v1/README.md)
+show refusal, deposit replay, and reuse after removal.
 
 The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
 desktop). A start, including a replacement, discovers pinned authorization-server
@@ -11931,6 +11947,7 @@ carry no diagnostic text or class:
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
 | `callback_invalid` | The token endpoint rejected the accepted code. |
 | `key_rejected` | The API-key validator rejected the key. |
+| `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |
 | `provider_error` | The provider request, reply or post-token step failed; this includes three consecutive failed device polls. |
@@ -11945,6 +11962,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | Code | Class | Fixed message |
 |---|---|---|
 | `invalid_params` | `permanent` | The login parameters are invalid. |
+| `connect_ref_bound` | `permanent` | This connection already has a key. |
 | `exists` | `permanent` | A credential already exists for this id. |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
@@ -12132,9 +12150,11 @@ tokens. The operation audits `Put` on create and `Overwrite` on replace, with
 `conn-<channel>` as actor. The first flow-usable entry created with a given
 `(provider, connect_ref)` pins that pair and binds any approved grants for it
 in the same transaction. Each newly bound grant adds one `FlowGrantBind` row
-with the same actor. A later creation with the same pair does not change the
-pin, even if the first entry has been removed. Creation without a reference
-and replacement do not create a binding; a confirmed replacement can move an
+with the same actor. A later creation with the same pair is refused if the
+binding is live, before checking the id for `exists`. This writes no
+credential, binding, provider ids, audit row or sync item. If the binding is
+dead, the new key takes the reference and only grants without a pin are bound.
+Creation without a reference and replacement do not create a binding; a confirmed replacement can move an
 existing pin to the new incarnation. The operation does not mint a token or write a
 `TokenKeyMint` audit row.
 
@@ -12145,6 +12165,7 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `wrong_provider_mode` | The provider does not offer a multi-field key. |
 | `invalid_fields` | A field name is missing or extra. |
 | `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
+| `connect_ref_bound` | The flow-usable key's connection reference already has a live binding. |
 | `exists` | Creation would occupy an id already held by any kind of record. |
 | `not_found` | The id is absent, is not a token key when replacing, or the supplied reviewed sync set is no longer current. |
 | `statement_outdated` | A replacement without `items` names a token key that exists and is synced. Nothing is changed. |

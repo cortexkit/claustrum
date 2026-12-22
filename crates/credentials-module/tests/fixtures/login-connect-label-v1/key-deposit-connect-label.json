@@ -226,7 +226,7 @@
           "result": {
             "error": {
               "class": "permanent",
-              "code": "exists"
+              "code": "connect_ref_bound"
             }
           }
         },

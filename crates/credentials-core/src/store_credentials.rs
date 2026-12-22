@@ -783,6 +783,9 @@ impl EncryptedStore {
     ) -> Result<(RecordIdentity, bool), StoreOpError> {
         check_github_app_companion_id(id)?;
         self.fenced_write_or_refuse_approved(approval, |tx| {
+            if self.new_flow_key_connect_ref_bound(tx, catalog, id, record.kind, reference)? {
+                return Ok(Err(StoreOpError::ConnectRefBound));
+            }
             let created = match self.create_with_category_selection_in_tx(
                 tx,
                 id,

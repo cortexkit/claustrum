@@ -497,9 +497,14 @@ fn grant_revocation_migration_marks_only_grants_whose_newest_audit_row_proves_an
     make("other-actor", "route-admin/approver:someone");
     // The audit row is from another time, so it belongs to another grant.
     make("other-time", "route-admin");
-    let moved =
-        "UPDATE read_grants SET created_at_ms = created_at_ms - 60001 WHERE principal_id = ?1";
-    assert_eq!(sql(moved, "other-time"), 1);
+    make("same-time", "route-admin");
+    for (module, skew) in [("other-time", 60_001), ("same-time", 60_000)] {
+        let moved = format!(
+            "UPDATE read_grants SET created_at_ms = {skew} + (SELECT ts_ms FROM audit_log
+             WHERE credential_id LIKE '%:' || ?1 || ':%') WHERE principal_id = ?1"
+        );
+        assert_eq!(sql(&moved, module), 1);
+    }
     // The newest row removes the permission; the one in the table has no row of its own.
     make("removed", "route-admin");
     store
@@ -532,6 +537,7 @@ fn grant_revocation_migration_marks_only_grants_whose_newest_audit_row_proves_an
         ("other-actor", "legacy_unproved"),
         ("other-time", "legacy_unproved"),
         ("removed", "legacy_unproved"),
+        ("same-time", "operator"),
     ]
     .map(|(module, origin)| (module.to_owned(), origin.to_owned()));
     assert_eq!(origins, expected);

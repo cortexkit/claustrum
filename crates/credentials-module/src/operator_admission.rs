@@ -349,6 +349,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             unreachable!("typed sync refusal")
         }
         E::AlreadyExists => ("exists", "permanent"),
+        E::ConnectRefBound => ("connect_ref_bound", "permanent"),
         E::McpIdInUse | E::OwnClientIdInUse => ("id_in_use", "permanent"),
         E::OwnClientClientMismatch => ("client_mismatch", "permanent"),
         E::OwnClientAccountChanged => ("account_changed", "permanent"),
@@ -433,6 +434,7 @@ pub(crate) fn refusal(code: &str, class: &str) -> Value {
         "invalid_params" => "The operation parameters are invalid.",
         "not_found" => "The requested item was not found.",
         "exists" => "The requested item already exists.",
+        "connect_ref_bound" => "This connection already has a key.",
         "conflict" => "The item changed before the operation could complete.",
         "sync_conflict_unresolved" => {
             "Resolve the different synced values before making this change."

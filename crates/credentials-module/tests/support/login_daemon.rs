@@ -440,13 +440,8 @@ fn approve_named_connect(
     name: &str,
     reference: &str,
 ) -> credentials_core::agent_secret::FlowIdentity {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use credentials_core::agent_secret::{
-        ApprovalEnvelope, ApprovalItem, FlowIdentity, SecretFlowApproval, UseTarget,
-        USE_ENVELOPE_TAG,
-    };
-    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp, EntryApprovalSelector};
-    use sha2::{Digest, Sha256};
+    use credentials_core::agent_secret::{FlowIdentity, SecretFlowApproval, UseTarget};
+    use credentials_core::store::EntryApprovalSelector;
 
     let fingerprint = "00000000000000000000000000000011";
     let now = 1_700_000_000_000;
@@ -492,6 +487,18 @@ fn approve_named_connect(
             || now,
         )
         .unwrap();
+    approve_connection_request(rig, &requested, now);
+    flow
+}
+
+fn approve_connection_request(rig: &Rig, requested: &Value, now: i64) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{ApprovalEnvelope, ApprovalItem, USE_ENVELOPE_TAG};
+    use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp};
+    use sha2::{Digest, Sha256};
+
+    let fingerprint = "00000000000000000000000000000011";
+    let store = &rig.store;
     let statement = URL_SAFE_NO_PAD
         .decode(requested["statement_b64url"].as_str().unwrap())
         .unwrap();
@@ -520,7 +527,6 @@ fn approve_named_connect(
     };
     let approved = store.commit_desktop_approval(plan, || now).unwrap();
     assert_eq!(approved["results"][0]["outcome"], "granted");
-    flow
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use crate::{
     catalog::PROVIDER_CATALOG,
     fleet_record_guard::applied_flow_rows,
     store::{
-        flow_entries::{connect_binding, EntryFlowError, EntryPin},
+        flow_entries::{EntryFlowError, EntryPin},
         flow_entry_release::flow_release_provider,
     },
 };
@@ -167,18 +167,18 @@ fn status(
     }
 
     let mut grants = tx.tx.prepare(
-        "SELECT name, connect_ref, provider, host, location, credential_id, incarnation, fingerprint, replaced
+        "SELECT name, connect_ref IS NOT NULL, provider, host, location, credential_id, incarnation, fingerprint, replaced
          FROM flow_entry_grants
          WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
     )?;
     let mut rows = grants.query(params![install, version_sql, code_hash])?;
     while let Some(row) = rows.next()? {
-        let (kind, state, bound) = match row.get::<_, Option<String>>(1)? {
-            Some(reference) => match connect_grant_status(tx, row, &reference)? {
+        let (kind, state, bound) = match row.get::<_, bool>(1)? {
+            true => match connect_grant_status(tx, row)? {
                 ConnectStatus::Unbound => (Kind::Connect, State::Pending, None),
                 ConnectStatus::Bound(state) => (Kind::Connect, state, Some(true)),
             },
-            None => (Kind::Credential, State::Granted, None),
+            false => (Kind::Credential, State::Granted, None),
         };
         if let Err(error) = items.add(Item {
             kind,
@@ -205,15 +205,12 @@ enum ConnectStatus {
 fn connect_grant_status(
     tx: &FleetRecordTransaction<'_, '_>,
     grant: &Row<'_>,
-    reference: &str,
 ) -> rusqlite::Result<ConnectStatus> {
-    let provider_key: String = grant.get(2)?;
-    let Some(pin) = connect_binding(tx.tx, &provider_key, reference)? else {
+    // The reference can now name a different key. Consent still names this grant's key.
+    let Some(pin) = EntryPin::read_optional(grant, 5)? else {
         return Ok(ConnectStatus::Unbound);
     };
-    if pin.replaced || EntryPin::read_optional(grant, 5)?.as_ref() != Some(&pin) {
-        return Ok(ConnectStatus::Bound(State::Ended));
-    }
+    let provider_key: String = grant.get(2)?;
     let Some(provider) = flow_release_provider(PROVIDER_CATALOG, &provider_key, Some(&pin)) else {
         // A catalog mismatch still rules out release, but does not by itself end the pin.
         let state = if tx.store.flow_pin_is_replaced(tx.tx, &pin)? {

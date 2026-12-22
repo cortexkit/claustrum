@@ -1,0 +1,233 @@
+{
+  "steps": [
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:extra",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:work",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "key",
+            "session": "01010101010101010101010101010101"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.watch",
+      "params": {
+        "session": "01010101010101010101010101010101"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "apikey:openai:work",
+            "identity": {},
+            "notes": []
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    {
+      "method": "login.complete",
+      "params": {
+        "key": "<api-key>",
+        "session": "01010101010101010101010101010101"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.watch",
+      "params": {
+        "session": "00000000000000000000000000000000"
+      },
+      "replies": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "connect_ref_bound"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    },
+    {
+      "method": "login.complete",
+      "params": {
+        "key": "<api-key>",
+        "session": "00000000000000000000000000000000"
+      },
+      "reply": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:extra",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound",
+              "message": "This connection already has a key."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "login.start",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "id": "apikey:openai:work",
+        "provider": "openai",
+        "replace": false
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound",
+              "message": "This connection already has a key."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.create",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "fields": {
+          "issuer_id": "f143c594-25ec-48d3-992c-523af3a1c423",
+          "key_id": "FIXTURE001",
+          "private_key": "<private-key>"
+        },
+        "label": "work",
+        "provider": "appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "tokenkey:appstoreconnect:work",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.create",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "fields": {
+          "issuer_id": "f143c594-25ec-48d3-992c-523af3a1c423",
+          "key_id": "FIXTURE001",
+          "private_key": "<private-key>"
+        },
+        "label": "extra",
+        "provider": "appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound",
+              "message": "This connection already has a key."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.create",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "fields": {
+          "issuer_id": "f143c594-25ec-48d3-992c-523af3a1c423",
+          "key_id": "FIXTURE001",
+          "private_key": "<private-key>"
+        },
+        "label": "work",
+        "provider": "appstoreconnect"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound",
+              "message": "This connection already has a key."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ],
+  "v": "ck-connect-ref-bound-samples/v1"
+}

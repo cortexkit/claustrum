@@ -94,6 +94,11 @@ impl EncryptedStore {
             record.payload.expose(),
         ));
         let created = self.fenced_write_or_refuse_approved(approval, |tx| {
+            if let TokenKeyWriteMode::Connect { catalog, reference, .. } = mode {
+                if self.new_flow_key_connect_ref_bound(tx, catalog, id, record.kind, reference)? {
+                    return Ok(Err(StoreOpError::ConnectRefBound));
+                }
+            }
             if let TokenKeyWriteMode::ReplaceReviewed { items } = mode {
                 if let Err(error) = self.prepare_person_sync_change_tx(tx, SyncName::Credential(id), items)? {
                     return Ok(Err(error));

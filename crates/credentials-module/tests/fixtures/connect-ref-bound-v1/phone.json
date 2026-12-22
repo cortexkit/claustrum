@@ -1,0 +1,282 @@
+{
+  "steps": [
+    {
+      "method": "key.deposit",
+      "params": {
+        "ciphertext_b64url": "CTDVwB1d0vrLn46NhbHudUkO2KcPwmuHlK8MetclCjuBUk-tnhHtBejOwK3gpJAxTyoWHw",
+        "connect_ref": "install:openai-second",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+        "enc_b64url": "0_vt24sUrJtHzJMRhKkuA7CAd628uXGRAeAQWvTGSlw",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:openai:work",
+            "incarnation": "00000000000000000000000000000002"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.deposit",
+      "params": {
+        "ciphertext_b64url": "CTDVwB1d0vrLn46NhbHudUkO2KcPwmuHlK8MetclCjuBUk-tnhHtBejOwK3gpJAxTyoWHw",
+        "connect_ref": "install:openai-second",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+        "enc_b64url": "0_vt24sUrJtHzJMRhKkuA7CAd628uXGRAeAQWvTGSlw",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:openai:work",
+            "incarnation": "00000000000000000000000000000002"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.deposit",
+      "params": {
+        "ciphertext_b64url": "BZFt7318bEVqxBieUbIZ0SsFbL2OMlSdcAk879tdco6g4f8AXuWTWX1JNQIH5iSeQnUu",
+        "connect_ref": "install:openai-second",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+        "enc_b64url": "d3MphMWuTHHn_YLzGlf3ChY-Pf3sIC_lP8vtSfE_dSA",
+        "label": "extra",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.deposit",
+      "params": {
+        "ciphertext_b64url": "d0euDSwYtf0vJcfob2IqBfytsXyqTM5OieC1fDpvPcR1rgi76CqpXX9LTIsT41ZZGcna",
+        "connect_ref": "install:openai-second",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+        "enc_b64url": "2jCbacv_CZMWURFDf47vd_M6eZm_UOe48g9ytoV5wx0",
+        "label": "work",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "operator.op",
+      "params": {
+        "id": "apikey:openai:work",
+        "op": "admin.remove",
+        "v": 1
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "handles_deleted": 0,
+            "removed": true
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "bound": true,
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "ended"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "decoded_statement": {
+        "connect": {
+          "connect_ref": "install:openai-second",
+          "name": "openai-second",
+          "provider": "openai"
+        },
+        "durations": [
+          "version"
+        ],
+        "flow": {
+          "code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "flow_id": "release watcher",
+          "install_id": "install-two",
+          "version": 3
+        },
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "request_expires_at_ms": 1700086400000,
+        "request_id": "<request-id>",
+        "use": {
+          "host": "api.openai.com",
+          "location": "authorization_bearer",
+          "methods": [
+            "GET"
+          ],
+          "path_prefix": "/apps"
+        },
+        "v": "ck-secret-flow-connect-statement/v1"
+      },
+      "method": "secret.request_flow_approval",
+      "params": {
+        "connect_ref": "install:openai-second",
+        "flow": {
+          "code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "flow_id": "release watcher",
+          "install_id": "install-two",
+          "version": 3
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "openai-second",
+        "provider": "openai",
+        "target": {
+          "host": "api.openai.com",
+          "path": "/apps",
+          "scheme": "https"
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700086400000,
+            "request_id": "<request-id>",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-two",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "pending"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "key.deposit",
+      "params": {
+        "ciphertext_b64url": "BZFt7318bEVqxBieUbIZ0SsFbL2OMlSdcAk879tdco6g4f8AXuWTWX1JNQIH5iSeQnUu",
+        "connect_ref": "install:openai-second",
+        "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+        "enc_b64url": "d3MphMWuTHHn_YLzGlf3ChY-Pf3sIC_lP8vtSfE_dSA",
+        "label": "extra",
+        "member_id": "fed-computer:00000000000000000000000000000011",
+        "provider": "openai"
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "id": "apikey:openai:extra",
+            "incarnation": "00000000000000000000000000000003"
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-two",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "bound": true,
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "granted"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    {
+      "method": "secret.flow_install_status",
+      "params": {
+        "flow_code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "flow_install_id": "install-one",
+        "flow_version": 3
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "items": [
+              {
+                "bound": true,
+                "kind": "connect",
+                "name": "openai-second",
+                "state": "ended"
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  ],
+  "v": "ck-connect-ref-bound-samples/v1"
+}

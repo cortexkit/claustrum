@@ -407,49 +407,12 @@
       "reply": {
         "body": {
           "result": {
-            "mode": "key",
-            "session": "03030303030303030303030303030303"
+            "error": {
+              "class": "permanent",
+              "code": "connect_ref_bound",
+              "message": "This connection already has a key."
+            }
           }
-        },
-        "frame": "Response"
-      }
-    },
-    {
-      "method": "login.watch",
-      "params": {
-        "session": "03030303030303030303030303030303"
-      },
-      "replies": [
-        {
-          "body": {
-            "event": "waiting"
-          },
-          "frame": "StreamData"
-        },
-        {
-          "body": {
-            "event": "done",
-            "id": "apikey:openai:extra",
-            "identity": {},
-            "notes": []
-          },
-          "frame": "StreamData"
-        },
-        {
-          "body": null,
-          "frame": "StreamEnd"
-        }
-      ]
-    },
-    {
-      "method": "login.complete",
-      "params": {
-        "key": "<api-key>",
-        "session": "03030303030303030303030303030303"
-      },
-      "reply": {
-        "body": {
-          "result": {}
         },
         "frame": "Response"
       }

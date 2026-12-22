@@ -995,6 +995,7 @@ pub enum StoreOpError {
     ConditionHomeOwned,
     /// A create was attempted for an id that already exists (create-only default).
     AlreadyExists,
+    ConnectRefBound,
     /// An MCP login tried to use an id already bound to another resource.
     McpIdInUse,
     OwnClientIdInUse,
@@ -1251,6 +1252,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::AlreadyExists => {
                 f.write_str("credential already exists (create-only; use a CAS overwrite)")
             }
+            StoreOpError::ConnectRefBound => f.write_str("This connection already has a key."),
             StoreOpError::CasMismatch => {
                 f.write_str("compare-and-set failed: expected payload hash did not match")
             }

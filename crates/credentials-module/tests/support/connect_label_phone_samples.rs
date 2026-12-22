@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{agent_secret::DEPOSIT_KEY_ID, kem, test_support::TestTempDir};
 use federation_fixture_support::SharedCallosumStandIn;
 
-struct Phone {
+pub(super) struct Phone {
     _stand: SharedCallosumStandIn,
     _root: TestTempDir,
     member: String,
@@ -13,7 +13,7 @@ struct Phone {
     vault_pub: Vec<u8>,
 }
 
-async fn bind_phone(rig: &Rig) {
+pub(super) async fn bind_phone(rig: &Rig) {
     phone_attestation_bind(
         &rig.surface,
         &rig.admin,
@@ -26,7 +26,7 @@ async fn bind_phone(rig: &Rig) {
 }
 
 impl Phone {
-    async fn register(rig: &Rig) -> Self {
+    pub(super) async fn register(rig: &Rig) -> Self {
         let root = federation_fixture_support::temp_root("connect-label-phone");
         let stand = SharedCallosumStandIn::start(&root).await;
         let client = crate::federation::OutboundClient::for_daemon(
@@ -90,7 +90,13 @@ impl Phone {
         }
     }
 
-    async fn deposit(&self, rig: &Rig, serial: u8, label: Option<&str>, key: &str) -> Value {
+    pub(super) async fn deposit(
+        &self,
+        rig: &Rig,
+        serial: u8,
+        label: Option<&str>,
+        key: &str,
+    ) -> Value {
         let mut params = json!({
             "deposit_id":format!("01ARZ3NDEKTSV4RRFFQ69G5FA{serial}"),
             "member_id":self.member, "provider":PROVIDER, "connect_ref":REFERENCE,
@@ -130,7 +136,7 @@ fn key_identity(rig: &Rig, id: &str) -> (String, u64) {
     )
 }
 
-fn pin_reply_incarnation(mut call: Value) -> Value {
+pub(super) fn pin_reply_incarnation(mut call: Value) -> Value {
     call["reply"]["body"]["result"]["incarnation"] = json!("00000000000000000000000000000002");
     call
 }
@@ -179,7 +185,10 @@ pub(super) async fn record() -> Vec<Value> {
     steps.push(pin_reply_incarnation(replayed));
 
     let taken = phone.deposit(&rig, 3, Some("work"), THIRD_KEY).await;
-    assert_exists(&taken);
+    assert_eq!(
+        taken["reply"]["body"]["result"],
+        json!({"error":{"code":"connect_ref_bound", "class":"permanent"}})
+    );
     assert_eq!(key_identity(&rig, SECOND), second_key);
     assert_eq!(binding(&rig), pin);
     steps.push(taken);

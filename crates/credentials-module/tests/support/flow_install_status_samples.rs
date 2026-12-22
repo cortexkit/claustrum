@@ -255,16 +255,16 @@ async fn flow_install_status_samples_are_pinned() {
 }
 
 #[tokio::test]
-async fn flow_install_status_ends_a_replaced_or_mismatched_pin() {
+async fn flow_install_status_uses_the_grants_pin_not_the_binding() {
     let rig = approve_anthropic_connection().await;
     let id = bind_anthropic(&rig);
     let read = || status(&rig, &params(), NOW);
     assert_eq!(read(), connect_status("granted", Some(true)));
 
     let change = |sql| assert_eq!(rig.db().execute(sql, [id]).unwrap(), 1);
-    change("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1");
-    assert_eq!(read(), connect_status("ended", Some(true)));
     change("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1");
+    assert_eq!(read(), connect_status("granted", Some(true)));
+    change("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1");
     assert_eq!(read(), connect_status("ended", Some(true)));
 }
 

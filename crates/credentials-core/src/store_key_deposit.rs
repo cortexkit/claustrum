@@ -248,6 +248,17 @@ impl EncryptedStore {
             Some(label) => format!("{default_id}:{label}"),
             None => default_id.to_owned(),
         };
+        if let Some(reference) = d.connect_ref.as_deref() {
+            if self.new_flow_key_connect_ref_bound(
+                tx,
+                request.catalog,
+                &id,
+                record.kind,
+                reference,
+            )? {
+                return Ok(Ok(permanent("connect_ref_bound")));
+            }
+        }
         let mut categories = categories
             .iter()
             .map(|category| category.as_str().to_owned())

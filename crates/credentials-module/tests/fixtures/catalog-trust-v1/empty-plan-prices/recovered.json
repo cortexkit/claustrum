@@ -1,0 +1,9 @@
+{
+ "charge_basis": [],
+ "plan_charge_basis": [],
+ "prices": [],
+ "resolved_at_ms": 2000,
+ "tier_vocabulary": "The tier is the VENDOR'S OWN TIER NAME, never an API plan string. OpenAI's Pro 100, Pro 200 and Pro 500 are pro_100, pro_200 and pro_500 here. A consumer holding an API string must map it to a tier itself, with knowledge of the account.",
+ "trust_id": "598f601da6e7505aaeba4f0d3e481e32",
+ "unit_policy": "US list price, monthly-billed, web subscription. An operator on an annual term, in another country, or subscribed through an app store pays something else, and this plane cannot see which."
+}

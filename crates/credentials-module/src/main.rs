@@ -1544,6 +1544,7 @@ async fn build_surface(
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
     let data_dir = &resolver_config.data_dir;
+    store.catalog_trust().set_vault_dir(data_dir);
     let heal_detail = store
         .heal_recovery(data_dir, RecoveryChangeActor::Vault)
         .err()

@@ -1664,6 +1664,22 @@ the last fetch is more than 24 hours old. A claim can come into effect without
 a version change. Once a fetch is due, a status reply alone does not confirm
 the copy; the prices fetch must succeed.
 
+Model Catalog can withdraw data it has already served. It records this in
+`fusiform/catalog-trust.json`, next to the vault's data directory, and the vault
+checks that file before using the saved copy. If the file says the data was
+withdrawn, belongs to another trust period or cannot be read, listings omit the
+billing answers that came from Model Catalog, and status omits the
+`catalog_copy_*` fields. The vault fetches the prices again on its own. Billing
+overrides, logins, tokens and secrets are not affected.
+
+An older Model Catalog writes no such file. The running vault then uses the
+saved copy once Model Catalog has answered a status request, and keeps using it
+during an outage. Commands that read the store without the daemon cannot ask, so
+they show only overrides while the file is missing. After a downgrade to an
+older Model Catalog, the vault waits for freshly fetched prices. If the last
+thing it saw was a withdrawal, a downgrade does not end it, even after a restart:
+only a Model Catalog that reports its data as verified does.
+
 When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
 reported by the other verified computers, if at least one reported and they all
 agree. It is `null` when no verified peer has reported or the peers disagree.

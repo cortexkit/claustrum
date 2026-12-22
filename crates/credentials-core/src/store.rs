@@ -95,7 +95,9 @@ mod grants;
 mod charge_basis_store;
 #[path = "store_credentials.rs"]
 mod credentials;
-pub use charge_basis_store::{charge_basis_inventory_read_only, ChargeBasisInventory};
+pub use charge_basis_store::{
+    charge_basis_inventory_read_only, CatalogCopyStamp, ChargeBasisInventory,
+};
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;
@@ -1601,7 +1603,12 @@ pub struct EncryptedStore {
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
     fenced_out: AtomicBool,
-    catalog_copy_confirmation: Mutex<Option<(u64, u64)>>,
+    catalog_copy_confirmation: Mutex<Option<charge_basis_store::CatalogConfirmation>>,
+    catalog_trust: crate::catalog_trust::CatalogTrustGate,
+    /// Held while the saved catalog copy is written and `catalog_trust` is told about it,
+    /// so a withdrawal seen earlier can't overwrite prices of a newer trust period. Take
+    /// it before the store's own lock, never while holding that one.
+    catalog_writes: Mutex<()>,
     // How many times this process has turned login sharing on. Write notices
     // coalesce, so a quick off-then-on leaves the setting where it started; a
     // watcher compares this count instead and still sees the turn-on.
@@ -2275,6 +2282,8 @@ impl EncryptedStore {
             audit_key,
             fenced_out: AtomicBool::new(false),
             catalog_copy_confirmation: Mutex::default(),
+            catalog_trust: Default::default(),
+            catalog_writes: Mutex::default(),
             login_sharing_enables: AtomicU64::new(0),
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]

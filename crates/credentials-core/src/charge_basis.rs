@@ -181,6 +181,9 @@ impl CatalogTimelines {
 #[derive(Debug)]
 pub struct CatalogCopy {
     pub rates_version: u64,
+    /// The trust period Model Catalog named in the prices reply. `None` came from a
+    /// Model Catalog without trust periods.
+    pub trust_id: Option<String>,
     pub fetched_at_ms: u64,
     pub timelines: CatalogTimelines,
 }
@@ -434,6 +437,7 @@ mod tests {
     fn charge_basis_stale_notice_ages_the_confirmation_not_the_fetch() {
         let copy = CatalogCopy {
             rates_version: 7,
+            trust_id: None,
             fetched_at_ms: 10,
             timelines: CatalogTimelines::new(vec![], vec![]).unwrap(),
         };

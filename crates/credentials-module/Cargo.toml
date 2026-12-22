@@ -76,6 +76,7 @@ subc-os = { workspace = true }
 subc-control = { workspace = true }
 subc-config = { workspace = true }
 subc-client-rs = "0.49"
+fusiform-protocol = { workspace = true }
 cortexkit-bus-client = "0.5.4"
 cortexkit-bus-naming = "0.5.14"
 cortexkit-bus-nats = "0.5.6"

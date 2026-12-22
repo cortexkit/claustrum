@@ -1856,7 +1856,8 @@ impl AdminSurface {
                     }
                 }
                 if is_status {
-                    if let (Ok(value), Ok(Some(copy))) = (&mut result, store.catalog_copy()) {
+                    if let (Ok(value), Ok(Some(copy))) = (&mut result, store.trusted_catalog_copy())
+                    {
                         credentials_core::charge_basis::CatalogCopyStatus::new(
                             &copy,
                             store.catalog_copy_confirmed_at_ms(&copy),

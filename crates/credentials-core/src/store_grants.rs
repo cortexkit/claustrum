@@ -1029,7 +1029,8 @@ impl EncryptedStore {
     where
         F: FnOnce() -> rusqlite::Result<()>,
     {
-        self.store
+        let mut snapshot = self
+            .store
             .with_read(|conn| {
                 let (principal_kind, principal_id) = match caller {
                     ScopedInventoryCaller::Principal { kind, id } => (kind, id.to_owned()),
@@ -1332,7 +1333,11 @@ impl EncryptedStore {
                     charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
                 }))
             })
-            .map_err(StoreOpError::from)
+            .map_err(StoreOpError::from)?;
+        if let Some(snapshot) = &mut snapshot {
+            self.withhold_untrusted_catalog(&mut snapshot.charge_basis);
+        }
+        Ok(snapshot)
     }
 
     /// Return one credential's sorted category set.

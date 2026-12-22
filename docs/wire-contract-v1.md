@@ -1194,7 +1194,11 @@ latest claim in force starts at `established_at_ms` inclusive and ends at
 `until_ms` exclusive, if supplied. An unknown basis falls through, just like
 an absent claim; it does not restore an older claim for the same key. The vault
 never infers billing from a price or a display name. It reads a saved copy of
-the claims, not the network, when listing. `credential.get_scoped` is unchanged.
+the claims, not the network, when listing. Before using that copy, it checks
+Model Catalog's trust file (see the operator runbook). Claims that were withdrawn,
+or whose trust can't be checked, are treated as absent, so both fields are omitted
+unless there is an override. Watches fire when this changes. `credential.get_scoped`
+is unchanged.
 
 `token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
 a signed integer in Unix milliseconds. It appears only when the vault has an end-date

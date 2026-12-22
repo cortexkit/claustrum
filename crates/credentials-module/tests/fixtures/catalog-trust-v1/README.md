@@ -11,4 +11,5 @@ plan claims and prices after the catalog withdraws them.
   Catalog maintainers and not part of that tag. `verified.json` and `recovered.json`
   hold the same data under the ids of `trust/verified-file.json` and
   `trust/recovered-file.json`. `withdrawn.json` is the refusal.
+  Their evidence texts are the short ones that Model Catalog publishes since 22 December 2026.
 - `empty-plan-prices/`: the same two replies from a catalog that has no claims.

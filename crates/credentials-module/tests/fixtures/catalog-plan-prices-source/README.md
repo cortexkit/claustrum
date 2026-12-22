@@ -2,12 +2,16 @@
 
 Source: Model Catalog (`fusiform`). The two `live-*.json` files are the
 captured `catalog.status` and `plan.prices` result bodies from signed store
-release **816** (commit `a7b676a5`), copied without changes. `served-cases.json`
+release **816** (commit `a7b676a5`). `served-cases.json`
 is the signed-store status and unfiltered current-charge-basis case extracted
 from Model Catalog's `served-payloads.json` golden fixture at commit `62368b98`
 (golden sha256 `ec73d1e922520f4570c2495880a30218aff108b43b209df4b0adbf806c4bfcbc`,
 the peak-hour prices release), so the vault's reader is checked against the
 newest served shape.
+
+The evidence texts are the short ones that Model Catalog publishes since 22 December
+2026; all values, keys and dates are as captured. The checksum above is that of the file
+before the texts were shortened.
 
 The live prices reply contains 17 method claims and 10 plan claims; the golden
 case contains 29 method claims and 10 plan claims. These inputs

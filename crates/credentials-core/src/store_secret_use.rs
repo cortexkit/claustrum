@@ -2183,6 +2183,52 @@ mod receipt_tests {
         }
     }
 
+    /// A stored release is repeated only when its saved grant could release again. While
+    /// removals made earlier are still unread, a grant of unknown origin can't.
+    #[test]
+    fn grant_revoke_barrier_holds_a_replay_under_a_saved_grant() {
+        for flow in [false, true] {
+            let (_root, store) = setup("receipt-revocations-pending");
+            let (table, repeat): (_, fn(&_, &[u8], i64, &Cell<u32>) -> _) = if flow {
+                flow_grant(&store, "saved");
+                ("secret_flow_grants", forward_flow)
+            } else {
+                agent_grant(&store, "saved", "permanent", 0);
+                ("secret_grants", forward)
+            };
+            let seals = Cell::new(0);
+            assert_eq!(repeat(&store, &aad(), NOW, &seals), Ok(sealed(1)));
+
+            let barrier = store.grant_revoke_barrier();
+            barrier.arm();
+            let binding = barrier.bind("box_receipt").unwrap();
+            for provenance in ["legacy_unproved", "card"] {
+                store
+                    .fenced_write(|tx| {
+                        tx.execute(&format!("UPDATE {table} SET provenance=?1"), [provenance])
+                    })
+                    .unwrap();
+                assert_eq!(
+                    repeat(&store, &aad(), NOW + 1, &seals),
+                    Err(SecretError::GrantRevocationsPending),
+                    "{table} {provenance}"
+                );
+            }
+            assert_eq!((seals.get(), refusals(&store)), (1, 0));
+            barrier.drained(&binding);
+            assert_eq!(repeat(&store, &aad(), NOW + 2, &seals), Ok(sealed(1)));
+
+            barrier.bind("box_receipt_next").unwrap();
+            store
+                .fenced_write(|tx| {
+                    tx.execute(&format!("UPDATE {table} SET provenance='operator'"), [])
+                })
+                .unwrap();
+            assert_eq!(repeat(&store, &aad(), NOW + 3, &seals), Ok(sealed(1)));
+            assert_eq!((seals.get(), releases(&store)), (1, 1));
+        }
+    }
+
     #[test]
     fn revoking_the_grant_ends_replay() {
         let (_root, store) = setup("receipt-revoke");

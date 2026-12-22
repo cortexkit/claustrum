@@ -322,7 +322,7 @@ fn grant_revocation_migration_rolls_back_schema_and_seed_on_bad_stored_payload()
         .with_raw_conn(|conn| {
             assert_eq!(
                 super::read_schema_version(conn)?,
-                REMOTE_PERSON_ID_SCHEMA_VERSION
+                super::GRANT_REVOCATION_SCHEMA_VERSION - 1
             );
             assert!(rows(
                 conn,

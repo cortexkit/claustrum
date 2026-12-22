@@ -253,6 +253,18 @@ pub(super) fn could_cover(grant: &ReadGrant, selector: &str, operation: GrantOpe
 mod tests {
     use super::*;
 
+    #[test]
+    fn grant_revoke_barrier_exempts_only_operator_and_built_in_grants() {
+        for (provenance, gated) in [
+            ("operator", false),
+            ("built_in_default", false),
+            ("card", true),
+            ("legacy_unproved", true),
+        ] {
+            assert_eq!(lasting_grant_is_gated(provenance), gated, "{provenance}");
+        }
+    }
+
     #[tokio::test]
     async fn grant_revoke_barrier_requires_a_fresh_drain_each_time_the_account_changes() {
         let barrier = GrantRevokeBarrier::default();

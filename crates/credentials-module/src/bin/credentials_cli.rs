@@ -2348,12 +2348,14 @@ fn help_verb(verb: &str) -> String {
         "verify-audit" => {
             "ck auth verify-audit [--store]\n\
              \n\
+             \x20 --store  also check the database itself with SQLite quick_check\n\
+             \n\
+             NOTES\n\
              Verify the audit chain for edited, reordered or inserted entries. Safe\n\
              while the daemon runs: takes no writer lease.\n\
-             \n\
-             --store  Also run SQLite quick_check on the same read-only snapshot.\n\
-                      Report both checks separately; exit nonzero if either fails.\n\
-                      quick_check does not compare every index with its table.\n\
+             With --store, both checks read the same snapshot and are reported\n\
+             separately; the command exits nonzero if either fails. quick_check does\n\
+             not compare every index with its table.\n\
              \n\
              Neither form detects entries cut from the end without an independent\n\
              record of the last entry (auditSeq/auditTipMac). See the operator runbook:\n\

@@ -282,6 +282,9 @@ pub enum AdminOpBody {
     GitHubAppRelayRetry { v: u32, slug: String },
     #[serde(rename = "admin.github_app_webhook_rotate")]
     GitHubAppWebhookRotate { v: u32, slug: String },
+    /// Record the owner of each hand-saved GitHub App from the active signed policy.
+    #[serde(rename = "admin.github_app_record_fonsos")]
+    GitHubAppRecordFonsos { v: u32, dry_run: bool },
     #[serde(rename = "recovery.passkey_phone_request")]
     RecoveryPasskeyPhoneRequest { v: u32 },
     #[serde(rename = "recovery.passkey_phone_status")]
@@ -1042,6 +1045,11 @@ impl std::fmt::Debug for AdminOpBody {
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .finish_non_exhaustive(),
+            AdminOpBody::GitHubAppRecordFonsos { v, dry_run } => f
+                .debug_struct(self.op_name())
+                .field("v", v)
+                .field("dry_run", dry_run)
+                .finish(),
             AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubBindingPreview { v, .. }
@@ -1684,6 +1692,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
+            | AdminOpBody::GitHubAppRecordFonsos { v, .. }
             | AdminOpBody::AgentPolicySign { v, .. }
             | AdminOpBody::AgentPolicyList { v }
             | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
@@ -1885,6 +1894,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
+            | AdminOpBody::GitHubAppRecordFonsos { .. }
             | AdminOpBody::Store { .. }
             | AdminOpBody::StoreWithCategories { .. }
             | AdminOpBody::OperatorSign { .. }
@@ -2040,6 +2050,9 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
+            // Recording owners can write many Apps, so no single credential lock fits.
+            // Its one write transaction orders it against refreshes of each App.
+            | AdminOpBody::GitHubAppRecordFonsos { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
             | AdminOpBody::AgentPolicyMigrateStatus(_)
@@ -2168,6 +2181,7 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
+            AdminOpBody::GitHubAppRecordFonsos { .. } => "admin.github_app_record_fonsos",
             AdminOpBody::AgentPolicySign { .. } => "admin.agent_policy_sign",
             AdminOpBody::AgentPolicyList { .. } => "admin.agent_policy_list",
             AdminOpBody::AgentPolicyMigrateDryRun(_) => "admin.agent_policy_migrate_dry_run",
@@ -2279,6 +2293,7 @@ impl AdminOpBody {
             | AdminOpBody::PolicyRootInit { .. }
             | AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
+            | AdminOpBody::GitHubAppRecordFonsos { .. }
             | AdminOpBody::AgentPolicySign { .. }
             | AdminOpBody::AgentPolicyList { .. }
             | AdminOpBody::AgentPolicyMigrateDryRun(_)
@@ -2879,6 +2894,9 @@ fn apply_inner(
         }
         AdminOpBody::GitHubAppManifestPrepare { agent, .. } => {
             store.prepare_github_app_manifest(&agent)
+        }
+        AdminOpBody::GitHubAppRecordFonsos { dry_run, .. } => {
+            store.record_github_app_owners_admin(dry_run, actor)
         }
         AdminOpBody::SshKeyAgentAllow { id, targets, .. } => {
             let enrollment = store.set_agent_ssh_audited_approved(
@@ -4876,6 +4894,15 @@ mod admin_schema_v2_tests {
                 },
                 v2,
                 Some(crate::store::GH_MANIFEST_ROOT_KEY_ID),
+            ),
+            (
+                "GitHubAppRecordFonsos",
+                AdminOpBody::GitHubAppRecordFonsos {
+                    v: v1,
+                    dry_run: true,
+                },
+                v1,
+                None,
             ),
             (
                 "ManifestExport",

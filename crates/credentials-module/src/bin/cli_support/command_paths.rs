@@ -12,7 +12,12 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "federation sharing" => &["status"],
         "github" => &["bindings"],
         "github bindings" => &["remove", "move", "app"],
-        "github-app" => &["create", "relay-retry", "rotate-webhook-secret"],
+        "github-app" => &[
+            "create",
+            "relay-retry",
+            "rotate-webhook-secret",
+            "record-fonsos",
+        ],
         "manifest" => &[
             "import",
             "sign",

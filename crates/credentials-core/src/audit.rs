@@ -104,6 +104,8 @@ pub enum AuditOp {
     GitHubAppRelayRetry,
     AccountBackupEnableToken,
     GitHubAppWebhookRotate,
+    /// The operator recorded a hand-saved App's owner from the active signed policy.
+    GitHubAppOwnerRecord,
     AgentMoveIn,
     AgentMoveOut,
 
@@ -369,6 +371,7 @@ impl AuditOp {
             AuditOp::GitHubAppRelayRetry => "github_app.relay_retry",
             AuditOp::AccountBackupEnableToken => "account.backup_enable_token",
             AuditOp::GitHubAppWebhookRotate => "github_app.webhook_rotate",
+            AuditOp::GitHubAppOwnerRecord => "github_app.owner_record",
             AuditOp::AgentMoveIn => "agent_move_in",
             AuditOp::AgentMoveOut => "agent_move_out",
 
@@ -1198,6 +1201,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::GitHubAppRelayRetry => AuditOp::GitHubAppRelayRetry.as_str(),
                 AuditOp::AccountBackupEnableToken => AuditOp::AccountBackupEnableToken.as_str(),
                 AuditOp::GitHubAppWebhookRotate => AuditOp::GitHubAppWebhookRotate.as_str(),
+                AuditOp::GitHubAppOwnerRecord => AuditOp::GitHubAppOwnerRecord.as_str(),
                 AuditOp::AgentMoveIn => AuditOp::AgentMoveIn.as_str(),
                 AuditOp::AgentMoveOut => AuditOp::AgentMoveOut.as_str(),
 

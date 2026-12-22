@@ -94,6 +94,8 @@ pub struct ListedGitHubApp {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "created_by")]
 pub enum GitHubAppAttestation {
+    /// The vault attests the owner: from creating the App, or from the signed policy
+    /// for an App saved by hand. `created_at_ms` is when the vault recorded it.
     #[serde(rename = "vault")]
     Vault { created_at_ms: i64, agent: String },
 }

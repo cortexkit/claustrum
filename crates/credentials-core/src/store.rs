@@ -2132,6 +2132,9 @@ pub use github_app_store::{
     GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
 };
 
+#[path = "store_github_app_owners.rs"]
+mod github_app_owners;
+
 #[path = "store_installation_token.rs"]
 mod installation_token;
 #[path = "store_policy_token.rs"]

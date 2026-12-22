@@ -1320,7 +1320,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        usable              check which credentials can serve or refresh\n\
        verify-audit        verify the audit chain (and SQLite with --store)\n\
        verify-github-apps  check GitHub App record ids against GitHub's slugs\n\
-        github-app          create and install Apps or manage their webhook relay\n\
+        github-app          create Apps, record their Fonsos or manage webhooks\n\
        github              change and sign GitHub repository and App bindings\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\

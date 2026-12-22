@@ -351,6 +351,67 @@ impl EncryptedStore {
         }))
     }
 
+    /// Read one stored policy and check its signature again. Use this before writing what
+    /// the policy states, because a row changed outside the vault can still parse.
+    pub(super) fn verified_agent_policy_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        stored: &AgentPolicySummary,
+    ) -> Result<AgentPolicy, StoreAgentPolicyError> {
+        let (bytes, key_id, signature): (Vec<u8>, String, [u8; 64]) = tx.query_row(
+            "SELECT policy_bytes, key_id, signature FROM agent_policies WHERE version = ?1",
+            [stored.version],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        self.verify_agent_policy_in_tx(
+            tx,
+            stored.version,
+            &bytes,
+            &stored.policy_sha256,
+            &key_id,
+            &signature,
+        )
+        .map(|(policy, _)| policy)
+    }
+
+    /// Check a policy's bytes, digest and signature against the current policy root.
+    /// Returns the parsed policy and the root's credential id.
+    fn verify_agent_policy_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        version: i64,
+        bytes: &[u8],
+        sha256: &str,
+        key_id: &str,
+        signature: &[u8; 64],
+    ) -> Result<(AgentPolicy, String), StoreAgentPolicyError> {
+        use StoreAgentPolicyError::*;
+
+        let input = signed_input(bytes)?;
+        let policy = AgentPolicy::parse_canonical(bytes)?;
+        if policy.version != version {
+            return Err(VersionMismatch);
+        }
+        if policy_sha256(bytes) != sha256 {
+            return Err(DigestMismatch);
+        }
+
+        let root = self.gh_manifest_root_in_tx(tx).map_err(Root)?;
+        let pem = std::str::from_utf8(root.record.payload.expose()).map_err(|_| UnusableRoot)?;
+        let public = public_key_ed25519(pem).map_err(|_| UnusableRoot)?;
+        if key_id != public.key_id {
+            return Err(KeyIdMismatch);
+        }
+        if policy.root_key_id != public.key_id {
+            return Err(RootKeyIdMismatch);
+        }
+        let public_bytes = decode_lower_hex_32(&public.public_key_hex).ok_or(UnusableRoot)?;
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_bytes)
+            .verify(&input, signature)
+            .map_err(|_| InvalidSignature)?;
+        Ok((policy, root.credential_id))
+    }
+
     /// Verify the exact bytes and approval against the current root and paired manifest
     /// in the caller's writer transaction. No policy row is written before every check passes.
     pub(crate) fn store_agent_policy_in_tx(
@@ -360,29 +421,15 @@ impl EncryptedStore {
     ) -> Result<(), StoreAgentPolicyError> {
         use StoreAgentPolicyError::*;
 
-        let input = signed_input(row.policy_bytes)?;
-        let policy = AgentPolicy::parse_canonical(row.policy_bytes)?;
+        let (policy, root_id) = self.verify_agent_policy_in_tx(
+            tx,
+            row.version,
+            row.policy_bytes,
+            row.policy_sha256,
+            row.key_id,
+            row.signature,
+        )?;
         validate_signer_rule_sets(&policy)?;
-        if policy.version != row.version {
-            return Err(VersionMismatch);
-        }
-        if policy_sha256(row.policy_bytes) != row.policy_sha256 {
-            return Err(DigestMismatch);
-        }
-
-        let root = self.gh_manifest_root_in_tx(tx).map_err(Root)?;
-        let pem = std::str::from_utf8(root.record.payload.expose()).map_err(|_| UnusableRoot)?;
-        let public = public_key_ed25519(pem).map_err(|_| UnusableRoot)?;
-        if row.key_id != public.key_id {
-            return Err(KeyIdMismatch);
-        }
-        if policy.root_key_id != public.key_id {
-            return Err(RootKeyIdMismatch);
-        }
-        let public_bytes = decode_lower_hex_32(&public.public_key_hex).ok_or(UnusableRoot)?;
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_bytes)
-            .verify(&input, row.signature)
-            .map_err(|_| InvalidSignature)?;
 
         let (manifest_source, manifest_digest, manifest_approval): (String, String, Option<i64>) = tx
             .query_row(
@@ -407,7 +454,7 @@ impl EncryptedStore {
         let approved: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM audit_log \
              WHERE seq = ?1 AND op = 'approval' AND credential_id = ?2 AND payload_hash = ?3)",
-            params![row.approval_seq, root.credential_id, approved_digest],
+            params![row.approval_seq, root_id, approved_digest],
             |record| record.get(0),
         )?;
         if !approved {

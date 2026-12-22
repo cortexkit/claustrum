@@ -463,3 +463,76 @@ fn grant_revocation_migration_pins_columns_and_queue_uniqueness() {
     })
     .unwrap();
 }
+
+/// A grant made at the command line before the update must not wait for the bus at every
+/// start. One whose newest audit row doesn't prove that keeps an unknown origin.
+#[test]
+fn grant_revocation_migration_marks_only_grants_whose_newest_audit_row_proves_an_operator() {
+    use crate::audit::AuditOp;
+    use crate::store::{AuditCtx, GrantOperation, SelectorKind};
+
+    let (_dir, store) = rig("grant-revocation-operator-rows");
+    let make = |module: &str, actor: &str| {
+        store
+            .create_pre_provenance_grant_for_test(
+                "reserved",
+                module,
+                SelectorKind::Category,
+                "llm-provider",
+                GrantOperation::Read,
+                AuditCtx::route_admin(AuditOp::GrantCreate, actor),
+            )
+            .unwrap();
+    };
+    let sql = |statement: &str, module: &str| {
+        store
+            .fenced_write(|tx| tx.execute(statement, [module]))
+            .unwrap()
+    };
+    const COPY: &str = "INSERT INTO read_grants VALUES
+        ('reserved', ?1, 'category', 'llm-provider', 'read', (SELECT max(ts_ms) FROM audit_log))";
+    make("daemon-cli", "route-admin");
+    make("offline-cli", "offline-cli");
+    make("card", "operator_app:alfonso-desktop");
+    make("other-actor", "route-admin/approver:someone");
+    // The audit row is from another time, so it belongs to another grant.
+    make("other-time", "route-admin");
+    let moved =
+        "UPDATE read_grants SET created_at_ms = created_at_ms - 60001 WHERE principal_id = ?1";
+    assert_eq!(sql(moved, "other-time"), 1);
+    // The newest row removes the permission; the one in the table has no row of its own.
+    make("removed", "route-admin");
+    store
+        .revoke_read_grant_audited(
+            "reserved",
+            "removed",
+            SelectorKind::Category,
+            "llm-provider",
+            GrantOperation::Read,
+            AuditCtx::route_admin(AuditOp::GrantRevoke, "route-admin"),
+        )
+        .unwrap();
+    assert_eq!(sql(COPY, "removed"), 1);
+    assert_eq!(sql(COPY, "no-audit"), 1);
+
+    EncryptedStore::migrate(&store.store).unwrap();
+    let origins = store
+        .with_raw_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT principal_id, provenance FROM read_grants ORDER BY 1")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String)>>>()
+        })
+        .unwrap();
+    let expected = [
+        ("card", "legacy_unproved"),
+        ("daemon-cli", "operator"),
+        ("no-audit", "legacy_unproved"),
+        ("offline-cli", "operator"),
+        ("other-actor", "legacy_unproved"),
+        ("other-time", "legacy_unproved"),
+        ("removed", "legacy_unproved"),
+    ]
+    .map(|(module, origin)| (module.to_owned(), origin.to_owned()));
+    assert_eq!(origins, expected);
+}

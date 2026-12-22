@@ -3,7 +3,7 @@ use super::super::{
     credentials::remove_credential_rows_tx,
     get_sql_uint,
     github_app_store::{github_app_companion_id, webhook_is_pending},
-    now_ms, AuditCtx, GrantOperation, SelectorKind,
+    now_ms, AuditCtx, GrantOperation, GrantProvenance, SelectorKind,
 };
 use super::*;
 use crate::{
@@ -273,6 +273,7 @@ pub(super) fn install(
         &app.record.id,
         GrantOperation::PolicyToken,
         now_ms(),
+        GrantProvenance::BuiltInDefault,
         AuditCtx::route_admin(AuditOp::GrantCreate, &actor),
     )?;
     audit(store, tx, &app.record.id, cut, AuditOp::AgentMoveIn)

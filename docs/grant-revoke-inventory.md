@@ -25,9 +25,15 @@ sudo and SSH routes.
 Migration 82 adds `provenance` to all five grant tables: `card`, `operator`,
 `built_in_default`, `legacy_unproved` (the default). Do not infer the origin of a
 legacy incarnation from its principal, scope, name, holder, or an audit lookup
-key. In particular, the `grant:{op}:{kind}:{id}:{selector_kind}|{selector}` audit
-target in `core/store_grants.rs::create_read_grant_audited_tx` is shared by all
-incarnations of a credential grant tuple. An existing `card_ref` is useful for
+key alone: the `grant:{op}:{kind}:{id}:{selector_kind}|{selector}` audit target in
+`core/store_grants.rs::create_read_grant_audited_tx` is shared by all incarnations
+of a credential grant tuple. The migration makes one exception for `read_grants`
+(`store_grant_revocation_migration.rs::mark_operator_grants`): a row is `operator`
+when the newest audit row for its target is a `grant_create` by `route-admin` or
+`offline-cli`, written within a minute of the row's `created_at_ms`. Creating an
+existing tuple writes no audit row, so that newest row belongs to the row in the
+table. Without the exception, every permission made before the update would wait
+for the bus at each start. An existing `card_ref` is useful for
 display but not an operator or built-in exemption. A no-op install, including
 default seeding, does not overwrite provenance. Provenance classifies only saved
 lasting allows in the delayed-revoke domain. Denials, declared manifest grants,

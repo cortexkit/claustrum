@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    defaults::github_rule_set_for_release, AgentPolicy, Approval, Kind, PolicyError, RuleSet,
+    defaults::github_rule_set_for_release, matching::kinds_within_fallback, AgentPolicy, Approval,
+    Kind, PolicyError, RuleSet,
 };
 
 /// The signer accepts only the shipped release or an explicitly permitted reduction.
@@ -37,6 +38,15 @@ fn validate_narrowing(rules: &RuleSet, default: &RuleSet) -> Result<(), PolicyEr
     {
         return Err(PolicyError::RuleSetNotNarrowed);
     }
+    // The fallback also fits the paths of these kinds. If it stayed while one of them
+    // was removed or tightened, reads the owner meant to stop would still be sent.
+    if kinds.iter().any(|kind| kind.fallback)
+        && kinds_within_fallback(default)?
+            .into_iter()
+            .any(|kind| rules.kind(&kind.kind) != Some(kind))
+    {
+        return Err(PolicyError::NarrowedUnderFallback);
+    }
     Ok(())
 }
 
@@ -50,6 +60,7 @@ fn kind_is_narrower_or_equal(kind: &Kind, default: &Kind) -> bool {
         ownership,
         requests,
         consent,
+        fallback,
     } = kind;
     let safe_permissions = match (credential, &default.credential) {
         (None, None) => true,
@@ -66,6 +77,7 @@ fn kind_is_narrower_or_equal(kind: &Kind, default: &Kind) -> bool {
         && identity == &default.identity
         && ownership == &default.ownership
         && consent == &default.consent
+        && fallback == &default.fallback
         && safe_permissions
         && is_subsequence(requests, &default.requests, PartialEq::eq)
 }

@@ -26,6 +26,10 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // .github/workflows, the last bot reads that still needed a broad token.
 // Release 2026.12.6 adds a pull request review-comment list read. Listing a
 // PR's review comments was the one bot read a day that still needed a broad token.
+// Release 2026.12.7 adds one fallback kind for every other read inside the bot's own
+// repository. It is selectable but not the default: the services that read signed
+// policies refuse unknown members, so a policy carrying `fallback` would stop them.
+// Make it the default once those readers support the member.
 const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const GITHUB_DEFAULT_SHA256: &str =
     "6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515";
@@ -83,6 +87,11 @@ const GITHUB_RELEASES: &[Release] = &[
         release: GITHUB_DEFAULT_RELEASE,
         sha256: GITHUB_DEFAULT_SHA256,
         bytes: include_bytes!("../../policy-defaults/github-2026.12.6.json"),
+    },
+    Release {
+        release: "cortexkit-defaults-2026.12.7",
+        sha256: "9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b",
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.7.json"),
     },
 ];
 

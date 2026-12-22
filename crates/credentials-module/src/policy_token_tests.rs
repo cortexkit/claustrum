@@ -1430,6 +1430,48 @@ async fn policy_token_narrows_pull_request_files_to_one_repository_and_read_perm
     );
 }
 
+fn rules_with_fallback() -> credentials_core::agent_policy::RuleSet {
+    let bytes = include_bytes!("../../credentials-core/policy-defaults/github-2026.12.7.json");
+    let mut rules: Value = serde_json::from_slice(bytes).unwrap();
+    rules["source"] = json!({
+        "release": "cortexkit-defaults-2026.12.7",
+        "sha256": policy_sha256(bytes),
+    });
+    serde_json::from_value(rules).unwrap()
+}
+
+#[tokio::test]
+async fn policy_token_fallback_read_gets_exactly_the_seven_read_permissions() {
+    let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
+        *rules = rules_with_fallback();
+    });
+    let mut request = params();
+    request["kind"] = json!("github.repo.read_other");
+    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
+    let permissions = json!({
+        "actions":"read", "checks":"read", "contents":"read", "issues":"read",
+        "metadata":"read", "pull_requests":"read", "statuses":"read",
+    });
+    assert_eq!(result["repositories"], json!(["org/r"]));
+    assert_eq!(result["permissions"], permissions);
+    assert_eq!(
+        github.posts.lock().unwrap().as_slice(),
+        &[json!({"repositories":["r"],"permissions":permissions})]
+    );
+}
+
+#[tokio::test]
+async fn policy_token_fallback_read_is_refused_under_a_policy_without_the_kind() {
+    let (mut rig, github, _) = setup();
+    let mut request = params();
+    request["kind"] = json!("github.repo.read_other");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request).await,
+        refusal("not_found", "permanent")
+    );
+    github.counts(0, 0);
+}
+
 #[tokio::test]
 async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
     let (mut rig, github, _) = setup();
@@ -1451,6 +1493,7 @@ async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
         ownership: None,
         requests,
         consent: None,
+        fallback: false,
     });
     kinds.push(Kind {
         kind: "denied_read".into(),
@@ -1461,6 +1504,7 @@ async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
         ownership: None,
         requests: vec![],
         consent: None,
+        fallback: false,
     });
     let bytes = policy.canonical_bytes().unwrap();
     AgentPolicy::parse_canonical(&bytes).unwrap();

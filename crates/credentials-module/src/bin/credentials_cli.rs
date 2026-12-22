@@ -4558,6 +4558,7 @@ mod deposit_cli_tests {
         const SEVENTH_RELEASE: &str = "cortexkit-defaults-2026.12.4";
         const EIGHTH_RELEASE: &str = "cortexkit-defaults-2026.12.5";
         const NEW_RELEASE: &str = "cortexkit-defaults-2026.12.6";
+        const FALLBACK_RELEASE: &str = "cortexkit-defaults-2026.12.7";
         let root = root("policy-cli");
         let global = global(&root);
         let json_output = |args: &[&str]| {
@@ -4692,6 +4693,7 @@ mod deposit_cli_tests {
             SEVENTH_RELEASE,
             EIGHTH_RELEASE,
             NEW_RELEASE,
+            FALLBACK_RELEASE,
         ]
         .join(", ");
         assert!(
@@ -4702,7 +4704,15 @@ mod deposit_cli_tests {
         assert_eq!(tip(), before_unknown);
         assert_eq!(json_output(&["policy", "list"])["head"], 1);
 
+        let (text, with_fallback) = derive_policy("43", Some(FALLBACK_RELEASE));
+        let rules = &with_fallback.rule_sets["github"];
+        assert_eq!(rules.source.release, FALLBACK_RELEASE);
+        assert_eq!((rules.revision, rules.kinds.len()), (10, 60));
+        assert!(rules.kind("github.repo.read_other").unwrap().fallback);
+        assert_eq!(text.matches(r#""fallback":true"#).count(), 1);
+
         let (upgraded_text, upgraded) = derive_policy("43", Some(NEW_RELEASE));
+        assert!(!upgraded_text.contains(r#""fallback""#));
         let rules = &upgraded.rule_sets["github"];
         assert_eq!(rules.source.release, NEW_RELEASE);
         assert_eq!((rules.revision, rules.kinds.len()), (9, 59));

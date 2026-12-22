@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Additional, Approval, Class, Constraints, GraphqlRequest, Identity, Kind, Operation,
-    PolicyError, Predicate, Request, RuleSet,
+    PolicyError, Predicate, Request, RestRequest, RuleSet,
 };
 use crate::gh_manifest::MAX_MANIFEST_JSON_INTEGER;
 
@@ -16,6 +16,8 @@ const MAX_NAME_BYTES: usize = 255;
 const MAX_TAIL_BYTES: usize = 1024;
 const MAX_TAIL_PARAMETER_BYTES: usize = 32;
 const GRAPHQL_HOST: &str = "api.github.com";
+const FALLBACK_HOST: &str = "api.github.com";
+const FALLBACK_PATH_PREFIX: &str = "/repos/{owner}/{repo}/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Parameter {
@@ -293,6 +295,7 @@ impl<'a> Domain<'a> {
 
 struct RestMatch<'a> {
     kind: &'a str,
+    fallback: bool,
     path: Path<'a>,
     body: Domain<'a>,
     query: Domain<'a>,
@@ -308,6 +311,47 @@ fn equivalent_graphql_reads(
     }) && a.identity == b.identity
         && a.credential == b.credential
         && a_request.arguments == b_request.arguments
+}
+
+/// A repository read whose path ends in a tail, with no body rules.
+pub(super) fn is_fallback_request(request: &RestRequest) -> bool {
+    request.method == "GET"
+        && request.host == FALLBACK_HOST
+        && request.body.is_none()
+        && request.path.starts_with(FALLBACK_PATH_PREFIX)
+        && Path::parse(&request.path).is_ok_and(|path| path.tail)
+}
+
+/// The ordinary kinds with a path that the rule set's fallback kind also fits.
+/// Query and body rules are ignored: a request that breaks an ordinary kind's
+/// query rules can still be sent through the fallback.
+pub(super) fn kinds_within_fallback(rules: &RuleSet) -> Result<Vec<&Kind>, PolicyError> {
+    let Some(fallback) = rules.kinds.iter().find(|kind| kind.fallback) else {
+        return Ok(Vec::new());
+    };
+    let mut within = Vec::new();
+    for kind in rules.kinds.iter().filter(|kind| !kind.fallback) {
+        if shares_rest_path(kind, fallback)? {
+            within.push(kind);
+        }
+    }
+    Ok(within)
+}
+
+fn shares_rest_path(a: &Kind, b: &Kind) -> Result<bool, PolicyError> {
+    for left in &a.requests {
+        for right in &b.requests {
+            if let (Request::Rest(left), Request::Rest(right)) = (left, right) {
+                if left.method == right.method
+                    && left.host == right.host
+                    && Path::parse(&left.path)?.overlaps(&Path::parse(&right.path)?)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn graphql_signature(request: &GraphqlRequest) -> (Operation, BTreeSet<&str>) {
@@ -371,6 +415,7 @@ pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
                         .or_default()
                         .push(RestMatch {
                             kind: &kind.kind,
+                            fallback: kind.fallback,
                             path,
                             body,
                             query,
@@ -420,7 +465,10 @@ pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
     for entries in rest.values() {
         for (i, a) in entries.iter().enumerate() {
             for b in &entries[i + 1..] {
+                // A fallback kind takes only requests that no ordinary kind fits, so
+                // sharing requests with an ordinary kind is not ambiguous.
                 if a.kind != b.kind
+                    && a.fallback == b.fallback
                     && a.path.overlaps(&b.path)
                     && a.body.overlaps(&b.body)
                     && a.query.overlaps(&b.query)

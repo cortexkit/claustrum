@@ -121,7 +121,10 @@ For the first policy, derive uses the
 keep the head policy's rules unless `--rules-release` names an embedded release.
 For example, `--rules-release cortexkit-defaults-2026.12.6` derives a candidate
 with all rules from that release while keeping the head policy's bindings and
-identities. Review the candidate before approving it. The signer still accepts
+identities. `cortexkit-defaults-2026.12.7` is also available, but is not the default
+until every service that reads the signed policy supports its
+[fallback kind](wire-contract-v1.md#fallback-kind). Review the candidate before
+approving it. The signer still accepts
 policies that cite an earlier release and stay within its rules.
 
 Approve the exact canonical file before signing. The newest manifest must be unpaired

@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent_policy::{
-    github_default_rule_set, Class, Consent, Identity, AGENT_POLICY_SCHEMA_V1,
+    github_default_rule_set, github_rule_set_for_named_release, Class, Consent, Identity,
+    AGENT_POLICY_SCHEMA_V1,
 };
 
 fn with_shipped_default(edit: impl FnOnce(&mut RuleSet)) -> Result<(), PolicyError> {
@@ -120,6 +121,14 @@ fn signer_accepts_the_named_release_unchanged() {
     let current = github_default_rule_set().unwrap();
     assert_eq!((current.revision, current.kinds.len()), (9, 59));
     assert_eq!(validate_policy_with_rules(current), Ok(()));
+
+    let revision_ten = github_rule_set_for_release(
+        "cortexkit-defaults-2026.12.7",
+        "9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b",
+    )
+    .unwrap();
+    assert_eq!((revision_ten.revision, revision_ten.kinds.len()), (10, 60));
+    assert_eq!(validate_policy_with_rules(revision_ten), Ok(()));
 }
 
 #[test]
@@ -458,5 +467,107 @@ fn signer_refuses_adding_or_editing_actions() {
     assert_eq!(
         with_shipped_default(|rules| rules.actions.swap(0, 1)),
         Err(PolicyError::RuleSetNotNarrowed)
+    );
+}
+
+fn with_fallback_release(edit: impl FnOnce(&mut RuleSet)) -> Result<(), PolicyError> {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    edit(&mut rules);
+    validate_policy_with_rules(rules)
+}
+
+fn remove_kind(rules: &mut RuleSet, name: &str) {
+    let before = rules.kinds.len();
+    rules.kinds.retain(|kind| kind.kind != name);
+    assert_eq!(rules.kinds.len() + 1, before, "{name}");
+}
+
+const FALLBACK: &str = "github.repo.read_other";
+
+#[test]
+fn signer_accepts_the_fallback_release_and_removing_its_fallback() {
+    assert_eq!(with_fallback_release(|_| {}), Ok(()));
+    assert_eq!(
+        with_fallback_release(|rules| remove_kind(rules, FALLBACK)),
+        Ok(())
+    );
+    // Taking permissions away from the fallback itself leaves every other read alone.
+    assert_eq!(
+        with_fallback_release(|rules| {
+            let credential = kind_mut(rules, FALLBACK).credential.as_mut().unwrap();
+            credential.github_permissions.remove("actions").unwrap();
+        }),
+        Ok(())
+    );
+}
+
+#[test]
+fn signer_refuses_adding_or_removing_the_fallback_mark() {
+    // This read has the shape a fallback needs, so only narrowing can refuse the mark.
+    let mark = |rules: &mut RuleSet| kind_mut(rules, "github.git.matching_refs").fallback = true;
+    assert_eq!(
+        with_shipped_default(mark),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+    assert_eq!(
+        with_fallback_release(|rules| {
+            remove_kind(rules, FALLBACK);
+            mark(rules);
+        }),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+
+    let release = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    let mut unmarked = release.clone();
+    kind_mut(&mut unmarked, FALLBACK).fallback = false;
+    assert_eq!(
+        validate_narrowing(&unmarked, &release),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+}
+
+#[test]
+fn signer_refuses_narrowing_a_read_that_the_kept_fallback_also_fits() {
+    fn remove(rules: &mut RuleSet) {
+        remove_kind(rules, "github.pull_request.commits");
+    }
+    fn require_approval(rules: &mut RuleSet) {
+        kind_mut(rules, "github.pull_request.commits").approval = Approval::Once;
+    }
+    fn drop_permission(rules: &mut RuleSet) {
+        let kind = kind_mut(rules, "github.pull_request.commits");
+        let permissions = &mut kind.credential.as_mut().unwrap().github_permissions;
+        permissions.remove("contents").unwrap();
+    }
+    for (case, edit) in [
+        ("remove", remove as fn(&mut RuleSet)),
+        ("require approval", require_approval),
+        ("drop permission", drop_permission),
+    ] {
+        assert_eq!(
+            with_fallback_release(edit),
+            Err(PolicyError::NarrowedUnderFallback),
+            "{case}"
+        );
+        assert_eq!(
+            with_fallback_release(|rules| {
+                edit(rules);
+                remove_kind(rules, FALLBACK);
+            }),
+            Ok(()),
+            "{case} without the fallback"
+        );
+    }
+}
+
+#[test]
+fn signer_still_narrows_kinds_outside_the_fallback() {
+    assert_eq!(
+        with_fallback_release(|rules| {
+            kind_mut(rules, "add_issue_comment").approval = Approval::Once;
+            kind_mut(rules, "github.search.code").approval = Approval::Once;
+            remove_kind(rules, "github.repo.get");
+        }),
+        Ok(())
     );
 }

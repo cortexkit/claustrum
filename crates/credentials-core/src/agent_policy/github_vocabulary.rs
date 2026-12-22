@@ -419,7 +419,8 @@ fn require_read_effect_for_equivalent_kinds(
     definitions: &BTreeMap<&str, BTreeSet<&str>>,
     display: &BTreeMap<&str, (&str, Effect)>,
 ) -> Result<(), String> {
-    // RuleSet validation rejects REST overlap and only admits equivalent reads
+    // RuleSet validation rejects REST overlap, except with a fallback kind, which
+    // covers no request that fits another kind. It only admits equivalent reads
     // among distinct kinds with the same GraphQL signature. The vocabulary
     // must not label any member of an equivalent group a change or a send.
     let mut groups = BTreeMap::<_, BTreeSet<_>>::new();

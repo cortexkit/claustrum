@@ -49,6 +49,7 @@ pub enum PolicyError {
     UnknownDefaultRelease,
     UnknownDefaultDigest,
     RuleSetNotNarrowed,
+    NarrowedUnderFallback,
     InvalidHost,
     HostOrder,
     RedirectHostConflict,
@@ -61,6 +62,13 @@ pub enum PolicyError {
     InvalidPermissions,
     UnexpectedConsent,
     UndeclaredConsentField,
+    FallbackNotRead,
+    FallbackNeedsApproval,
+    FallbackHasConsent,
+    FallbackHasOwnership,
+    FallbackPermissionNotRead,
+    InvalidFallbackRequest,
+    MultipleFallbackKinds,
     MissingRequests,
     InvalidOwnershipReads,
     UnknownOwnershipRead,
@@ -333,6 +341,15 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Opti
     Option::deserialize(d)
 }
 
+// The mark is either absent or `true`, so `false` cannot become a second encoding of absence.
+fn only_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    if bool::deserialize(d)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("only true is allowed"))
+    }
+}
+
 // Omitting a member invokes its default; explicitly giving null does not.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
@@ -464,11 +481,15 @@ impl RuleSet {
 
         let mut kinds = BTreeMap::new();
         let mut uses_node_lookup = false;
+        let mut has_fallback = false;
         for kind in &self.kinds {
             if kinds.insert(kind.kind.as_str(), kind).is_some() {
                 return Err(DuplicateKind);
             }
             kind.validate()?;
+            if kind.fallback && std::mem::replace(&mut has_fallback, true) {
+                return Err(MultipleFallbackKinds);
+            }
             uses_node_lookup |= kind.requests.iter().any(|request| match request {
                 Request::Graphql(entry) => entry.predicates().any(|p| p == Predicate::NodeInScope),
                 Request::Rest(_) => false,
@@ -565,6 +586,13 @@ pub struct Kind {
     pub requests: Vec<Request>,
     #[serde(deserialize_with = "nullable")]
     pub consent: Option<Consent>,
+    /// This kind takes a request only when no other kind fits it.
+    #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub fallback: bool,
 }
 
 impl Kind {
@@ -575,6 +603,9 @@ impl Kind {
         }
         if self.kind == "node_repository" && !self.is_node_repository() {
             return Err(InvalidNodeRepository);
+        }
+        if self.fallback {
+            self.validate_fallback()?;
         }
         if self.class == Class::Denied {
             if !self.requests.is_empty()
@@ -608,6 +639,36 @@ impl Kind {
             return Err(UnexpectedConsent);
         }
         Ok(())
+    }
+
+    /// Signing skips the overlap check for a fallback kind, so it may only be
+    /// an unprompted read inside one repository.
+    fn validate_fallback(&self) -> Result<(), PolicyError> {
+        use PolicyError::*;
+        if self.class != Class::Read {
+            return Err(FallbackNotRead);
+        }
+        if self.approval != Approval::None {
+            return Err(FallbackNeedsApproval);
+        }
+        if self.consent.is_some() {
+            return Err(FallbackHasConsent);
+        }
+        if self.ownership.is_some() {
+            return Err(FallbackHasOwnership);
+        }
+        if !self.credential.as_ref().is_some_and(|credential| {
+            credential
+                .github_permissions
+                .values()
+                .all(|level| level == "read")
+        }) {
+            return Err(FallbackPermissionNotRead);
+        }
+        match self.requests.as_slice() {
+            [Request::Rest(request)] if matching::is_fallback_request(request) => Ok(()),
+            _ => Err(InvalidFallbackRequest),
+        }
     }
 
     fn is_node_repository(&self) -> bool {

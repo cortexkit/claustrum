@@ -8910,6 +8910,7 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
+| 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
 | 8 (still accepted) | `cortexkit-defaults-2026.12.5` | `github-2026.12.5.json` | `19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803` | 58 |
 | 7 (still accepted) | `cortexkit-defaults-2026.12.4` | `github-2026.12.4.json` | `c991bf642ae9751ccbfef499d6d4fee7fc9931cb28565308d5228b2151f22c21` | 56 |
@@ -8949,12 +8950,24 @@ a broad token. Release `cortexkit-defaults-2026.12.6` adds
 `GET /repos/{owner}/{repo}/pulls/{number}/comments` with optional `direction`,
 `page`, `per_page`, `since`, and `sort` parameters. It grants only
 `pull_requests: read`: listing a PR's review comments was the one bot read a day
-that still needed a broad token. Policies that cite an earlier release are
-still checked against its unchanged rules.
+that still needed a broad token. Release `cortexkit-defaults-2026.12.7` adds
+`github.repo.read_other`, a [fallback kind](#fallback-kind) for
+`GET /repos/{owner}/{repo}/{path*}` with any query, because every new read path had
+needed its own kind and a newly signed policy. It grants `actions`, `checks`,
+`contents`, `issues`, `metadata`, `pull_requests` and `statuses` at `read`. It is
+not the default yet, because policy readers that do not know the `fallback` member
+refuse the whole policy. Policies that cite an earlier release are still checked
+against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
 → `read`), or remove request alternatives. Other changes are refused as narrowing.
+Narrowing may remove the fallback kind, but it may not add the `fallback` member to
+a kind or remove it from one. While a policy keeps the fallback kind, every kind of
+the release with the same method and host and a path the fallback also fits must be
+present and unchanged; otherwise the signer refuses it as `NarrowedUnderFallback`.
+Without this rule, a read the owner removed or set to `once` could still be sent
+through the fallback. To narrow one of those reads, remove the fallback kind too.
 
 `hosts` and `redirect_hosts` are sorted, unique and disjoint arrays of exact lowercase
 DNS names. Each has at least two labels, each of 1–63 ASCII lowercase letters, digits
@@ -8963,7 +8976,9 @@ wildcards and IP literals are refused. Redirect hosts are for GET requests only 
 never receive a credential.
 
 A kind has the required members `kind` (a unique non-empty name), `class`, `approval`,
-`identity`, `credential`, `ownership`, `requests` and `consent`.
+`identity`, `credential`, `ownership`, `requests` and `consent`. It may also have
+`fallback`, whose only legal value is `true`. A kind without the member is an
+ordinary kind.
 
 - `class` is `read`, `speech`, `operator` or `denied`. `approval` is `none` or
   `once`; `operator` requires `once`. A `denied` kind only names a refusal, so it
@@ -8991,6 +9006,22 @@ non-denied kind. At least one leg is required. An action derives its class (the
 highest of `read` < `speech` < `operator`) and approval (the stricter of `none` and
 `once`) from all its legs, including optional ones. These values are not stored on
 the action.
+
+### Fallback kind
+
+A kind with `"fallback": true` takes a request only when no ordinary kind fits it. A
+rule set has at most one. It must have class `read`, approval `none`, null `ownership`
+and `consent`, and a credential whose permissions are all `read`. Its `requests` holds
+exactly one entry: a REST `GET` at `api.github.com` without `body`, whose path starts
+with `/repos/{owner}/{repo}/` and ends in a tail parameter.
+
+The enforcer tries the ordinary kinds first. If a request's path fits an ordinary
+kind but its query does not, the fallback takes the request. There is one exception:
+if the method, host and path fit an ordinary kind that the policy denies, or one
+whose approval is not `none`, the enforcer refuses the request and must not use the
+fallback, whatever the query is. The signer already refuses policies that would need
+this exception, so it is a second line of defense. The vault itself never matches a
+request to a kind: its callers name the kind.
 
 ### REST and GraphQL request alternatives
 
@@ -9068,7 +9099,8 @@ predicates. Its permission map is exactly `metadata: read`, `issues: read` and
 whole repository list, so the enforcer can query `repository { nameWithOwner }`
 before it knows the repository.
 
-The signer refuses overlap between distinct kinds. REST alternatives overlap when
+The signer refuses overlap between distinct kinds, except between the
+[fallback kind](#fallback-kind) and an ordinary kind. REST alternatives overlap when
 their methods and hosts agree, there is a normalized path both templates can match,
 and no body or query constraint makes the pair disjoint. Path overlap compares
 literal equality, whether a literal satisfies a type, or whether two types share a
@@ -9080,8 +9112,9 @@ from distinct kinds overlap when their operation and exact root field sets agree
 unless their kinds are equivalent for that request. Equivalent kinds must both
 be class `read`, approval `none`, and have null ownership. Their identities,
 credentials and argument predicates must be identical. Argument predicates do
-not otherwise make alternatives disjoint. No match, or multiple matches that
-are not equivalent, is a denial at enforcement time. Equivalent matches do not
+not otherwise make alternatives disjoint. If no ordinary kind matches, the enforcer
+tries the fallback kind, if the policy has one. No match, or multiple matches among
+ordinary kinds that are not equivalent, is a denial at enforcement time. Equivalent matches do not
 change the partner call's resource rules for a named kind.
 
 ### Bindings and signing-time checks

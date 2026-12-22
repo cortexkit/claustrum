@@ -843,6 +843,205 @@ fn overlap_rejects_unrestricted_edit_copy_but_allows_close() {
     assert_eq!(parse(&doc), Err(PolicyError::RequestOverlap));
 }
 
+fn fallback_kind() -> Value {
+    json!({
+        "kind":"other_reads", "class":"read", "approval":"none", "identity":"agent",
+        "credential":{"github_permissions":{"contents":"read","issues":"read"}},
+        "requests":[{"rest":{"method":"GET","host":"api.github.com",
+            "path":"/repos/{owner}/{repo}/{path*}"}}],
+        "ownership":null, "consent":null, "fallback":true
+    })
+}
+
+fn issue_read() -> Value {
+    let mut kind = fallback_kind();
+    kind.as_object_mut().unwrap().remove("fallback");
+    kind["kind"] = json!("read_issue");
+    kind["requests"][0]["rest"]["path"] = json!("/repos/{owner}/{repo}/issues/{number}");
+    kind
+}
+
+fn parse_with(kinds: impl IntoIterator<Item = Value>) -> Result<AgentPolicy, PolicyError> {
+    let mut doc = sample();
+    doc["rule_sets"]["github"]["kinds"]
+        .as_array_mut()
+        .unwrap()
+        .extend(kinds);
+    parse(&doc)
+}
+
+#[test]
+fn fallback_kind_may_overlap_ordinary_kinds_and_round_trips() {
+    let policy = parse_with([issue_read(), fallback_kind()]).unwrap();
+    let marked: Vec<_> = policy.rule_sets["github"]
+        .kinds
+        .iter()
+        .filter(|kind| kind.fallback)
+        .map(|kind| kind.kind.as_str())
+        .collect();
+    assert_eq!(marked, ["other_reads"]);
+    let bytes = policy.canonical_bytes().unwrap();
+    assert_eq!(AgentPolicy::parse_canonical(&bytes).unwrap(), policy);
+
+    let mut deeper = fallback_kind();
+    deeper["requests"][0]["rest"]["path"] = json!("/repos/{owner}/{repo}/contents/{path*}");
+    assert!(parse_with([deeper]).is_ok());
+}
+
+#[test]
+fn fallback_does_not_hide_an_overlap_between_ordinary_kinds() {
+    let mut unmarked = fallback_kind();
+    unmarked.as_object_mut().unwrap().remove("fallback");
+    assert_eq!(
+        parse_with([issue_read(), unmarked]).unwrap_err(),
+        PolicyError::RequestOverlap
+    );
+    let mut copy = issue_read();
+    copy["kind"] = json!("read_issue_copy");
+    assert_eq!(
+        parse_with([issue_read(), copy, fallback_kind()]).unwrap_err(),
+        PolicyError::RequestOverlap
+    );
+}
+
+#[test]
+fn rule_set_has_at_most_one_fallback() {
+    let mut second = fallback_kind();
+    second["kind"] = json!("more_reads");
+    second["requests"][0]["rest"]["path"] = json!("/repos/{owner}/{repo}/contents/{path*}");
+    assert_eq!(
+        parse_with([fallback_kind(), second]).unwrap_err(),
+        PolicyError::MultipleFallbackKinds
+    );
+}
+
+#[test]
+fn fallback_mark_is_true_or_absent() {
+    for value in [json!(false), Value::Null, json!("true"), json!(1)] {
+        for mut kind in [fallback_kind(), issue_read()] {
+            kind["fallback"] = value.clone();
+            assert_eq!(
+                parse_with([kind]).unwrap_err(),
+                PolicyError::InvalidShape,
+                "{value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fallback_kind_is_only_an_unprompted_repository_read() {
+    use PolicyError::*;
+    let operator = |kind: &mut Value| {
+        kind["class"] = json!("operator");
+        kind["approval"] = json!("once");
+    };
+    let denied = |kind: &mut Value| {
+        kind["class"] = json!("denied");
+        kind["credential"] = Value::Null;
+        kind["requests"] = json!([]);
+    };
+    let anonymous = |kind: &mut Value| {
+        kind["identity"] = json!("anonymous");
+        kind["credential"] = Value::Null;
+    };
+    let second_request = |kind: &mut Value| {
+        let mut more = kind["requests"][0].clone();
+        more["rest"]["path"] = json!("/repos/{owner}/{repo}/contents/{path*}");
+        kind["requests"].as_array_mut().unwrap().push(more);
+    };
+    type Edit<'a> = &'a dyn Fn(&mut Value);
+    let cases: &[(&str, Edit<'_>, PolicyError)] = &[
+        ("speech", &|k| k["class"] = json!("speech"), FallbackNotRead),
+        ("operator", &operator, FallbackNotRead),
+        ("denied", &denied, FallbackNotRead),
+        (
+            "approval",
+            &|k| k["approval"] = json!("once"),
+            FallbackNeedsApproval,
+        ),
+        (
+            "consent",
+            &|k| k["consent"] = json!({"fields":["repo"]}),
+            FallbackHasConsent,
+        ),
+        (
+            "ownership",
+            &|k| k["ownership"] = json!({"check":"own_issue","reads":["read_issue"]}),
+            FallbackHasOwnership,
+        ),
+        (
+            "write permission",
+            &|k| k["credential"]["github_permissions"]["issues"] = json!("write"),
+            FallbackPermissionNotRead,
+        ),
+        (
+            "admin permission",
+            &|k| k["credential"]["github_permissions"]["issues"] = json!("admin"),
+            FallbackPermissionNotRead,
+        ),
+        (
+            "no credential",
+            &|k| k["credential"] = Value::Null,
+            FallbackPermissionNotRead,
+        ),
+        ("anonymous", &anonymous, FallbackPermissionNotRead),
+        (
+            "no request",
+            &|k| k["requests"] = json!([]),
+            InvalidFallbackRequest,
+        ),
+        ("two requests", &second_request, InvalidFallbackRequest),
+        (
+            "GraphQL",
+            &|k| k["requests"] = json!([{"graphql":{"operation":"query","fields":["repository"]}}]),
+            InvalidFallbackRequest,
+        ),
+        (
+            "method",
+            &|k| k["requests"][0]["rest"]["method"] = json!("HEAD"),
+            InvalidFallbackRequest,
+        ),
+        (
+            "host",
+            &|k| k["requests"][0]["rest"]["host"] = json!("uploads.github.com"),
+            InvalidFallbackRequest,
+        ),
+        (
+            "body",
+            &|k| k["requests"][0]["rest"]["body"] = json!({}),
+            InvalidFallbackRequest,
+        ),
+    ];
+    for (case, edit, expected) in cases {
+        let mut kind = fallback_kind();
+        edit(&mut kind);
+        assert_eq!(
+            parse_with([issue_read(), kind]).unwrap_err(),
+            *expected,
+            "{case}"
+        );
+    }
+    for path in [
+        "/repos/{owner}/{repo}",
+        "/repos/{owner}/{repo}/{name}",
+        "/repos/{owner}/{repo}/{path*}/x",
+        "/repos/{repo}/{owner}/{path*}",
+        "/repos/{owner}/r/{path*}",
+        "/repos/{path*}",
+        "/{path*}",
+        "/orgs/{owner}/{repo}/{path*}",
+    ] {
+        let mut kind = fallback_kind();
+        kind["requests"][0]["rest"]["path"] = json!(path);
+        assert_eq!(
+            parse_with([kind]).unwrap_err(),
+            InvalidFallbackRequest,
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn graphql_overlap_uses_exact_set_not_order_or_predicates() {
     let mut doc = sample();

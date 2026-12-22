@@ -408,7 +408,8 @@ jobs:
         if: runner.os != 'Windows'
         # Leave about twice the time of the slowest healthy platform's full job.
         timeout-minutes: 75
-        run: cargo test --locked --workspace --all-targets
+        # One run names every failing test, not only those in the first failing target.
+        run: cargo test --locked --no-fail-fast --workspace --all-targets
 
       - name: Client without transport
         if: runner.os != 'Windows'

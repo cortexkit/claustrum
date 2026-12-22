@@ -137,7 +137,7 @@ windows_ci
             "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features",
             "kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam",
             "--", "-D", "warnings"])
-        self.assertEqual(commands["Test"], ["cargo", "test", "--locked", "--workspace", "--all-targets"])
+        self.assertEqual(commands["Test"], ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"])
         self.assertEqual(commands["Windows Credential Manager round trips"], [
             "env", "CK_NATIVE_STORE_TESTS=1", "cargo", "test", "--locked", "--workspace",
             "--test", "native_store", "--", "--ignored", "--nocapture", "--test-threads=1"])
@@ -157,16 +157,16 @@ windows_ci
 
     def test_windows_ci_shards_partition_only_the_all_targets_test(self):
         full = self.windows_rows(github="true", forced="")
-        full_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--workspace", "--all-targets"]
+        full_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"]
         self.assertEqual(full.count(full_test), 1)
         core = self.windows_rows(github="true", forced="", shard="core")
-        core_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--workspace",
+        core_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace",
                      "--exclude", "credentials-module", "--features", "credentials-core/test-support", "--all-targets"]
         self.assertEqual(core, [core_test if row == full_test else row for row in full])
         module = self.windows_rows(github="true", forced="", shard="module")
         self.assertEqual(module, [
             ["check", "Windows setup", "python3", "scripts/windows-setup.py"],
-            ["expect", "1", "Test", "cargo", "test", "--locked", "-p", "credentials-module", "--all-targets"],
+            ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "-p", "credentials-module", "--all-targets"],
         ])
 
     def test_windows_ci_refuses_invalid_or_offline_shards_before_running_checks(self):

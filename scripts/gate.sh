@@ -383,7 +383,7 @@ assert_floor_not_lowered() {
 # the floor below its merge target. The history of each raise is in git log.
 linux_tests() {
 run_expect 1644 "workspace unit + integration" \
-  cargo test --locked --workspace --features credentials-core/test-support
+  cargo test --locked --no-fail-fast --workspace --features credentials-core/test-support
 
 case "$(uname -s)" in
   Linux)

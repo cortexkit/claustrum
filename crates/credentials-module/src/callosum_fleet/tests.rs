@@ -2751,7 +2751,11 @@ impl HeldKeybook {
     }
 
     async fn read(&mut self) -> tokio::sync::oneshot::Sender<Option<Value>> {
-        self.reads.recv().await.expect("carrier stopped")
+        // Virtual time: a carrier that never asks again fails here instead of hanging.
+        tokio::time::timeout(Duration::from_secs(3600), self.reads.recv())
+            .await
+            .expect("the carrier did not ask for the KeyBook")
+            .expect("carrier stopped")
     }
 }
 

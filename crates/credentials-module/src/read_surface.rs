@@ -6294,6 +6294,7 @@ mod error_class_tests {
             },
             StoreOpError::InvalidPrincipal,
             StoreOpError::HubAudienceReserved,
+            StoreOpError::BackupAudienceReserved,
             StoreOpError::EnrollmentNameHasGrants {
                 name: String::new(),
             },

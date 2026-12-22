@@ -626,8 +626,8 @@ sys.exit(101)
         workflow = text('.github/workflows/release.yml')
         self.assertNotIn('cargo update', workflow)
         build = self.release_step('Build release binaries')['run']
-        self.assertIn('cargo build --locked', build)
-        self.assertIn('cargo zigbuild --locked', build)
+        for command in ('build', 'zigbuild'):
+            self.assertIn(f'cargo {command} --config target/release-paths.toml --locked', build)
 
     def test_release_assets_use_only_the_ancestry_checked_commit(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
@@ -769,14 +769,21 @@ sys.exit(101)
         build = self.release_step('Build release binaries')
         entries = json.loads(self.release_matrix())['include']
         self.executable('cargo', 'printf "%s\\n" "$@"')
+        self.executable('rustc', 'if [ "$1" = --print ]; then echo /toolchain; else echo "host: $TEST_HOST"; fi')
         for entry in entries:
             platform = entry['platform']
             os_name = {'linux': 'Linux', 'darwin': 'macOS', 'windows': 'Windows'}[platform.split('-')[0]]
             target = entry.get('rust_target', '')
             with self.subTest(platform=platform):
-                result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target))
+                result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target,
+                                                               TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
                 self.assertEqual(result.returncode, 0, result.stdout)
-                expected = ['zigbuild', '--locked', '--release', '--target', f'{target}.2.28'] if os_name == 'Linux' else ['build', '--locked', '--release']
+                config = ['--config', 'target/release-paths.toml']
+                # Without the static runtime the Windows programs need Microsoft's installed.
+                written = (ROOT / config[1]).read_text()
+                self.assertEqual('+crt-static' in written, os_name == 'Windows')
+                self.assertIn('--remap-path-prefix=/toolchain=/rust', written)
+                expected = ['zigbuild', *config, '--locked', '--release', '--target', f'{target}.2.28'] if os_name == 'Linux' else ['build', *config, '--locked', '--release']
                 self.assertEqual(result.stdout.splitlines(), expected + ['--bin', 'ck-claustrum', '--bin', 'ck-auth'])
 
     def test_release_checks_both_linux_binaries_before_any_asset_upload(self):

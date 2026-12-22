@@ -1,8 +1,9 @@
 //! Signed fleet-record fixtures for tests in the vault and its carrier.
 
+pub use cingulate_grant::Decision;
 use cingulate_grant::{
-    Action, Decision, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput,
-    Subject, SubjectKind,
+    Action, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput, Subject,
+    SubjectKind,
 };
 use cortexkit_fleet_records::{self as records, Cancel, Computers, KeyBook, Record, Signer};
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};

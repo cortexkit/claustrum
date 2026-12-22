@@ -10,7 +10,7 @@ use credentials_core::{
         fleet_records::VerifiedHead, BotGrantProposalOutcome, GhManifestProposalInput,
         GhManifestSource, GhManifestVersion,
     },
-    test_support::fleet_records::{bot_row, grant, grant_input},
+    test_support::fleet_records::{bot_row, grant, grant_input, Decision},
 };
 
 #[path = "../fixtures/grant-subject-names-v1/check.rs"]
@@ -69,6 +69,8 @@ async fn migration_fixture() -> Fixture {
     }
     let id = format!("{:032x}", 1);
     let mut input = grant_input(id.clone(), MIGRATION_MACHINE);
+    // The migration card asks the person to keep what the bots can already do.
+    input.decision = Decision::KeepExisting;
     input.rows = [
         (AGENTS[0], ONE.1, "example-org/demo"),
         (AGENTS[0], ONE.1, "example-org/site"),

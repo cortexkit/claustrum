@@ -1188,7 +1188,7 @@ Use `--clear` instead of `--basis` to return to Model Catalog's rules. Only a
 saved API key or gateway can have an override. The vault drops the override if
 the credential is removed and created again. After an online `ck auth put`
 creates a company gateway key, if Model Catalog proves no model uses that
-vendor's gateway plane yet, the CLI adds a `Note:` on stderr explaining that the
+vendor's gateway keys yet, the CLI adds a `Note:` on stderr explaining that the
 key has no effect until the model list supports it; offline puts, a covered
 vendor, an uncertain or unanswered Model Catalog, and key rotations never add
 that note.

@@ -106,6 +106,7 @@ pub enum RecoveryRowError {
     Unreadable,
     MissingPending,
     Seal,
+    FleetRevokeIntegrity,
     Store(StoreOpError),
 }
 
@@ -115,6 +116,7 @@ impl fmt::Display for RecoveryRowError {
             Self::Unreadable => f.write_str("recovery key row is unreadable"),
             Self::MissingPending => f.write_str("no pending recovery key change"),
             Self::Seal => f.write_str("cannot seal recovery key row"),
+            Self::FleetRevokeIntegrity => f.write_str("store_integrity"),
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -300,8 +302,15 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
     }
 
     pub(crate) fn reset_fleet_records(&self, restored_at_ms: i64) -> Result<(), RecoveryRowError> {
-        crate::store::fleet_records::discard_for_recovery(self.tx, restored_at_ms)?;
-        Ok(())
+        crate::store::fleet_records::discard_for_recovery(self.tx, restored_at_ms).map_err(|error| {
+            if matches!(&error, rusqlite::Error::FromSqlConversionFailure(_, _, cause)
+                if matches!(cause.downcast_ref::<RecoveryRowError>(), Some(RecoveryRowError::FleetRevokeIntegrity)))
+            {
+                RecoveryRowError::FleetRevokeIntegrity
+            } else {
+                error.into()
+            }
+        })
     }
 
     /// Stage a create, replace or import before publishing its master-key wrap.

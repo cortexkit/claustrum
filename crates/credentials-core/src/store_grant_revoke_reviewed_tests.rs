@@ -2,6 +2,9 @@ use super::*;
 use cortexkit_fleet_records::{fingerprint, Cancel, Record};
 use serde_json::json;
 
+#[path = "store_grant_revoke_recovery_tests.rs"]
+mod proof_recovery;
+
 const GRANT: &str = "00000000000000000000000000000001";
 const SIBLING: &str = "00000000000000000000000000000002";
 const OTHER_FLEET: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

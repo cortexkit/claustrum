@@ -69,7 +69,9 @@ impl EncryptedStore {
             .map_err(Into::into)
     }
 
-    /// A late queue reply must not overwrite a signed delivery or a fleet-change refusal.
+    /// Only a still-unsent intent can use a queue reply. After a machine or fleet
+    /// change, local outbox admission alone cannot confirm signing; a verified
+    /// delivery can still supply proof without reopening the intent.
     pub fn finish_local_fleet_revoke(
         &self,
         record_id: &str,
@@ -81,7 +83,11 @@ impl EncryptedStore {
         };
         self.fenced_write(|tx| {
             tx.execute(
-                "UPDATE fleet_local_revoke_intents SET state = ?2
+                "UPDATE fleet_local_revoke_intents SET state = ?2,
+                   accepted_record_digest = CASE WHEN kind = 'reviewed' AND ?2 = 'accepted'
+                     THEN COALESCE(accepted_record_digest, record_digest) ELSE accepted_record_digest END,
+                   refusal_cause = CASE WHEN kind = 'reviewed' AND ?2 = 'refused'
+                     THEN COALESCE(refusal_cause, 'signer_refused') ELSE refusal_cause END
                  WHERE record_id = ?1 AND state = 'unsent'",
                 params![record_id, state],
             )?;
@@ -209,9 +215,13 @@ impl FleetRecordTransaction<'_, '_> {
         let pair = self
             .tx
             .query_row(
-                "UPDATE fleet_local_revoke_intents SET state = 'signed'
-             WHERE record_id = ?1 AND record = ?2 AND state IN ('unsent', 'accepted')
-             RETURNING grant_id, row_key, fleet_id, kind",
+                "UPDATE fleet_local_revoke_intents SET
+                 state = CASE WHEN state = 'refused' THEN state ELSE 'signed' END,
+                 accepted_record_digest = CASE WHEN kind = 'reviewed'
+                   THEN COALESCE(accepted_record_digest, record_digest) ELSE accepted_record_digest END
+             WHERE record_id = ?1 AND record = ?2 AND (state IN ('unsent', 'accepted')
+                 OR (state = 'refused' AND kind = 'reviewed' AND accepted_record_digest IS NULL))
+             RETURNING grant_id, row_key, fleet_id, kind, state",
                 params![record_id, canonical],
                 |row| {
                     Ok((
@@ -219,11 +229,17 @@ impl FleetRecordTransaction<'_, '_> {
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
                     ))
                 },
             )
             .optional()?;
-        if let Some((grant_id, row_key, fleet, kind)) = pair {
+        if let Some((grant_id, row_key, fleet, kind, state)) = pair {
+            // Verified delivery can prove admission even after a refusal. It does not
+            // reopen the intent or run the narrowing cleanup for a refused intent.
+            if state == "refused" {
+                return Ok(());
+            }
             // A signed intent can discharge its own narrowing, but cannot undo
             // another application's narrowing of a still-accepted pair.
             self.tx.execute(
@@ -406,9 +422,12 @@ impl FleetRecordTransaction<'_, '_> {
             [machine],
         )?;
         self.tx.execute(
-            "UPDATE fleet_local_revoke_intents SET state = 'refused'
+            "UPDATE fleet_local_revoke_intents SET state = 'refused',
+               refusal_cause = CASE WHEN kind = 'reviewed' THEN COALESCE(refusal_cause,
+                   CASE WHEN fleet_id != ?2 THEN 'fleet_changed' ELSE 'machine_changed' END)
+                 ELSE refusal_cause END
              WHERE machine_id != ?1 AND state IN ('unsent', 'accepted')",
-            [machine],
+            params![machine, fleet],
         )?;
         Ok(())
     }

@@ -129,7 +129,7 @@ async fn settle(
         .unwrap()
 }
 
-fn recover(
+pub(super) fn recover(
     dir: &TestTempDir,
     descriptor: &StorageDescriptor,
     store: EncryptedStore,

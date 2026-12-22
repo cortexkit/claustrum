@@ -141,18 +141,16 @@ impl StoredIntent {
         })
     }
 
-    /// Proof takes precedence over a later refusal. An applied fleet removal stores
-    /// the digest of the signed record. If the record names a different computer,
-    /// the store keeps the verified bytes without applying the removal.
-    fn evidence(&self, tx: &Transaction<'_>) -> rusqlite::Result<Evidence> {
+    /// Proof takes precedence over a later refusal. A queue receipt or exact-byte
+    /// signed delivery records the digest on the intent. Off-target verification
+    /// instead keeps the exact bytes without applying the removal.
+    pub(super) fn evidence(&self, tx: &Transaction<'_>) -> rusqlite::Result<Evidence> {
         let digest = self.digest.as_deref().ok_or_else(invalid_stored_value)?;
         let id = &self.reference.record_id;
         let proved = self.accepted_digest.is_some()
-            || self.state == "accepted"
+            || matches!(self.state.as_str(), "accepted" | "signed")
             || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fleet_record_removals
-                WHERE fleet_id = ?1 AND revoke_id = ?2 AND record_digest = ?3)
-                OR EXISTS(SELECT 1 FROM fleet_secret_off_target_revokes
+                "SELECT EXISTS(SELECT 1 FROM fleet_secret_off_target_revokes
                 WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4)",
                 params![self.reference.fleet_id, id, digest, self.record],
                 |row| row.get::<_, bool>(0),

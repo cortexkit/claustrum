@@ -25,7 +25,7 @@ pub(super) fn apply(
     now: i64,
 ) -> rusqlite::Result<Option<LocalMutation>> {
     let records = FleetRecordTransaction::for_read(tx, store);
-    let matching = matching_records(&records, target)?;
+    let matching = matching_records(tx, target)?;
     let intents = StoredIntent::for_pair(tx, target.grant_id, target.row_key)?;
     let Some(machine) = machine.filter(|machine| !machine.is_empty()) else {
         return Ok(None);
@@ -109,10 +109,9 @@ pub(super) fn apply(
 /// Verify linkage separately from each intent's own bytes. Another revoke ID can
 /// reuse this intent, so its issue time need not be the application's apply time.
 pub(super) fn validate_pending(
-    store: &EncryptedStore,
     tx: &Transaction<'_>,
     request: &GrantRevokeRequest<'_>,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<StoredIntent> {
     let target = request.fleet.as_ref().ok_or_else(invalid_stored_value)?;
     let (id, fleet, bound, issued, scope): (String, String, String, u64, String) = tx.query_row(
         "SELECT intent_record_id, intent_fleet_id, bound_fleet_id, intent_issued_at_ms, computers
@@ -129,8 +128,7 @@ pub(super) fn validate_pending(
         },
     )?;
     let scope: Computers = serde_json::from_str(&scope).map_err(|_| invalid_stored_value())?;
-    let records = FleetRecordTransaction::for_read(tx, store);
-    let matching = matching_records(&records, target)?;
+    let matching = matching_records(tx, target)?;
     let grant = matching
         .iter()
         .find(|grant| grant.fleet_id == fleet)
@@ -157,14 +155,15 @@ pub(super) fn validate_pending(
     {
         return Err(invalid_stored_value());
     }
-    Ok(())
+    Ok(intent)
 }
 
 fn matching_records(
-    records: &FleetRecordTransaction<'_, '_>,
+    tx: &Transaction<'_>,
     target: &ReviewedGrantRevoke<'_>,
 ) -> rusqlite::Result<Vec<AcceptedGrant>> {
-    let mut grants = records.accepted_revoke_pair(target.grant_id, target.row_key)?;
+    let mut grants =
+        FleetRecordTransaction::accepted_revoke_pair(tx, target.grant_id, target.row_key)?;
     for grant in &grants {
         if !matches!(&grant.computers, Computers::Listed(ids) if !ids.is_empty())
             || grant.rows.iter().any(|row| {

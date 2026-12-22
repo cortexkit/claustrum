@@ -179,9 +179,19 @@ impl AuthenticatedRecovery {
                 }
                 Ok(())
             })
-            .map_err(|_| PreflightError::StoreUnreadable)?;
+            .map_err(recovery_commit_error)?;
         Ok((store, self.master_key, adoption))
     }
+}
+
+fn recovery_commit_error(error: RecoveryRowError) -> PreflightError {
+    if matches!(error, RecoveryRowError::FleetRevokeIntegrity) {
+        tracing::warn!(
+            category = "store_integrity",
+            "recovery could not validate pending revoke evidence"
+        );
+    }
+    PreflightError::StoreUnreadable
 }
 
 fn was_superseded(conn: &Connection, id: &str) -> rusqlite::Result<bool> {

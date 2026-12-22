@@ -262,10 +262,8 @@ impl EncryptedStore {
                         if existing.as_ref().is_some_and(|row| row.has_intent)
                             && matches!(outcome, RevokeOutcome::Revoked | RevokeOutcome::NotFound)
                         {
-                            return Ok(reviewed_result(reviewed::validate_pending(
-                                self, tx, request,
-                            ))?
-                            .map(|()| AwaitingProof));
+                            return Ok(reviewed_result(reviewed::validate_pending(tx, request))?
+                                .map(|_| AwaitingProof));
                         }
                         return Ok(Err(StoreIntegrity));
                     };
@@ -432,15 +430,30 @@ impl GrantRevokeRequest<'_> {
                 Some(Evidence::Failure(failure)) => (None, Some(failure)),
                 None => (None, None),
             };
-        let bytes = serde_json::to_vec(&ConfirmationBody {
-            revoke_id: self.revoke_id,
-            grant_id: self.grant_id,
-            outcome: mutation.outcome,
-            applied_at_ms,
-            fleet_revoke,
-            fleet_error,
-        })
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let confirmation = self.write_confirmation(
+            tx,
+            ConfirmationBody {
+                revoke_id: self.revoke_id,
+                grant_id: self.grant_id,
+                outcome: mutation.outcome,
+                applied_at_ms,
+                fleet_revoke,
+                fleet_error,
+            },
+            mutation.bound_fleet.as_deref(),
+            generation,
+        )?;
+        Ok(GrantRevokeApplication::Confirmed(confirmation))
+    }
+
+    fn write_confirmation(
+        &self,
+        tx: &Transaction<'_>,
+        body: ConfirmationBody<'_>,
+        bound_fleet: Option<&str>,
+        generation: i64,
+    ) -> rusqlite::Result<RevokeConfirmation> {
+        let bytes = serde_json::to_vec(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
         // The serialized tuple keeps opaque fields distinct, even if they contain separators.
         let identity = serde_json::to_vec(&(
             self.account,
@@ -450,7 +463,7 @@ impl GrantRevokeRequest<'_> {
             self.requested_at_ms,
             self.granted_at_ms,
             &self.fleet,
-            &mutation.bound_fleet,
+            bound_fleet,
             generation,
         ))
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -460,10 +473,7 @@ impl GrantRevokeRequest<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![self.account, self.revoke_id, generation, publish_id, bytes],
         )?;
-        Ok(GrantRevokeApplication::Confirmed(RevokeConfirmation {
-            publish_id,
-            bytes,
-        }))
+        Ok(RevokeConfirmation { publish_id, bytes })
     }
 }
 
@@ -471,6 +481,9 @@ impl GrantRevokeRequest<'_> {
 mod fleet;
 #[path = "store_grant_revoke_intents.rs"]
 mod intents;
+#[path = "store_grant_revoke_recovery.rs"]
+mod recovery;
+pub(super) use recovery::finalize_before_recovery;
 #[path = "store_grant_revoke_reviewed.rs"]
 mod reviewed;
 

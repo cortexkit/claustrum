@@ -1,5 +1,5 @@
 use cortexkit_fleet_records::{result::State, Cancel, Computers, Kind, Revoke, Signer};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -232,16 +232,17 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub fn accepted_grants(&self, fleet_id: &str) -> rusqlite::Result<Vec<AcceptedGrant>> {
-        self.read_accepted_grants("fleet_id = ?1 ORDER BY grant_id", [fleet_id])
+        Self::read_accepted_grants(self.tx, "fleet_id = ?1 ORDER BY grant_id", [fleet_id])
     }
 
     /// Read only records containing the exact accepted pair, even in a previous fleet.
     pub(in crate::store) fn accepted_revoke_pair(
-        &self,
+        tx: &Transaction<'_>,
         grant_id: &str,
         row_key: &str,
     ) -> rusqlite::Result<Vec<AcceptedGrant>> {
-        self.read_accepted_grants(
+        Self::read_accepted_grants(
+            tx,
             "grant_id = ?1 AND EXISTS (SELECT 1 FROM fleet_grant_rows r
               WHERE r.grant_id = g.grant_id AND r.row_key = ?2)",
             [grant_id, row_key],
@@ -249,11 +250,11 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     fn read_accepted_grants(
-        &self,
+        tx: &Transaction<'_>,
         predicate: &str,
         params: impl rusqlite::Params,
     ) -> rusqlite::Result<Vec<AcceptedGrant>> {
-        let mut stmt = self.tx.prepare(&format!(
+        let mut stmt = tx.prepare(&format!(
             "SELECT grant_id, record_digest, issuer, fleet_id, computers, issued_at_ms, deliver_until_ms, \
                     expires_at_ms, replaces, accepted_at_ms, display_mismatch \
              FROM fleet_accepted_grants g WHERE {predicate}",
@@ -276,7 +277,7 @@ impl FleetRecordTransaction<'_, '_> {
                 rows: Vec::new(),
             })
         })?;
-        let mut read_rows = self.tx.prepare(
+        let mut read_rows = tx.prepare(
             "SELECT row_key, holder, subject, resource, actions, groups FROM fleet_grant_rows WHERE grant_id = ?1 ORDER BY row_key",
         )?;
         grants

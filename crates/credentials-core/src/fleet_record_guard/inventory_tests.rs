@@ -1029,6 +1029,68 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
 }
 
 #[tokio::test]
+async fn proof_recovery_suppresses_the_old_grant_after_verified_reacceptance() {
+    use crate::store::grant_revoke::{
+        GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke,
+    };
+
+    let (f, descriptor) = Fixture::with_storage();
+    let mut input = grant_input(1);
+    sibling_of(&mut input);
+    let (record, payload) = grant(input, 10, 100);
+    assert_eq!(f.deliver(&record, Some(&payload), 20).await, applied());
+    assert!(f.effective(20).await.0.contains_key(ROW_KEY));
+    let key = record_key(&record);
+    let request = GrantRevokeRequest {
+        account: "box_fixture",
+        revoke_id: "old-grant",
+        module: "claustrum",
+        grant_id: ROW_ID,
+        granted_at_ms: None,
+        requested_at_ms: 20,
+        device_checked: false,
+        fleet: Some(ReviewedGrantRevoke {
+            grant_id: &key.id,
+            row_key: ROW_KEY,
+            fleet_id: Some(FLEET),
+        }),
+    };
+    assert_eq!(
+        f.store.apply_grant_revoke(&request, Some(MACHINE)).unwrap(),
+        GrantRevokeApplication::AwaitingProof
+    );
+    let Fixture {
+        _dir,
+        store,
+        secret,
+        ..
+    } = f;
+    let store = super::suppression_tests::recover(&_dir, &descriptor, store);
+    let f = Fixture {
+        _dir,
+        store,
+        guard: FleetRecordGuard::new(MACHINE.into()),
+        reports: Reports::default(),
+        secret,
+    };
+    let GrantRevokeApplication::Confirmed(confirmation) =
+        f.store.apply_grant_revoke(&request, None).unwrap()
+    else {
+        panic!("expected a terminal recovery confirmation");
+    };
+    let body: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+    assert_eq!(body["fleet_error"], json!({"code":"recovery_reset"}));
+    assert_eq!(f.deliver(&record, Some(&payload), 30).await, applied());
+    super::suppression_tests::narrowed(&f.store, FLEET, &key, ROW_KEY);
+    f.store.fleet_records_caught_up(FLEET, 42).unwrap();
+    let effective = f.effective(31).await;
+    assert_eq!(
+        effective.0.keys().map(String::as_str).collect::<Vec<_>>(),
+        [SIBLING_KEY]
+    );
+}
+
+#[tokio::test]
 async fn reading_permissions_rows_does_not_update_answers_marks_or_reports() {
     let f = Fixture::new();
     let key = f.accept(grant_input(1), 20).await;

@@ -140,11 +140,22 @@ pub(super) fn pause_adopted_fleet(
     previous_fleet: &str,
     new_fleet: &str,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        "UPDATE fleet_local_revoke_intents SET state = 'refused' \
-         WHERE fleet_id = ?1 AND state IN ('unbuilt', 'unsent', 'accepted')",
-        [previous_fleet],
-    )?;
+    let update = if super::read_schema_version(tx)? < super::GRANT_REVOCATION_SCHEMA_VERSION {
+        // Before reviewed revocations were introduced, every intent was machine-only.
+        "UPDATE fleet_local_revoke_intents SET state = 'refused'
+         WHERE fleet_id = ?1 AND state IN ('unbuilt', 'unsent', 'accepted')"
+    } else {
+        "UPDATE fleet_local_revoke_intents AS i SET state = 'refused',
+           refusal_cause = CASE WHEN kind = 'reviewed' THEN 'fleet_changed' ELSE refusal_cause END
+         WHERE fleet_id = ?1 AND (
+           (kind = 'local' AND state IN ('unbuilt', 'unsent', 'accepted'))
+           OR (kind = 'reviewed' AND state = 'unsent'
+             AND accepted_record_digest IS NULL AND refusal_cause IS NULL
+             AND NOT EXISTS (SELECT 1 FROM fleet_secret_off_target_revokes p
+               WHERE p.fleet_id = i.fleet_id AND p.record_id = i.record_id
+                 AND p.record_digest = i.record_digest AND p.record = i.record)))"
+    };
+    tx.execute(update, [previous_fleet])?;
     pause_fleet(tx, new_fleet)
 }
 

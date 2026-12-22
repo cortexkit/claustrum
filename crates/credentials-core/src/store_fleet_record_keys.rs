@@ -7,7 +7,10 @@ use super::{get_sql_uint, sql_i64, EncryptedStore, FleetRecordTransaction, Store
 use crate::{
     agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
-    store::{append_audit_tx, store_agent_secrets::secret_home_role_conn},
+    store::{
+        append_audit_tx, grant_revoke::finalize_before_recovery,
+        store_agent_secrets::secret_home_role_conn,
+    },
 };
 
 /// A row from a validated Connected Devices read. The key must match
@@ -147,6 +150,7 @@ pub(crate) fn discard_for_recovery(
     tx: &Transaction<'_>,
     restored_at_ms: i64,
 ) -> rusqlite::Result<()> {
+    finalize_before_recovery(tx)?;
     tx.execute_batch(
         "DELETE FROM fleet_held_records;
          DELETE FROM fleet_accepted_grants;

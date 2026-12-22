@@ -4887,6 +4887,7 @@ mod tests {
     include!("connectors_tests.rs");
     include!("federation/home_watch_route_tests.rs");
     include!("secret_contract_tests.rs");
+    include!("grant_revocations_pending_samples.rs");
     include!("credential_permissions_tests.rs");
     include!("secret_flow_contract_tests.rs");
     include!("secret_home_vectors_tests.rs");

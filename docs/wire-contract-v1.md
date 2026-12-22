@@ -5750,6 +5750,12 @@ for a Fonso API-key release and a token-key release with its decoded JWT scope.
 See [the exact credential release fixtures](../crates/credentials-module/tests/fixtures/secret-use-credential-v1/README.md)
 for releases and refusals from the flow-run handler.
 
+Before answering `grant_revocations_pending` (`transient`), the vault itself waits up to
+2 seconds for delayed permission removals to be read. The caller may send the identical
+request again after a pause. Nothing was used, recorded or shown to the person; every
+other reply code keeps its meaning. No released vault sends this answer yet. See the
+[recorded requests and replies](../crates/credentials-module/tests/fixtures/grant-revocations-pending-v1/README.md).
+
 **Refusal details.** Each recorded refusal contributes to a local `auth_events` row whose `detail` is the variant
 name only, never an identity value: `unknown_name`, `corrupt`, `sealed_scope`, `kind`,
 `target`, and for flow calls `flow_identity` (the stamp is not a complete flow identity),

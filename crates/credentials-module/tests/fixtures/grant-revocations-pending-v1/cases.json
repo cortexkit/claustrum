@@ -1,0 +1,194 @@
+{
+  "cases": [
+    {
+      "case": "named-flow-key",
+      "reply_after_drain": {
+        "result": {
+          "key_b64url": "Zml4dHVyZS1ub3QtYS1zZWNyZXQ",
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "status": "released"
+        }
+      },
+      "reply_while_closed": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "grant_revocations_pending"
+          }
+        }
+      },
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "method": "GET",
+          "name": "key",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A",
+              "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "flow_install_id": "install-A",
+              "flow_version": 7
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "host": "x.test",
+            "path": "/repos/a/issues/1",
+            "port": 443,
+            "scheme": "https"
+          }
+        }
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "case": "connection-entry",
+      "reply_after_drain": {
+        "result": {
+          "key_b64url": "Zml4dHVyZS1ub3QtYS1zZWNyZXQ",
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "status": "released"
+        }
+      },
+      "reply_while_closed": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "grant_revocations_pending"
+          }
+        }
+      },
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "method": "GET",
+          "provider": "openai",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A",
+              "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "flow_install_id": "install-A",
+              "flow_version": 7
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "host": "api.openai.com",
+            "path": "/repos/a/issues/1",
+            "port": 443,
+            "scheme": "https"
+          }
+        }
+      },
+      "route": "reserved:basal"
+    },
+    {
+      "case": "scoped-category-read",
+      "reply_after_drain": {
+        "result": {
+          "credential_id": "apikey:sample-category-key",
+          "expires_at_ms": null,
+          "payload": [
+            102,
+            105,
+            120,
+            116,
+            117,
+            114,
+            101,
+            45,
+            110,
+            111,
+            116,
+            45,
+            97,
+            45,
+            115,
+            101,
+            99,
+            114,
+            101,
+            116
+          ],
+          "record_version": 1
+        }
+      },
+      "reply_while_closed": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "grant_revocations_pending"
+          }
+        }
+      },
+      "request": {
+        "method": "credential.get_scoped",
+        "params": {
+          "credential_id": "apikey:sample-category-key"
+        }
+      },
+      "route": "reserved:sample-reader"
+    },
+    {
+      "case": "missing-flow-grant",
+      "reply_while_closed": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "method": "GET",
+          "name": "key",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A",
+              "flow_code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "flow_install_id": "install-without-grant",
+              "flow_version": 7
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "host": "x.test",
+            "path": "/repos/a/issues/1",
+            "port": 443,
+            "scheme": "https"
+          }
+        }
+      },
+      "route": "reserved:basal"
+    }
+  ],
+  "samples": "grant-revocations-pending-v1"
+}

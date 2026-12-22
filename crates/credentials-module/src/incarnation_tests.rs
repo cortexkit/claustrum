@@ -45,6 +45,68 @@ fn assert_not_found(answer: read_surface::GetOutcome) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_key_routes_gate_category_grants_but_not_exact_key_grants() {
+    use base64::Engine as _;
+    let (surface, admin, store, db, _root) = scoped_rig_with_db(188);
+    let sign_id = "signing:gate-test";
+    let kem_id = "kem:gate-test";
+    let mut signing = VaultRecord::new_static(CredentialKind::SigningKey, "fixture", test_ed25519_pem().into_bytes(), None);
+    signing.audit_each_signature = true;
+    let kem = credentials_core::kem::generate_key().unwrap();
+    let public = recipient_public(&kem);
+    store.create(sign_id, &signing).unwrap();
+    store.create(kem_id, &VaultRecord::new_static(CredentialKind::KemKey, "fixture", kem.into_bytes(), None)).unwrap();
+    let category = "gate-key-category";
+    for id in [sign_id, kem_id] {
+        store.set_categories_audited(id, credentials_core::store::SetCategoryMode::Set,
+            &[category.into()], AuditCtx::admin(AuditOp::SetCategory)).unwrap();
+    }
+    let (enc, cipher) = credentials_core::kem::seal_base(&public, b"fixture", b"info", b"aad").unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    for (channel, (method, op, id, params, result_field)) in (81..).zip([
+        (OP_SIGN, GrantOperation::Sign, sign_id, json!({"credential_id":sign_id,"payload_b64":b64.encode(b"fixture")}), "signature_b64"),
+        (OP_OPEN, GrantOperation::Open, kem_id, json!({"credential_id":kem_id,"enc_b64":b64.encode(enc),"ciphertext_b64":b64.encode(cipher),"info_b64":b64.encode(b"info"),"aad_b64":b64.encode(b"aad")}), "plaintext_b64"),
+        (OP_SEAL, GrantOperation::Seal, kem_id, seal_params(kem_id, &public, b"fixture"), "ciphertext_b64"),
+        (OP_PUBLIC_KEY, GrantOperation::Read, kem_id, json!({"credential_id":kem_id}), "key_id"),
+    ]) {
+        let principal = format!("gate-key-{channel}");
+        admin.record_bind_at(channel, 1, reserved(&principal), "");
+        let db = rusqlite::Connection::open(&db).unwrap();
+        // Production grant creation allows only exact Seal tuples, and exact KEM
+        // grants are exempt. Seed a synthetic category tuple to exercise the gate.
+        if op == GrantOperation::Seal {
+            db.pragma_update(None, "ignore_check_constraints", true).unwrap();
+        }
+        db.execute("INSERT INTO read_grants (principal_kind,principal_id,selector_kind,selector,operation,created_at_ms,provenance)
+            VALUES ('reserved',?1,'category',?2,?3,1,'card')", rusqlite::params![principal, category, op.as_str()]).unwrap();
+        let barrier = store.grant_revoke_barrier();
+        barrier.arm();
+        let binding = barrier.bind(&format!("box_{channel}_closed")).unwrap();
+        let call = || scoped_route_request(&surface, &admin, channel, method, params.clone());
+        let audit = store.audit_tip().unwrap();
+        let observations = store.recent_auth_events(64).unwrap().len();
+        assert_eq!(call().await, json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}}), "{method}");
+        assert_eq!(store.audit_tip().unwrap(), audit);
+        assert_eq!(store.recent_auth_events(64).unwrap().len(), observations);
+
+        barrier.drained(&binding);
+        let answer = call().await;
+        assert!(answer["result"][result_field].is_string(), "{method}: {answer}");
+        barrier.bind(&format!("box_{channel}_changed")).unwrap();
+        db.execute("UPDATE read_grants SET provenance='operator' WHERE principal_id=?1", [&principal]).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(call().await["result"][result_field].is_string(), "{method}: operator");
+        assert_eq!(tokio::time::Instant::now(), start);
+
+        db.execute("UPDATE read_grants SET provenance='card', selector_kind='exact', selector=?1 WHERE principal_id=?2",
+            rusqlite::params![id, principal]).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(call().await["result"][result_field].is_string(), "{method}: structurally excluded exact grant");
+        assert_eq!(tokio::time::Instant::now(), start);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn grant_revoke_barrier_category_refusal_is_uniform_and_handle_batch_does_not_wait() {
     use std::{future::{poll_fn, Future}, task::Poll};
     use tokio::time::{advance, Duration, Instant};

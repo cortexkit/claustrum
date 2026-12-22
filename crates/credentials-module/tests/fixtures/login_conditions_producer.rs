@@ -177,6 +177,46 @@ fn refused(field: &str, code: &str) -> Value {
     json!({"result": {(field): false, "error": {"code": code, "class": "permanent"}}})
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_report_and_clear_conditions_leave_no_trace() {
+    let rig = Rig::new();
+    rig.login(&oauth_record_with_adapter("antigravity"));
+    let conn = rig.db();
+    let mark = |provenance| assert_eq!(conn.execute("UPDATE read_grants SET provenance=?1 WHERE selector=?2", [provenance, ID]).unwrap(), 1);
+    mark("card");
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    let binding = barrier.bind("box_conditions").unwrap();
+    let report = || report(1, VERIFY, 403, Some(&verification_link()));
+    let pending = json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}});
+    let baseline = rig.store.audit_tip().unwrap();
+    let events = rig.store.recent_auth_events(64).unwrap().len();
+    assert_eq!(rig.call(OP_REPORT_CONDITION, report()).await, (FrameType::Response, pending.clone()));
+    assert!(rig.condition().is_none());
+    assert_eq!(rig.store.audit_tip().unwrap(), baseline);
+    assert_eq!(rig.store.recent_auth_events(64).unwrap().len(), events);
+
+    barrier.drained(&binding);
+    assert_eq!(rig.call(OP_REPORT_CONDITION, report()).await.1, result("accepted", true));
+    let present = rig.condition().unwrap();
+    let audit = rig.store.audit_tip().unwrap();
+    let events = rig.store.recent_auth_events(64).unwrap().len();
+    let binding = barrier.bind("box_conditions_reclosed").unwrap();
+    assert_eq!(rig.call(OP_CLEAR_CONDITION, clear(1)).await, (FrameType::Response, pending));
+    assert_eq!(rig.condition(), Some(present));
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert_eq!(rig.store.recent_auth_events(64).unwrap().len(), events);
+
+    barrier.drained(&binding);
+    assert_eq!(rig.call(OP_CLEAR_CONDITION, clear(1)).await.1, result("cleared", true));
+    barrier.bind("box_conditions_operator").unwrap();
+    mark("operator");
+    let start = tokio::time::Instant::now();
+    assert_eq!(rig.call(OP_REPORT_CONDITION, report()).await.1, result("accepted", true));
+    assert_eq!(rig.call(OP_CLEAR_CONDITION, clear(1)).await.1, result("cleared", true));
+    assert_eq!(tokio::time::Instant::now(), start);
+}
+
 #[derive(Default, Clone)]
 struct Logged(Arc<std::sync::Mutex<String>>);
 

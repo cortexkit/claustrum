@@ -1284,6 +1284,8 @@ pub struct HomeVault {
     authorization_gate: Option<IssueAuditGate>,
     #[cfg(any(test, feature = "test-support"))]
     callosum_stub: Option<CallosumStub>,
+    #[cfg(test)]
+    fresh_card_gate: Option<IssueAuditGate>,
 }
 
 impl std::fmt::Debug for HomeVault {
@@ -1311,6 +1313,8 @@ impl HomeVault {
             authorization_gate: None,
             #[cfg(any(test, feature = "test-support"))]
             callosum_stub: None,
+            #[cfg(test)]
+            fresh_card_gate: None,
         }
     }
 
@@ -1352,6 +1356,13 @@ impl HomeVault {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_callosum_stub(mut self, stub: CallosumStub) -> Self {
         self.callosum_stub = Some(stub);
+        self
+    }
+
+    /// Delay filing an interactive approval request to exercise the home reply deadline.
+    #[cfg(test)]
+    pub fn with_fresh_card_gate(mut self, gate: IssueAuditGate) -> Self {
+        self.fresh_card_gate = Some(gate);
         self
     }
 
@@ -2029,9 +2040,14 @@ impl HomeVault {
             .await;
         if pending(&answer) && sender != SecretSender::Basal {
             let fresh_card_until = budget - Duration::from_millis(1);
-            if let Ok(completed) =
-                tokio::time::timeout_at(fresh_card_until, attempt(Some(fresh_card_until))).await
-            {
+            let fresh_card = async {
+                #[cfg(test)]
+                if let Some(gate) = &self.fresh_card_gate {
+                    gate().await;
+                }
+                attempt(Some(fresh_card_until)).await
+            };
+            if let Ok(completed) = tokio::time::timeout_at(fresh_card_until, fresh_card).await {
                 answer = completed;
             }
         }

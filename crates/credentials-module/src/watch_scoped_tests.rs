@@ -136,6 +136,60 @@ mod scoped_watch {
     }
 
     #[tokio::test]
+    async fn scoped_watch_retries_only_after_backoff_during_a_persistent_failure() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::time::{advance, pause, timeout};
+
+        let mut rig = Rig::new();
+        let id = "apikey:retry-watch";
+        rig.bind(52, reserved("inventory-watcher"));
+        rig.open(52, 1, json!({})).await;
+        let initial = rig.notice(52, 1, 1).await;
+        let mut completed = rig.surface.watches.completed.subscribe();
+        completed.wait_for(|count| *count == 1).await.unwrap();
+
+        pause();
+        let fault = &rig.surface.scoped_snapshot_unavailable_for_test;
+        fault.store(true, SeqCst);
+        let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"fixture".to_vec(), None);
+        rig.store.create(id, &record).unwrap();
+        rig.grant("inventory-watcher", id);
+        completed.changed().await.unwrap();
+        assert_eq!(*completed.borrow(), 2);
+
+        async fn retry(
+            completed: &mut tokio::sync::watch::Receiver<u64>,
+            pause_secs: u64,
+            expected: u64,
+        ) {
+            assert!(timeout(Duration::from_millis(pause_secs * 1_000 - 1), completed.changed())
+                .await.is_err(), "snapshot retried before its {pause_secs}s backoff");
+            advance(Duration::from_millis(1)).await;
+            completed.changed().await.unwrap();
+            assert_eq!(*completed.borrow(), expected);
+        }
+
+        for (index, seconds) in [1, 2, 4, 8, 16, 30, 30].into_iter().enumerate() {
+            retry(&mut completed, seconds, 3 + index as u64).await;
+            assert!(rig.rx.try_recv().is_err(), "failed snapshots must not emit a notice");
+        }
+        fault.store(false, SeqCst);
+        retry(&mut completed, 30, 10).await;
+        let recovered = rig.notice(52, 1, 2).await;
+        assert_ne!(initial["view"], recovered["view"]);
+
+        rig.surface.scoped_snapshot_unavailable_for_test.store(true, SeqCst);
+        rig.store.create("apikey:retry-trigger", &record).unwrap();
+        completed.changed().await.unwrap();
+        assert_eq!(*completed.borrow(), 11);
+        retry(&mut completed, 1, 12).await;
+        let cancelled = tokio::time::Instant::now();
+        rig.dispatch(52, 1, FrameType::Cancel, "", json!({})).await;
+        assert_cancelled_watch(&rig.next().await, 52, 1, 1);
+        assert_eq!(tokio::time::Instant::now(), cancelled);
+    }
+
+    #[tokio::test]
     async fn grant_revoke_barrier_watch_retries_a_failed_account_change_snapshot() {
         let mut rig = Rig::new();
         rig.bind(52, reserved("inventory-watcher"));
@@ -157,6 +211,48 @@ mod scoped_watch {
         assert_ne!(open["view"], closed["view"]);
         rig.store.grant_revoke_barrier().drained(&second);
         assert_eq!(open["view"], rig.notice(52, 1, 3).await["view"]);
+    }
+
+    #[tokio::test]
+    async fn grant_revoke_barrier_list_projects_each_operation_before_recording_first_use() {
+        let rig = Rig::new();
+        let id = "apikey:gate-list";
+        let caller = "gate-list-reader";
+        rig.bind(52, reserved(caller));
+        rig.store.create(id, &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"fixture".to_vec(), None)).unwrap();
+        rig.grant(caller, id);
+        grant_for(&rig.store, caller, id, GrantOperation::Read);
+        let conn = rusqlite::Connection::open(&rig.db_path).unwrap();
+        let mark = |operation, provenance| {
+            assert_eq!(conn.execute("UPDATE read_grants SET provenance=?1 WHERE selector=?2 AND operation=?3", rusqlite::params![provenance, id, operation]).unwrap(), 1);
+        };
+        mark("list", "card");
+        mark("read", "card");
+        let barrier = rig.store.grant_revoke_barrier();
+        barrier.arm();
+        let binding = barrier.bind("box_list").unwrap();
+        let list = || routed_json(&rig.surface, &rig.admin, 52, OP_LIST_SCOPED, json!({}));
+        let uses = || {
+            rig.store.recent_auth_events(32).unwrap().into_iter()
+                .filter(|event| event.credential_id == OP_LIST_SCOPED && event.kind == "scoped_first_use")
+                .map(|event| event.detail.unwrap()).collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(list().await["result"]["credentials"], json!([]));
+        assert!(uses().is_empty());
+
+        mark("list", "operator");
+        let subset = list().await;
+        assert_eq!(subset["result"]["credentials"][0]["id"], id);
+        assert_eq!(subset["result"]["credentials"][0]["operations"], json!(["list"]));
+        assert_eq!(uses(), ["list".to_owned()].into());
+
+        barrier.drained(&binding);
+        let open = list().await;
+        let operations = open["result"]["credentials"][0]["operations"].as_array().unwrap();
+        assert_eq!(operations.len(), 2);
+        assert!(operations.contains(&json!("read")));
+        assert!(operations.contains(&json!("list")));
+        assert_eq!(uses(), ["list".to_owned(), "read".to_owned()].into());
     }
 
     #[tokio::test]

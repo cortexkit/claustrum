@@ -145,6 +145,46 @@ async fn invalid(rig: &mut Rig, params: Value) {
     refuses(rig, "aft", params, "invalid_params", "").await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_broker_request_does_not_file_a_card_until_admitted() {
+    let (mut rig, github, _) = setup_actions();
+    policy_grant_provenance(&rig, "aft", "card");
+    rig.store.grant_revoke_barrier().arm();
+    let binding = rig.store.grant_revoke_barrier().bind("box_broker").unwrap();
+    refuses(
+        &mut rig,
+        "aft",
+        one(),
+        "grant_revocations_pending",
+        "transient",
+    )
+    .await;
+    assert_eq!(state(&rig).0, 0);
+
+    rig.store.grant_revoke_barrier().drained(&binding);
+    let filed = rig.call("aft", OP_REQUEST_ACTION, one()).await;
+    assert!(filed["request_id"].is_string());
+    assert_eq!(state(&rig).0, 1);
+
+    rig.store
+        .grant_revoke_barrier()
+        .bind("box_broker_second")
+        .unwrap();
+    policy_grant_provenance(&rig, "aft", "operator");
+    let start = tokio::time::Instant::now();
+    let second = rig
+        .call(
+            "aft",
+            OP_REQUEST_ACTION,
+            changed(one(), "request_sha256", json!("3".repeat(64))),
+        )
+        .await;
+    assert!(second["request_id"].is_string());
+    assert_eq!(tokio::time::Instant::now(), start);
+    assert_eq!(state(&rig).0, 2);
+    github.counts(0, 0);
+}
+
 #[tokio::test]
 async fn broker_action_admission_precedes_shape_and_an_unmapped_stamp_is_not_a_shape_error() {
     let (mut rig, github, _) = setup_actions();

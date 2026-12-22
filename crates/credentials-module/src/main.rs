@@ -3149,20 +3149,18 @@ async fn handle_read_request(
     .await
 }
 
-async fn serve_read_request(
+// Store the deadline scope and the handler it owns outside the dispatcher's poll frame.
+fn serve_read_request<'a>(
     decoded: RouteRequest,
-    writer: &mpsc::Sender<Frame>,
-    surface: &Arc<ReadSurface>,
-    admin: &Arc<admin_surface::AdminSurface>,
+    writer: &'a mpsc::Sender<Frame>,
+    surface: &'a Arc<ReadSurface>,
+    admin: &'a Arc<admin_surface::AdminSurface>,
     caller: federation::ingress::ScopedCaller,
-    routes: &Arc<RouteEpochs>,
-) -> Result<(), ModuleError> {
-    decoded
-        .grant_deadline
-        .scope(serve_read_request_inner(
-            decoded, writer, surface, admin, caller, routes,
-        ))
-        .await
+    routes: &'a Arc<RouteEpochs>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ModuleError>> + Send + 'a>> {
+    Box::pin(decoded.grant_deadline.scope(serve_read_request_inner(
+        decoded, writer, surface, admin, caller, routes,
+    )))
 }
 
 async fn serve_read_request_inner(
@@ -10282,6 +10280,36 @@ mod tests {
 
     fn sh_not_found() -> serde_json::Value {
         json!({"error":{"code":"not_found","class":"permanent"}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grant_revoke_barrier_forwarded_fresh_card_budget_returns_pending_without_filing() {
+        let mut home = SecretHome::new(207, Some("self")).await;
+        home.flow.deposit_both().await;
+        let call = secret_golden("use.request.api_key");
+        let (asked, _) = home.forward("aft", &call).await;
+        assert_eq!(asked["status"], "approval_required");
+        let granted = home.flow.approve(&asked, "permanent", false).await;
+        assert_eq!(granted["results"][0]["outcome"], "granted");
+        let before = sc_local_counts(&home.flow);
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = Arc::clone(&entered);
+        home.home = home.home.with_fresh_card_gate(Arc::new(move || {
+            mark.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }));
+        let barrier = home.flow.store.grant_revoke_barrier();
+        barrier.arm();
+        barrier.bind("box_home_card").unwrap();
+        let start = tokio::time::Instant::now();
+        let (reply, _) = home.forward("aft", &call).await;
+        assert_eq!(
+            reply,
+            json!({"error":{"code":"grant_revocations_pending","class":"transient"}})
+        );
+        assert!(entered.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(tokio::time::Instant::now() - start < std::time::Duration::from_millis(1500));
+        assert_eq!(sc_local_counts(&home.flow), before);
     }
 
     #[tokio::test]

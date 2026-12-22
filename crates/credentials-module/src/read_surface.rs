@@ -2363,6 +2363,8 @@ pub struct ReadSurface {
     #[cfg(test)]
     scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    pub(crate) scoped_snapshot_unavailable_for_test: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     deposit_cookie_diagnostic_fault: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     deposit_cookie_first_use_fault: std::sync::atomic::AtomicBool,
@@ -2837,7 +2839,10 @@ fn project_list_scoped_with_providers(
 /// historical single `read` value so existing principals do not gain new rows. First use
 /// is idempotent per (subject, principal, operation), so this writes at most two rows per
 /// principal, ever.
-fn list_scoped_first_use_operations(rows: &[ScopedListRow]) -> Vec<GrantOperation> {
+fn list_scoped_first_use_operations(
+    rows: &[ScopedListRow],
+    saved_view_narrowed: bool,
+) -> Vec<GrantOperation> {
     let mut exercised = std::collections::BTreeSet::new();
     for row in rows {
         if row.operations.contains(&GrantOperation::Read) {
@@ -2846,7 +2851,7 @@ fn list_scoped_first_use_operations(rows: &[ScopedListRow]) -> Vec<GrantOperatio
             exercised.insert(GrantOperation::List);
         }
     }
-    if exercised.is_empty() {
+    if exercised.is_empty() && !saved_view_narrowed {
         exercised.insert(GrantOperation::Read);
     }
     exercised.into_iter().collect()
@@ -3102,6 +3107,8 @@ impl ReadSurface {
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            scoped_snapshot_unavailable_for_test: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             deposit_cookie_diagnostic_fault: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -4297,7 +4304,13 @@ impl ReadSurface {
         // this is one INSERT ever and a cheap NOT EXISTS thereafter.
         // Deposit can still refuse ownership or roll back its audit, and signing can
         // still reject purpose-bound input. Their routes record first use on success.
-        if !matches!(operation, GrantOperation::Deposit | GrantOperation::Sign) {
+        // A shared account mint may finish after an account switch. Once the
+        // barrier is armed, account tokens record first use at authorized handoff.
+        let defer_account_token = operation == GrantOperation::AccountToken
+            && self.store().grant_revoke_barrier().is_armed();
+        if !defer_account_token
+            && !matches!(operation, GrantOperation::Deposit | GrantOperation::Sign)
+        {
             let _ = self.engine.store().record_scoped_first_use(
                 credential_id,
                 kind,
@@ -4361,7 +4374,8 @@ impl ReadSurface {
                 },
             )
         });
-        let first_use_operations = list_scoped_first_use_operations(&snapshot.list.rows);
+        let first_use_operations =
+            list_scoped_first_use_operations(&snapshot.list.rows, snapshot.saved_view_narrowed);
         let (result, _) = project_scoped_inventory(snapshot, self.watches.charge_basis_now());
         // RECORD THE SUCCESS, because this op's SILENCE WAS INDISTINGUISHABLE FROM ITS
         // ABSENCE, and that cost a consumer a debugging session on 2026-09-20.
@@ -4456,8 +4470,11 @@ impl ReadSurface {
     ) -> Result<(&'static str, ScopedInventorySnapshot), ReadError> {
         #[cfg(test)]
         if self
-            .scoped_grant_lookup_error_for_test
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .scoped_snapshot_unavailable_for_test
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || self
+                .scoped_grant_lookup_error_for_test
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Err(ReadError::StoreError);
         }

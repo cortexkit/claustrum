@@ -1091,11 +1091,13 @@ impl EncryptedStore {
                     Some(&principal_id),
                     schema_version,
                 )?;
-                if closed_at_snapshot || self.grant_revoke_barrier().is_closed() {
+                let saved_view_narrowed = if closed_at_snapshot || self.grant_revoke_barrier().is_closed() {
                     grant_revoke_barrier::partition_read_grants(
                         conn, (principal_kind, &principal_id), schema_version, &mut grants,
-                    )?;
-                }
+                    )?.iter().any(|grant| matches!(grant.operation, GrantOperation::Read | GrantOperation::List))
+                } else {
+                    false
+                };
                 declared.union_into(principal_kind, &principal_id, &mut grants);
                 // An install-pending App is absent from scoped inventory. Keep its exact
                 // policy_token grants out of coverage and grant tuples too, so creating
@@ -1373,6 +1375,7 @@ impl EncryptedStore {
                     BTreeMap::new()
                 };
                 Ok(Some(ScopedInventorySnapshot {
+                    saved_view_narrowed,
                     principal_id,
                     list: ScopedListSnapshot { rows, grants },
                     key_versions: keys,

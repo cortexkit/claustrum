@@ -61,6 +61,73 @@ async fn usage_frame(
     deposit_cookie_frame(surface, admin, principal, OP_USAGE_REPORT_SCOPED, params).await
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_status_auth_failure_and_usage_require_an_ungated_read_grant() {
+    let reader = "route-gate-reader";
+    for (method, params, accepted) in [
+        (OP_STATUS, json!({"credential_id":USAGE_ID}), "ready"),
+        (OP_REPORT_AUTH_FAILURE, json!({"credential_id":USAGE_ID,"record_version":1,"provider_status":401}), "accepted"),
+        (OP_USAGE_REPORT_SCOPED, json!({"credential_id":USAGE_ID,"reading":{"observedAtMs":12,"provider":"claude","headers":{}}}), "accepted"),
+    ] {
+        let (surface, admin, store) = deposit_cookie_rig(201);
+        usage_seed(&store);
+        usage_grant(&store, "reserved", reader, SelectorKind::Exact, USAGE_ID, GrantOperation::Read);
+        let conn = rusqlite::Connection::open(&store.db_path).unwrap();
+        let mark = |provenance| assert_eq!(conn.execute("UPDATE read_grants SET provenance=?1 WHERE principal_id=?2", [provenance, reader]).unwrap(), 1);
+        mark("card");
+        let barrier = store.grant_revoke_barrier();
+        barrier.arm();
+        let first = barrier.bind("box_report").unwrap();
+        let call = || deposit_cookie_frame(&surface, &admin, Some(reserved(reader)), method, params.clone());
+        let audit = store.audit_tip().unwrap();
+        let before = store.recent_auth_events(64).unwrap().len();
+        let frame = call().await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(deposit_cookie_body(&frame), json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}}), "{method}");
+        assert_eq!(store.audit_tip().unwrap(), audit);
+        assert_eq!(store.recent_auth_events(64).unwrap().len(), before);
+        assert!(surface.usage.pending().is_empty());
+
+        barrier.drained(&first);
+        let body = deposit_cookie_body(&call().await);
+        assert_eq!(body["result"][accepted], true, "{method}: {body}");
+        barrier.bind("box_report_next").unwrap();
+        mark("operator");
+        let start = tokio::time::Instant::now();
+        let body = deposit_cookie_body(&call().await);
+        assert_eq!(body["result"][accepted], true, "{method}: {body}");
+        assert_eq!(tokio::time::Instant::now(), start);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_deposit_cookie_does_not_create_or_audit_while_closed() {
+    let (surface, admin, store) = deposit_cookie_rig(201);
+    deposit_cookie_grant(&store, "cerebellum", GrantOperation::Deposit);
+    let conn = rusqlite::Connection::open(&store.db_path).unwrap();
+    let mark = |provenance| assert_eq!(conn.execute("UPDATE read_grants SET provenance=?1 WHERE operation='deposit'", [provenance]).unwrap(), 1);
+    mark("card");
+    let barrier = store.grant_revoke_barrier();
+    barrier.arm();
+    let binding = barrier.bind("box_deposit").unwrap();
+    let before = deposit_cookie_counts(&store);
+    let call = |params| deposit_cookie_frame(&surface, &admin, deposit_cookie_principal(), OP_DEPOSIT_COOKIE, params);
+    let frame = call(deposit_cookie_params()).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    assert_eq!(deposit_cookie_body(&frame), json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}}));
+    assert_eq!(deposit_cookie_counts(&store), before);
+    barrier.drained(&binding);
+    assert_eq!(deposit_cookie_body(&call(deposit_cookie_params()).await)["result"]["outcome"], "created");
+
+    barrier.bind("box_deposit_next").unwrap();
+    mark("operator");
+    let mut params = deposit_cookie_params();
+    params["cookie"] = json!("session=replacement");
+    let start = tokio::time::Instant::now();
+    assert_eq!(deposit_cookie_body(&call(params).await)["result"]["outcome"], "replaced");
+    assert_eq!(tokio::time::Instant::now(), start);
+}
+
 #[test]
 fn usage_report_scoped_manifest_and_request_key_set_are_pinned() {
     let manifest = manifest("claustrum", None);

@@ -66,15 +66,22 @@ fn exchange() -> Vec<Result<HttpResponse, RefreshError>> {
 
 // The same queued-response boundary used by refresh-adapter tests, with a yield
 // so simultaneous requests overlap even on a single-threaded test runtime.
+type HeldChallenge = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 struct Server {
     replies: StdMutex<std::collections::VecDeque<Result<HttpResponse, RefreshError>>>,
     requests: StdMutex<Vec<(String, Value)>>,
+    held_challenge: StdMutex<Option<HeldChallenge>>,
 }
 impl Server {
     fn new(replies: Vec<Result<HttpResponse, RefreshError>>) -> Arc<Self> {
         Arc::new(Self {
             replies: StdMutex::new(replies.into()),
             requests: StdMutex::new(Vec::new()),
+            held_challenge: StdMutex::new(None),
         })
     }
     fn requests(&self) -> Vec<(String, Value)> {
@@ -96,6 +103,11 @@ impl HttpTransport for Server {
             .lock()
             .unwrap()
             .push((url.into(), serde_json::from_slice(&body).unwrap()));
+        let held = { self.held_challenge.lock().unwrap().take() };
+        if let Some((started, release)) = held {
+            started.send(()).unwrap();
+            release.await.unwrap();
+        }
         tokio::task::yield_now().await;
         self.replies
             .lock()
@@ -125,10 +137,11 @@ struct Rig {
     store: Arc<EncryptedStore>,
     root: TestTempDir,
     http: Arc<Server>,
+    db: std::path::PathBuf,
 }
 impl Rig {
     fn new(replies: Vec<Result<HttpResponse, RefreshError>>) -> Self {
-        let (old, admin, store, _, root) = crate::tests::scoped_rig_with_db(171);
+        let (old, admin, store, db, root) = crate::tests::scoped_rig_with_db(171);
         let http = Server::new(replies);
         let mut surface = ReadSurface::new(
             Arc::clone(&old.engine),
@@ -176,6 +189,7 @@ impl Rig {
             store,
             root,
             http,
+            db,
         };
         rig.write_machine(json!({"account":ACCOUNT,"key_id":KEY,"public_key_hex":vectors()["machine_public_key_hex"],"label":"Test Mac","vault_key_id":VAULT_KEY,"enrollment_jti":null}));
         rig
@@ -241,6 +255,121 @@ fn identity_principal() -> Principal {
     Principal::Reserved {
         module_id: IDENTITY_MODULE.into(),
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_checks_matching_account_audiences_and_does_not_release_cached_tokens()
+{
+    let rig = Rig::new(exchange());
+    rig.identity_bind(identity_principal());
+    rig.identity_grant(GrantOperation::AccountIdentity);
+    let conn = rusqlite::Connection::open(&rig.db).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE read_grants SET provenance='card' WHERE selector_kind='audience'",
+            []
+        )
+        .unwrap(),
+        2
+    );
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    let binding = barrier.bind("box_account").unwrap();
+    let pending =
+        json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}});
+    let read_identity =
+        || async { serde_json::from_str::<Value>(&rig.identity_reply().await).unwrap() };
+    let account_request = |audience: &str| {
+        let params = json!({"audience":audience});
+        async {
+            let body = rig.identity_route(crate::OP_ACCOUNT_TOKEN, params).await;
+            serde_json::from_str::<Value>(&body).unwrap()
+        }
+    };
+    let token_bind = || rig.identity_bind(principal());
+    let identity_bind = || rig.identity_bind(identity_principal());
+    let audit = rig.store.audit_tip().unwrap();
+    let events = rig.store.recent_auth_events(64).unwrap().len();
+    assert_eq!(read_identity().await, pending);
+    token_bind();
+    assert_eq!(account_request(AUD).await, pending);
+    assert_eq!(rig.store.recent_auth_events(64).unwrap().len(), events);
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        account_request("cortexkit-hub").await,
+        json!({"result":{"error":{"code":"not_found","class":"permanent"}}})
+    );
+    assert_eq!(tokio::time::Instant::now(), start);
+    assert!(rig.http.requests().is_empty());
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+
+    barrier.drained(&binding);
+    let token = account_request(AUD).await;
+    assert!(token["result"]["jwt"].is_string());
+    identity_bind();
+    let identity = json!({"result":{"account":ACCOUNT}});
+    assert_eq!(read_identity().await, identity);
+    barrier.bind("box_account_new").unwrap();
+    token_bind();
+    assert_eq!(account_request(AUD).await, pending);
+    assert_eq!(rig.http.requests().len(), 2);
+
+    conn.execute(
+        "UPDATE read_grants SET provenance='operator' WHERE selector_kind='audience'",
+        [],
+    )
+    .unwrap();
+    let start = tokio::time::Instant::now();
+    assert_eq!(account_request(AUD).await, token);
+    identity_bind();
+    assert_eq!(read_identity().await, identity);
+    assert_eq!(tokio::time::Instant::now(), start);
+    assert_eq!(rig.http.requests().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_rechecks_both_waiters_after_a_shared_account_mint() {
+    let rig = Rig::new(exchange());
+    rig.identity_bind(principal());
+    let conn = rusqlite::Connection::open(&rig.db).unwrap();
+    conn.execute(
+        "UPDATE read_grants SET provenance='card' WHERE operation='account_token'",
+        [],
+    )
+    .unwrap();
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    barrier.drained(&barrier.bind("box_account_open").unwrap());
+    let (started, arrived) = tokio::sync::oneshot::channel();
+    let (release, held) = tokio::sync::oneshot::channel();
+    *rig.http.held_challenge.lock().unwrap() = Some((started, held));
+
+    let request = || rig.identity_route(crate::OP_ACCOUNT_TOKEN, json!({"audience":AUD}));
+    let (first, (second, binding)) = tokio::join!(request(), async {
+        arrived.await.unwrap();
+        tokio::join!(request(), async {
+            rig.surface.account_tokens.flight_joined.notified().await;
+            let binding = barrier.bind("box_account_reclosed").unwrap();
+            release.send(()).unwrap();
+            binding
+        })
+    });
+    let pending =
+        json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}});
+    for reply in [first, second] {
+        assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), pending);
+    }
+    assert_eq!(rig.http.requests().len(), 2);
+    assert!(!rig
+        .store
+        .recent_auth_events(64)
+        .unwrap()
+        .iter()
+        .any(|event| event.kind == "scoped_first_use" && event.credential_id == AUD));
+    barrier.drained(&binding);
+    let reply: Value = serde_json::from_str(&request().await).unwrap();
+    assert!(reply["result"]["jwt"].is_string());
+    assert_eq!(rig.http.requests().len(), 2);
 }
 
 #[tokio::test]

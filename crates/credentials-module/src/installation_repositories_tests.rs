@@ -147,6 +147,55 @@ fn sample_first_uses(rig: &Rig) -> i64 {
     ).unwrap()
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_checks_installation_repositories_before_listing() {
+    let mut rig = listing_rig(true);
+    let change = |rig: &Rig, provenance: &str| {
+        assert_eq!(Connection::open(&rig.path).unwrap().execute(
+            "UPDATE read_grants SET provenance=?1 WHERE selector=?2 AND operation='policy_token'",
+            rusqlite::params![provenance, SAMPLE_APP],
+        ).unwrap(), 1);
+    };
+    change(&rig, "card");
+    let github = GithubListing::new("all", [page(0, vec![])]).install(&rig);
+    rig.store.grant_revoke_barrier().arm();
+    let binding = rig
+        .store
+        .grant_revoke_barrier()
+        .bind("box_listing")
+        .unwrap();
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(
+        rig.call("plexus", OP, listing_params(SAMPLE_APP)).await,
+        refusal("grant_revocations_pending", "transient")
+    );
+    assert_eq!(github.exchange_count.load(Ordering::SeqCst), 0);
+    assert_eq!(github.listing_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(sample_first_uses(&rig), 0);
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+
+    rig.store.grant_revoke_barrier().drained(&binding);
+    let expected = listing("all", vec![]);
+    assert_eq!(
+        rig.call("plexus", OP, listing_params(SAMPLE_APP)).await,
+        expected
+    );
+    assert_eq!(sample_first_uses(&rig), 1);
+
+    rig.store
+        .grant_revoke_barrier()
+        .bind("box_listing_second")
+        .unwrap();
+    change(&rig, "operator");
+    GithubListing::new("all", [page(0, vec![])]).install(&rig);
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        rig.call("plexus", OP, listing_params(SAMPLE_APP)).await,
+        expected
+    );
+    assert_eq!(tokio::time::Instant::now(), start);
+}
+
 #[tokio::test]
 async fn installation_repositories_accepts_1000_and_refuses_1001() {
     let mut rig = listing_rig(true);

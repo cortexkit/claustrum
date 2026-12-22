@@ -905,6 +905,7 @@ pub struct ScopedInventoryCondition {
 
 pub struct ScopedInventorySnapshot {
     pub principal_id: String,
+    pub saved_view_narrowed: bool,
     pub list: ScopedListSnapshot,
     pub key_versions: Vec<(String, u64)>,
     pub providers: Vec<RegisteredProvider>,

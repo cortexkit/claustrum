@@ -365,15 +365,39 @@ async fn flow_entry_release_provider_and_v1_grants_coexist_on_the_wire() {
     }
 
     let mut named = secret_golden("use.request.flow.api_key");
-    let plain = rig.route(BASAL, "secret.use", named.clone()).await;
-    assert_eq!(plain.header.ty, FrameType::Response);
-    assert_eq!(result(&plain)["key_b64url"], sc_b64(b"fixture"));
     let mut provider = named.clone();
     provider.as_object_mut().unwrap().remove("name");
     provider["provider"] = json!(row.key);
     provider["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps/1"});
+
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    let binding = barrier.bind("box_flows").unwrap();
+    tokio::time::pause();
+    for (request, table) in [(&named, "secret_flow_grants"), (&provider, "flow_entry_grants")] {
+        let audit = rig.store.audit_tip().unwrap();
+        let conn = db(&rig);
+        let usage = || conn.query_row(&format!("SELECT count(*) FROM {table} WHERE first_released OR last_use_ms IS NOT NULL"), [], |r| r.get::<_, i64>(0)).unwrap();
+        let pending = rig.route(BASAL, "secret.use", request.clone()).await;
+        assert_eq!(pending.header.ty, FrameType::Response);
+        assert_eq!(result(&pending), json!({"error":{"code":"grant_revocations_pending","class":"transient"}}));
+        assert_eq!(usage(), 0);
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    }
+    barrier.drained(&binding);
+
+    let plain = rig.route(BASAL, "secret.use", named.clone()).await;
+    assert_eq!(plain.header.ty, FrameType::Response);
+    assert_eq!(result(&plain)["key_b64url"], sc_b64(b"fixture"));
     let released = rig.route(BASAL, "secret.use", provider.clone()).await;
     assert_eq!(result(&released), json!({"status":"released","kind":"agent_api_key","key_b64url":sc_b64(b"provider-fixture"),"location":"authorization_bearer"}));
+    for (request, table, expected) in [(&named, "secret_flow_grants", &plain), (&provider, "flow_entry_grants", &released)] {
+        assert_eq!(db(&rig).execute(&format!("UPDATE {table} SET provenance='operator'"), []).unwrap(), 1);
+        barrier.bind("box_flows_next").unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.route(BASAL, "secret.use", request.clone()).await.body, expected.body);
+        assert_eq!(tokio::time::Instant::now(), started);
+    }
     named["target"]["query"] = json!("");
     let empty_query = rig.route(BASAL, "secret.use", named.clone()).await;
     assert_eq!(empty_query.header.ty, FrameType::Error);

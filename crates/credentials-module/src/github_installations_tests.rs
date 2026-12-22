@@ -341,6 +341,69 @@ fn issue_count(rig: &Rig) -> usize {
         .count()
 }
 
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_installation_token_respects_operator_and_declared_access() {
+    let expected = token_reply();
+    let (rig, routes) = token_rig(script((0..3).map(|_| reply(200, expected.clone()))));
+    let mark = |provenance| {
+        assert_eq!(
+            rig.db
+                .execute(
+                    "UPDATE read_grants SET provenance=?1 WHERE operation='installation_token'",
+                    [provenance],
+                )
+                .unwrap(),
+            1
+        )
+    };
+    mark("card");
+    rig.store.grant_revoke_barrier().arm();
+    let binding = rig
+        .store
+        .grant_revoke_barrier()
+        .bind("box_installation")
+        .unwrap();
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(
+        request(&rig, &routes, TOKEN, token_params()).await.1,
+        json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}})
+    );
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+    assert_eq!(issue_count(&rig), 0);
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+
+    rig.store.grant_revoke_barrier().drained(&binding);
+    assert_eq!(
+        request(&rig, &routes, TOKEN, token_params()).await.1,
+        json!({"result":expected})
+    );
+    rig.store
+        .grant_revoke_barrier()
+        .bind("box_installation_closed")
+        .unwrap();
+    mark("operator");
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        request(&rig, &routes, TOKEN, token_params()).await.1,
+        json!({"result":expected})
+    );
+    assert_eq!(tokio::time::Instant::now(), start);
+
+    mark("card");
+    let declared = declared_token_bind(
+        &rig,
+        "entorhinal",
+        json!([{"exact":"opaque:cortexkit-github","operation":"installation_token"}]),
+    );
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        request(&rig, &declared, TOKEN, token_params()).await.1,
+        json!({"result":expected})
+    );
+    assert_eq!(tokio::time::Instant::now(), start);
+    assert_eq!(issue_count(&rig), 3);
+}
+
 #[tokio::test]
 async fn desktop_picker_passes_through_two_pages_without_minting_a_github_token() {
     let installations = json!({"installations":[

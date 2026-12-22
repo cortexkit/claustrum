@@ -2420,6 +2420,117 @@ fn sc_local_counts(flow: &SecretFlow) -> (i64, i64, i64, usize) {
     )
 }
 
+fn secret_route_admin(flow: &SecretFlow, seed: u8, module: &str) -> Arc<admin_surface::AdminSurface> {
+    let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
+    let admin = Arc::new(admin_surface::AdminSurface::new(
+        Arc::new(RefreshEngine::new(Arc::clone(&flow.store), Vec::new(), Arc::new(crate::test_support::NoHttp))),
+        credentials_core::admin_auth::AdminMacKey::derive(&key),
+        credentials_core::vault_id_for(&flow._root).unwrap(), key.key_id(),
+    ));
+    admin.record_bind_at(92, 1, reserved(module), "");
+    admin
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_local_sudo_once_is_exempt_even_when_created_by_a_card() {
+    let flow = SecretFlow::new(203).await;
+    sc_programs(&flow.store, true);
+    sc_sudo_seed(&flow.store);
+    let admin = secret_route_admin(&flow, 203, "aft");
+    let call = secret_golden("use.request.local_program");
+    let run = || scoped_route_request(&flow.surface, &admin, 92, "secret.use", call.clone());
+    let asked = run().await;
+    assert_eq!(SecretHome::statement(&asked["result"])["durations"], json!(["once"]));
+    let approved = sc_approve_once(&flow, &asked["result"]).await;
+    assert_eq!(approved["results"][0]["outcome"], "granted");
+    let barrier = flow.store.grant_revoke_barrier();
+    barrier.arm();
+    barrier.bind("box_sudo_once").unwrap();
+    let before = sc_local_counts(&flow);
+    let started = tokio::time::Instant::now();
+    assert_eq!(run().await["result"], secret_golden("use.result.released.local_program"));
+    assert_eq!(tokio::time::Instant::now(), started);
+    assert_eq!(sc_local_counts(&flow).1, before.1 - 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_interactive_secret_and_ssh_routes_file_one_fresh_card() {
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
+    use credentials_core::secret::Secret;
+    use tokio::time::{Duration, Instant};
+
+    for (forwarded, route) in [(false, "named"), (true, "named"), (false, "target"),
+        (true, "target"), (false, "ssh"), (true, "ssh")] {
+        let home = Arc::new(SecretHome::new(207, Some("self")).await);
+        let flow = &home.flow;
+        let ssh = route == "ssh";
+        let (name, method, call, duration, ok) = match route {
+            "ssh" => {
+                sc_programs(&flow.store, true);
+                let public = sc_ssh_seed(&flow.store);
+                (SC_SSH_KEY, "secret.ssh_sign", sc_ssh_call(&public), "hour", "signed")
+            }
+            "target" => {
+                flow.store.set_secret_basic_auth_audited(true, AuditCtx::admin(AuditOp::SecretBasicAuthSet)).unwrap();
+                flow.store.secret_put_audited(&SecretPut {
+                    name: "basic-gate".into(), kind: "agent_api_key".into(), host: Some("x.test".into()),
+                    path_prefix: Some("/repos/a".into()), location: Some("authorization_basic:git".into()),
+                    origin: None, rules: None, origins: None, program: None, r#use: None, targets: None,
+                    material_b64url: sc_b64(deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(b"fixture".to_vec()))).expose()),
+                }, "operator").unwrap();
+                ("basic-gate", "secret.use", secret_golden("use.request.basic_auth_by_target"), "permanent", "released")
+            }
+            _ => {
+                flow.deposit_both().await;
+                ("key", "secret.use", secret_golden("use.request.api_key"), "permanent", "released")
+            }
+        };
+        let asker = AskingVault::new(208, true);
+        if ssh { sc_programs(&asker.store, true); }
+        let local = secret_route_admin(flow, 207, "aft");
+        let _line = forwarded.then(|| asker.attach(&home));
+        let run = || async {
+            if forwarded { asker.call(92, method, &call).await }
+            else { scoped_route_request(&flow.surface, &local, 92, method, call.clone()).await["result"].clone() }
+        };
+        let old = run().await;
+        assert_eq!(old["status"], "approval_required", "{forwarded}/{route}: {old}");
+        let now = sc_now_ms();
+        let approval = flow.signed("approve.request", json!([{
+            "request_id":old["request_id"],
+            "statement_sha256":sc_sha256_hex(&sc_unb64(old["statement_b64url"].as_str().unwrap()))
+        }]), duration, if ssh { now + 3_600_000 } else { 0 }, now);
+        assert_eq!(flow.phone("secret.approve", approval).await["results"][0]["outcome"], "granted");
+        let conn = rusqlite::Connection::open(flow._root.join("store.db")).unwrap();
+        let first = || conn.query_row("SELECT first_released FROM secret_grants WHERE secret_name=?1", [name], |r| r.get::<_, bool>(0)).unwrap();
+        assert!(!first());
+        let barrier = flow.store.grant_revoke_barrier();
+        barrier.arm();
+        let binding = barrier.bind("box_secret").unwrap();
+        let before = sc_local_counts(flow);
+        let start = Instant::now();
+        let fresh = run().await;
+        assert_eq!(fresh["status"], "approval_required", "{forwarded}/{route}: {fresh}");
+        assert_ne!(fresh["request_id"], old["request_id"]);
+        assert_eq!(Instant::now() - start, if forwarded { Duration::from_millis(1400) } else { Duration::from_secs(2) });
+        let after = sc_local_counts(flow);
+        assert_eq!((after.0, after.1, after.2, after.3), (1, before.1, before.2, before.3), "{forwarded}/{route}");
+        let pending_id: String = conn.query_row("SELECT request_id FROM secret_pending_requests", [], |r| r.get(0)).unwrap();
+        assert_eq!(fresh["request_id"], pending_id);
+        assert!(!first());
+
+        barrier.drained(&binding);
+        assert_eq!(run().await["status"], ok);
+        assert!(first());
+        barrier.bind("box_secret_next").unwrap();
+        assert_eq!(conn.execute("UPDATE secret_grants SET provenance='operator' WHERE secret_name=?1", [name]).unwrap(), 1);
+        let start = Instant::now();
+        assert_eq!(run().await["status"], ok);
+        assert_eq!(Instant::now(), start);
+        assert_eq!(sc_local_counts(flow).0, after.0);
+    }
+}
+
 #[test]
 fn local_ops_preserve_every_legacy_golden_byte() {
     let mut pinned = String::new();

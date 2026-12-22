@@ -137,8 +137,12 @@ impl Backoff {
     /// Callers schedule the delay so newer input can interrupt an old retry.
     pub(crate) fn next_delay(&mut self) -> Duration {
         const MAX_SECONDS: u64 = 600;
-        let delay = self.0.max(1);
-        self.0 = (delay * 2).min(MAX_SECONDS);
+        self.next_delay_capped(MAX_SECONDS)
+    }
+
+    pub(crate) fn next_delay_capped(&mut self, cap_seconds: u64) -> Duration {
+        let delay = self.0.clamp(1, cap_seconds);
+        self.0 = delay.saturating_mul(2).min(cap_seconds);
         Duration::from_secs(delay)
     }
 

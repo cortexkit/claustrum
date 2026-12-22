@@ -264,6 +264,134 @@ fn first_uses(rig: &Rig) -> Vec<String> {
     ).unwrap().query_map([APP], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
+fn policy_grant_provenance(rig: &Rig, module: &str, provenance: &str) {
+    let rows = Connection::open(&rig.path).unwrap().execute(
+        "UPDATE read_grants SET provenance=?1 WHERE principal_id=?2 AND selector=?3 AND operation='policy_token'",
+        rusqlite::params![provenance, module, APP],
+    ).unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_policy_token_checks_both_authorities_on_mint_and_cache_hit() {
+    for in_grants_mode in [false, true] {
+        let (mut rig, github) = if in_grants_mode {
+            let (rig, github, _) = setup_grants().await;
+            (rig, github)
+        } else {
+            let (rig, github, _) = setup();
+            (rig, github)
+        };
+        let request = if in_grants_mode {
+            params_with_action()
+        } else {
+            params()
+        };
+        if in_grants_mode {
+            assert_eq!(
+                Connection::open(&rig.path)
+                    .unwrap()
+                    .execute("UPDATE fleet_accepted_grants SET provenance='card'", [],)
+                    .unwrap(),
+                1
+            );
+        } else {
+            policy_grant_provenance(&rig, "aft", "card");
+        }
+        rig.store.grant_revoke_barrier().arm();
+        let binding = rig.store.grant_revoke_barrier().bind("box_first").unwrap();
+        let audit = rig.store.audit_tip().unwrap();
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+            refusal("grant_revocations_pending", "transient")
+        );
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+        assert!(first_uses(&rig).is_empty());
+        github.counts(0, 0);
+
+        rig.store.grant_revoke_barrier().drained(&binding);
+        let minted = rig.call("aft", OP_POLICY_TOKEN, request.clone()).await;
+        assert!(minted["token"].is_string());
+        github.counts(1, 1);
+        assert_eq!(first_uses(&rig), ["aft"]);
+        let audit = rig.store.audit_tip().unwrap();
+
+        rig.store.grant_revoke_barrier().bind("box_second").unwrap();
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+            refusal("grant_revocations_pending", "transient")
+        );
+        github.counts(1, 1);
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+
+        if in_grants_mode {
+            assert_eq!(
+                Connection::open(&rig.path)
+                    .unwrap()
+                    .execute("UPDATE fleet_accepted_grants SET provenance='operator'", [],)
+                    .unwrap(),
+                1
+            );
+        } else {
+            policy_grant_provenance(&rig, "aft", "operator");
+        }
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.call("aft", OP_POLICY_TOKEN, request).await, minted);
+        assert_eq!(tokio::time::Instant::now(), started);
+        github.counts(1, 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_barrier_bot_inventory_and_watch_use_the_ungated_projection() {
+    let (mut rig, _, _) = setup_grants().await;
+    let sql = |rig: &Rig, provenance| {
+        assert_eq!(
+            Connection::open(&rig.path)
+                .unwrap()
+                .execute(
+                    "UPDATE fleet_accepted_grants SET provenance=?1",
+                    [provenance],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    sql(&rig, "card");
+    rig.store.grant_revoke_barrier().arm();
+    let first = rig.store.grant_revoke_barrier().bind("box_bot").unwrap();
+    let closed = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(closed["mode"], "grants");
+    assert_eq!(closed["bindings"], json!([]));
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
+        .await;
+    let initial = rig.notice(1, 41, 1).await;
+    assert_eq!(initial["generation"], closed["generation"]);
+
+    rig.store.grant_revoke_barrier().drained(&first);
+    let open = rig.notice(1, 41, 2).await;
+    assert_ne!(open["generation"], closed["generation"]);
+    let usable = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        usable["bindings"][0]["resources"],
+        json!(["org/r", "org/s"])
+    );
+    assert_eq!(usable["generation"], open["generation"]);
+
+    sql(&rig, "operator");
+    rig.store
+        .grant_revoke_barrier()
+        .bind("box_bot_next")
+        .unwrap();
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        usable
+    );
+}
+
 async fn reply(rig: &mut Rig, corr: u64) -> Value {
     let received = frame(rig).await;
     assert_eq!(

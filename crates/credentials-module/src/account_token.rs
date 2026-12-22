@@ -69,6 +69,8 @@ pub(super) struct AccountTokens {
     clock: Option<i64>,
     #[cfg(test)]
     signer_opens: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    flight_joined: tokio::sync::Notify,
 }
 
 impl AccountTokens {
@@ -80,6 +82,8 @@ impl AccountTokens {
             clock: None,
             #[cfg(test)]
             signer_opens: 0.into(),
+            #[cfg(test)]
+            flight_joined: tokio::sync::Notify::new(),
         }
     }
     fn now(&self) -> i64 {
@@ -178,12 +182,20 @@ impl ReadSurface {
                         let token = params.enrollment_token.clone();
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                surface.authorize_scoped_as(
+                                let authorization = surface.authorize_scoped_as(
                                     &caller,
                                     token.as_deref(),
                                     &audience,
                                     GrantOperation::AccountToken,
-                                )
+                                )?;
+                                let (kind, id) = authorization.principal;
+                                let _ = surface.store().record_scoped_first_use(
+                                    &audience,
+                                    kind,
+                                    Some(&id),
+                                    GrantOperation::AccountToken,
+                                );
+                                Ok(())
                             })
                             .await
                             .map_err(|_| ReadError::StoreError)?
@@ -246,6 +258,8 @@ impl ReadSurface {
                 }
                 if let Some(flight) = entry.flight.clone() {
                     drop(cache);
+                    #[cfg(test)]
+                    config.flight_joined.notify_one();
                     return self
                         .account_token_handoff(
                             caller,

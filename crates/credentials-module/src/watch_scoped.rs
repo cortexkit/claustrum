@@ -15,6 +15,7 @@ use crate::{send, wrap_result, ModuleError};
 
 pub(crate) const MAX_WATCHES: usize = 64;
 const COALESCE: Duration = Duration::from_millis(250);
+const MAX_SNAPSHOT_RETRY_SECONDS: u64 = 30;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
@@ -406,13 +407,14 @@ impl Subscription {
         }
         let mut last = None;
         let mut seq = 0u64;
+        let mut next_expiry_ms = None;
+        let mut retry_backoff = crate::federation::hub::Backoff::default();
         let observes_readiness = matches!(
             self.inventory,
             Inventory::Scoped { .. } | Inventory::BotGrants
         );
         loop {
-            let mut next_expiry_ms = None;
-            let mut retry = false;
+            let mut retry_delay = None;
             // Cancellation wins over a ready snapshot/send. Dropping a blocking
             // worker cannot stop SQLite, but it can prevent publishing its result.
             let stopped = &mut self.stopped;
@@ -463,6 +465,7 @@ impl Subscription {
                     }).await;
                     match snapshot {
                         Ok((values, rollout, expiry)) => {
+                            retry_backoff.reset();
                             next_expiry_ms = expiry;
                             if values.get("error").is_some() {
                                 let body = serde_json::to_vec(&wrap_result(values)).map_err(ModuleError::Json)?;
@@ -492,7 +495,7 @@ impl Subscription {
                         // A transient store failure must not masquerade as a smaller
                         // inventory. Keep the last digests while retrying the pending snapshot.
                         Err(_) => {
-                            retry = observes_readiness;
+                            retry_delay = Some(retry_backoff.next_delay_capped(MAX_SNAPSHOT_RETRY_SECONDS));
                             Ok(true)
                         },
                     }
@@ -505,11 +508,11 @@ impl Subscription {
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
                 result = self.readiness.changed(), if observes_readiness => { if result.is_err() { break; } }
-                _ = std::future::ready(()), if retry => {}
                 _ = wait_for_expiry(next_expiry_ms, || match self.inventory {
                     Inventory::Scoped { .. } | Inventory::Connectors(_) => self.surface.watches.charge_basis_now(),
                     _ => self.surface.watches.bot_grants_now(),
-                }) => {}
+                }) => { next_expiry_ms = None; }
+                _ = wait_for_retry(retry_delay) => continue,
             }
             tokio::select! {
                 biased;
@@ -582,6 +585,13 @@ impl Subscription {
                 emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await
             }
         }
+    }
+}
+
+async fn wait_for_retry(delay: Option<Duration>) {
+    match delay {
+        Some(delay) => tokio::time::sleep(delay).await,
+        None => std::future::pending().await,
     }
 }
 

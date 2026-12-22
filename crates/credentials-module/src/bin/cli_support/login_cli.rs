@@ -1936,7 +1936,7 @@ mod tests {
         assert!(login_id_is_valid("copilot:github", "copilot:github:work"));
         assert!(login_id_is_valid("oauth:kimi", "oauth:kimi:personal"));
         // Free-form ids are refused (a bare label is not a credential id).
-        assert!(!login_id_is_valid("oauth:anthropic", "wwaxpoetic"));
+        assert!(!login_id_is_valid("oauth:anthropic", "personal"));
         assert!(!login_id_is_valid("oauth:anthropic", "oauth:xai"));
         // Empty or nested labels are refused.
         assert!(!login_id_is_valid("oauth:anthropic", "oauth:anthropic:"));

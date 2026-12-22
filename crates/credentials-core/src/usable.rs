@@ -132,7 +132,7 @@ pub struct RecordUsability {
     /// CARRIED SO A UUID-LABELLED ACCOUNT CAN BE NAMED. Anthropic and ChatGPT store a
     /// provider uuid, so a scan of five accounts renders five opaque strings that an
     /// operator cannot tell apart without a lookup elsewhere. The credential id's own
-    /// label (`:ufuk2`, `:yiyi`) is operator-chosen and can disagree with whose account
+    /// label (`:work`, `:team`) is operator-chosen and can disagree with whose account
     /// the record actually holds -- which is the exact transposition a consumer checks
     /// for by reading identity from the vault rather than from labels.
     ///

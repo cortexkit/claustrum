@@ -404,7 +404,7 @@ pub struct ListedCredential {
     pub plan_tier_since_ms: Option<u64>,
     /// End of a local long-lived token, in Unix milliseconds, when known and visible.
     pub token_ends_at_ms: Option<i64>,
-    /// The vault credential ID, returned verbatim (for example `oauth:anthropic:yiyi`).
+    /// The vault credential ID, returned verbatim (for example `oauth:anthropic:team`).
     pub id: String,
     pub categories: Vec<String>,
     pub credential_type: String,
@@ -3800,7 +3800,7 @@ mod tests {
             "result": {
                 "credentials": [
                     {
-                        "id": "oauth:anthropic:yiyi",
+                        "id": "oauth:anthropic:team",
                         "categories": ["anthropic-native", "llm-provider"],
                         "type": "oauth",
                         "serves": ["anthropic"],
@@ -3832,7 +3832,7 @@ mod tests {
         assert_eq!(listing.view, "digest");
         assert_eq!(listing.credentials.len(), 2);
         let claude = &listing.credentials[0];
-        assert_eq!(claude.id, "oauth:anthropic:yiyi");
+        assert_eq!(claude.id, "oauth:anthropic:team");
         assert_eq!(claude.refresh_adapter.as_deref(), Some("anthropic"));
         assert_eq!(claude.account_id.as_deref(), Some("acct-1"));
         assert_eq!(claude.record_version, 227);

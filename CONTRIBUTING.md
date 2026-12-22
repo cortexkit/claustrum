@@ -144,8 +144,7 @@ build-artifact smoke checks run artifacts under `ckdev-*` names: Rust tests use
 `cortexkit_test_support::{ckdev_binary, dev_command}`, and shell scripts use
 `scripts/lib/ckdev-binary.sh`. Both make a copy, never a hard link: a fresh hard link to cargo's
 binary can be killed at exec on a loaded macOS host. `scripts/check-ckdev-execution.py` enforces
-this in the gate and CI. The [execution audit](scripts/ckdev-execution-audit.md) records every
-site.
+this in the gate and CI.
 
 ## Committing
 

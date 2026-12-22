@@ -1445,7 +1445,11 @@ async fn policy_token_fallback_read_gets_exactly_the_seven_read_permissions() {
     let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
         *rules = rules_with_fallback();
     });
-    let mut request = params();
+    // The caller may also name the published action. It doesn't change the scope.
+    let mut request = params_with_published_action(
+        include_bytes!("../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json"),
+        "github.repo.read_other",
+    );
     request["kind"] = json!("github.repo.read_other");
     let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
     let permissions = json!({

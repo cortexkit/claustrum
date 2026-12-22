@@ -16,16 +16,25 @@ use super::{
 
 mod presentation;
 
-const RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
-static RELEASE_RULES: LazyLock<Option<RuleSet>> =
-    LazyLock::new(|| github_rule_set_for_named_release(RULES_RELEASE).ok());
+const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
+const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
+static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
+    [V1_RULES_RELEASE, V1_3_RULES_RELEASE]
+        .into_iter()
+        .filter_map(|release| github_rule_set_for_named_release(release).ok())
+        .collect()
+});
 
-pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
+fn release_rules(release: &str) -> Option<&'static RuleSet> {
     RELEASE_RULES
-        .as_ref()?
-        .kinds
         .iter()
-        .find(|rule| rule.kind == kind)
+        .find(|rules| rules.source.release == release)
+}
+
+/// A kind from the newest release behind a vocabulary version. That release keeps
+/// every kind of the older one unchanged, so it answers for all versions.
+pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
+    release_rules(V1_3_RULES_RELEASE)?.kind(kind)
 }
 
 type DisplayEntry = (&'static str, &'static str, Effect);
@@ -34,15 +43,20 @@ type PreReads = &'static [(&'static str, &'static [&'static str])];
 #[derive(Clone, Copy)]
 pub(crate) struct Version<'a> {
     kind: &'static str,
+    rules_release: &'static str,
     pre_reads: PreReads,
     presentation: &'a [DisplayEntry],
+    /// Display entries for actions that the first version doesn't have.
+    added: &'static [DisplayEntry],
     groups: &'static [DisplayEntry],
 }
 
 pub(crate) const V1: Version<'static> = Version {
     kind: "github-vocabulary/v1",
+    rules_release: V1_RULES_RELEASE,
     pre_reads: &[],
     presentation: presentation::V1,
+    added: &[],
     groups: &[],
 };
 pub(crate) const V1_1: Version<'static> = Version {
@@ -55,8 +69,17 @@ pub(crate) const V1_2: Version<'static> = Version {
     groups: presentation::V1_2_GROUPS,
     ..V1_1
 };
+pub(crate) const V1_3: Version<'static> = Version {
+    kind: "github-vocabulary/v1.3",
+    rules_release: V1_3_RULES_RELEASE,
+    added: presentation::V1_3_ADDED,
+    ..V1_2
+};
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2];
+#[cfg(test)]
+pub(crate) const LATER_READ: &str = "github.later.get";
+
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3];
 
 /// Compiled actions and groups for a release's carried GitHub vocabulary versions.
 /// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
@@ -64,6 +87,15 @@ pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2];
 pub(crate) struct CarriedGithubVocabulary {
     actions: Vec<VocabularyAction<'static>>,
     groups: Vec<GithubActionGroup<'static>>,
+    fallbacks: Vec<FallbackAction>,
+}
+
+/// An action whose definition contains a fallback kind, with every other read
+/// action of one vocabulary version that has it.
+struct FallbackAction {
+    id: &'static str,
+    definition_digest: String,
+    other_reads: Vec<(&'static str, String)>,
 }
 
 pub(crate) static DEFAULT_GITHUB_VOCABULARY: LazyLock<CarriedGithubVocabulary> =
@@ -141,24 +173,93 @@ impl Default for CarriedGithubVocabulary {
 
 impl CarriedGithubVocabulary {
     pub(crate) fn new(versions: &[Version<'_>]) -> Self {
+        Self::from_vocabularies(
+            versions.iter().filter_map(|version| {
+                vocabulary(release_rules(version.rules_release)?, version).ok()
+            }),
+        )
+    }
+
+    /// The carried versions plus an invented later one that names one more read.
+    #[cfg(test)]
+    pub(crate) fn with_later_read_for_test() -> Self {
+        const LATER_ADDED: &[DisplayEntry] = &[
+            presentation::V1_3_ADDED[0],
+            (LATER_READ, "Read a later item", Effect::Read),
+        ];
+        static LATER: LazyLock<RuleSet> = LazyLock::new(|| {
+            let mut rules = release_rules(V1_3_RULES_RELEASE).unwrap().clone();
+            let mut read = rules.kind("github.pull_request.get").unwrap().clone();
+            read.kind = LATER_READ.into();
+            let Request::Rest(rest) = &mut read.requests[0] else {
+                panic!("expected a REST request");
+            };
+            rest.path = "/repos/{owner}/{repo}/later/{id}".into();
+            rules.kinds.push(read);
+            RuleSet::parse_canonical(&rules.canonical_bytes().unwrap()).unwrap()
+        });
+        let later = Version {
+            kind: "github-vocabulary/later",
+            added: LATER_ADDED,
+            ..V1_3
+        };
+        let carried = CARRIED_VERSIONS
+            .iter()
+            .map(|version| vocabulary(release_rules(version.rules_release).unwrap(), version));
+        Self::from_vocabularies(
+            carried
+                .chain([vocabulary(&LATER, &later)])
+                .map(Result::unwrap),
+        )
+    }
+
+    fn from_vocabularies(vocabularies: impl IntoIterator<Item = Vocabulary<'static>>) -> Self {
         let mut actions = Vec::new();
         let mut groups = Vec::new();
-        let vocabularies = RELEASE_RULES.iter().flat_map(|rules| {
-            versions
-                .iter()
-                .filter_map(|version| vocabulary(rules, version).ok())
-        });
+        let mut fallbacks = Vec::new();
         for vocabulary in vocabularies {
+            fallbacks.extend(fallback_actions(&vocabulary));
             actions.extend(vocabulary.actions);
             groups.extend(vocabulary.groups);
         }
-        Self { actions, groups }
+        Self {
+            actions,
+            groups,
+            fallbacks,
+        }
     }
 
     fn find(&self, id: &str, digest: &str) -> Option<&VocabularyAction<'static>> {
         self.actions
             .iter()
             .find(|action| action.id == id && action.definition_digest == digest)
+    }
+
+    /// Whether a row that has exactly the action pairs in `granted` may use one of them.
+    ///
+    /// The fallback kind fits a request that adds an undeclared query parameter to an
+    /// ordinary read. If a person removed that read from a bot but kept the fallback
+    /// action, the read could still be sent. So the fallback action needs every other
+    /// read action of at least one carried version that has the same pair. A later
+    /// version that names one more read then leaves existing grants as they were.
+    pub(crate) fn fallback_is_covered(
+        &self,
+        id: &str,
+        digest: &str,
+        granted: &BTreeSet<(&str, &str)>,
+    ) -> bool {
+        let mut versions = self
+            .fallbacks
+            .iter()
+            .filter(|action| action.id == id && action.definition_digest == digest)
+            .peekable();
+        versions.peek().is_none()
+            || versions.any(|action| {
+                action
+                    .other_reads
+                    .iter()
+                    .all(|(id, digest)| granted.contains(&(*id, digest.as_str())))
+            })
     }
 
     pub(crate) fn supports_kind(&self, id: &str, digest: &str, kind: &str) -> bool {
@@ -243,6 +344,17 @@ impl CarriedGithubVocabulary {
     }
 
     #[cfg(test)]
+    pub(crate) fn read_action_for_test(&self, id: &str) -> Action {
+        let action = self.actions.iter().find(|action| action.id == id).unwrap();
+        Action {
+            id: action.id.into(),
+            definition_digest: action.definition_digest.clone(),
+            label: action.label.into(),
+            effect: action.effect,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn group_contains_action(
         &self,
         group_id: &str,
@@ -299,7 +411,7 @@ fn vocabulary<'a>(
     }
 
     let mut display = BTreeMap::new();
-    for &(id, label, effect) in version.presentation {
+    for &(id, label, effect) in version.presentation.iter().chain(version.added) {
         if display.insert(id, (label, effect)).is_some() {
             return Err(format!("duplicate vocabulary display entry for {id}").into());
         }
@@ -357,6 +469,30 @@ fn vocabulary<'a>(
         actions,
         groups,
     })
+}
+
+fn fallback_actions(vocabulary: &Vocabulary<'static>) -> Vec<FallbackAction> {
+    let fallback_kinds: BTreeSet<_> = vocabulary
+        .kinds
+        .iter()
+        .filter(|kind| kind.fallback)
+        .map(|kind| kind.kind.as_str())
+        .collect();
+    vocabulary
+        .actions
+        .iter()
+        .filter(|action| !action.definition.is_disjoint(&fallback_kinds))
+        .map(|action| FallbackAction {
+            id: action.id,
+            definition_digest: action.definition_digest.clone(),
+            other_reads: vocabulary
+                .actions
+                .iter()
+                .filter(|other| other.effect == Effect::Read && other.id != action.id)
+                .map(|other| (other.id, other.definition_digest.clone()))
+                .collect(),
+        })
+        .collect()
 }
 
 fn compile_groups<'a>(

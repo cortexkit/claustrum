@@ -8550,6 +8550,7 @@ then the carried vocabulary), the vault checks in order:
     actions are the union of its explicit pairs and its resolved group members.
     A cancellation naming an action id removes all pairs with that id on the
     targeted row of that grant; suspending a pair removes only that exact pair.
+    A [fallback action](#fallback-kind) also needs every other read action on the row.
    The effective set considers only the current fleet and applies removals,
    replacement, expiry, holder and vocabulary checks, and local removals.
    Any one qualifying grant suffices even if another grant shares the row key.
@@ -8557,8 +8558,8 @@ then the carried vocabulary), the vault checks in order:
    only if ignoring the pause alone would allow the request. Otherwise a
    non-match returns `grant_not_in_effect`/`permanent`, even while paused.
 4. Check the scope. It contains exactly `[request.resource]` and the request
-   kind's `credential.github_permissions` from the release rule set used to
-   build the carried vocabulary. Other repositories or actions in the grant
+   kind's `credential.github_permissions` from the newest release rule set used to
+   build a carried vocabulary version. Other repositories or actions in the grant
    cannot widen the scope. The App credential must still be usable. No GitHub
    call occurs before these local checks pass. If the GitHub App permission
    check finds a required permission missing, the vault returns
@@ -9022,6 +9023,18 @@ whose approval is not `none`, the enforcer refuses the request and must not use 
 fallback, whatever the query is. The signer already refuses policies that would need
 this exception, so it is a second line of defense. The vault itself never matches a
 request to a kind: its callers name the kind.
+
+In `grants` mode the vault applies the same principle to actions. An action whose
+definition contains a fallback kind is in effect on a row only while every other
+action with effect `read` in the same vocabulary version is in effect on that row.
+The vault takes the union of all grants for the row key, after cancellations,
+suspensions, expiry and removals. If one read is removed, the fallback action goes
+with it, so `permissions.list` doesn't show it and
+[`credential.policy_token`](#policy-narrowed-github-token) answers
+`grant_not_in_effect`. The remaining reads are unaffected. If several carried
+versions have the same fallback action and digest, all reads of at least one of
+them are enough, so a later version that names one more read does not withdraw the
+fallback from existing grants. This rule does not change the answer reported for a signed grant record.
 
 ### REST and GraphQL request alternatives
 

@@ -88,7 +88,47 @@ pub(super) fn inventory_with_vocabulary(
             }
         }
     }
+    withhold_uncovered_fallbacks(&mut pairs, vocabulary);
     Ok(pairs)
+}
+
+/// Remove a fallback action from every row whose grants together don't cover the
+/// other read actions. A caller that drops some of the listed pairs before
+/// authorizing a request must apply this again to the pairs it keeps.
+pub(crate) fn withhold_uncovered_fallbacks(
+    pairs: &mut Vec<FleetInventoryPair>,
+    vocabulary: &Vocabulary,
+) {
+    let mut granted = BTreeMap::<&str, BTreeSet<(&str, &str)>>::new();
+    for pair in pairs.iter() {
+        granted
+            .entry(&pair.row.row_key)
+            .or_default()
+            .extend(action_pairs(&pair.row));
+    }
+    let withheld: BTreeSet<_> = granted
+        .iter()
+        .flat_map(|(row_key, actions)| {
+            actions
+                .iter()
+                .filter(|(id, digest)| !vocabulary.fallback_is_covered(id, digest, actions))
+                .map(|(id, digest)| (row_key.to_string(), id.to_string(), digest.to_string()))
+        })
+        .collect();
+    for (row_key, id, digest) in &withheld {
+        for pair in pairs.iter_mut().filter(|pair| &pair.row.row_key == row_key) {
+            pair.row
+                .actions
+                .retain(|action| &action.id != id || &action.definition_digest != digest);
+        }
+    }
+    pairs.retain(|pair| !pair.row.actions.is_empty());
+}
+
+fn action_pairs(row: &GrantRow) -> impl Iterator<Item = (&str, &str)> {
+    row.actions
+        .iter()
+        .map(|action| (action.id.as_str(), action.definition_digest.as_str()))
 }
 
 const FLEET_PERMISSION_PREFIX: &str = "fleet:";

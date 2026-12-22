@@ -32,15 +32,17 @@ fn group_digest(group: &Value, digests: &BTreeMap<&str, &str>) -> String {
 
 #[test]
 fn published_group_digests_resolve_member_action_pairs() {
-    let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
-    let digests = action_digests(&document);
-    for group in document["groups"].as_array().unwrap() {
-        assert_eq!(
-            group["digest"],
-            group_digest(group, &digests),
-            "group digest for {}",
-            group["id"]
-        );
+    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3] {
+        let document: Value = serde_json::from_slice(published).unwrap();
+        let digests = action_digests(&document);
+        for group in document["groups"].as_array().unwrap() {
+            assert_eq!(
+                group["digest"],
+                group_digest(group, &digests),
+                "group digest for {}",
+                group["id"]
+            );
+        }
     }
 }
 
@@ -74,35 +76,37 @@ fn group_resolution_recomputes_the_digest_even_when_the_advertised_digest_is_unc
 
 #[test]
 fn published_groups_partition_actions_by_effect() {
-    let document: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
-    let groups = document["groups"].as_array().unwrap();
-    let expected = [
-        ("github.group.change", "Change", "change"),
-        ("github.group.read", "Read", "read"),
-        ("github.group.send", "Send", "send"),
-    ];
-    assert_eq!(groups.len(), expected.len());
-    let action_effects: BTreeMap<_, _> = presentation_pins(&document)
-        .map(|(id, _, _, effect)| (id, effect))
-        .collect();
-    let mut remaining: BTreeSet<_> = action_effects.keys().copied().collect();
-    for (group, (id, label, effect)) in groups.iter().zip(expected) {
-        assert_eq!(group["id"], id);
-        assert_eq!(group["label"], label);
-        assert_eq!(group["effect"], effect);
-        assert_eq!(
-            member_with_wrong_effect(group, &action_effects),
-            None,
-            "{id}"
-        );
-        let members = member_ids(group);
-        assert!(!members.is_empty(), "{id} is empty");
-        assert!(members.windows(2).all(|pair| pair[0] < pair[1]), "{id}");
-        for member in members {
-            assert!(remaining.remove(member), "{member} repeated in {id}");
+    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3] {
+        let document: Value = serde_json::from_slice(published).unwrap();
+        let groups = document["groups"].as_array().unwrap();
+        let expected = [
+            ("github.group.change", "Change", "change"),
+            ("github.group.read", "Read", "read"),
+            ("github.group.send", "Send", "send"),
+        ];
+        assert_eq!(groups.len(), expected.len());
+        let action_effects: BTreeMap<_, _> = presentation_pins(&document)
+            .map(|(id, _, _, effect)| (id, effect))
+            .collect();
+        let mut remaining: BTreeSet<_> = action_effects.keys().copied().collect();
+        for (group, (id, label, effect)) in groups.iter().zip(expected) {
+            assert_eq!(group["id"], id);
+            assert_eq!(group["label"], label);
+            assert_eq!(group["effect"], effect);
+            assert_eq!(
+                member_with_wrong_effect(group, &action_effects),
+                None,
+                "{id}"
+            );
+            let members = member_ids(group);
+            assert!(!members.is_empty(), "{id} is empty");
+            assert!(members.windows(2).all(|pair| pair[0] < pair[1]), "{id}");
+            for member in members {
+                assert!(remaining.remove(member), "{member} repeated in {id}");
+            }
         }
+        assert!(remaining.is_empty(), "ungrouped actions: {remaining:?}");
     }
-    assert!(remaining.is_empty(), "ungrouped actions: {remaining:?}");
 }
 
 #[test]
@@ -153,6 +157,53 @@ fn published_v1_2_preserves_all_v1_1_values_except_kind() {
     for (key, value) in previous {
         assert!(current.get(key) == Some(value), "changed field {key}");
     }
+}
+
+#[test]
+fn published_v1_3_only_adds_the_fallback_read() {
+    const ADDED: &str = "github.repo.read_other";
+    let mut previous: Value = serde_json::from_slice(PUBLISHED_V1_2).unwrap();
+    let mut current: Value = serde_json::from_slice(PUBLISHED_V1_3).unwrap();
+    for (document, kind, release) in [
+        (&mut previous, "v1.2", "2026.12.6"),
+        (&mut current, "v1.3", "2026.12.7"),
+    ] {
+        let document = document.as_object_mut().unwrap();
+        assert_eq!(
+            document.remove("kind").unwrap(),
+            format!("github-vocabulary/{kind}")
+        );
+        assert_eq!(
+            document.remove("rules_release").unwrap(),
+            format!("cortexkit-defaults-{release}")
+        );
+    }
+
+    let mut take = |list: &str, key: &str| {
+        let entries = current[list].as_array_mut().unwrap();
+        let at = entries.iter().position(|entry| entry[key] == ADDED);
+        entries.remove(at.unwrap())
+    };
+    let kind = take("kinds", "kind");
+    assert_eq!(kind["fallback"], true);
+    let action = take("actions", "id");
+    assert_eq!(action["label"], "Read other information in the repository");
+    assert_eq!(action["effect"], "read");
+    assert_eq!(action["definition"], json!([ADDED]));
+
+    let find = |document: &mut Value| {
+        let groups = document["groups"].as_array_mut().unwrap();
+        let at = groups.iter().position(|g| g["id"] == "github.group.read");
+        groups.remove(at.unwrap())
+    };
+    let (read_before, read_after) = (find(&mut previous), find(&mut current));
+    assert_ne!(read_after["digest"], read_before["digest"]);
+    let mut members = member_ids(&read_after);
+    members.retain(|id| *id != ADDED);
+    assert_eq!(members, member_ids(&read_before));
+
+    // Every remaining kind, action and group, including Change and Send, is unchanged.
+    assert!(previous == current);
 }
 
 #[test]

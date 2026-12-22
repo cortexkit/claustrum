@@ -17,12 +17,18 @@ pub fn device_history(book: &impl KeyBook, fingerprint: &str) -> Option<(u64, Op
 }
 
 pub fn action(id: &str, version: &str) -> Action {
-    let document: Value = serde_json::from_slice(if version == "v1" {
-        include_bytes!("../../../../test-vectors/github-vocabulary-v1/github-vocabulary.json")
-    } else {
-        include_bytes!("../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json")
-    })
-    .unwrap();
+    let bytes: &[u8] = match version {
+        "v1" => {
+            include_bytes!("../../../../test-vectors/github-vocabulary-v1/github-vocabulary.json")
+        }
+        "v1.3" => {
+            include_bytes!("../../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json")
+        }
+        _ => {
+            include_bytes!("../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json")
+        }
+    };
+    let document: Value = serde_json::from_slice(bytes).unwrap();
     let action = document["actions"]
         .as_array()
         .unwrap()

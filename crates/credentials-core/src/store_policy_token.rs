@@ -18,7 +18,7 @@ use crate::{
     broker_action::{valid_ulid, BrokerActionLeg},
     envelope::EnvelopeError,
     federation::is_lower_hex_sha256,
-    fleet_record_guard::fleet_inventory_for,
+    fleet_record_guard::{fleet_inventory_for, withhold_uncovered_fallbacks, FleetInventoryPair},
     oauth::OAuthCredential,
     record::RecordState,
 };
@@ -807,19 +807,15 @@ fn grants_plan(
     let records = FleetRecordTransaction::for_read(tx, store);
     let fleet = records.current_fleet()?;
     let now = u64::try_from(clock()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let pairs = fleet_inventory_for(&records, &fleet, now)?;
-    let mut matching = pairs
-        .iter()
-        .filter(|pair| {
-            pair.row.row_key == row_key
-                && pair
-                    .row
-                    .actions
-                    .iter()
-                    .any(|stored| &stored.id == action && &stored.definition_digest == digest)
-        })
-        .peekable();
-    if matching.peek().is_none() {
+    let mut pairs = fleet_inventory_for(&records, &fleet, now)?;
+    pairs.retain(|pair| pair.row.row_key == row_key);
+    let grants_action = |pair: &FleetInventoryPair| {
+        pair.row
+            .actions
+            .iter()
+            .any(|stored| &stored.id == action && &stored.definition_digest == digest)
+    };
+    if !pairs.iter().any(grants_action) {
         return Ok(Err(Error::GrantNotInEffect));
     }
     // Pause is transient only when the same grant would otherwise authorize this request.
@@ -827,15 +823,16 @@ fn grants_plan(
         return Ok(Err(Error::GrantPaused));
     }
     if closed_at_snapshot || store.grant_revoke_barrier().is_closed() {
-        let mut allowed = false;
-        for pair in matching {
+        let mut open = Vec::new();
+        for pair in pairs {
             if !super::grant_revoke_barrier::fleet_grant_is_gated_in_snapshot(tx, true, &pair.key)?
             {
-                allowed = true;
-                break;
+                open.push(pair);
             }
         }
-        if !allowed {
+        // A grant that is waiting for revocations cannot supply the reads a fallback needs.
+        withhold_uncovered_fallbacks(&mut open, &DEFAULT_GITHUB_VOCABULARY);
+        if !open.iter().any(grants_action) {
             return Ok(Err(Error::GrantRevocationsPending));
         }
     }

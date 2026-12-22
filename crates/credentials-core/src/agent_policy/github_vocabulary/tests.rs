@@ -13,6 +13,8 @@ const PUBLISHED_V1_1: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json");
 const PUBLISHED_V1_2: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.2/github-vocabulary.json");
+const PUBLISHED_V1_3: &[u8] =
+    include_bytes!("../../../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json");
 
 // Keep published pins here after withdrawal so a newly carried version cannot
 // change the presentation of a pair shared only with a withdrawn version.
@@ -32,13 +34,22 @@ const HISTORY: &[(&str, &[u8], &str)] = &[
         PUBLISHED_V1_2,
         "d7a8c441310bc43c378b39b5ac2cd5a402ba626e1fff92b4084ada41adf80064",
     ),
+    (
+        "github-vocabulary/v1.3",
+        PUBLISHED_V1_3,
+        "59fdba177984d491abb04f9218ac8c6e9e2f0ee7472b1cc21a189180b467c3c1",
+    ),
 ];
 
 const JOB_LOG: &str = "github.actions.job_log";
 const JOB_GET: &str = "github.actions.job.get";
 
 fn release() -> RuleSet {
-    github_rule_set_for_named_release(RULES_RELEASE).unwrap()
+    release_for(&V1)
+}
+
+fn release_for(version: &Version<'_>) -> RuleSet {
+    github_rule_set_for_named_release(version.rules_release).unwrap()
 }
 
 fn generate(rules: &RuleSet, version: &Version<'_>) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -102,8 +113,8 @@ fn check_historical_presentation(
 #[test]
 fn github_vocabulary_pins_every_carried_version_and_keeps_withdrawn_history() {
     let history = pinned_history();
-    let rules = release();
     for version in CARRIED_VERSIONS {
+        let rules = release_for(version);
         let generated = vocabulary(&rules, version).unwrap();
         let actual: Vec<_> = generated
             .actions
@@ -177,8 +188,13 @@ fn regenerates_github_vocabulary_with_groups_v1_2() {
     assert_regenerates(&V1_2, "github-vocabulary-v1.2");
 }
 
+#[test]
+fn regenerates_github_vocabulary_with_fallback_read_v1_3() {
+    assert_regenerates(&V1_3, "github-vocabulary-v1.3");
+}
+
 fn assert_regenerates(version: &Version<'_>, directory: &str) {
-    let bytes = generate(&release(), version).unwrap();
+    let bytes = generate(&release_for(version), version).unwrap();
     let generated_digest = policy_sha256(&bytes);
     let sums = format!("{generated_digest}  {FILE}\n");
     let out = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -381,6 +397,7 @@ fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED);
     check_published_digests(PUBLISHED_V1_1);
     check_published_digests(PUBLISHED_V1_2);
+    check_published_digests(PUBLISHED_V1_3);
 }
 
 #[test]

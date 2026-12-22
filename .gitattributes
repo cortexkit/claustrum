@@ -20,7 +20,6 @@ crates/credentials-core/policy-defaults/** -text
 crates/claustrum-providers/tests/fixtures/** -text
 crates/credentials-core/tests/fixtures/** -text
 crates/credentials-module/tests/fixtures/** -text
-crates/credentials-module/tests/fixtures/grant-revocations-pending-v1/** -text
 crates/credentials-core/tests/vectors/** -text
 crates/credentials-module/tests/vectors/** -text
 test-vectors/** -text

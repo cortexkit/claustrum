@@ -75,9 +75,17 @@ impl PayloadOutArgs {
                 self.path = Some(required_path(args, flag)?);
                 Ok(true)
             }
-            // Only allow options that leave the request and reporting on the plain handle path.
-            "--subc" | "--as-module" | "--handle" | "--handle-file" | "--force-refresh"
-            | "--min-ttl-ms" => Ok(false),
+            // Only allow options that leave the request and reporting on a plain read.
+            "--subc"
+            | "--as-module"
+            | "--handle"
+            | "--handle-file"
+            | "--force-refresh"
+            | "--min-ttl-ms"
+            | "--scoped-id"
+            | "--scoped-min-ttl-ms"
+            | "--enrollment-token"
+            | "--enrollment-token-file" => Ok(false),
             _ => {
                 self.other_mode = true;
                 Ok(false)
@@ -85,9 +93,12 @@ impl PayloadOutArgs {
         }
     }
 
-    fn destination(self, has_handle: bool) -> Result<Option<PathBuf>, String> {
-        if self.path.is_some() && (!has_handle || self.other_mode) {
-            return Err("--payload-out is only for a plain --handle or --handle-file read".into());
+    fn destination(self, has_handle: bool, has_id: bool) -> Result<Option<PathBuf>, String> {
+        if self.path.is_some() && (has_handle == has_id || self.other_mode) {
+            return Err(
+                "--payload-out is only for one plain read, by --handle, --handle-file or --scoped-id"
+                    .into(),
+            );
         }
         Ok(self.path)
     }
@@ -231,7 +242,7 @@ Exercise credential and enrollment requests against a running vault.
   --as-module <id>             connect as this module
   --handle <handle>            credential handle (prefer --handle-file)
   --handle-file <path>         read the handle from a private file
-  --payload-out <path>         send plain handle read bytes to a Unix pipe
+  --payload-out <path>         send the bytes of one plain read to a Unix pipe
   --force-refresh              refresh the credential even if it is still fresh
   --describe                   show credential metadata instead of its value
   --min-ttl-ms <ms>            refresh if less than this lifetime remains
@@ -533,7 +544,10 @@ async fn main() {
     }
 
     let payload_out_path = payload_out_args
-        .destination(handle.is_some() || handle_file.is_some())
+        .destination(
+            handle.is_some() || handle_file.is_some(),
+            scoped_id.is_some(),
+        )
         .unwrap_or_else(|error| argument_error(error));
     let sign_payload_bytes = sign_file.map(|path| {
         std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
@@ -988,6 +1002,12 @@ async fn main() {
                 50,
             )
             .await;
+            if let Some(destination) = payload_out {
+                if let Err(error) = write_payload_out(destination, &body) {
+                    eprintln!("vault_read_probe: {error}");
+                    std::process::exit(1);
+                }
+            }
             let parsed: Value = serde_json::from_slice(&body.body).unwrap_or(Value::Null);
             if wire {
                 println!("{}", redacted_wire(&parsed));
@@ -1843,7 +1863,7 @@ fn served_payload(frame: &Frame) -> Option<Vec<u8>> {
 }
 
 fn write_payload_out(mut destination: File, frame: &Frame) -> Result<(), String> {
-    let payload = served_payload(frame).ok_or("credential.get did not return a valid payload")?;
+    let payload = served_payload(frame).ok_or("the vault did not return a valid payload")?;
     destination
         .write_all(&payload)
         .and_then(|()| destination.flush())
@@ -2301,16 +2321,16 @@ mod tests {
     }
 
     #[test]
-    fn payload_out_rejects_other_modes_and_requires_a_handle() {
+    fn payload_out_rejects_other_modes_and_requires_one_credential() {
         use super::PayloadOutArgs;
 
-        let usage = "--payload-out is only for a plain --handle or --handle-file read";
+        let usage =
+            "--payload-out is only for one plain read, by --handle, --handle-file or --scoped-id";
         for flag in [
             "--describe",
             "--wire",
             "--status",
             "--status-id",
-            "--scoped-id",
             "--list-scoped",
             "--watch-scoped",
             "--show-account-id",
@@ -2322,7 +2342,6 @@ mod tests {
             "--seal-fields",
             "--report-auth-failure",
             "--enroll-propose",
-            "--enrollment-token-file",
             "--meta-models",
             "--meta-cache",
             "--anthropic-headers",
@@ -2332,7 +2351,11 @@ mod tests {
             assert!(parsed
                 .parse_flag("--payload-out", &mut std::iter::once("pipe".into()))
                 .unwrap());
-            assert_eq!(parsed.destination(true).unwrap_err(), usage, "{flag}");
+            assert_eq!(
+                parsed.destination(true, false).unwrap_err(),
+                usage,
+                "{flag}"
+            );
         }
 
         let mut parsed = PayloadOutArgs::default();
@@ -2345,7 +2368,12 @@ mod tests {
         parsed
             .parse_flag("--payload-out", &mut std::iter::once("pipe".into()))
             .unwrap();
-        assert_eq!(parsed.destination(false).unwrap_err(), usage);
+        assert_eq!(parsed.destination(false, false).unwrap_err(), usage);
+        let both = PayloadOutArgs {
+            path: Some("pipe".into()),
+            other_mode: false,
+        };
+        assert_eq!(both.destination(true, true).unwrap_err(), usage);
     }
 
     #[test]
@@ -2364,7 +2392,27 @@ mod tests {
             let mut paths = ["pipe".into(), "--subc".into()].into_iter();
             assert!(parsed.parse_flag("--payload-out", &mut paths).unwrap());
             assert_eq!(paths.next().as_deref(), Some("--subc"));
-            assert_eq!(parsed.destination(true).unwrap(), Some("pipe".into()));
+            assert_eq!(
+                parsed.destination(true, false).unwrap(),
+                Some("pipe".into())
+            );
+        }
+    }
+
+    #[test]
+    fn payload_out_accepts_a_plain_read_by_id() {
+        for token_flag in ["--enrollment-token", "--enrollment-token-file"] {
+            let mut parsed = super::PayloadOutArgs::default();
+            for flag in ["--subc", "--scoped-id", token_flag, "--scoped-min-ttl-ms"] {
+                assert!(!parsed.parse_flag(flag, &mut std::iter::empty()).unwrap());
+            }
+            assert!(parsed
+                .parse_flag("--payload-out", &mut std::iter::once("pipe".into()))
+                .unwrap());
+            assert_eq!(
+                parsed.destination(false, true).unwrap(),
+                Some("pipe".into())
+            );
         }
     }
 

@@ -223,7 +223,7 @@ async fn fleet_revoke_producer_samples_are_pinned() {
         None,
         RETRY_INTERVAL
     ));
-    poll_revoke_sender(sender.as_mut()).await;
+    completed_revoke_pass(sender.as_mut(), &routes.surface).await;
     let call = calls.try_recv().unwrap();
     assert_eq!(
         call.target,

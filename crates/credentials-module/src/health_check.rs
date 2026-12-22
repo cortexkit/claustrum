@@ -10,14 +10,14 @@ use crate::read_surface::ReadSurface;
 
 /// Map the wire-agnostic core [`VaultHealth`] onto the subc health-report wire
 /// shape. Readers take the next step from `summary`; `detail` is operator text
-/// with no next-step command.
+/// with no next-step command. `bus` names what the vault could not do over the bus.
 pub(crate) fn health_report(
     health: &credentials_core::health::VaultHealth,
-    hub: Option<&str>,
+    bus: Option<&str>,
 ) -> ModuleControlResponse {
     use credentials_core::health::VaultHealthStatus;
     let status = match health.status {
-        VaultHealthStatus::Ok if hub.is_none() => HealthStatus::Ok,
+        VaultHealthStatus::Ok if bus.is_none() => HealthStatus::Ok,
         VaultHealthStatus::Ok => HealthStatus::Degraded,
         VaultHealthStatus::Degraded => HealthStatus::Degraded,
         VaultHealthStatus::Failing => HealthStatus::Failing,
@@ -60,7 +60,7 @@ pub(crate) fn health_report(
     } else {
         None
     };
-    for suffix in [overdue.as_deref(), hub].into_iter().flatten() {
+    for suffix in [overdue.as_deref(), bus].into_iter().flatten() {
         match &mut detail {
             Some(detail) => {
                 detail.push_str("; ");
@@ -136,7 +136,20 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         Some(HubHealthStatus::Unreachable(None)) => Some("bus_unreachable (hub)".to_string()),
         Some(HubHealthStatus::NotSetUp | HubHealthStatus::Moving) | None => None,
     };
-    let mut report = health_report(&health, hub_detail.as_deref());
+    // While these are unread the vault refuses permissions given on an approval card.
+    let removals = surface
+        .store()
+        .grant_revoke_barrier()
+        .overdue()
+        .then(|| "permission_removals_unread".to_string());
+    let reasons = [hub_detail, removals]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let mut report = health_report(
+        &health,
+        (!reasons.is_empty()).then(|| reasons.join("; ")).as_deref(),
+    );
     if let ModuleControlResponse::HealthCheck {
         detail,
         metrics: Some(metrics),
@@ -171,4 +184,44 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         }
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use credentials_core::audit::{AuditCtx, AuditOp};
+
+    #[tokio::test(start_paused = true)]
+    async fn unread_permission_removals_degrade_health_after_a_minute_and_clear() {
+        let (surface, store, _, _root) = crate::tests::tmp_surface_with_store(77);
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        surface.refresh_health();
+        let report = || serde_json::to_value(super::health_report_with_usage(&surface)).unwrap();
+        let healthy = report();
+        assert_eq!(healthy["status"], "ok");
+
+        let barrier = store.grant_revoke_barrier();
+        barrier.arm();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        // Reaching the bus without draining it keeps the first time.
+        let binding = barrier.bind("box_a").unwrap();
+        tokio::time::advance(Duration::from_millis(29_999)).await;
+        assert_eq!(report(), healthy);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let degraded = report();
+        assert_eq!(degraded["status"], "degraded");
+        assert_eq!(degraded["detail"], "permission_removals_unread");
+        assert_eq!(degraded["metrics"], healthy["metrics"]);
+
+        barrier.drained(&binding);
+        assert_eq!(report(), healthy);
+        // A different account starts its own minute.
+        barrier.bind("box_b").unwrap();
+        assert_eq!(report(), healthy);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(report()["detail"], "permission_removals_unread");
+    }
 }

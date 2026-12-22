@@ -2349,6 +2349,13 @@ be reached. `not_set_up` means this computer has no hub configured: it clears th
 timer, adds `metrics.hub: "not_set_up"`, and does not affect health status, `detail`, or
 `summary`. A link that was never started, a deliberate idle disconnect, and a refusal because
 the vault lacks permission to connect to the hub are also not outages.
+
+If the vault could not read the permission removals that were made while it was off for at
+least 60 s after its start, health is `degraded` and `detail` includes
+`permission_removals_unread`. Until they are read, permissions given on an approval card are
+refused with `grant_revocations_pending`; permissions set on the command line or declared by
+a module keep working. The reason clears as soon as they are read.
+
 A `failing` store or refresher still takes precedence. The vault starts and continues to
 serve operations that don't need the hub.
 

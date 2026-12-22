@@ -3,8 +3,14 @@
 use super::{EncryptedStore, GrantOperation, ReadGrant, SelectorKind};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
+
+// Long enough for the bus to connect and drain, so an ordinary restart reports nothing.
+// Removals that stay unread this long degrade health.
+const MAX_UNREPORTED_PENDING: Duration = Duration::from_secs(60);
 
 /// A drain observation must belong to this exact authenticated bus binding.
 #[derive(Clone)]
@@ -25,6 +31,7 @@ enum State {
 pub struct GrantRevokeBarrier {
     armed: AtomicBool,
     closed: AtomicBool,
+    closed_since: Mutex<Option<Instant>>,
     state: watch::Sender<State>,
 }
 
@@ -33,6 +40,7 @@ impl Default for GrantRevokeBarrier {
         Self {
             armed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            closed_since: Mutex::new(None),
             state: watch::channel(State::Inactive).0,
         }
     }
@@ -47,11 +55,28 @@ impl GrantRevokeChanges {
 }
 
 impl GrantRevokeBarrier {
+    /// Staying closed across a new account keeps the first time, so reconnecting to a bus
+    /// that never drains cannot postpone the report.
+    fn set_closed(&self, closed: bool) {
+        self.closed.store(closed, Ordering::Release);
+        let mut since = self.closed_since.lock().unwrap_or_else(|e| e.into_inner());
+        *since = closed.then(|| since.unwrap_or_else(Instant::now));
+    }
+
+    /// The pending removals could not be read for so long that a person should know:
+    /// permissions given on an approval card are refused until they are.
+    pub fn overdue(&self) -> bool {
+        self.closed_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|since| since.elapsed() >= MAX_UNREPORTED_PENDING)
+    }
+
     /// Armed at start when the vault consumes removals from the bus, before serving any route.
     pub fn arm(&self) {
         self.state.send_if_modified(|state| {
             if matches!(state, State::Inactive) {
-                self.closed.store(true, Ordering::Release);
+                self.set_closed(true);
                 self.armed.store(true, Ordering::Release);
                 *state = State::AwaitingAccount;
                 true
@@ -70,7 +95,7 @@ impl GrantRevokeBarrier {
                 State::AwaitingAccount | State::Bound { ready: false, .. }
             ) {
                 *state = State::ReadyWithoutBus;
-                self.closed.store(false, Ordering::Release);
+                self.set_closed(false);
                 true
             } else {
                 false
@@ -95,7 +120,7 @@ impl GrantRevokeBarrier {
                 State::ReadyWithoutBus => true,
                 _ => false,
             };
-            self.closed.store(!ready, Ordering::Release);
+            self.set_closed(!ready);
             let binding = RevokeBinding(Arc::from(account));
             result = Some(binding.clone());
             *state = State::Bound { binding, ready };
@@ -109,7 +134,7 @@ impl GrantRevokeBarrier {
         self.state.send_if_modified(|state| match state {
             State::Bound { binding, ready } if !*ready && Arc::ptr_eq(&binding.0, &observed.0) => {
                 *ready = true;
-                self.closed.store(false, Ordering::Release);
+                self.set_closed(false);
                 true
             }
             _ => false,

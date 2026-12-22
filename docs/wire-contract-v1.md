@@ -71,6 +71,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `invalid_credential_id` | permanent | an id begins with reserved `category:` or contains `|` |
 | `invalid_principal` | permanent | a grant principal is not `reserved` or contains `|` |
 | `hub_audience_reserved` | permanent | an `account_token` grant for `cortexkit-hub` names any principal other than `reserved:ckbus`; no grant or audit row is written |
+| `backup_audience_reserved` | permanent | an `account_token` grant for either backup audience names any principal other than `reserved:engram`; no grant or audit row is written |
 | `account_login_required` | auth_required | this computer needs a valid local account enrollment; run `ck account login` |
 | `enrollment_name_has_grants` | permanent | enrollment approval needs explicit consent to inherit existing name-bound grants; revoke them first or pass `--keep-grants` |
 | `invalid_plan_tier` | permanent | a plan tier set with `ck auth set-plan` is outside `^[a-z][a-z0-9_]{0,31}$` |
@@ -98,7 +99,7 @@ or an operator replacement must resolve that intent before the credential is ser
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
 `invalid_provider_id`, `invalid_credential_id`, `invalid_principal`, `invalid_plan_tier`,
-`charge_basis_override_not_allowed`, `enrollment_name_has_grants`, `hub_audience_reserved`,
+`charge_basis_override_not_allowed`, `enrollment_name_has_grants`, `hub_audience_reserved`, `backup_audience_reserved`,
 `condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
 refusals (`StoreOpError::wire_code` in `credentials-core/src/store.rs`). A read never
 produces them. Every other code in the table is a `ReadError` the read surface emits;
@@ -2697,7 +2698,8 @@ machine signing access. Request (optional fields may be omitted):
 ```
 
 `audience` is an exact string. The supported account-service audiences are
-`cortexkit-runners`, `cortexkit-account`, `cortexkit-webhook-relay`, and `cortexkit-hub`.
+`cortexkit-runners`, `cortexkit-account`, `cortexkit-webhook-relay`, `cortexkit-hub`,
+`cortexkit-account:backup-enable`, and `cortexkit-account:backup-read`.
 Authorization uses the same scoped principal resolver as other scoped operations:
 an explicitly presented enrollment token takes precedence over the route-bound
 reserved principal; a bad token never falls back to ambient authority. Unknown,
@@ -2710,6 +2712,14 @@ hub grant with a reason naming that reservation; other valid entries still apply
 At use time every other principal receives the uniform `not_found`/`permanent`,
 even if a grant row already exists, without contacting the account service or
 touching the token cache. An enrollment token cannot borrow ck-bus's route identity.
+
+Both backup audiences admit only the daemon-stamped route principal `reserved:engram`.
+Hand grants for anyone else are refused with `backup_audience_reserved`/`permanent`
+before any grant or audit write. Declarations from other modules skip those entries
+with a reason; Engram may declare either one. At use time other principals receive
+the uniform `not_found`/`permanent` even with a grant row, without contacting any
+service or showing a prompt. An enrollment token cannot assume Engram's authority.
+A grant for one backup audience does not cover the other.
 
 The sole grant form is operation `account_token`, selector kind `audience`, selector
 exactly equal to the requested audience. Category, prefix, and wildcard coverage do
@@ -2727,8 +2737,9 @@ Success, inside the ordinary `result` envelope:
 {"jwt":"<short-lived bearer>","expires_at_ms":1800000900000,"audience":"cortexkit-runners","account":"01K00000000000000000000080"}
 ```
 
-The JWT expires 900 seconds after the account service's issuance time; its `exp`
-claim supplies `expires_at_ms`. It is kept only in memory, shared across authorized
+Except for `cortexkit-account:backup-enable`, the JWT expires 900 seconds after the
+account service's issuance time; its `exp` claim supplies `expires_at_ms`. It is kept
+only in memory, shared across authorized
 callers for an audience. A cached token is served only when its remaining life is
 strictly greater than `max(min_ttl_ms, 60000)`. Otherwise a single-flight exchange
 mints once; concurrent callers share that result, including a failure. `min_ttl_ms`
@@ -2751,7 +2762,7 @@ Refusals use the ordinary `result.error` object with `code`, `class`, and option
 | Code | Class / remedy |
 | --- | --- |
 | `not_found` | `permanent`; no information about other grants or audiences |
-| `store_error` | `transient`; the scoped grant lookup failed |
+| `store_error` | `transient`; the scoped grant lookup or the required backup-enable audit failed |
 | `account_login_required` | `auth_required`; run `ck account login` |
 | `machine_revoked`, `machine_not_found`, `account_not_active` | `auth_required`; re-login |
 | `account_deleted` | `auth_required` |
@@ -2760,14 +2771,14 @@ Refusals use the ordinary `result.error` object with `code`, `class`, and option
 | `rate_limited`, `exchange_disabled`, `account_check_unavailable` | `transient`; service `retry_after_s` is converted to `retry_after_ms` |
 | `account_exchange_unavailable` | `transient`; network, unusable upstream response, or already-expired delivery |
 
-For `account_deleted`, the CortexKit account was deleted; the vault stops asking
-the account service until this computer signs in again.
+For `account_deleted`, the CortexKit account was deleted. For cached audiences, the
+vault stops asking the account service until this computer signs in again.
 
 At either exchange stage, malformed response bodies and unrecognized service error
 codes use `account_exchange_unavailable` / `transient`, including HTTP 400 and 403.
 An HTTP status alone is not a recognized account-service verdict.
 
-The vault sends no bearer to the account service: challenge POST takes exactly
+The vault sends no bearer on the exchange: challenge POST takes exactly
 `{key_id,aud}`, redemption POST exactly `{key_id,aud,challenge,sig_hex}`. Before
 signing, the sealed challenge must bind the expected account, key, `worker_token`
 purpose, and audience. The full sealed string is signed verbatim in the normative
@@ -2779,6 +2790,49 @@ are in `crates/credentials-module/tests/fixtures/account-machine/`.
 records `scoped_read_refusal` with the account-service code and status. These are
 trimmable diagnostics, not HMAC-chain appends: periodic mints never grow the
 untrimmable audit chain. The chain still records operator grant changes.
+
+### Turning on cloud backup
+
+The vault advertises `backup-enable-token/v1` for the two backup audiences.
+`cortexkit-account:backup-read` uses the ordinary cache, single flight, TTL rules,
+and 900-second lifetime, without a prompt. `cortexkit-account:backup-enable` has a
+300-second lifetime. It accepts `min_ttl_ms` but ignores it: one confirmation, one
+token. The vault never caches the token, takes it from the cache, or shares the
+exchange with another caller. A concurrent call while confirmation is in progress
+receives `confirmation_in_progress`/`transient`.
+
+For `backup-enable`, the vault checks the grant, reads and verifies the local machine
+key, and requests and checks the account service challenge before asking the person.
+It then tries for up to five seconds to look up the account name with a vault-only
+`cortexkit-account` token: `GET /v1/machine/account` uses that token as a Bearer and
+the reply must match the machine key's account. The vault takes the first method label
+containing `@` in `email`, `google`, `apple`, `github` priority, preserving reply order
+within a kind. Any lookup failure or unusable label leaves the name out; challenge
+replies are not a name source.
+
+The vault asks “Turn on backup of {computer} for your CortexKit account {account_name}.”
+or “Turn on backup of {computer} for your CortexKit account.” Computer names come
+from Connected Devices when available and otherwise from the machine enrollment
+label. The vault cleans and shortens the names to keep the sentence display-safe;
+no caller text is used. It never logs, persists, audits, or returns the account name.
+
+The person has up to 290 seconds to answer through `operator.confirm`. A denial
+returns `approval_declined`/`permanent` with `reason` and, for backoff, the supplied
+`retry_after_ms`. An unavailable prompt returns `approval_unavailable`/`transient`
+with `reason` (for example `timeout`, `no_presence`, or `unsupported_platform`).
+Cancelling the request or closing its route withdraws a pending prompt and does not
+redeem the challenge. The exchange does not continue in a detached task.
+
+After confirmation, the vault checks the grant again. If removed, the call returns
+`not_found` without redeeming. Otherwise it signs and redeems the challenge. A 409
+from redemption fetches one new challenge and retries once without asking again.
+Before returning the token, the vault commits one `account.backup_enable_token`
+audit entry with the principal and audience and no name or token. If this append
+fails, the vault returns `store_error`/`transient` without the token. The recorded
+requests, replies, and prompts are in
+`crates/credentials-module/tests/fixtures/backup-enable-token-v1/`.
+The upstream account-service exchanges are pinned separately in
+`crates/credentials-module/tests/fixtures/backup-enable-vectors-v1/`.
 
 ### 12.1. Account identity (`account.identity`)
 

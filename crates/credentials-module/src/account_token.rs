@@ -12,8 +12,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::{
     refresh_adapters::HttpTransport,
     store::{
-        AuthEventPrincipal, GrantOperation, ACCOUNT_IDENTITY_AUDIENCE,
-        ACCOUNT_TOKEN_AUDIENCES as AUDIENCES,
+        account_token_audience_admits, AuthEventPrincipal, GrantOperation,
+        ACCOUNT_IDENTITY_AUDIENCE, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -24,9 +24,16 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use subc_protocol::Principal;
 use tokio::sync::{watch, Mutex};
 
-pub(super) fn audience_admits(audience: &str, kind: &str, id: &str) -> bool {
-    AUDIENCES.contains(&audience)
-        && (audience != "cortexkit-hub" || (kind == "reserved" && id == "ckbus"))
+#[path = "account_token_confirmed.rs"]
+pub(crate) mod confirmed;
+
+fn backup_caller_admitted(
+    caller: &crate::federation::ingress::ScopedCaller,
+    params: &AccountTokenParams,
+) -> bool {
+    params.enrollment_token.is_none()
+        && matches!(caller.as_ref(), Some(subc_protocol::Principal::Reserved { module_id })
+            if account_token_audience_admits(&params.audience, "reserved", module_id))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,6 +71,7 @@ struct TokenCache {
 
 pub(super) struct AccountTokens {
     cache: Arc<Mutex<TokenCache>>,
+    confirmation: Mutex<()>,
     machine_path: Option<PathBuf>,
     transport: Option<Arc<dyn HttpTransport>>,
     clock: Option<i64>,
@@ -75,6 +83,7 @@ impl AccountTokens {
     pub(super) fn new() -> Self {
         Self {
             cache: Arc::default(),
+            confirmation: Mutex::default(),
             machine_path: None,
             transport: None,
             clock: None,
@@ -144,6 +153,12 @@ impl ReadSurface {
         caller: &crate::federation::ingress::ScopedCaller,
         params: &AccountTokenParams,
     ) -> Mint {
+        // The confirmed audience must never reach the ordinary worker-token cache.
+        if params.audience == BACKUP_ENABLE_AUDIENCE
+            || (params.audience == BACKUP_READ_AUDIENCE && !backup_caller_admitted(caller, params))
+        {
+            return Err(AccountTokenError::new("not_found", ErrorClass::Permanent));
+        }
         let config = &self.account_tokens;
         // Queue preflights ahead of exchange completion, so requests already
         // checking the same key can share even a failed exchange. Release the

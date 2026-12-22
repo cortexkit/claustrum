@@ -102,6 +102,7 @@ pub enum AuditOp {
     GitHubAppCreateComplete,
     GitHubAppInstalled,
     GitHubAppRelayRetry,
+    AccountBackupEnableToken,
     GitHubAppWebhookRotate,
     AgentMoveIn,
     AgentMoveOut,
@@ -366,6 +367,7 @@ impl AuditOp {
             AuditOp::GitHubAppCreateComplete => "github_app.create_complete",
             AuditOp::GitHubAppInstalled => "github_app.installed",
             AuditOp::GitHubAppRelayRetry => "github_app.relay_retry",
+            AuditOp::AccountBackupEnableToken => "account.backup_enable_token",
             AuditOp::GitHubAppWebhookRotate => "github_app.webhook_rotate",
             AuditOp::AgentMoveIn => "agent_move_in",
             AuditOp::AgentMoveOut => "agent_move_out",
@@ -643,7 +645,7 @@ impl AuditCtx<'_> {
 pub struct AuditRecord {
     /// The mutation kind.
     pub op: AuditOp,
-    /// The credential affected, if the op is credential-scoped.
+    /// The credential or audience affected, if the operation has one.
     pub credential_id: Option<String>,
     /// Hex commitment to the affected payload, if applicable. Confidential bytes
     /// use a keyed fingerprint; sign rows use plain SHA-256 because signed bytes
@@ -1194,6 +1196,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::GitHubAppCreateComplete => AuditOp::GitHubAppCreateComplete.as_str(),
                 AuditOp::GitHubAppInstalled => AuditOp::GitHubAppInstalled.as_str(),
                 AuditOp::GitHubAppRelayRetry => AuditOp::GitHubAppRelayRetry.as_str(),
+                AuditOp::AccountBackupEnableToken => AuditOp::AccountBackupEnableToken.as_str(),
                 AuditOp::GitHubAppWebhookRotate => AuditOp::GitHubAppWebhookRotate.as_str(),
                 AuditOp::AgentMoveIn => AuditOp::AgentMoveIn.as_str(),
                 AuditOp::AgentMoveOut => AuditOp::AgentMoveOut.as_str(),
@@ -1279,6 +1282,11 @@ mod vocabulary_documentation_tests {
         }
 
         assert_documented(section, "audit_log.op", value(AuditOp::Put));
+        assert_documented(
+            section,
+            "audit_log.op",
+            value(AuditOp::AccountBackupEnableToken),
+        );
         for op in [
             AuditOp::FleetKeyCreate,
             AuditOp::FleetEpochMint,

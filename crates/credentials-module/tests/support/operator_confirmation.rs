@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::admin_surface::AdminSurface;
 use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
@@ -10,6 +11,7 @@ pub struct StandIn {
     pub requests: Mutex<Vec<OperatorConfirmRequest>>,
     reply: Mutex<Result<Value, &'static str>>,
     during_prompt: Option<Box<dyn Fn() + Send + Sync>>,
+    held_prompts: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
 }
 
 impl StandIn {
@@ -22,9 +24,23 @@ impl StandIn {
             requests: Mutex::default(),
             reply: Mutex::new(reply),
             during_prompt,
+            held_prompts: None,
         });
         admin.attach_desktop_confirmation(Arc::clone(&stand) as Arc<dyn OperatorConfirmation>);
         stand
+    }
+
+    #[allow(dead_code)] // Not every test target needs to hold a prompt open.
+    pub fn hold(admin: &AdminSurface) -> (Arc<Self>, mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
+        let (held_prompts, receiver) = mpsc::unbounded_channel();
+        let stand = Arc::new(Self {
+            requests: Mutex::default(),
+            reply: Mutex::new(Ok(confirmed())),
+            during_prompt: None,
+            held_prompts: Some(held_prompts),
+        });
+        admin.attach_desktop_confirmation(Arc::clone(&stand) as Arc<dyn OperatorConfirmation>);
+        (stand, receiver)
     }
 
     #[allow(dead_code)] // Some test targets use an immutable confirmation provider.
@@ -42,6 +58,12 @@ impl OperatorConfirmation for StandIn {
         self.requests.lock().unwrap().push(request);
         if let Some(hook) = &self.during_prompt {
             hook();
+        }
+        if let Some(held_prompts) = &self.held_prompts {
+            let (answer, wait) = oneshot::channel();
+            held_prompts.send(answer).unwrap();
+            wait.await
+                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
         }
         let configured = self.reply.lock().unwrap();
         let reply = configured

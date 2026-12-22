@@ -69,6 +69,7 @@ use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 mod account_token;
 #[path = "token_key_read.rs"]
 mod token_key_read;
+pub(crate) use account_token::confirmed as confirmed_account_token;
 pub use account_token::AccountTokenParams;
 
 #[path = "consumer_conditions.rs"]
@@ -4296,7 +4297,7 @@ impl ReadSurface {
             })?
             .ok_or_else(|| deny(ScopedReadRefusal::NoGrant))?;
         if operation == GrantOperation::AccountToken
-            && !account_token::audience_admits(credential_id, kind, &id)
+            && !credentials_core::store::account_token_audience_admits(credential_id, kind, &id)
         {
             return Err(deny(ScopedReadRefusal::NoGrant));
         }

@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// Account-token audiences accepted by both the exchange and declaration parser.
-pub const ACCOUNT_TOKEN_AUDIENCES: [&str; 4] = [
-    "cortexkit-runners",
-    "cortexkit-account",
-    "cortexkit-webhook-relay",
-    "cortexkit-hub",
-];
-
 pub const MAX_DECLARED_GRANTS: usize = 32;
 
 /// Field order is the canonical persisted JSON order, independent of JSON map ordering.
@@ -226,8 +218,10 @@ fn validate_declared_grant(module_id: &str, grant: &DeclaredGrant) -> Result<(),
         grant.operation,
     )
     .map_err(|error| match error {
-        StoreOpError::HubAudienceReserved => {
-            "cortexkit-hub audience is reserved for reserved:ckbus"
+        StoreOpError::HubAudienceReserved | StoreOpError::BackupAudienceReserved => {
+            reserved_account_token_audience(&grant.selector)
+                .expect("a reserved audience refusal has a policy")
+                .declaration_reason
         }
         _ => "tuple",
     })?;

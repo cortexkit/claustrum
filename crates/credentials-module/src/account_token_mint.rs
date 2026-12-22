@@ -6,7 +6,10 @@ use credentials_core::{
     audit::AuthEventKind,
     engine::RefreshEngine,
     refresh_adapters::HttpTransport,
-    store::{AccountMachineKey, AuthEventPrincipal, AuthObservation, StoreOpError},
+    store::{
+        account_token_lifetime_s, AccountMachineKey, AuthEventPrincipal, AuthObservation,
+        StoreOpError,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -96,6 +99,8 @@ pub(crate) struct Machine {
 }
 pub(crate) struct VerifiedMachineKey {
     pub(crate) account: String,
+    #[allow(dead_code)] // Only the daemon's confirmed exchange uses the label.
+    pub(crate) label: String,
     credential_id: String,
     key_id: String,
     pem: credentials_core::secret::Secret<Vec<u8>>,
@@ -208,6 +213,7 @@ pub(crate) fn verify_machine_key(
     }
     Ok(VerifiedMachineKey {
         account: machine.account,
+        label: machine.label,
         credential_id: row.identity().0.to_owned(),
         key_id,
         pem: record.payload,
@@ -320,6 +326,86 @@ async fn post(
         .ok_or_else(|| (reply.status, AccountTokenError::network()))
 }
 
+type ExchangeError = (u16, AccountTokenError);
+
+pub(crate) struct WorkerChallenge {
+    sealed: String,
+    transcript: String,
+}
+
+pub(crate) async fn request_challenge(
+    http: &dyn HttpTransport,
+    signer: &VerifiedMachineKey,
+    audience: &str,
+) -> Result<WorkerChallenge, ExchangeError> {
+    let body = json!({"key_id":signer.key_id,"aud":audience});
+    let sealed = post(http, CHALLENGE_URL, body, "challenge").await?;
+    let transcript = worker_transcript(&signer.account, &signer.key_id, &sealed, audience)
+        .map_err(|e| (200, e))?;
+    Ok(WorkerChallenge { sealed, transcript })
+}
+
+pub(crate) async fn redeem_challenge(
+    http: &dyn HttpTransport,
+    signer: &VerifiedMachineKey,
+    audience: &str,
+    challenge: WorkerChallenge,
+    clock: Option<i64>,
+) -> Result<AccountTokenResult, ExchangeError> {
+    let pem =
+        std::str::from_utf8(signer.pem.expose()).map_err(|_| (0, AccountTokenError::login()))?;
+    let transcript = challenge.transcript.as_bytes();
+    credentials_core::signing::validate_signing_input(&signer.credential_id, transcript).map_err(
+        |_| {
+            (
+                0,
+                AccountTokenError::new("invalid_params", ErrorClass::Permanent),
+            )
+        },
+    )?;
+    let sig = credentials_core::signing::prepare_ed25519(pem, transcript)
+        .map_err(|_| (0, AccountTokenError::invalid()))?
+        .sign();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(sig.signature_b64)
+        .map_err(|_| (0, AccountTokenError::invalid()))?;
+    let sig_hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let jwt = post(http, TOKEN_URL, json!({"key_id":signer.key_id,"aud":audience,"challenge":challenge.sealed,"sig_hex":sig_hex}), "jwt").await?;
+    let malformed = || (200, AccountTokenError::network());
+    let parts: Vec<_> = jwt.split('.').collect();
+    if parts.len() != 3 {
+        return Err(malformed());
+    }
+    let claims: Value = serde_json::from_slice(&decode(parts[1]).map_err(|_| malformed())?)
+        .map_err(|_| malformed())?;
+    let iat = claims["iat"].as_i64().ok_or_else(malformed)?;
+    let exp = claims["exp"].as_i64().ok_or_else(malformed)?;
+    let [Some(account), Some(device), Some(bound_audience)] =
+        ["account", "device", "aud"].map(|field| claims[field].as_str())
+    else {
+        return Err(malformed());
+    };
+    if iat.checked_add(account_token_lifetime_s(audience)) != Some(exp)
+        || account != signer.account
+        || device != signer.key_id
+        || bound_audience != audience
+    {
+        return Err((200, AccountTokenError::invalid()));
+    }
+    let expires_at_ms = exp
+        .checked_mul(1000)
+        .ok_or_else(|| (0, AccountTokenError::invalid()))?;
+    if expires_at_ms <= clock.unwrap_or_else(wall_now_ms) {
+        return Err((0, AccountTokenError::network()));
+    }
+    Ok(AccountTokenResult {
+        jwt: credentials_core::secret::Secret::new(jwt),
+        expires_at_ms,
+        audience: audience.into(),
+        account: signer.account.clone(),
+    })
+}
+
 pub(crate) async fn mint(
     http: &dyn HttpTransport,
     signer: &VerifiedMachineKey,
@@ -330,35 +416,10 @@ pub(crate) async fn mint(
 ) -> Mint {
     for attempt in 0..2 {
         let exchange = async {
-            let body = json!({"key_id":signer.key_id,"aud":audience});
-            let challenge = post(http, CHALLENGE_URL, body, "challenge").await?;
-            let transcript = worker_transcript(&signer.account, &signer.key_id, &challenge, audience)
-                .map_err(|e| (200, e))?;
-            let pem = std::str::from_utf8(signer.pem.expose()).map_err(|_| (0, AccountTokenError::login()))?;
-            credentials_core::signing::validate_signing_input(&signer.credential_id, transcript.as_bytes())
-                .map_err(|_| (0, AccountTokenError::new("invalid_params", ErrorClass::Permanent)))?;
-            let sig = credentials_core::signing::prepare_ed25519(pem, transcript.as_bytes())
-                .map_err(|_| (0, AccountTokenError::invalid()))?.sign();
-            let raw = base64::engine::general_purpose::STANDARD.decode(sig.signature_b64)
-                .map_err(|_| (0, AccountTokenError::invalid()))?;
-            let sig_hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-            let jwt = post(http, TOKEN_URL, json!({"key_id":signer.key_id,"aud":audience,"challenge":challenge,"sig_hex":sig_hex}), "jwt").await?;
-            let malformed = || (200, AccountTokenError::network());
-            let parts: Vec<_> = jwt.split('.').collect();
-            if parts.len() != 3 { return Err(malformed()); }
-            let claims: Value = serde_json::from_slice(&decode(parts[1]).map_err(|_| malformed())?).map_err(|_| malformed())?;
-            let iat = claims["iat"].as_i64().ok_or_else(malformed)?;
-            let exp = claims["exp"].as_i64().ok_or_else(malformed)?;
-            let [Some(account), Some(device), Some(bound_audience)] = ["account", "device", "aud"].map(|field| claims[field].as_str()) else {
-                return Err(malformed());
-            };
-            if iat.checked_add(900) != Some(exp) || account != signer.account || device != signer.key_id || bound_audience != audience {
-                return Err((200, AccountTokenError::invalid()));
-            }
-            let expires_at_ms = exp.checked_mul(1000).ok_or_else(|| (0, AccountTokenError::invalid()))?;
-            if expires_at_ms <= clock.unwrap_or_else(wall_now_ms) { return Err((0, AccountTokenError::network())); }
-            Ok(AccountTokenResult { jwt: credentials_core::secret::Secret::new(jwt), expires_at_ms, audience: audience.into(), account: signer.account.clone() })
-        }.await;
+            let challenge = request_challenge(http, signer, audience).await?;
+            redeem_challenge(http, signer, audience, challenge, clock).await
+        }
+        .await;
         if let Err((status, error)) = &exchange {
             if error.class == ErrorClass::Permanent {
                 tracing::warn!("account worker exchange refused permanently; signer or contract vector may be wrong");

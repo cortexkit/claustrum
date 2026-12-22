@@ -1,0 +1,388 @@
+//! Request-owned exchange for the token that can turn on account backup.
+
+use super::{backup_caller_admitted, AccountTokenParams, ReadError, ReadSurface};
+use crate::{
+    account_token_mint::{
+        candidate, mint, observe_refusal, redeem_challenge, request_challenge, verify_machine_key,
+        AccountTokenError, AccountTokenResult, VerifiedMachineKey,
+    },
+    admin_surface::AdminSurface,
+    desktop_confirm::confirm_desktop,
+    error_class::ErrorClass,
+    federation::{ingress::ScopedCaller, OutboundClient},
+    manage_phone::{read_computer_names, sanitized, Fill, Sentence},
+    ModuleError, RouteEpochs, OP_ACCOUNT_TOKEN,
+};
+use credentials_core::{
+    audit::{AuditOp, AuditRecord},
+    engine::RefreshEngine,
+    http::ReqwestTransport,
+    refresh_adapters::HttpTransport,
+    store::{AuthEventPrincipal, GrantOperation, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE},
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader, Frame};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
+
+const ACCOUNT_PROFILE_URL: &str = "https://account.cortexkit.io/v1/machine/account";
+const PROFILE_AUDIENCE: &str = "cortexkit-account";
+// THRESHOLD: a display name must not hold up an otherwise authorized backup approval.
+const ACCOUNT_NAME_LOOKUP_LIMIT: Duration = Duration::from_secs(5);
+
+type RequestKey = (u16, u32, u64);
+type CancellationMap = HashMap<RequestKey, watch::Sender<bool>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Requests(Arc<Mutex<CancellationMap>>);
+
+impl Requests {
+    /// Register on ingress before spawning, so a following Cancel or Goodbye can
+    /// reach a request that hasn't been polled yet.
+    pub(crate) fn register(&self, header: EnvelopeHeader) -> Option<Pending> {
+        let key = (header.channel, header.epoch, header.corr);
+        let mut requests = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let std::collections::hash_map::Entry::Vacant(slot) = requests.entry(key) else {
+            return None;
+        };
+        let (sender, cancelled) = watch::channel(false);
+        slot.insert(sender);
+        Some(Pending {
+            requests: self.clone(),
+            key,
+            cancelled,
+        })
+    }
+
+    pub(crate) fn cancel(&self, header: EnvelopeHeader) {
+        let requests = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(sender) = requests.get(&(header.channel, header.epoch, header.corr)) {
+            sender.send_replace(true);
+        }
+    }
+
+    pub(crate) fn close(&self, channel: u16, epoch: u32) {
+        let requests = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        for (&(ch, ep, _), sender) in requests.iter() {
+            if (ch, ep) == (channel, epoch) {
+                sender.send_replace(true);
+            }
+        }
+    }
+}
+
+pub(crate) struct Pending {
+    requests: Requests,
+    key: RequestKey,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.requests
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.key);
+    }
+}
+
+pub(crate) fn is_request(method: &str, params: &Value) -> bool {
+    method == OP_ACCOUNT_TOKEN
+        && params.get("audience").and_then(Value::as_str) == Some(BACKUP_ENABLE_AUDIENCE)
+}
+
+pub(crate) fn is_backup_request(method: &str, params: &Value) -> bool {
+    method == OP_ACCOUNT_TOKEN
+        && matches!(
+            params.get("audience").and_then(Value::as_str),
+            Some(BACKUP_ENABLE_AUDIENCE | BACKUP_READ_AUDIENCE)
+        )
+}
+
+pub(crate) fn serve<'a>(
+    header: EnvelopeHeader,
+    writer: &'a mpsc::Sender<Frame>,
+    surface: &'a Arc<ReadSurface>,
+    admin: &'a AdminSurface,
+    caller: &'a ScopedCaller,
+    routes: &'a RouteEpochs,
+    request: (AccountTokenParams, Pending),
+) -> Pin<Box<dyn Future<Output = Result<(), ModuleError>> + Send + 'a>> {
+    Box::pin(async move {
+        let (params, mut pending) = request;
+        tokio::select! {
+            biased;
+            // Dropping operator.confirm withdraws the prompt through its control
+            // client. The exchange is not detached, so this also drops pending HTTP.
+            _ = pending.cancelled.wait_for(|cancelled| *cancelled) => Ok(()),
+            done = async {
+                let result = match confirm_and_mint(surface, admin, caller, &params, header).await {
+                    Ok(token) => crate::wrap_result(token),
+                    Err(refusal) => crate::wrap_result(refusal),
+                };
+                let reply = crate::route_result_frame(header, result)?;
+                crate::send_live_operator_frame(writer, header, routes, reply).await
+            } => done,
+        }
+    })
+}
+
+fn not_found() -> AccountTokenError {
+    AccountTokenError::new("not_found", ErrorClass::Permanent)
+}
+
+fn store_error() -> AccountTokenError {
+    AccountTokenError::new("store_error", ErrorClass::Transient)
+}
+
+fn authorize(surface: &ReadSurface, caller: &ScopedCaller) -> Result<String, AccountTokenError> {
+    surface
+        .authorize_scoped_as(
+            caller,
+            None,
+            BACKUP_ENABLE_AUDIENCE,
+            GrantOperation::AccountToken,
+        )
+        .map(|auth| auth.principal.1)
+        .map_err(|error| match error {
+            ReadError::StoreError => store_error(),
+            _ => not_found(),
+        })
+}
+
+async fn confirm_and_mint(
+    surface: &Arc<ReadSurface>,
+    admin: &AdminSurface,
+    caller: &ScopedCaller,
+    params: &AccountTokenParams,
+    header: EnvelopeHeader,
+) -> Result<AccountTokenResult, Value> {
+    if !backup_caller_admitted(caller, params) {
+        return Err(json!({"error":not_found()}));
+    }
+    let wire = |error| json!({"error":error});
+    let authorize_surface = Arc::clone(surface);
+    let authorize_caller = caller.clone();
+    let module_id =
+        tokio::task::spawn_blocking(move || authorize(&authorize_surface, &authorize_caller))
+            .await
+            .map_err(|_| wire(store_error()))?
+            .map_err(wire)?;
+
+    let config = &surface.account_tokens;
+    // Neither the prompt nor its token can be shared. Dropping the route future
+    // releases this guard even if the person has not answered yet.
+    let _guard = config.confirmation.try_lock().map_err(|_| {
+        wire(AccountTokenError::new(
+            "confirmation_in_progress",
+            ErrorClass::Transient,
+        ))
+    })?;
+    let path = config
+        .path()
+        .ok_or_else(|| wire(AccountTokenError::login()))?;
+    let engine = &surface.engine;
+    let read = Arc::clone(engine);
+    let signer = tokio::task::spawn_blocking(move || {
+        candidate(&read, &path).and_then(|key| verify_machine_key(&read, key))
+    })
+    .await
+    .map_err(|_| wire(AccountTokenError::network()))?
+    .map_err(|_| wire(AccountTokenError::login()))?;
+
+    let production;
+    let http = match config.transport.as_deref() {
+        Some(http) => http,
+        None => {
+            production = ReqwestTransport::new().map_err(|_| wire(AccountTokenError::network()))?;
+            &production
+        }
+    };
+    let principal = AuthEventPrincipal::Reserved(&module_id);
+    let audience = BACKUP_ENABLE_AUDIENCE;
+    let clock = config.clock;
+    let challenge = exchange_result(
+        engine,
+        principal,
+        request_challenge(http, &signer, audience).await,
+    )
+    .await
+    .map_err(wire)?;
+
+    let summary = prompt_summary(
+        http,
+        &signer,
+        engine,
+        principal,
+        clock,
+        admin.home().outbound(),
+    )
+    .await;
+    let request = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
+    confirm_desktop(admin.desktop_confirmation(), request, OP_ACCOUNT_TOKEN)
+        .await
+        .map_err(|refusal| refusal.body())?;
+
+    let authorize_surface = Arc::clone(surface);
+    let caller = caller.clone();
+    tokio::task::spawn_blocking(move || authorize(&authorize_surface, &caller))
+        .await
+        .map_err(|_| wire(store_error()))?
+        .map_err(wire)?;
+
+    let first = redeem_challenge(http, &signer, audience, challenge, clock).await;
+    let renew = matches!(first, Err((409, _)));
+    let first = exchange_result(engine, principal, first).await;
+    let token = if renew {
+        // The confirmation belongs to the call, not to the expired challenge.
+        let fresh = exchange_result(
+            engine,
+            principal,
+            request_challenge(http, &signer, audience).await,
+        )
+        .await
+        .map_err(wire)?;
+        exchange_result(
+            engine,
+            principal,
+            redeem_challenge(http, &signer, audience, fresh, clock).await,
+        )
+        .await
+        .map_err(wire)?
+    } else {
+        first.map_err(wire)?
+    };
+
+    let store = Arc::clone(engine.store());
+    tokio::task::spawn_blocking(move || {
+        store.append_audit(&AuditRecord {
+            op: AuditOp::AccountBackupEnableToken,
+            credential_id: Some(audience.into()),
+            payload_hash: None,
+            actor: format!("reserved:{module_id}"),
+            alarm: None,
+        })
+    })
+    .await
+    .map_err(|_| wire(store_error()))?
+    .map_err(|_| wire(store_error()))?;
+    Ok(token)
+}
+
+async fn exchange_result<T>(
+    engine: &RefreshEngine,
+    principal: AuthEventPrincipal<'_>,
+    result: Result<T, (u16, AccountTokenError)>,
+) -> Result<T, AccountTokenError> {
+    if let Err((status, error)) = &result {
+        observe_refusal(
+            engine,
+            BACKUP_ENABLE_AUDIENCE,
+            principal,
+            *status,
+            error.code,
+        )
+        .await;
+    }
+    result.map_err(|(_, error)| error)
+}
+
+pub(super) async fn prompt_summary(
+    http: &dyn HttpTransport,
+    signer: &VerifiedMachineKey,
+    engine: &RefreshEngine,
+    principal: AuthEventPrincipal<'_>,
+    clock: Option<i64>,
+    outbound: Option<&OutboundClient>,
+) -> String {
+    let deadline = Instant::now() + ACCOUNT_NAME_LOOKUP_LIMIT;
+    let (computers, profile) = tokio::join!(
+        read_computer_names(outbound, deadline),
+        tokio::time::timeout_at(
+            deadline,
+            account_name(http, signer, engine, principal, clock)
+        ),
+    );
+    sentence(
+        computers.own_name().unwrap_or(&signer.label),
+        profile.ok().flatten().as_deref(),
+    )
+}
+
+async fn account_name(
+    http: &dyn HttpTransport,
+    signer: &VerifiedMachineKey,
+    engine: &RefreshEngine,
+    principal: AuthEventPrincipal<'_>,
+    clock: Option<i64>,
+) -> Option<String> {
+    // This token belongs to the vault's lookup, independently of the caller's
+    // grants. Keep it out of the caller's reply and the shared worker cache.
+    let token = mint(http, signer, PROFILE_AUDIENCE, engine, principal, clock)
+        .await
+        .ok()?;
+    let bearer = format!("Bearer {}", token.jwt.expose());
+    let profile = http
+        .get(ACCOUNT_PROFILE_URL, &[("Authorization", &bearer)])
+        .await
+        .ok()?;
+    (profile.status == 200)
+        .then(|| profile_label(&profile.body, &signer.account))
+        .flatten()
+}
+
+#[derive(Deserialize)]
+struct AccountProfile {
+    account_id: String,
+    #[serde(rename = "created_at_ms")]
+    _created_at_ms: i64,
+    methods: Vec<ProfileMethod>,
+}
+
+#[derive(Deserialize)]
+struct ProfileMethod {
+    kind: String,
+    label: String,
+}
+
+fn profile_label(body: &[u8], account: &str) -> Option<String> {
+    let profile: AccountProfile = serde_json::from_slice(body).ok()?;
+    if profile.account_id != account {
+        return None;
+    }
+    let method = ["email", "google", "apple", "github"]
+        .into_iter()
+        .find_map(|kind| {
+            profile
+                .methods
+                .iter()
+                .find(|method| method.kind == kind && method.label.contains('@'))
+        })?;
+    sanitized(&method.label)
+}
+
+pub(crate) fn sentence(computer: &str, account_name: Option<&str>) -> String {
+    let computer = sanitized(computer);
+    let mut sentence = Sentence::default()
+        .words("Turn on backup of ")
+        .name(
+            Fill::Computer,
+            computer.as_deref().unwrap_or("the enrolled computer"),
+        )
+        .words(" for your CortexKit account");
+    if let Some(name) = account_name.and_then(sanitized) {
+        sentence = sentence.words(" ").name(Fill::Holder, &name);
+    }
+    sentence.words(".").fit()
+}

@@ -1119,6 +1119,7 @@ pub enum StoreOpError {
     BusKeyReserved,
     /// Hosted message-hub tokens belong only to the supervised ck-bus module.
     HubAudienceReserved,
+    BackupAudienceReserved,
     /// The vault transfer key is `Active`, so every operation that would change its
     /// state, payload, identity or kind is refused: the federation peers sealed to it
     /// could not open anything signed by a replacement. Recovery is an operator
@@ -1361,6 +1362,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::FleetKeyReserved => f.write_str("fleet_key_reserved: fleet keys admit only their purpose-specific grants and no handles"),
             StoreOpError::BusKeyReserved => f.write_str("bus_key_reserved: bus signing keys admit only exact read/sign grants to reserved:ckbus and no handles"),
             StoreOpError::HubAudienceReserved => f.write_str("hub_audience_reserved: cortexkit-hub audience admits only account_token grants to reserved:ckbus"),
+            StoreOpError::BackupAudienceReserved => f.write_str("backup_audience_reserved: backup audiences admit only account_token grants to reserved:engram"),
             StoreOpError::TransferKeyProtected => f.write_str(
                 "transfer_key_protected: the vault transfer key is active, so its record cannot be replaced, re-identified, invalidated, retired, reactivated or removed",
             ),
@@ -1467,6 +1469,7 @@ impl StoreOpError {
             StoreOpError::FleetKeyReserved => Some("fleet_key_reserved"),
             StoreOpError::BusKeyReserved => Some("bus_key_reserved"),
             StoreOpError::HubAudienceReserved => Some("hub_audience_reserved"),
+            StoreOpError::BackupAudienceReserved => Some("backup_audience_reserved"),
             StoreOpError::TransferKeyProtected => Some("transfer_key_protected"),
             StoreOpError::PolicyRootProtected => Some("policy_root_protected"),
             StoreOpError::GitHubAppCompanionProtected => Some("github_app_companion_protected"),
@@ -2132,8 +2135,13 @@ mod registered_providers;
 pub use declared_grants::{
     declared_grant_approval_sentence, declared_grant_sets_read_only, parse_declared_grants,
     DeclarationDiagnostics, DeclaredGrant, DeclaredGrantListing, DeclaredGrantRecord,
-    DeclaredGrantSet, SkippedDeclaredGrant, ACCOUNT_TOKEN_AUDIENCES,
-    DECLARED_GRANT_APPROVAL_TEMPLATES, DECLARED_GRANT_CATEGORY_NAMES, MAX_DECLARED_GRANTS,
+    DeclaredGrantSet, SkippedDeclaredGrant, DECLARED_GRANT_APPROVAL_TEMPLATES,
+    DECLARED_GRANT_CATEGORY_NAMES, MAX_DECLARED_GRANTS,
+};
+use grants::reserved_account_token_audience;
+pub use grants::{
+    account_token_audience_admits, account_token_lifetime_s, ACCOUNT_TOKEN_AUDIENCES,
+    BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
 };
 
 pub use agent_policy::{

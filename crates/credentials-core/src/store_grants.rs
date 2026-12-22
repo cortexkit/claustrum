@@ -248,6 +248,76 @@ fn scoped_coverage_conn(
     })
 }
 
+pub const BACKUP_ENABLE_AUDIENCE: &str = "cortexkit-account:backup-enable";
+pub const BACKUP_READ_AUDIENCE: &str = "cortexkit-account:backup-read";
+
+/// Account-token audiences accepted by both the exchange and declaration parser.
+pub const ACCOUNT_TOKEN_AUDIENCES: [&str; 6] = [
+    "cortexkit-runners",
+    "cortexkit-account",
+    "cortexkit-webhook-relay",
+    "cortexkit-hub",
+    BACKUP_ENABLE_AUDIENCE,
+    BACKUP_READ_AUDIENCE,
+];
+
+pub(super) struct ReservedAccountTokenAudience {
+    audience: &'static str,
+    module: &'static str,
+    refusal: fn() -> StoreOpError,
+    pub(super) declaration_reason: &'static str,
+    lifetime_s: i64,
+}
+
+const RESERVED_ACCOUNT_TOKEN_AUDIENCES: &[ReservedAccountTokenAudience] = &[
+    ReservedAccountTokenAudience {
+        audience: "cortexkit-hub",
+        module: "ckbus",
+        refusal: || StoreOpError::HubAudienceReserved,
+        declaration_reason: "cortexkit-hub audience is reserved for reserved:ckbus",
+        lifetime_s: 900,
+    },
+    ReservedAccountTokenAudience {
+        audience: BACKUP_ENABLE_AUDIENCE,
+        module: "engram",
+        refusal: || StoreOpError::BackupAudienceReserved,
+        declaration_reason:
+            "cortexkit-account:backup-enable audience is reserved for reserved:engram",
+        lifetime_s: 300,
+    },
+    ReservedAccountTokenAudience {
+        audience: BACKUP_READ_AUDIENCE,
+        module: "engram",
+        refusal: || StoreOpError::BackupAudienceReserved,
+        declaration_reason:
+            "cortexkit-account:backup-read audience is reserved for reserved:engram",
+        lifetime_s: 900,
+    },
+];
+
+pub(super) fn reserved_account_token_audience(
+    audience: &str,
+) -> Option<&'static ReservedAccountTokenAudience> {
+    RESERVED_ACCOUNT_TOKEN_AUDIENCES
+        .iter()
+        .find(|rule| rule.audience == audience)
+}
+
+pub fn account_token_lifetime_s(audience: &str) -> i64 {
+    reserved_account_token_audience(audience).map_or(900, |rule| rule.lifetime_s)
+}
+
+pub fn account_token_audience_admits(audience: &str, kind: &str, id: &str) -> bool {
+    ACCOUNT_TOKEN_AUDIENCES.contains(&audience)
+        && reserved_account_token_audience(audience).is_none_or(|rule| rule.admits(kind, id))
+}
+
+impl ReservedAccountTokenAudience {
+    fn admits(&self, kind: &str, id: &str) -> bool {
+        kind == "reserved" && id == self.module
+    }
+}
+
 pub(super) fn validate_read_grant(
     principal_kind: &str,
     principal_id: &str,
@@ -258,12 +328,12 @@ pub(super) fn validate_read_grant(
     if is_github_app_companion_id(selector) {
         return Err(StoreOpError::NotFound);
     }
-    if selector_kind == SelectorKind::Audience
-        && selector == "cortexkit-hub"
-        && operation == GrantOperation::AccountToken
-        && (principal_kind != "reserved" || principal_id != "ckbus")
-    {
-        return Err(StoreOpError::HubAudienceReserved);
+    if selector_kind == SelectorKind::Audience && operation == GrantOperation::AccountToken {
+        if let Some(rule) = reserved_account_token_audience(selector) {
+            if !rule.admits(principal_kind, principal_id) {
+                return Err((rule.refusal)());
+            }
+        }
     }
     if crate::federation::is_bus_key_id(selector) {
         if selector_kind != SelectorKind::Exact {

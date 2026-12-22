@@ -8,6 +8,9 @@ use credentials_core::{
 };
 use std::sync::Mutex as StdMutex;
 
+#[path = "account_token_confirmed_tests.rs"]
+mod backup;
+
 const AUD: &str = "cortexkit-runners";
 const ACCOUNT: &str = "01K00000000000000000000080";
 const KEY: &str = "01MCC5RM006NDK01XD1WTB7Z1P";

@@ -1372,6 +1372,7 @@ crates/credentials-core/src/store_tests.rs INLINE_005 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_006 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_007 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_008 www.googleapis.com
+crates/credentials-module/src/account_token_confirmed.rs ACCOUNT_PROFILE_URL account.cortexkit.io
 crates/credentials-module/src/account_token_mint.rs CHALLENGE_URL account.cortexkit.io
 crates/credentials-module/src/account_token_mint.rs TOKEN_URL account.cortexkit.io
 crates/credentials-module/src/account_token_tests.rs INLINE_001 account.cortexkit.io

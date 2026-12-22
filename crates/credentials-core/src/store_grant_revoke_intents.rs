@@ -1,0 +1,241 @@
+use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record};
+use rusqlite::{params, types::Type, Error, Row, Transaction};
+use serde::Serialize;
+
+use crate::store::{fleet_records::Intent, get_sql_uint, sql_i64};
+
+pub(super) fn invalid_stored_value() -> Error {
+    Error::FromSqlConversionFailure(0, Type::Blob, "invalid stored revoke data".into())
+}
+
+pub(super) fn is_invalid_stored_value(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::FromSqlConversionFailure(..)
+            | Error::InvalidColumnType(..)
+            | Error::IntegralValueOutOfRange(..)
+            | Error::Utf8Error(..)
+    )
+}
+
+#[derive(Serialize)]
+pub(super) struct FleetRevokeProof {
+    id: String,
+    digest: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct FleetRevokeFailure {
+    pub(super) code: &'static str,
+}
+
+pub(super) struct IntentReference {
+    pub(super) record_id: String,
+    pub(super) fleet_id: String,
+    pub(super) issued_at_ms: u64,
+}
+
+pub(super) enum Evidence {
+    Pending,
+    Proof(FleetRevokeProof),
+    Failure(FleetRevokeFailure),
+}
+
+pub(super) struct StoredIntent {
+    pub(super) reference: IntentReference,
+    pub(super) row_key: Option<String>,
+    pub(super) scope: Option<Computers>,
+    pub(super) reviewed: bool,
+    state: String,
+    record: Option<Vec<u8>>,
+    digest: Option<String>,
+    accepted_digest: Option<String>,
+    cause: Option<FleetRevokeFailure>,
+}
+
+impl StoredIntent {
+    pub(super) fn for_pair(
+        tx: &Transaction<'_>,
+        grant_id: &str,
+        row_key: &str,
+    ) -> rusqlite::Result<Vec<Self>> {
+        let mut stmt = tx.prepare(
+            "SELECT record_id, fleet_id, issued_at_ms, row_key, computers, kind, state,
+                    record_digest, accepted_record_digest, refusal_cause, record, machine_id
+             FROM fleet_local_revoke_intents WHERE grant_id = ?1 AND (row_key IS NULL OR row_key = ?2)
+             ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![grant_id, row_key], |row| Self::read(row, grant_id))?;
+        rows.collect()
+    }
+
+    fn read(row: &Row<'_>, grant_id: &str) -> rusqlite::Result<Self> {
+        let reference = IntentReference {
+            record_id: row.get(0)?,
+            fleet_id: row.get(1)?,
+            issued_at_ms: get_sql_uint(row, 2)?,
+        };
+        let row_key: Option<String> = row.get(3)?;
+        let scope = row
+            .get::<_, Option<String>>(4)?
+            .map(|scope| {
+                serde_json::from_str::<Computers>(&scope).map_err(|_| invalid_stored_value())
+            })
+            .transpose()?;
+        let reviewed = match row.get::<_, String>(5)?.as_str() {
+            "local" => false,
+            "reviewed" => true,
+            _ => return Err(invalid_stored_value()),
+        };
+        let state: String = row.get(6)?;
+        let digest: Option<String> = row.get(7)?;
+        let accepted_digest: Option<String> = row.get(8)?;
+        let cause = match row.get::<_, Option<String>>(9)?.as_deref() {
+            None => None,
+            Some("signer_refused") => Some(FleetRevokeFailure {
+                code: "signer_refused",
+            }),
+            Some("machine_changed") => Some(FleetRevokeFailure {
+                code: "machine_changed",
+            }),
+            Some("fleet_changed") => Some(FleetRevokeFailure {
+                code: "fleet_changed",
+            }),
+            Some(_) => return Err(invalid_stored_value()),
+        };
+        let record: Option<Vec<u8>> = row.get(10)?;
+        let machine: Option<String> = row.get(11)?;
+        let valid = match (record.as_deref(), digest.as_deref(), &scope, &machine) {
+            (None, None, None, None) => {
+                !reviewed && matches!(state.as_str(), "unbuilt" | "refused")
+            }
+            (Some(bytes), Some(digest), Some(Computers::Listed(computers)), Some(machine)) => {
+                matches!(state.as_str(), "unsent" | "accepted" | "signed" | "refused")
+                    && computers == std::slice::from_ref(machine)
+                    && fingerprint(bytes) == digest
+                    && matches!(Record::decode(bytes), Ok(Record::Revoke(revoke))
+                    if revoke.id == reference.record_id
+                        && revoke.fleet_id == reference.fleet_id
+                        && revoke.issuer == "claustrum"
+                        && revoke.issued_at_ms == reference.issued_at_ms
+                        && Some(&revoke.computers) == scope.as_ref()
+                        && revoke.cancels == [Cancel::Grant {
+                            grant_id: grant_id.into(), row_key: row_key.clone(), action_id: None,
+                        }])
+            }
+            _ => false,
+        };
+        if !valid || (accepted_digest.is_some() && accepted_digest != digest) {
+            return Err(invalid_stored_value());
+        }
+        Ok(Self {
+            reference,
+            row_key,
+            scope,
+            reviewed,
+            state,
+            record,
+            digest,
+            accepted_digest,
+            cause,
+        })
+    }
+
+    /// Proof takes precedence over a later refusal. An applied fleet removal stores
+    /// the digest of the signed record. If the record names a different computer,
+    /// the store keeps the verified bytes without applying the removal.
+    fn evidence(&self, tx: &Transaction<'_>) -> rusqlite::Result<Evidence> {
+        let digest = self.digest.as_deref().ok_or_else(invalid_stored_value)?;
+        let id = &self.reference.record_id;
+        let proved = self.accepted_digest.is_some()
+            || self.state == "accepted"
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM fleet_record_removals
+                WHERE fleet_id = ?1 AND revoke_id = ?2 AND record_digest = ?3)
+                OR EXISTS(SELECT 1 FROM fleet_secret_off_target_revokes
+                WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4)",
+                params![self.reference.fleet_id, id, digest, self.record],
+                |row| row.get::<_, bool>(0),
+            )?;
+        Ok(if proved {
+            Evidence::Proof(FleetRevokeProof {
+                id: id.clone(),
+                digest: digest.into(),
+            })
+        } else if let Some(cause) = self.cause {
+            Evidence::Failure(cause)
+        } else {
+            Evidence::Pending
+        })
+    }
+}
+
+/// A reviewed slot is independent of every local intent and of other fleets. Check
+/// even a signed occupant before trying to insert into the partial unique index.
+pub(super) fn queue(
+    tx: &Transaction<'_>,
+    intents: Vec<StoredIntent>,
+    fleet: &str,
+    grant_id: &str,
+    cancel_row: Option<&str>,
+    computers: &Computers,
+    now: u64,
+) -> rusqlite::Result<(IntentReference, Evidence)> {
+    let Computers::Listed(listed) = computers else {
+        return Err(invalid_stored_value());
+    };
+    let [machine] = listed.as_slice() else {
+        return Err(invalid_stored_value());
+    };
+    let mut slot = intents.into_iter().filter(|intent| {
+        intent.reviewed
+            && intent.reference.fleet_id == fleet
+            && intent.row_key.as_deref() == cancel_row
+    });
+    let mut refused = None;
+    for intent in &mut slot {
+        let matches_scope = intent.scope.as_ref() == Some(computers);
+        if intent.state != "refused" {
+            if !matches_scope {
+                return Err(invalid_stored_value());
+            }
+            let evidence = intent.evidence(tx)?;
+            return Ok((intent.reference, evidence));
+        }
+        if matches_scope && refused.is_none() {
+            refused = Some(intent);
+        }
+    }
+    if let Some(intent) = refused {
+        let evidence = intent.evidence(tx)?;
+        return Ok((intent.reference, evidence));
+    }
+    let intent = Intent::new(grant_id, cancel_row, now)?;
+    let (bytes, digest) = intent.build_with_scope(fleet, computers.clone())?;
+    let scope = serde_json::to_string(computers).map_err(|_| Error::InvalidQuery)?;
+    tx.execute(
+        "INSERT INTO fleet_local_revoke_intents
+            (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
+             record, record_digest, kind, computers)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unsent', ?7, ?8, 'reviewed', ?9)",
+        params![
+            intent.record_id,
+            grant_id,
+            cancel_row,
+            fleet,
+            machine,
+            sql_i64(now)?,
+            bytes,
+            digest,
+            scope
+        ],
+    )?;
+    Ok((
+        IntentReference {
+            record_id: intent.record_id,
+            fleet_id: fleet.into(),
+            issued_at_ms: now,
+        },
+        Evidence::Pending,
+    ))
+}

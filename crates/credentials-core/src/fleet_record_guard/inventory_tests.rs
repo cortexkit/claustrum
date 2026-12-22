@@ -706,6 +706,145 @@ async fn permissions_row_cancelled_by_verified_revoke_leaves_sibling_listed() {
 }
 
 #[tokio::test]
+async fn reviewed_fold_rejects_wider_queue_scope_and_keeps_real_sibling() {
+    use crate::store::grant_revoke::{
+        GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke,
+    };
+
+    let f = Fixture::new();
+    let mut input = grant_input(1);
+    input.computers = vec![MACHINE.into(), OTHER.into()];
+    let (record, payload) = grant(input, 10, 100);
+    let key = record_key(&record);
+    assert_eq!(f.deliver(&record, Some(&payload), 20).await, applied());
+    let sibling = f.accept(grant_input(2), 20).await;
+    assert_eq!(
+        f.store
+            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, ROW_KEY, 21))
+            .unwrap()
+            .len(),
+        2
+    );
+    let request = GrantRevokeRequest {
+        account: "box_deadbeef100000000000000000000000",
+        revoke_id: "reviewed-wider-scope",
+        module: crate::MODULE_ID,
+        grant_id: ROW_ID,
+        granted_at_ms: None,
+        requested_at_ms: 20,
+        device_checked: false,
+        fleet: Some(ReviewedGrantRevoke {
+            grant_id: &key.id,
+            row_key: ROW_KEY,
+            fleet_id: Some(FLEET),
+        }),
+    };
+    let GrantRevokeApplication::Confirmed(confirmation) =
+        f.store.apply_grant_revoke(&request, Some(MACHINE)).unwrap()
+    else {
+        panic!("expected immediate failure confirmation")
+    };
+    let body: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+    assert_eq!(body["outcome"], "revoked");
+    assert_eq!(body["fleet_error"], json!({"code":"unsupported_targets"}));
+    assert!(body.get("fleet_revoke").is_none());
+    let (scope, grant_id): (String, String) = f
+        .intent_db()
+        .query_row(
+            "SELECT a.computers, p.grant_id FROM grant_revoke_applications a
+         JOIN grant_revoke_narrowed_pairs p USING(account,revoke_id)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&scope).unwrap(),
+        json!([MACHINE, OTHER])
+    );
+    assert_eq!(grant_id, key.id);
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+    let total_intents: i64 = f
+        .intent_db()
+        .query_row("SELECT count(*) FROM fleet_local_revoke_intents", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(total_intents, 0);
+    f.store.prepare_local_fleet_revokes(OTHER).unwrap();
+    f.store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    assert_eq!(f.list(None, 21), [applied_row(&sibling, 20, None)]);
+}
+
+#[tokio::test]
+async fn reviewed_fold_treats_verified_cancellation_as_absent_even_if_locally_narrowed() {
+    use crate::store::grant_revoke::{
+        GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke,
+    };
+
+    let f = Fixture::new();
+    let key = f.accept(grant_input(1), 20).await;
+    let direct = f.pending_revoke(21);
+    let sibling = f.accept(grant_input(2), 20).await;
+    let cancellation = revoke(
+        3,
+        21,
+        vec![Cancel::Grant {
+            grant_id: key.id.clone(),
+            row_key: Some(ROW_KEY.into()),
+            action_id: None,
+        }],
+    );
+    assert_eq!(f.deliver(&cancellation, None, 22).await, applied());
+    for revoke_id in ["reviewed-cancelled", "reviewed-cancelled-again"] {
+        let request = GrantRevokeRequest {
+            account: "box_deadbeef100000000000000000000000",
+            revoke_id,
+            module: crate::MODULE_ID,
+            grant_id: ROW_ID,
+            granted_at_ms: None,
+            requested_at_ms: 20,
+            device_checked: false,
+            fleet: Some(ReviewedGrantRevoke {
+                grant_id: &key.id,
+                row_key: ROW_KEY,
+                fleet_id: None,
+            }),
+        };
+        let GrantRevokeApplication::Confirmed(confirmation) =
+            f.store.apply_grant_revoke(&request, Some(MACHINE)).unwrap()
+        else {
+            panic!("expected absence confirmation")
+        };
+        let body: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+        assert_eq!(body["outcome"], "kept_regranted");
+        assert_eq!(body.as_object().unwrap().len(), 4);
+    }
+    assert_eq!(
+        f.store
+            .next_local_fleet_revoke(MACHINE, "")
+            .unwrap()
+            .unwrap()
+            .record,
+        direct.record
+    );
+    assert!(f
+        .store
+        .next_local_fleet_revoke(MACHINE, &direct.record_id)
+        .unwrap()
+        .is_none());
+    let retained: i64 = f.intent_db().query_row(
+        "SELECT count(*) FROM grant_revoke_narrowed_pairs WHERE fleet_id=?1 AND grant_id=?2 AND row_key=?3",
+        rusqlite::params![FLEET, key.id, ROW_KEY], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(retained, 2);
+    assert_eq!(f.list(None, 22), [applied_row(&sibling, 20, None)]);
+}
+
+#[tokio::test]
 async fn removed_permissions_row_immediately_leaves_effective_set_but_not_its_sibling() {
     let f = Fixture::new();
     let mut input = grant_input(1);

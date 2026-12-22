@@ -318,6 +318,26 @@ pub(crate) fn effective_revoke_pairs(
     row_key: &str,
     now: u64,
 ) -> rusqlite::Result<Vec<AcceptedGrant>> {
+    revoke_pairs(tx, fleet, row_key, now, false)
+}
+
+/// Local narrowing does not make an otherwise eligible pair absent for a reviewed revoke.
+pub(crate) fn reviewable_revoke_pairs(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    row_key: &str,
+    now: u64,
+) -> rusqlite::Result<Vec<AcceptedGrant>> {
+    revoke_pairs(tx, fleet, row_key, now, true)
+}
+
+fn revoke_pairs(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    row_key: &str,
+    now: u64,
+    include_narrowed: bool,
+) -> rusqlite::Result<Vec<AcceptedGrant>> {
     if fleet.is_empty() {
         return Ok(Vec::new());
     }
@@ -327,7 +347,9 @@ pub(crate) fn effective_revoke_pairs(
     let mut survivors = surviving_actions_with(tx, fleet, &grants, now, |row| {
         potential_action_ids(row, &HISTORICAL_GROUPS)
     })?;
-    subtract_local_removals(tx, fleet, &mut survivors)?;
+    if !include_narrowed {
+        subtract_local_removals(tx, fleet, &mut survivors)?;
+    }
     let Some(actions) = survivors.0.remove(row_key) else {
         return Ok(Vec::new());
     };

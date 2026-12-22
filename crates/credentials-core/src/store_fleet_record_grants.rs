@@ -228,12 +228,33 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub fn accepted_grants(&self, fleet_id: &str) -> rusqlite::Result<Vec<AcceptedGrant>> {
-        let mut stmt = self.tx.prepare(
+        self.read_accepted_grants("fleet_id = ?1 ORDER BY grant_id", [fleet_id])
+    }
+
+    /// Read only records containing the exact accepted pair, even in a previous fleet.
+    pub(in crate::store) fn accepted_revoke_pair(
+        &self,
+        grant_id: &str,
+        row_key: &str,
+    ) -> rusqlite::Result<Vec<AcceptedGrant>> {
+        self.read_accepted_grants(
+            "grant_id = ?1 AND EXISTS (SELECT 1 FROM fleet_grant_rows r
+              WHERE r.grant_id = g.grant_id AND r.row_key = ?2)",
+            [grant_id, row_key],
+        )
+    }
+
+    fn read_accepted_grants(
+        &self,
+        predicate: &str,
+        params: impl rusqlite::Params,
+    ) -> rusqlite::Result<Vec<AcceptedGrant>> {
+        let mut stmt = self.tx.prepare(&format!(
             "SELECT grant_id, record_digest, issuer, fleet_id, computers, issued_at_ms, deliver_until_ms, \
                     expires_at_ms, replaces, accepted_at_ms, display_mismatch \
-             FROM fleet_accepted_grants WHERE fleet_id = ?1 ORDER BY grant_id",
-        )?;
-        let grants = stmt.query_map([fleet_id], |row| {
+             FROM fleet_accepted_grants g WHERE {predicate}",
+        ))?;
+        let grants = stmt.query_map(params, |row| {
             Ok(AcceptedGrant {
                 key: RecordKey {
                     id: row.get(0)?,

@@ -5,6 +5,9 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 use serde_json::Value;
 use std::path::Path;
 
+#[path = "store_grant_revoke_reviewed_tests.rs"]
+mod reviewed_fold;
+
 const ACCOUNT: &str = "box_11111111111111111111111111111111";
 const OTHER_ACCOUNT: &str = "box_22222222222222222222222222222222";
 const MACHINE: &str = "11111111111111111111111111111111";
@@ -218,6 +221,7 @@ fn checked_upgrade_has_new_bytes_and_never_uses_an_old_confirmation() {
             .apply_with(
                 &revoke,
                 || NOW,
+                false,
                 |_, _, checked| {
                     assert!(!checked);
                     Ok(Ok(Some(LocalMutation::row(RevokeOutcome::CheckRequired))))
@@ -235,6 +239,7 @@ fn checked_upgrade_has_new_bytes_and_never_uses_an_old_confirmation() {
             .apply_with(
                 &checked,
                 || NOW + 1,
+                false,
                 |_, _, checked| {
                     assert!(checked);
                     Ok(Ok(Some(LocalMutation::row(RevokeOutcome::Revoked))))

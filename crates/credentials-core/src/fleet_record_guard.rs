@@ -43,7 +43,7 @@ pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
 
 pub use cortexkit_fleet_records::result::State as ResultState;
-pub(crate) use effect::effective_revoke_pairs;
+pub(crate) use effect::{effective_revoke_pairs, reviewable_revoke_pairs};
 pub(crate) use flow_bindings::{applied_flow_rows, fleet_holds_connection_fence};
 pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,

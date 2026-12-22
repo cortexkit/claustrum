@@ -84,5 +84,6 @@ pub(super) fn apply(
     Ok(Ok(Some(LocalMutation {
         outcome,
         bound_fleet: Some(fleet),
+        reviewed: None,
     })))
 }

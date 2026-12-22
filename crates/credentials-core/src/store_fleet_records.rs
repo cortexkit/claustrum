@@ -22,6 +22,7 @@ mod grants;
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
+pub(super) use local_revokes::Intent;
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
 #[path = "store_secret_catch_up.rs"]

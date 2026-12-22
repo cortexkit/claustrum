@@ -91,8 +91,8 @@ impl EncryptedStore {
     }
 }
 
-struct Intent {
-    record_id: String,
+pub(in crate::store) struct Intent {
+    pub(in crate::store) record_id: String,
     grant_id: String,
     /// `None` cancels the whole grant, every row and every digest variant of its id.
     row_key: Option<String>,
@@ -100,12 +100,35 @@ struct Intent {
 }
 
 impl Intent {
+    pub(in crate::store) fn new(
+        grant_id: &str,
+        row_key: Option<&str>,
+        issued_at_ms: u64,
+    ) -> rusqlite::Result<Self> {
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok(Self {
+            record_id: format!("{:032x}", u128::from_be_bytes(random)),
+            grant_id: grant_id.to_owned(),
+            row_key: row_key.map(str::to_owned),
+            issued_at_ms,
+        })
+    }
+
     fn build(&self, fleet: &str, machine: &str) -> rusqlite::Result<(Vec<u8>, String)> {
+        self.build_with_scope(fleet, Computers::Listed(vec![machine.into()]))
+    }
+
+    pub(in crate::store) fn build_with_scope(
+        &self,
+        fleet: &str,
+        computers: Computers,
+    ) -> rusqlite::Result<(Vec<u8>, String)> {
         let record = Record::Revoke(Revoke {
             id: self.record_id.clone(),
             fleet_id: fleet.into(),
             issuer: "claustrum".into(),
-            computers: Computers::Listed(vec![machine.into()]),
+            computers,
             issued_at_ms: self.issued_at_ms,
             cancels: vec![Cancel::Grant {
                 grant_id: self.grant_id.clone(),
@@ -201,16 +224,17 @@ impl FleetRecordTransaction<'_, '_> {
             )
             .optional()?;
         if let Some((grant_id, row_key, fleet, kind)) = pair {
-            // A signed intent can discharge its own narrowing, but cannot undo a
-            // different durable application of this pair in the intent's fleet.
+            // A signed intent can discharge its own narrowing, but cannot undo
+            // another application's narrowing of a still-accepted pair.
             self.tx.execute(
                 "DELETE FROM fleet_local_removals AS r
                  WHERE r.grant_id = ?1 AND (?2 IS NULL OR r.row_key = ?2)
                  AND NOT EXISTS (
-                     SELECT 1 FROM grant_revoke_narrowed_pairs p
-                     JOIN grant_revoke_applications a USING (account, revoke_id)
-                     WHERE p.fleet_id = ?3 AND p.grant_id = r.grant_id AND p.row_key = r.row_key
-                     AND (?4 != 'reviewed' OR a.intent_record_id IS NOT ?5)
+                      SELECT 1 FROM grant_revoke_narrowed_pairs p
+                      JOIN grant_revoke_applications a USING (account, revoke_id)
+                      JOIN fleet_accepted_grants g ON g.fleet_id = p.fleet_id AND g.grant_id = p.grant_id
+                      WHERE p.grant_id = r.grant_id AND p.row_key = r.row_key
+                      AND (p.fleet_id != ?3 OR ?4 != 'reviewed' OR a.intent_record_id IS NOT ?5)
                  )",
                 params![grant_id, row_key, fleet, kind, record_id],
             )?;
@@ -262,16 +286,9 @@ impl FleetRecordTransaction<'_, '_> {
             }
             return self
                 .narrow_durable_local_pair(grant_id, row_key)
-                .map(|()| true);
+                .map(|_| true);
         }
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let intent = Intent {
-            record_id: format!("{:032x}", u128::from_be_bytes(random)),
-            grant_id: grant_id.to_owned(),
-            row_key: cancel_row.map(str::to_owned),
-            issued_at_ms: now,
-        };
+        let intent = Intent::new(grant_id, cancel_row, now)?;
         intent.insert(self.tx, fleet, Some(machine), &[row_key.to_owned()])?;
         Ok(true)
     }
@@ -280,13 +297,14 @@ impl FleetRecordTransaction<'_, '_> {
         &self,
         grant_id: &str,
         row_key: &str,
-    ) -> rusqlite::Result<()> {
-        self.tx.execute(
-            "INSERT INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)
+    ) -> rusqlite::Result<bool> {
+        self.tx
+            .execute(
+                "INSERT INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)
              ON CONFLICT(grant_id, row_key) DO NOTHING",
-            params![grant_id, row_key],
-        )?;
-        Ok(())
+                params![grant_id, row_key],
+            )
+            .map(|changed| changed != 0)
     }
 
     /// Cancel this computer's accepted grant `grant_id` as a whole: narrow `rows` here at
@@ -339,14 +357,7 @@ impl FleetRecordTransaction<'_, '_> {
             if fleet_permission_id(&pair.row.row_key) != id {
                 continue;
             }
-            let mut random = [0; 16];
-            getrandom::getrandom(&mut random).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let intent = Intent {
-                record_id: format!("{:032x}", u128::from_be_bytes(random)),
-                grant_id: pair.key.id,
-                row_key: Some(pair.row.row_key.clone()),
-                issued_at_ms: now,
-            };
+            let intent = Intent::new(&pair.key.id, Some(&pair.row.row_key), now)?;
             intent.insert(self.tx, &fleet, machine, &[pair.row.row_key])?;
             removed = true;
         }
@@ -357,7 +368,7 @@ impl FleetRecordTransaction<'_, '_> {
         let fleet = self.current_fleet()?;
         let mut stmt = self.tx.prepare(
             "SELECT record_id, grant_id, row_key, issued_at_ms FROM fleet_local_revoke_intents
-             WHERE fleet_id = ?1 AND state = 'unbuilt'",
+             WHERE fleet_id = ?1 AND kind = 'local' AND state = 'unbuilt'",
         )?;
         let unbuilt = stmt
             .query_map([&fleet], |row| {

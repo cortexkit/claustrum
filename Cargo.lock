@@ -568,7 +568,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "claustrum-model"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aft-secret-rules",
  "base64 0.22.1",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "claustrum-providers"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "credentials-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aft-secret-rules",
  "argon2",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "credentials-module"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-nats",
  "async-trait",

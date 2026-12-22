@@ -1412,6 +1412,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::agent_moves::SCHEMA_VERSION,
         statements: include_str!("agent_moves.sql"),
     },
+    // A home updated before this vault has already sent the addresses, in a login list
+    // this vault accepted while it could not store them. Marking every home for one
+    // re-apply reads that same list again, so the copies need not wait for the home's
+    // next change. The re-apply clears the mark and passes every normal check.
+    Migration {
+        version: super::REMOTE_RESOURCE_SCHEMA_VERSION,
+        statements: "ALTER TABLE remote_records ADD COLUMN resource TEXT; \
+          UPDATE hub_login_homes SET reapply = 1;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

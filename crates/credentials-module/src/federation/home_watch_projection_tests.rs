@@ -295,6 +295,7 @@ fn watch_row() -> RemoteWatchRow {
         detected_plan: record.detected_plan,
         home_version: 7,
         condition: None,
+        resource: None,
     }
 }
 
@@ -669,5 +670,129 @@ fn a_malformed_home_person_id_is_dropped_but_the_copy_kept() {
     );
     for row in &rows {
         assert_eq!(row.identity.account_id.as_deref(), Some(WORKSPACE));
+    }
+}
+
+const MCP_ADDRESS: &str = "https://MCP.example.test:443/team%2fmcp?view=1";
+
+#[test]
+fn only_a_generic_mcp_login_sends_its_exact_server_address() {
+    let (_root, home, _) = rig();
+    let store = home.engine.store();
+    let generic = "oauth:mcp:generic";
+    let hosted = "oauth:notion";
+    for (id, adapter, address) in [
+        (generic, "mcp", Some(MCP_ADDRESS)),
+        (hosted, "hosted-mcp", None),
+        ("oauth:ordinary", "anthropic", None),
+    ] {
+        let mut record = login();
+        record.refresh_adapter = Some(adapter.into());
+        record.resource = address.map(str::to_owned);
+        store.create(id, &record).unwrap();
+        grant(
+            store,
+            MEMBER,
+            PAIRING,
+            MemberGrantSelector::Exact(id.into()),
+        );
+    }
+    let rows = home.remote_watch_projection(MEMBER, PAIRING).unwrap();
+    let cached = RemoteWatchProjection::new(
+        store
+            .home_watch_candidates_cached(&mut Default::default())
+            .unwrap(),
+    )
+    .for_grants(
+        store,
+        &store
+            .list_member_grants()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(rows, cached, "both candidate scans read the address");
+    for row in remote_watch_logins_wire(&rows) {
+        let expected = (row["credential_id"] == generic).then(|| json!(MCP_ADDRESS));
+        // Omitted, never null, so an unchanged login keeps the bytes it had before.
+        assert_eq!(row.get("resource"), expected.as_ref(), "{row}");
+    }
+}
+
+#[test]
+fn a_changed_server_address_alone_makes_the_login_list_new() {
+    let mut row = watch_row();
+    row.refresh_adapter = Some("mcp".into());
+    let unknown = vec![row.clone()];
+    row.resource = Some(MCP_ADDRESS.into());
+    let known = vec![row.clone()];
+    row.resource = Some("https://MCP.example.test:443/other".into());
+    let moved = vec![row];
+    assert!(remote_watch_lists_equal(&known, &known.clone()));
+    assert!(!remote_watch_lists_equal(&unknown, &known));
+    assert!(!remote_watch_lists_equal(&known, &moved));
+}
+
+#[test]
+fn an_unusable_server_address_is_dropped_and_its_row_kept() {
+    let login = |id: &str, adapter: &str, resource: Option<Value>| {
+        let mut row = json!({
+            "credential_id": id, "state": "active", "refresh_adapter": adapter,
+            "identity": {}, "categories": [], "provider_ids": [],
+            "detected_plan": null, "home_version": 3,
+        });
+        if let Some(resource) = resource {
+            row["resource"] = resource;
+        }
+        row
+    };
+    let good = json!(MCP_ADDRESS);
+    let bad = [
+        json!(null),
+        json!(7),
+        json!([MCP_ADDRESS]),
+        json!(""),
+        json!("server.example.test/mcp"),
+        json!("http://server.example.test/mcp"),
+        json!("https://user@server.example.test/mcp"),
+        json!("https://server.example.test/mcp#part"),
+        json!(" https://server.example.test/mcp"),
+        json!("https://server.example.test/mcp\n"),
+    ];
+    let mut logins = vec![
+        login("oauth:mcp:good", "mcp", Some(good.clone())),
+        // An older home sends no address, which is not an error to report.
+        login("oauth:mcp:old-home", "mcp", None),
+        login("oauth:notion", "hosted-mcp", Some(good.clone())),
+        login("oauth:ordinary", "anthropic", Some(good)),
+    ];
+    for (index, value) in bad.iter().enumerate() {
+        logins.push(login(
+            &format!("oauth:mcp:bad-{index}"),
+            "mcp",
+            Some(value.clone()),
+        ));
+    }
+    let total = logins.len();
+    let logins = serde_json::from_value(Value::Array(logins)).unwrap();
+    let snapshot = crate::federation::hub_logins::decode_rows(HOME, logins, |id, error| {
+        panic!("{id} refused: {error}")
+    })
+    .unwrap();
+    assert_eq!(snapshot.rows.len(), total);
+    for row in &snapshot.rows {
+        let kept = (row.credential_id == "oauth:mcp:good").then_some(MCP_ADDRESS);
+        assert_eq!(row.resource.as_deref(), kept, "{}", row.credential_id);
+        let dropped = !matches!(
+            row.credential_id.as_str(),
+            "oauth:mcp:good" | "oauth:mcp:old-home"
+        );
+        assert_eq!(
+            snapshot.dropped_resources.contains(&row.credential_id),
+            dropped,
+            "{}",
+            row.credential_id
+        );
     }
 }

@@ -58,6 +58,8 @@ impl EncryptedStore {
                             credential_id: id.clone(),
                             record_version: version,
                             state,
+                            resource: crate::refresh_adapters::mcp::generic_record_resource(&record)
+                                .map(str::to_owned),
                             kind: record.kind,
                             refresh_adapter: record.refresh_adapter,
                             detected_plan: record.detected_plan,

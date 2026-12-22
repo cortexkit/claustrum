@@ -473,6 +473,9 @@ pub struct RemoteWatchRow {
     pub detected_plan: Option<DetectedPlan>,
     pub home_version: u64,
     pub condition: Option<crate::store::Condition>,
+    /// The exact server address of a generic MCP login. Only the login itself knows it,
+    /// so the home sends it. Older homes omit it: the address is then unknown.
+    pub resource: Option<String>,
 }
 
 const MAX_REMOTE_CONDITION_REASON_BYTES: usize = 64;
@@ -496,6 +499,31 @@ pub fn keep_valid_home_person_id(row: &mut RemoteWatchRow) {
         row.refresh_adapter.as_deref(),
         row.identity.person_id.as_deref(),
     );
+}
+
+/// The server address a shared copy may keep from what its home sent. Only a generic
+/// MCP login (refresh adapter `mcp`) carries one. The value must pass the check a local
+/// MCP sign-in applies and is kept byte for byte, because consumers find a login by its
+/// exact address. Anything else reads as "not known", never as another address.
+pub fn home_resource<'a>(
+    refresh_adapter: Option<&str>,
+    resource: Option<&'a str>,
+) -> Option<&'a str> {
+    use crate::refresh_adapters::mcp::{Resource, GENERIC_ADAPTER_NAME};
+    resource
+        .filter(|_| refresh_adapter == Some(GENERIC_ADAPTER_NAME))
+        .filter(|exact| {
+            Resource::parse((*exact).to_owned()).is_ok_and(|parsed| parsed.as_str() == *exact)
+        })
+}
+
+/// Apply [`home_resource`] to a received snapshot row, so an unusable address drops only
+/// that value and never the row. Returns whether a value was dropped.
+pub fn keep_valid_home_resource(row: &mut RemoteWatchRow) -> bool {
+    let had_value = row.resource.is_some();
+    row.resource =
+        home_resource(row.refresh_adapter.as_deref(), row.resource.as_deref()).map(str::to_owned);
+    had_value && row.resource.is_none()
 }
 
 /// Check a snapshot row before applying it. A reconciler can retain a rejected row's
@@ -632,6 +660,20 @@ pub struct RemoteRecord {
     pub reported_version: Option<u64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// The server address a snapshot carried for a generic MCP login. Read it through
+    /// [`Self::mcp_resource`]. It describes the login and authorizes nothing.
+    pub resource: Option<String>,
+}
+
+impl RemoteRecord {
+    /// The exact MCP server address of this copy, as a local row for the same login shows
+    /// it: the address its home sent for a generic MCP login, this vault's catalog address
+    /// for a built-in one, `None` for any other login or an address not known yet.
+    pub fn mcp_resource(&self) -> Option<&str> {
+        let adapter = self.refresh_adapter.as_deref()?;
+        home_resource(Some(adapter), self.resource.as_deref())
+            .or_else(|| crate::refresh_adapters::mcp::hosted_resource(&self.credential_id, adapter))
+    }
 }
 
 /// What one conditional write to a remote record did.

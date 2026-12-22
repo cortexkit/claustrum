@@ -28,6 +28,7 @@ fn seed_remote(vault: &GrantCliVault, source: RemoteRecordSource) {
                         detected_plan: None,
                         home_version: 1,
                         condition: None,
+                        resource: None,
                     }],
                     RemoteWatchApplyMode::Full,
                     &[],

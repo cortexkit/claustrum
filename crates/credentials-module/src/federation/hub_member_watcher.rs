@@ -412,6 +412,9 @@ struct HomeWork {
     removal: Option<(Option<String>, Retry)>,
     /// The older generation last logged as dropped, so a replay logs once.
     warned_older: Option<HubGeneration>,
+    /// Logins whose unusable server address was already logged, so opening the same
+    /// list again logs nothing.
+    warned_resources: BTreeSet<String>,
 }
 
 impl HomeWork {
@@ -785,6 +788,16 @@ impl MemberWatcher {
         let Some(value) = Opened::open(&entry, binding, self.hub.box_id(), recipient) else {
             return false;
         };
+        if let Inventory::Snapshot(snapshot) = &value.inventory {
+            for id in snapshot
+                .dropped_resources
+                .difference(&work.warned_resources)
+            {
+                tracing::warn!(target: "federation", %home, %id, "shared login carries an unusable server address; listed without it");
+            }
+            work.warned_resources
+                .clone_from(&snapshot.dropped_resources);
+        }
         let generation = value.aad.generation;
         if work
             .pending

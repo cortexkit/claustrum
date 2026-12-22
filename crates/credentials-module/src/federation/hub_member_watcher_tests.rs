@@ -995,3 +995,207 @@ async fn replay_and_no_diff_home_restart_preserve_rows_and_audit_but_advance_gen
     assert!(rig.row(OTHER).is_none());
     assert_eq!(rig.store.read_audit(None).unwrap(), audit);
 }
+
+const MCP: &str = "oauth:mcp:server.example.test";
+const ADDRESS: &str = "https://server.example.test/workspace-synthetic/mcp";
+
+fn mcp_row(resource: Option<Value>) -> Value {
+    let mut row = row(MCP, 1);
+    row["refresh_adapter"] = json!("mcp");
+    if let Some(resource) = resource {
+        row["resource"] = resource;
+    }
+    row
+}
+
+/// Collects the text of every warning the watcher logs.
+#[derive(Clone, Default)]
+struct Warnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Warnings {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let mut lines = self.0.lock().unwrap();
+        let line = lines.last_mut().unwrap();
+        line.push_str(&format!("{}={value:?} ", field.name()));
+    }
+}
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() == tracing::Level::WARN {
+            self.0.lock().unwrap().push(String::new());
+            event.record(&mut self.clone());
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_snapshot_sets_moves_or_clears_the_server_address_and_logs_a_bad_one_once() {
+    let mut rig = Rig::new(true);
+    rig.start();
+    rig.opened(1).await;
+    rig.put_seen(&login(1, vec![mcp_row(None)])).await;
+    let first = rig.row(MCP).unwrap();
+    assert_eq!(first.resource, None, "an older home sends no address");
+
+    let warnings = Warnings::default();
+    let _capture = tracing::subscriber::set_default(warnings.clone());
+    let moved = "https://server.example.test/other/mcp";
+    for (generation, sent, stored) in [
+        (2, Some(json!(ADDRESS)), Some(ADDRESS)),
+        (3, Some(json!(moved)), Some(moved)),
+        (4, Some(json!("http://workspace-synthetic.test/mcp")), None),
+        (
+            5,
+            Some(json!("http://workspace-synthetic.test/again")),
+            None,
+        ),
+        (6, Some(json!(ADDRESS)), Some(ADDRESS)),
+        (7, None, None),
+    ] {
+        rig.put_seen(&login(generation, vec![mcp_row(sent)])).await;
+        let copy = rig.row(MCP).unwrap();
+        assert_eq!(rig.generation(), Some(generation));
+        assert_eq!(copy.resource.as_deref(), stored, "generation {generation}");
+        assert_eq!(copy.incarnation, first.incarnation);
+    }
+    let lines = warnings.0.lock().unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(MCP), "{lines:?}");
+    assert!(
+        !lines[0].contains("workspace-synthetic") && !lines[0].contains("://"),
+        "the address must not reach a log: {lines:?}"
+    );
+}
+
+/// A member vault as an older version left it: on the schema before copies stored a
+/// server address, holding the copy it made from the home's login list at generation 5.
+/// That list already carried the address, which the old version ignored.
+fn before_addresses(name: &str, sharing: bool) -> Rig {
+    use credentials_core::store::{migrate_through_for_test, REMOTE_RESOURCE_SCHEMA_VERSION};
+    let root = TestTempDir::new(format!("hub-member-upgrade-{}-{name}", std::process::id()));
+    let path = root.join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    };
+    let open = || {
+        EncryptedStore::open(
+            open_sqlite(&descriptor).unwrap(),
+            MasterKey::from_bytes([24; 32]),
+        )
+    };
+    let db = open_sqlite(&descriptor).unwrap();
+    migrate_through_for_test(&db, REMOTE_RESOURCE_SCHEMA_VERSION - 1).unwrap();
+    drop(db);
+    let old = open().unwrap();
+    old.create(VAULT_TRANSFER_ID, &transfer_key(RECIPIENT))
+        .unwrap();
+    old.set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    old.set_login_sharing_audited(true, "test").unwrap();
+    drop(old);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute(
+        "INSERT INTO remote_records (credential_id, home_member, source, home_pairing_id, \
+         incarnation, kind, refresh_adapter, org_name, last_home_version, last_home_state, \
+         created_at_ms, updated_at_ms) \
+         VALUES (?1, ?2, 'home_watch', ?3, ?4, 'oauth', 'mcp', 'original', 1, 'active', 1, 1)",
+        (MCP, HOME, PAIR, "a".repeat(32)),
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO hub_login_homes (home_member, generation, pairing_id, skipped_ids_json, \
+         reapply) VALUES (?1, 5, ?2, '[]', 0)",
+        (HOME, PAIR),
+    )
+    .unwrap();
+    let old = open().unwrap();
+    let copy = old.remote_record(MCP).unwrap().unwrap();
+    assert_eq!(copy.resource, None, "the old schema still reads");
+    if !sharing {
+        old.set_login_sharing_audited(false, "test").unwrap();
+    }
+    drop(old);
+
+    let db = open_sqlite(&descriptor).unwrap();
+    EncryptedStore::migrate(&db).unwrap();
+    drop(db);
+    let mut rig = Rig::new(true);
+    rig.store = Arc::new(open().unwrap());
+    rig.raw = raw;
+    rig._root = root;
+    rig.put(&login(5, vec![mcp_row(Some(json!(ADDRESS)))]));
+    rig
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_member_takes_the_address_from_the_list_it_already_accepted_once() {
+    let mut rig = before_addresses("once", true);
+    let old = rig.row(MCP).unwrap();
+    assert_eq!(old.resource, None);
+    assert!(rig.state().unwrap().reapply);
+    rig.start();
+    until(|| rig.row(MCP).unwrap().resource.is_some()).await;
+    let copy = rig.row(MCP).unwrap();
+    assert_eq!(copy.resource.as_deref(), Some(ADDRESS));
+    assert_eq!(
+        copy.incarnation, old.incarnation,
+        "the copy is updated in place"
+    );
+    assert_eq!(rig.generation(), Some(5), "the home sent nothing new");
+    assert!(!rig.state().unwrap().reapply);
+
+    let audit = rig.store.read_audit(None).unwrap();
+    rig.stop().await;
+    rig.start();
+    rig.seen(1).await;
+    tick().await;
+    assert_eq!(
+        rig.store.read_audit(None).unwrap(),
+        audit,
+        "applied only once"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgraded_member_does_not_reapply_a_list_after_a_re_pair_or_with_sharing_off() {
+    // Paired again since the list was accepted: the old pairing's copy goes away and the
+    // list accepted under it brings nothing back.
+    let mut rig = before_addresses("re-pair", true);
+    rig.views(Some(REPAIR), Some((REPAIR, HOME_BOX, SENDER)));
+    rig.start();
+    until(|| rig.row(MCP).is_none()).await;
+    rig.opened(1).await;
+    for _ in 0..5 {
+        tick().await;
+    }
+    assert!(rig.store.list_remote_records().unwrap().is_empty());
+    let state = rig.state().unwrap();
+    assert_eq!((state.pairing_id, state.reapply), (None, false));
+    drop(rig);
+
+    let mut rig = before_addresses("sharing-off", false);
+    assert!(rig.state().unwrap().reapply);
+    rig.start();
+    rig.seen(1).await;
+    for _ in 0..5 {
+        tick().await;
+    }
+    assert!(rig.store.list_remote_records().unwrap().is_empty());
+    assert_eq!(rig.generation(), Some(5));
+}

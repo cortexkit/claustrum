@@ -1372,3 +1372,78 @@ async fn hub_move_marks_an_already_repaired_report_sent_without_rewriting_it() {
     );
     stop_publishers(&mut rig, reporter).await;
 }
+
+/// A home upgraded to a version that sends server addresses holds a delivered login list
+/// without them. Its logins did not change, so only the restart itself can resend it.
+#[tokio::test]
+async fn an_upgraded_home_resends_an_unchanged_list_with_the_server_address() {
+    const ADDRESS: &str = "https://server.example.test/team/mcp";
+    let mut rig = Rig::new();
+    rig.setup();
+    let mut record = login();
+    record.refresh_adapter = Some("mcp".into());
+    record.resource = Some(ADDRESS.into());
+    rig.overwrite(&record);
+    rig.bind(Some(paired(PAIR, MEMBER_SCALAR)));
+
+    // Seal and deliver the list exactly as the older version did: no `resource` member.
+    let mut rows = remote_watch_logins_wire(&{
+        let grants = rig.store.list_member_grants().unwrap();
+        RemoteWatchProjection::new(rig.store.home_watch_candidates().unwrap())
+            .for_grants(&rig.store, &grants.iter().collect::<Vec<_>>())
+            .unwrap()
+    });
+    assert_eq!(
+        rows[0].as_object_mut().unwrap().remove("resource"),
+        Some(json!(ADDRESS))
+    );
+    let plaintext = serde_json::to_vec(&json!({"kind": "snapshot", "logins": rows})).unwrap();
+    let recipient: [u8; 32] = key(MEMBER_SCALAR).try_into().unwrap();
+    let mut old = Vec::new();
+    let generation = rig
+        .store
+        .commit_hub_login_target_above(
+            &HubLoginRecipient {
+                member_id: MEMBER,
+                box_id: MEMBER_BOX,
+                transfer_public_key: &recipient,
+                pairing_id: PAIR,
+            },
+            HubLoginKind::Snapshot,
+            None,
+            |generation| {
+                old = hub_logins::seal(
+                    &LoginAad {
+                        home: HOME.into(),
+                        member: MEMBER.into(),
+                        home_box: HOME_BOX.into(),
+                        member_box: MEMBER_BOX.into(),
+                        generation,
+                        sender_key_id: key_id_for_public(&key(HOME_SCALAR)),
+                        recipient_key_id: key_id_for_public(&recipient),
+                    },
+                    &pem(HOME_SCALAR),
+                    &recipient,
+                    &plaintext,
+                )?;
+                Ok(old.clone())
+            },
+        )
+        .unwrap();
+    rig.hub.tamper(SHARED_LOGINS, &hub_key(), &old).unwrap();
+    assert!(rig
+        .store
+        .mark_hub_login_target_delivered(MEMBER, generation, &old)
+        .unwrap());
+
+    let mut observer = rig.watch().await;
+    assert_eq!(put(observer.as_mut()).await.value, old);
+    rig.start();
+    let (aad, contents, _) = open(
+        &put(observer.as_mut()).await,
+        MEMBER_SCALAR,
+        &key(HOME_SCALAR),
+    );
+    assert!(aad.generation > generation);
+    assert_eq!(contents["logins"][0]["resource"], ADDRESS);
+}

@@ -535,6 +535,7 @@ mod scoped_watch {
             detected_plan: None,
             home_version: 1,
             condition: None,
+            resource: None,
         };
         assert_eq!(
             rig.store
@@ -1193,6 +1194,7 @@ mod scoped_watch {
             detected_plan: None,
             home_version: 1,
             condition: None,
+            resource: None,
         };
         let store = rig.store.clone();
         let apply = |row: &RemoteWatchRow| {
@@ -1224,6 +1226,64 @@ mod scoped_watch {
             scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
         assert_eq!(after["result"]["credentials"][0]["person_id"], PERSON);
         assert_eq!(after["result"]["view"], changed["view"]);
+    }
+
+    /// A copy of a login for a server added by address finds its app through that address,
+    /// so learning, changing or losing it moves the view and wakes an open watch.
+    #[tokio::test]
+    async fn watch_scoped_shared_copy_address_changes_each_move_the_view() {
+        use credentials_core::federation::{RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow};
+        let mut rig = Rig::new();
+        let mut row = RemoteWatchRow {
+            credential_id: "oauth:mcp:shared".into(),
+            state: RemoteHomeState::Active,
+            refresh_adapter: Some("mcp".into()),
+            identity: Default::default(),
+            categories: Vec::new(),
+            provider_ids: Some(Vec::new()),
+            detected_plan: None,
+            home_version: 1,
+            condition: None,
+            resource: None,
+        };
+        let store = rig.store.clone();
+        let apply = |row: &RemoteWatchRow| {
+            store
+                .remote_watch_apply_audited(
+                    "fed-computer:aa11bb22cc33dd44ee55ff6600112233",
+                    "pair",
+                    std::slice::from_ref(row),
+                    RemoteWatchApplyMode::Full,
+                    &[],
+                )
+                .unwrap()
+        };
+        assert_eq!(apply(&row).inserted, 1);
+        rig.grant("watcher", &row.credential_id);
+        rig.bind(1, reserved("watcher"));
+        rig.open(1, 11, json!({})).await;
+        let mut view = rig.notice(1, 11, 1).await["view"].clone();
+        let steps = [
+            Some("https://server.example.test/team/mcp"),
+            Some("https://server.example.test/other/mcp"),
+            None,
+        ];
+        for (seq, address) in (2..).zip(steps) {
+            row.resource = address.map(str::to_owned);
+            assert_eq!(apply(&row).updated, 1);
+            let changed = rig.notice(1, 11, seq).await;
+            assert_ne!(changed["view"], view, "{address:?}");
+            let listing =
+                scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+            let listed = &listing["result"]["credentials"][0];
+            assert_eq!(listed.get("resource").and_then(|v| v.as_str()), address);
+            assert_eq!(
+                listed.get("hosts").cloned(),
+                address.map(|_| json!(["server.example.test"]))
+            );
+            assert_eq!(listing["result"]["view"], changed["view"]);
+            view = changed["view"].clone();
+        }
     }
 
     /// Callosum re-reads the transfer key to announce it only when its watch's held-key

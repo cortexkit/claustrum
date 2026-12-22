@@ -677,9 +677,7 @@ pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<L
             ),
         );
         value["added_at_ms"] = json!(record.created_at_ms);
-        if let Some(resource) = record.refresh_adapter.as_deref().and_then(|adapter| {
-            credentials_core::refresh_adapters::mcp::hosted_resource(&record.credential_id, adapter)
-        }) {
+        if let Some(resource) = record.mcp_resource() {
             value["resource"] = json!(resource);
         }
         labels(

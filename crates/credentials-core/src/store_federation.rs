@@ -158,6 +158,11 @@ fn remote_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteRec
             .map(|version| version as u64),
         created_at_ms: row.get("created_at_ms")?,
         updated_at_ms: row.get("updated_at_ms")?,
+        // Stores older than the shared-address migration have no column: not known.
+        resource: match row.get("resource") {
+            Err(rusqlite::Error::InvalidColumnName(_)) => None,
+            value => value?,
+        },
     })
 }
 
@@ -388,6 +393,12 @@ fn stored_watch_identity(row: &RemoteWatchRow) -> RecordIdentity {
     }
 }
 
+/// The server address this vault keeps from a snapshot row, under the same rule for
+/// comparing with the stored copy and for writing it.
+fn stored_watch_resource(row: &RemoteWatchRow) -> Option<&str> {
+    crate::federation::home_resource(row.refresh_adapter.as_deref(), row.resource.as_deref())
+}
+
 fn remote_watch_diff_conn<'a>(
     conn: &rusqlite::Connection,
     home: &str,
@@ -434,6 +445,7 @@ fn remote_watch_diff_conn<'a>(
                     || !same_plan
                     || current.refresh_adapter != row.refresh_adapter
                     || current.identity != stored_watch_identity(row)
+                    || current.resource.as_deref() != stored_watch_resource(row)
                     || current.last_home_state != row.state
                     || remote_condition_conn(conn, id, &current.incarnation)? != row.condition
                 {
@@ -838,6 +850,8 @@ impl EncryptedStore {
                 detected_plan: new.detected_plan.clone(),
                 home_version: new.home_version,
                 condition: None,
+                // A token reply carries no server address, so a hand-added copy has none.
+                resource: None,
             },
         )?;
         let categories: BTreeSet<&String> = new.categories.iter().collect();
@@ -1146,13 +1160,13 @@ impl EncryptedStore {
                     "INSERT INTO remote_records \
                      (credential_id, home_member, source, home_pairing_id, incarnation, kind, \
                       refresh_adapter, detected_plan, account_id, email, org_name, last_home_version, \
-                      last_home_state, created_at_ms, updated_at_ms, detected_plan_tier_observed_at_ms, person_id) \
-                     VALUES (?1, ?2, 'home_watch', ?3, ?4, 'oauth', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
+                      last_home_state, created_at_ms, updated_at_ms, detected_plan_tier_observed_at_ms, person_id, resource) \
+                     VALUES (?1, ?2, 'home_watch', ?3, ?4, 'oauth', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15)",
                     rusqlite::params![row.credential_id, home_member, pairing_id, incarnation,
                         row.refresh_adapter, plan, row.identity.account_id, row.identity.email,
                         row.identity.org_name, row.home_version as i64, row.state.as_str(), now,
                         row.detected_plan.as_ref().filter(|p| p.tier.is_some()).map(|p| p.observed_at_ms),
-                        stored_watch_identity(row).person_id],
+                        stored_watch_identity(row).person_id, stored_watch_resource(row)],
                 )?;
             if row.condition.is_some() {
                 write_remote_condition_tx(
@@ -1209,7 +1223,8 @@ impl EncryptedStore {
                      account_id = ?6, email = ?7, org_name = ?8, last_home_state = ?9, \
                      last_home_error = CASE WHEN last_home_state != 'active' AND ?9 = 'active' \
                          THEN NULL ELSE last_home_error END, \
-                     updated_at_ms = ?10, detected_plan_tier_observed_at_ms = ?11, person_id = ?12 \
+                     updated_at_ms = ?10, detected_plan_tier_observed_at_ms = ?11, person_id = ?12, \
+                     resource = ?13 \
                      WHERE credential_id = ?1 AND source = 'home_watch' \
                      AND home_member = ?2 AND home_pairing_id = ?3",
                 rusqlite::params![
@@ -1224,7 +1239,8 @@ impl EncryptedStore {
                     row.state.as_str(),
                     now,
                     observed_at,
-                    stored_watch_identity(row).person_id
+                    stored_watch_identity(row).person_id,
+                    stored_watch_resource(row)
                 ],
             )?;
             if categories_changed {
@@ -1637,6 +1653,10 @@ impl EncryptedStore {
             let reported_version = current.reported_version.filter(|reported| {
                 success.recheck_pending && !recreated && success.home_version <= *reported
             });
+            // The stored server address is left alone by this write. A token reply has no
+            // address to compare it with, and clearing it could strand the copy: the home
+            // resends its list only when the list itself changes.
+            //
             // A token reply carries no person id; only the shared-login snapshot does.
             // So a read keeps the stored person while the account is unchanged, and
             // clears it when the account changes, until the home's next snapshot

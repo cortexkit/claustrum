@@ -4,6 +4,7 @@
 use std::{future::Future, sync::Arc, time::Duration};
 
 use credentials_core::{
+    admin_ops::AdminOpBody,
     catalog_trust::TrustFile,
     charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines},
     store::{EncryptedStore, StoreOpError},
@@ -545,11 +546,11 @@ pub(crate) async fn follow_trust(store: &Arc<EncryptedStore>, changed: &Notify) 
     }
 }
 
-/// Model Catalog serves `catalog.status` and `plan.prices` on its tool-provider
-/// role; it declares no management surface, so the daemon refuses a route opened
-/// to one before the call reaches the module. A tool-provider route carries the
-/// tool-call envelope (`name` plus `arguments`); Model Catalog refuses any other
-/// body as `bad_request` before it reads the tool.
+/// Model Catalog serves `catalog.status`, `plan.prices` and `catalog.get` on its
+/// tool-provider role; it declares no management surface, so the daemon refuses a
+/// route opened to one before the call reaches the module. A tool-provider route
+/// carries the tool-call envelope (`name` plus `arguments`); Model Catalog refuses
+/// any other body as `bad_request` before it reads the tool.
 fn catalog_call(tool: &str, arguments: Value) -> RouteCall {
     RouteCall {
         target: RouteTarget::ToolProvider {
@@ -558,6 +559,104 @@ fn catalog_call(tool: &str, arguments: Value) -> RouteCall {
         prelude: None,
         request: json!({"name": tool, "arguments": arguments}),
     }
+}
+
+/// Run one tool call on Model Catalog's tool-provider route. Price polling and the
+/// gateway coverage check share this so route target and envelope stay identical.
+pub(crate) async fn call_fusiform_tool(
+    client: &OutboundClient,
+    route_key: &str,
+    tool: &str,
+    arguments: Value,
+    deadline: Duration,
+) -> Result<Value, OutboundError> {
+    client
+        .call(route_key, catalog_call(tool, arguments), deadline)
+        .await
+}
+
+/// The Fusiform provider id of the model vendor a gateway's provider id serves,
+/// taken from the model-vendor catalog row (for example `moonshotai`, not the
+/// model-family token `moonshot`). `None` for any other operation.
+fn gateway_fusiform_provider(op: &AdminOpBody) -> Option<&'static str> {
+    let AdminOpBody::GatewayCreate { provider_ids, .. } = op else {
+        return None;
+    };
+    let vendor = provider_ids
+        .first()
+        .and_then(|id| credentials_core::gateway::gateway_provider_vendor(id))?;
+    credentials_core::catalog::MODEL_VENDOR_FUSIFORM_IDS
+        .iter()
+        .find_map(|(candidate, id)| (*candidate == vendor).then_some(*id))
+}
+
+/// Whether Model Catalog proves no model uses gateway keys for `provider_id`.
+///
+/// Model Catalog serves tool refusals as Error frames on the route channel, which
+/// `OutboundClient` returns as `ModuleRefused`, and catalog data as a `Response`
+/// body. The query asks for `auth_method: "gateway"`; only a refusal carrying code
+/// `no_coverage` proves no model uses gateway keys for this provider. A models
+/// reply, `unavailable`, any other refusal, an unreadable reply, or a call that
+/// never finishes all mean unknown, which stays silent.
+async fn gateway_plane_has_no_models(client: &OutboundClient, provider_id: &str) -> bool {
+    let call = call_fusiform_tool(
+        client,
+        "fusiform-gateway-coverage",
+        "catalog.get",
+        json!({
+            "provider_id": provider_id,
+            "auth_method": "gateway",
+            "fact_prefixes": ["limit.context"],
+        }),
+        CALL_DEADLINE,
+    );
+    gateway_plane_has_no_models_from(call).await
+}
+
+async fn gateway_plane_has_no_models_from(
+    call: impl Future<Output = Result<Value, OutboundError>>,
+) -> bool {
+    // `OutboundClient::call` bounds each stage of its own work by this deadline;
+    // wrapping the whole future also bounds one whose internal timer never fires.
+    matches!(
+        tokio::time::timeout(CALL_DEADLINE, call).await,
+        Ok(Err(OutboundError::ModuleRefused { code, .. })) if code == "no_coverage"
+    )
+}
+
+/// After an online `admin.gateway_create` has committed and released the
+/// credential's admin lock, attach `gateway_model_coverage: "none"` to its result
+/// only when Model Catalog answered `no_coverage`.
+///
+/// Best effort and silent by construction: no outbound client, a non-gateway or
+/// failed write, models, an outage, a refusal or the 2-second deadline all leave
+/// `reply` untouched and cannot fail or undo the stored key.
+pub(crate) async fn attach_gateway_model_coverage(
+    client: Option<&OutboundClient>,
+    op_body: &str,
+    mut reply: Value,
+) -> Value {
+    if reply.get("stored").and_then(Value::as_bool) != Some(true) {
+        return reply;
+    }
+    let Some(client) = client else {
+        return reply;
+    };
+    let Some(provider_id) = serde_json::from_str::<AdminOpBody>(op_body)
+        .ok()
+        .and_then(|op| gateway_fusiform_provider(&op))
+    else {
+        return reply;
+    };
+    if gateway_plane_has_no_models(client, provider_id).await {
+        if let Some(object) = reply.as_object_mut() {
+            object.insert(
+                credentials_core::gateway::GATEWAY_MODEL_COVERAGE_FIELD.to_owned(),
+                Value::String(credentials_core::gateway::GATEWAY_MODEL_COVERAGE_NONE.to_owned()),
+            );
+        }
+    }
+    reply
 }
 
 struct PollOutcome {
@@ -630,20 +729,21 @@ pub(crate) fn spawn(
                     let client = client.clone();
                     let last_error = Arc::clone(&last_error);
                     async move {
-                        client
-                            .call(
-                                "fusiform-plan-prices",
-                                catalog_call(method, params),
-                                CALL_DEADLINE,
-                            )
-                            .await
-                            .inspect_err(|error| {
-                                // Route and module refusals carry daemon or module text, never
-                                // a credential, so the detail is safe to log.
-                                let permanent_route_refusal = permanent_route_refusal(error);
-                                *last_error.lock().unwrap_or_else(|p| p.into_inner()) =
-                                    Some((format!("{error:?}"), permanent_route_refusal));
-                            })
+                        call_fusiform_tool(
+                            &client,
+                            "fusiform-plan-prices",
+                            method,
+                            params,
+                            CALL_DEADLINE,
+                        )
+                        .await
+                        .inspect_err(|error| {
+                            // Route and module refusals carry daemon or module text, never
+                            // a credential, so the detail is safe to log.
+                            let permanent_route_refusal = permanent_route_refusal(error);
+                            *last_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some((format!("{error:?}"), permanent_route_refusal));
+                        })
                     }
                 })
                 .await;
@@ -964,5 +1064,752 @@ impl CallFailure for () {
 impl CallFailure for &'static str {
     fn withdrawn(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod gateway_coverage_tests {
+    use super::*;
+    use credentials_core::{
+        admin_auth::{AdminMacKey, TranscriptParts},
+        enrollment::decode_lower_hex_32,
+        key::{MasterKey, MASTER_KEY_LEN},
+        record::{CredentialKind, VaultRecord},
+        test_support::TestTempDir,
+    };
+    use std::{
+        net::Ipv4Addr,
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Mutex,
+        },
+    };
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+    use subc_transport::{
+        authenticate_server, connection_file, read_frame, write_frame, ConnectionInfo, Endpoint,
+    };
+    use tokio::sync::{watch, Notify};
+
+    const CHANNEL: u16 = 41;
+    /// Only stops a broken test from hanging the runner; passing runs never reach it.
+    const TEST_HANG_GUARD: Duration = Duration::from_secs(30);
+
+    #[derive(Clone)]
+    enum FusiformReplyScript {
+        Body(FrameType, Value),
+        Raw(Vec<u8>),
+        DropConnection,
+        Silent,
+    }
+
+    /// A minimal supervisor/tool router on loopback that speaks the subc handshake,
+    /// opens a tool-provider route (or refuses it), and answers `catalog.get` from a
+    /// fixed script. Runs on its own OS thread with real time; never touches a network
+    /// beyond this loopback listener.
+    struct FusiformToolStandIn {
+        connection_file: PathBuf,
+        opens: Arc<Mutex<Vec<Value>>>,
+        requests: Arc<Mutex<Vec<Value>>>,
+        request_seen: Arc<Notify>,
+        stop: watch::Sender<bool>,
+        join: Option<std::thread::JoinHandle<()>>,
+        _root: TestTempDir,
+    }
+
+    impl FusiformToolStandIn {
+        fn start(open_refusal: Option<Value>, script: FusiformReplyScript) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let root = TestTempDir::new(format!(
+                "ck-fusiform-standin-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connection_file = root.join("callosum-connection.json");
+            let transport_key = vec![7u8; 32];
+            let daemon_id = [11u8; 16];
+            connection_file::write_atomic(
+                &connection_file,
+                &ConnectionInfo {
+                    schema: connection_file::SCHEMA_VERSION,
+                    wire_version: None,
+                    endpoints: vec![Endpoint {
+                        host: "127.0.0.1".into(),
+                        port,
+                    }],
+                    key: transport_key.clone(),
+                    daemon_id,
+                    pid: std::process::id(),
+                    daemon_ver: "test".into(),
+                },
+            )
+            .unwrap();
+
+            let opens = Arc::new(Mutex::new(Vec::new()));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let request_seen = Arc::new(Notify::new());
+            let (stop, stop_rx) = watch::channel(false);
+            let thread_opens = Arc::clone(&opens);
+            let thread_requests = Arc::clone(&requests);
+            let thread_seen = Arc::clone(&request_seen);
+            let join = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    let stop_rx = stop_rx;
+                    loop {
+                        let mut accept_stop = stop_rx.clone();
+                        let (mut stream, _) = tokio::select! {
+                            _ = accept_stop.changed() => break,
+                            accepted = listener.accept() => match accepted {
+                                Ok(pair) => pair,
+                                Err(_) => break,
+                            },
+                        };
+                        if authenticate_server(
+                            &mut stream,
+                            &transport_key,
+                            &daemon_id,
+                            "test",
+                            Duration::from_secs(10),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            continue;
+                        }
+                        loop {
+                            let mut read_stop = stop_rx.clone();
+                            let frame = tokio::select! {
+                                _ = read_stop.changed() => break,
+                                frame = read_frame(&mut stream) => match frame {
+                                    Ok(Some(frame)) => frame,
+                                    _ => break,
+                                },
+                            };
+                            if frame.header.channel == 0 {
+                                let body: Value =
+                                    serde_json::from_slice(&frame.body).expect("control JSON");
+                                assert_eq!(body["op"], json!("route.open"));
+                                thread_opens.lock().unwrap().push(body);
+                                let (ty, payload) = match &open_refusal {
+                                    Some(error) => {
+                                        (FrameType::Error, serde_json::to_vec(error).unwrap())
+                                    }
+                                    None => (
+                                        FrameType::Response,
+                                        serde_json::to_vec(
+                                            &json!({"result":{"route_channel":7,"route_epoch":1}}),
+                                        )
+                                        .unwrap(),
+                                    ),
+                                };
+                                let reply = Frame::build(
+                                    ty,
+                                    Flags::new(false, Priority::Passive, false),
+                                    frame.header.channel,
+                                    frame.header.epoch,
+                                    frame.header.corr,
+                                    payload,
+                                )
+                                .unwrap();
+                                if write_frame(&mut stream, &reply).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+
+                            let body: Value =
+                                serde_json::from_slice(&frame.body).expect("route request JSON");
+                            thread_requests.lock().unwrap().push(body);
+                            thread_seen.notify_one();
+                            let outgoing = match &script {
+                                FusiformReplyScript::Body(ty, body) => {
+                                    Some((*ty, serde_json::to_vec(body).unwrap()))
+                                }
+                                FusiformReplyScript::Raw(bytes) => {
+                                    Some((FrameType::Response, bytes.clone()))
+                                }
+                                FusiformReplyScript::DropConnection => break,
+                                FusiformReplyScript::Silent => None,
+                            };
+                            if let Some((ty, payload)) = outgoing {
+                                let reply = Frame::build(
+                                    ty,
+                                    Flags::new(false, Priority::Passive, false),
+                                    frame.header.channel,
+                                    frame.header.epoch,
+                                    frame.header.corr,
+                                    payload,
+                                )
+                                .unwrap();
+                                if write_frame(&mut stream, &reply).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        // Dropping `stream` here closes the socket on `DropConnection` too.
+                    }
+                });
+            });
+            Self {
+                connection_file,
+                opens,
+                requests,
+                request_seen,
+                stop,
+                join: Some(join),
+                _root: root,
+            }
+        }
+
+        fn connection_file(&self) -> &Path {
+            &self.connection_file
+        }
+
+        fn request_seen(&self) -> Arc<Notify> {
+            Arc::clone(&self.request_seen)
+        }
+
+        fn opens(&self) -> Vec<Value> {
+            self.opens.lock().unwrap().clone()
+        }
+
+        fn requests(&self) -> Vec<Value> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FusiformToolStandIn {
+        fn drop(&mut self) {
+            let _ = self.stop.send(true);
+            if let Some(join) = self.join.take() {
+                join.join().unwrap();
+            }
+        }
+    }
+
+    struct OnlineRig {
+        surface: Arc<crate::read_surface::ReadSurface>,
+        admin: Arc<crate::admin_surface::AdminSurface>,
+        store: Arc<EncryptedStore>,
+        mac_key: AdminMacKey,
+        key: MasterKey,
+        stand_in: Option<FusiformToolStandIn>,
+        _root: TestTempDir,
+    }
+
+    impl OnlineRig {
+        fn new(stand_in: Option<FusiformToolStandIn>, attach_outbound: bool) -> Self {
+            let seed = 200u8;
+            let (surface, admin, store, _db_path, root) = crate::tests::scoped_rig_with_db(seed);
+            admin.record_bind_at(CHANNEL, 1, subc_protocol::Principal::Direct, "");
+            if attach_outbound {
+                if let Some(stand_in) = stand_in.as_ref() {
+                    let client =
+                        OutboundClient::for_daemon(stand_in.connection_file(), "claustrum", None);
+                    assert!(admin.home().attach_outbound(client));
+                }
+            }
+            let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
+            let mac_key = AdminMacKey::derive(&key);
+            Self {
+                surface,
+                admin,
+                store,
+                mac_key,
+                key,
+                stand_in,
+                _root: root,
+            }
+        }
+
+        async fn challenge_and_sign(&self, op_body: &str) -> String {
+            let (ty, bytes) = tokio::time::timeout(
+                TEST_HANG_GUARD,
+                crate::tests::routed_reply(
+                    &self.surface,
+                    &self.admin,
+                    CHANNEL,
+                    crate::OP_ADMIN_CHALLENGE,
+                    json!({}),
+                ),
+            )
+            .await
+            .expect("challenge answered");
+            assert_eq!(ty, FrameType::Response);
+            let challenge: Value = serde_json::from_slice(&bytes).unwrap();
+            let challenge = &challenge["result"];
+            let nonce = decode_lower_hex_32(challenge["nonce_hex"].as_str().unwrap()).unwrap();
+            let vault_id =
+                decode_lower_hex_32(challenge["vault_id_hex"].as_str().unwrap()).unwrap();
+            hex_encode(&self.mac_key.sign(&TranscriptParts {
+                vault_id: &vault_id,
+                key_id: self.key.key_id(),
+                nonce: &nonce,
+                op_body: op_body.as_bytes(),
+            }))
+        }
+
+        async fn send_op(&self, op: &Value) -> (FrameType, Value) {
+            let op_body = op.to_string();
+            let tag = self.challenge_and_sign(&op_body).await;
+            let (ty, bytes) = tokio::time::timeout(
+                TEST_HANG_GUARD,
+                crate::tests::routed_reply(
+                    &self.surface,
+                    &self.admin,
+                    CHANNEL,
+                    crate::OP_ADMIN_OP,
+                    json!({"op_body": op_body, "tag_hex": tag}),
+                ),
+            )
+            .await
+            .expect("admin.op answered");
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            (ty, body)
+        }
+    }
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn module_refused(code: &str) -> OutboundError {
+        OutboundError::ModuleRefused {
+            code: code.to_owned(),
+            message: format!("fixture {code}"),
+            refusal: Some(json!({"code": code, "message": format!("fixture {code}")})),
+        }
+    }
+
+    fn no_coverage_error_body() -> Value {
+        json!({
+            "code": "no_coverage",
+            "message": "no billing plane declared for (openai, gateway); only declared planes are served",
+        })
+    }
+
+    fn gateway_op(id: &str, provider_id: &str) -> Value {
+        json!({
+            "op": "admin.gateway_create",
+            "v": 2,
+            "id": id,
+            "record": VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "operator",
+                b"gateway-key-canary".to_vec(),
+                None,
+            ),
+            "audit_op": "put",
+            "base_url": "http://localhost:4000/v1",
+            "auth_header": "authorization",
+            "auth_scheme": "bearer",
+            "headers": [],
+            "provider_ids": [provider_id],
+        })
+    }
+
+    fn assert_stored_unmarked(rig: &OnlineRig, frame_type: FrameType, body: &Value, id: &str) {
+        assert_eq!(frame_type, FrameType::Response, "{body}");
+        assert_eq!(body["result"], json!({"stored": true}), "{body}");
+        assert_eq!(
+            rig.store.get(id).unwrap().payload.expose(),
+            b"gateway-key-canary"
+        );
+    }
+
+    #[test]
+    fn gateway_coverage_query_uses_fusiform_tool_envelope_and_provider_id() {
+        let arguments = json!({
+            "provider_id": "openai",
+            "auth_method": "gateway",
+            "fact_prefixes": ["limit.context"],
+        });
+        let call = catalog_call("catalog.get", arguments.clone());
+        assert!(matches!(
+            &call.target,
+            RouteTarget::ToolProvider { module_id } if module_id == "fusiform"
+        ));
+        assert_eq!(
+            call.request,
+            json!({"name": "catalog.get", "arguments": arguments})
+        );
+        // Model Catalog's CatalogGetRequest denies unknown fields and names the
+        // filter `provider_id`; `provider` would be refused as `bad_request`.
+        assert!(call.request["arguments"].get("provider").is_none());
+    }
+
+    #[tokio::test]
+    async fn gateway_plane_has_no_models_accepts_only_no_coverage_refusal() {
+        use std::future::ready;
+
+        for error in [
+            module_refused("no_coverage"),
+            OutboundError::ModuleRefused {
+                code: "no_coverage".to_owned(),
+                message: "fixture".to_owned(),
+                refusal: None,
+            },
+        ] {
+            assert!(gateway_plane_has_no_models_from(ready(Err(error))).await);
+        }
+
+        // Recorded Model Catalog response shape for a gateway plane with models.
+        let models_reply = json!({
+            "catalog_version": 0,
+            "models": {"anthropic/claude-opus-5-5": {"limit.context": 1_000_000}},
+            "plane": {"auth_method": "gateway", "kind": "upstream", "provider_id": "anthropic"},
+            "resolved_at_ms": 1_797_886_658_452i64,
+            "source": "models.dev",
+        });
+        let unknown_cases = [
+            ("models returned", Ok(models_reply)),
+            ("malformed empty object", Ok(json!({}))),
+            (
+                "code member on a success body is not a refusal frame",
+                Ok(json!({"code": "no_coverage", "message": "body"})),
+            ),
+            ("malformed models member", Ok(json!({"models": null}))),
+            (
+                "model catalog unavailable refusal code",
+                Err(module_refused("unavailable")),
+            ),
+            (
+                "transport unavailable",
+                Err(OutboundError::Unavailable("connection closed".into())),
+            ),
+            (
+                "route open refused target_unavailable",
+                Err(OutboundError::Refused {
+                    code: "target_unavailable".into(),
+                    message: "no module".into(),
+                }),
+            ),
+            (
+                "route open refused role_not_provided",
+                Err(OutboundError::Refused {
+                    code: "role_not_provided".into(),
+                    message: "no role".into(),
+                }),
+            ),
+            (
+                "catalog withdrawn is not no_coverage",
+                Err(module_refused("catalog_withdrawn")),
+            ),
+            (
+                "bad_request is not no_coverage",
+                Err(module_refused("bad_request")),
+            ),
+        ];
+        for (label, outcome) in unknown_cases {
+            assert!(
+                !gateway_plane_has_no_models_from(ready(outcome)).await,
+                "{label} must mean unknown"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gateway_plane_has_no_models_deadline_boundaries_use_virtual_clock() {
+        use std::future::pending;
+
+        // One millisecond inside the overall limit: the answer still counts.
+        let inside = async {
+            tokio::time::sleep(CALL_DEADLINE - Duration::from_millis(1)).await;
+            Err(module_refused("no_coverage"))
+        };
+        assert!(gateway_plane_has_no_models_from(inside).await);
+
+        // One millisecond past the overall limit: the timeout wins and stays silent.
+        let outside = async {
+            tokio::time::sleep(CALL_DEADLINE + Duration::from_millis(1)).await;
+            Err(module_refused("no_coverage"))
+        };
+        assert!(!gateway_plane_has_no_models_from(outside).await);
+
+        // Never arriving: resolves at the deadline as unknown, never later.
+        assert!(!gateway_plane_has_no_models_from(pending()).await);
+    }
+
+    #[tokio::test]
+    async fn online_gateway_create_reports_only_no_coverage_and_stores_every_key() {
+        // `no_coverage` for OpenAI attaches the member and sends the exact query.
+        {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let (ty, body) = rig
+                .send_op(&gateway_op("apikey:openai-gw-acme", "openai-gw-acme"))
+                .await;
+            assert_eq!(ty, FrameType::Response);
+            assert_eq!(
+                body["result"],
+                json!({"stored": true, "gateway_model_coverage": "none"})
+            );
+            assert_eq!(
+                rig.store
+                    .get("apikey:openai-gw-acme")
+                    .unwrap()
+                    .payload
+                    .expose(),
+                b"gateway-key-canary"
+            );
+            let stand_in = rig.stand_in.as_ref().unwrap();
+            assert_eq!(
+                stand_in.requests(),
+                vec![json!({
+                    "name": "catalog.get",
+                    "arguments": {
+                        "provider_id": "openai",
+                        "auth_method": "gateway",
+                        "fact_prefixes": ["limit.context"],
+                    },
+                })]
+            );
+            let opens = stand_in.opens();
+            assert_eq!(opens.len(), 1);
+            assert_eq!(
+                opens[0]["target"],
+                serde_json::to_value(RouteTarget::ToolProvider {
+                    module_id: "fusiform".into(),
+                })
+                .unwrap()
+            );
+        }
+
+        // Moonshot's Fusiform provider id is `moonshotai`, not the family token `moonshot`.
+        {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let (ty, body) = rig
+                .send_op(&gateway_op(
+                    "apikey:moonshotai-gw-acme",
+                    "moonshotai-gw-acme",
+                ))
+                .await;
+            assert_eq!(ty, FrameType::Response);
+            assert_eq!(body["result"]["gateway_model_coverage"], json!("none"));
+            let requests = rig.stand_in.as_ref().unwrap().requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0]["arguments"]["provider_id"], json!("moonshotai"));
+            assert_eq!(
+                rig.store
+                    .get("apikey:moonshotai-gw-acme")
+                    .unwrap()
+                    .payload
+                    .expose(),
+                b"gateway-key-canary"
+            );
+        }
+
+        // A models reply, every other outcome and refusal leave the reply unmarked,
+        // while the key is stored in every case.
+        let models_reply = json!({
+            "catalog_version": 0,
+            "models": {"anthropic/claude-opus-5-5": {"limit.context": 1_000_000}},
+            "plane": {"auth_method": "gateway", "kind": "upstream", "provider_id": "anthropic"},
+            "resolved_at_ms": 1_797_886_658_452i64,
+            "source": "models.dev",
+        });
+        let cases = [
+            (
+                "models returned",
+                None,
+                FusiformReplyScript::Body(FrameType::Response, models_reply),
+            ),
+            (
+                "model catalog unavailable refusal code",
+                None,
+                FusiformReplyScript::Body(
+                    FrameType::Error,
+                    json!({"code": "unavailable", "message": "catalog warming"}),
+                ),
+            ),
+            (
+                "connection dropped",
+                None,
+                FusiformReplyScript::DropConnection,
+            ),
+            (
+                "truncated JSON on response frame",
+                None,
+                FusiformReplyScript::Raw(b"{\"models\":".to_vec()),
+            ),
+            (
+                "valid JSON but not a catalog body",
+                None,
+                FusiformReplyScript::Body(FrameType::Response, json!({"unexpected": true})),
+            ),
+            (
+                "catalog withdrawn refusal",
+                None,
+                FusiformReplyScript::Body(
+                    FrameType::Error,
+                    json!({"code": "catalog_withdrawn", "message": "withdrawn"}),
+                ),
+            ),
+            (
+                "refused route",
+                Some(json!({
+                    "code": "target_unavailable",
+                    "message": "no module provides fusiform",
+                })),
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            ),
+        ];
+        for (index, (label, open_refusal, script)) in cases.into_iter().enumerate() {
+            let stand_in = FusiformToolStandIn::start(open_refusal, script);
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let id = format!("apikey:openai-gw-case{index}");
+            let (ty, body) = rig
+                .send_op(&gateway_op(&id, &format!("openai-gw-case{index}")))
+                .await;
+            assert_stored_unmarked(&rig, ty, &body, &id);
+            let requests = rig.stand_in.as_ref().unwrap().requests();
+            if label == "refused route" {
+                assert!(requests.is_empty(), "{label}: {requests:?}");
+            } else {
+                assert_eq!(requests.len(), 1, "{label}: {requests:?}");
+            }
+        }
+
+        // No Fusiform attached to the vault: stored, silent, no route opened.
+        {
+            let rig = OnlineRig::new(None, false);
+            let (ty, body) = rig
+                .send_op(&gateway_op(
+                    "apikey:openai-gw-no-fusiform",
+                    "openai-gw-no-fusiform",
+                ))
+                .await;
+            assert_stored_unmarked(&rig, ty, &body, "apikey:openai-gw-no-fusiform");
+        }
+        // An outbound-less surface never reaches a running Fusiform stand-in either.
+        {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), false);
+            let (ty, body) = rig
+                .send_op(&gateway_op(
+                    "apikey:openai-gw-detached",
+                    "openai-gw-detached",
+                ))
+                .await;
+            assert_stored_unmarked(&rig, ty, &body, "apikey:openai-gw-detached");
+            let stand_in = rig.stand_in.as_ref().unwrap();
+            assert!(stand_in.requests().is_empty());
+            assert!(stand_in.opens().is_empty());
+        }
+
+        // Ordinary non-gateway admin creates never ask Model Catalog about gateway
+        // coverage even when a no_coverage script is armed.
+        {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let op = json!({
+                "op": "admin.store",
+                "v": 1,
+                "id": "apikey:ordinary-key",
+                "record": VaultRecord::new_static(
+                    CredentialKind::ApiKey,
+                    "operator",
+                    b"gateway-key-canary".to_vec(),
+                    None,
+                ),
+                "audit_op": "put",
+                "mode": {"kind": "create"},
+            });
+            let (ty, body) = rig.send_op(&op).await;
+            assert_stored_unmarked(&rig, ty, &body, "apikey:ordinary-key");
+            assert_eq!(body["result"], json!({"stored": true}));
+            let stand_in = rig.stand_in.as_ref().unwrap();
+            assert!(stand_in.requests().is_empty());
+            assert!(stand_in.opens().is_empty());
+        }
+
+        // A refused creation is not a stored key: no Fusiform call and no member.
+        {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let mut op = gateway_op("apikey:openai-gw-refused", "openai-gw-refused");
+            op["base_url"] = json!("http://localhost:4000/v1/messages");
+            let (ty, body) = rig.send_op(&op).await;
+            assert_ne!(ty, FrameType::Response, "{body}");
+            assert!(!body.to_string().contains("gateway_model_coverage"));
+            assert!(rig.store.get("apikey:openai-gw-refused").is_err());
+            let stand_in = rig.stand_in.as_ref().unwrap();
+            assert!(stand_in.requests().is_empty());
+            assert!(stand_in.opens().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn online_gateway_create_stalled_fusiform_keeps_committed_key_without_waiting() {
+        // Start unpaused so real loopback handshake and route.open I/O finish before
+        // time is frozen; only the unanswered catalog.get await sees virtual time.
+        let stand_in = FusiformToolStandIn::start(None, FusiformReplyScript::Silent);
+        let seen = stand_in.request_seen();
+        let rig = OnlineRig::new(Some(stand_in), true);
+        let op = gateway_op("apikey:openai-gw-stalled", "openai-gw-stalled");
+        let op_body = op.to_string();
+        let tag = rig.challenge_and_sign(&op_body).await;
+        let surface = Arc::clone(&rig.surface);
+        let admin = Arc::clone(&rig.admin);
+        let mut reply_task = tokio::spawn(async move {
+            crate::tests::routed_reply(
+                &surface,
+                &admin,
+                CHANNEL,
+                crate::OP_ADMIN_OP,
+                json!({"op_body": op_body, "tag_hex": tag}),
+            )
+            .await
+        });
+
+        // Awaited event: Fusiform received catalog.get and is never going to answer.
+        tokio::time::timeout(TEST_HANG_GUARD, seen.notified())
+            .await
+            .expect("catalog.get reached the silent stand-in");
+
+        // The key committed before Fusiform was asked: it is already durable now.
+        assert_eq!(
+            rig.store
+                .get("apikey:openai-gw-stalled")
+                .unwrap()
+                .payload
+                .expose(),
+            b"gateway-key-canary"
+        );
+        assert!(!reply_task.is_finished());
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let (ty, bytes) = tokio::time::timeout(Duration::from_secs(1), &mut reply_task)
+            .await
+            .expect("admin.op replied after the virtual deadline")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_stored_unmarked(&rig, ty, &body, "apikey:openai-gw-stalled");
+        assert_eq!(rig.stand_in.as_ref().unwrap().requests().len(), 1);
     }
 }

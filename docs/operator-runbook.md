@@ -1181,7 +1181,12 @@ Use `ck auth set-charge-basis --id <id> --basis metered_api` for pay-per-use
 billing, or `--basis subscription_included` when usage is covered by a plan.
 Use `--clear` instead of `--basis` to return to Model Catalog's rules. Only a
 saved API key or gateway can have an override. The vault drops the override if
-the credential is removed and created again.
+the credential is removed and created again. After an online `ck auth put`
+creates a company gateway key, if Model Catalog proves no model uses that
+vendor's gateway plane yet, the CLI adds a `Note:` on stderr explaining that the
+key has no effect until the model list supports it; offline puts, a covered
+vendor, an uncertain or unanswered Model Catalog, and key rotations never add
+that note.
 
 Marking a credential `subscription_included` lets apps skip spend checks. At
 Careful and Locked, the daemon waits for the computer's confirmation before

@@ -820,3 +820,179 @@ fn ordinary_deposit_second_op_carries_the_effective_defaults_or_explicit_overrid
         ["cc"]
     );
 }
+
+#[test]
+fn gateway_put_model_coverage_note_comes_only_from_online_create_member() {
+    const OPENAI_ID: &str = "apikey:openai-gw-acme";
+    const OPENAI_PROVIDER: &str = "openai-gw-acme";
+    const NOTE: &str = "Note: no model uses OpenAI gateway keys yet, so this key has no effect until the model list supports them.";
+    let none_extra = serde_json::json!({"gateway_model_coverage": "none"});
+
+    fn vendor_args<'a>(id: &'a str, provider: &'a str, file: &'a str) -> Vec<&'a str> {
+        let mut args = put_args(id, file);
+        let index = args
+            .iter()
+            .position(|arg| *arg == "--provider-id")
+            .expect("provider flag");
+        args[index + 1] = provider;
+        args
+    }
+
+    fn assert_stored(vault: &GrantCliVault, id: &str, payload: &[u8]) {
+        let store = open_leased_store(&vault.data_dir, &vault.key_path);
+        assert_eq!(store.get(id).unwrap().payload.expose(), payload);
+        assert!(store.gateway_settings(id).unwrap().is_some());
+    }
+
+    // Current daemon proves no model uses the vendor's gateway plane: exact sentence
+    // on stderr after stdout's `created <id>`, exit code 0, key stored.
+    {
+        let vault = GrantCliVault::new("gateway-note-covered-none");
+        vault.bootstrap();
+        let peer = ProviderRoutePeer::start_with_gateway_result_extra(&vault, none_extra.clone());
+        let file = payload_file("gateway-key-canary");
+        let output = run(
+            &vault,
+            Some(&peer),
+            &vendor_args(OPENAI_ID, OPENAI_PROVIDER, &file),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("created {OPENAI_ID}\n")
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), format!("{NOTE}\n"));
+        drop(peer);
+        assert_stored(&vault, OPENAI_ID, b"gateway-key-canary");
+    }
+
+    // Display name comes from the model-vendor catalog row, not the Fusiform prefix.
+    {
+        let vault = GrantCliVault::new("gateway-note-moonshot");
+        vault.bootstrap();
+        let peer = ProviderRoutePeer::start_with_gateway_result_extra(&vault, none_extra.clone());
+        let file = payload_file("gateway-key-canary");
+        let output = run(
+            &vault,
+            Some(&peer),
+            &vendor_args("apikey:moonshotai-gw-acme", "moonshotai-gw-acme", &file),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "Note: no model uses Moonshot AI gateway keys yet, so this key has no effect until the model list supports them.\n"
+        );
+        drop(peer);
+        assert_stored(&vault, "apikey:moonshotai-gw-acme", b"gateway-key-canary");
+    }
+
+    // An older daemon omits the member: same `created` line, no note.
+    {
+        let vault = GrantCliVault::new("gateway-note-older-daemon");
+        vault.bootstrap();
+        let peer = ProviderRoutePeer::start(&vault);
+        let file = payload_file("gateway-key-canary");
+        let output = run(
+            &vault,
+            Some(&peer),
+            &vendor_args(OPENAI_ID, OPENAI_PROVIDER, &file),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("created {OPENAI_ID}\n")
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("no model uses"));
+        drop(peer);
+        assert_stored(&vault, OPENAI_ID, b"gateway-key-canary");
+    }
+
+    // Any member value other than the proven `no_coverage` marker stays silent.
+    for value in [
+        serde_json::json!("models"),
+        serde_json::json!("unknown"),
+        serde_json::json!(true),
+        serde_json::Value::Null,
+    ] {
+        let vault = GrantCliVault::new("gateway-note-other-value");
+        vault.bootstrap();
+        let peer = ProviderRoutePeer::start_with_gateway_result_extra(
+            &vault,
+            serde_json::json!({"gateway_model_coverage": value}),
+        );
+        let file = payload_file("gateway-key-canary");
+        let output = run(
+            &vault,
+            Some(&peer),
+            &vendor_args(OPENAI_ID, OPENAI_PROVIDER, &file),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("created {OPENAI_ID}\n")
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("no model uses"));
+        drop(peer);
+        assert_stored(&vault, OPENAI_ID, b"gateway-key-canary");
+    }
+
+    // Offline (no daemon): key stored locally and nothing extra is said.
+    {
+        let vault = GrantCliVault::new("gateway-note-offline");
+        vault.bootstrap();
+        let file = payload_file("gateway-key-canary");
+        let output = run(
+            &vault,
+            None,
+            &vendor_args(OPENAI_ID, OPENAI_PROVIDER, &file),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("created {OPENAI_ID}\n")
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("no model uses"));
+        assert_stored(&vault, OPENAI_ID, b"gateway-key-canary");
+    }
+
+    // Replacing the key value later says nothing about model coverage.
+    {
+        let vault = GrantCliVault::new("gateway-note-replace");
+        vault.bootstrap();
+        let peer = ProviderRoutePeer::start_with_gateway_result_extra(&vault, none_extra);
+        let first_file = payload_file("gateway-key-canary");
+        let created = run(
+            &vault,
+            Some(&peer),
+            &vendor_args(OPENAI_ID, OPENAI_PROVIDER, &first_file),
+        );
+        assert_eq!(created.status.code(), Some(0), "{created:?}");
+
+        let second_file = payload_file("replacement-gateway-key");
+        let replaced = run(
+            &vault,
+            Some(&peer),
+            &[
+                "put",
+                "--id",
+                OPENAI_ID,
+                "--payload-file",
+                &second_file,
+                "--replace",
+            ],
+        );
+        assert_eq!(replaced.status.code(), Some(0), "{replaced:?}");
+        let replaced_stderr = String::from_utf8_lossy(&replaced.stderr);
+        let replaced_stdout = String::from_utf8_lossy(&replaced.stdout);
+        assert!(
+            !replaced_stdout.contains("no model uses"),
+            "{replaced_stdout}"
+        );
+        assert!(
+            !replaced_stderr.contains("no model uses"),
+            "{replaced_stderr}"
+        );
+        drop(peer);
+        assert_stored(&vault, OPENAI_ID, b"replacement-gateway-key");
+    }
+}

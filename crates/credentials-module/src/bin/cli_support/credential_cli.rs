@@ -12,7 +12,8 @@ use super::{
     ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::gateway::{
-    normalize_gateway_base_url, normalize_gateway_header_name, sort_gateway_headers, GatewayHeader,
+    gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
+    sort_gateway_headers, GatewayHeader,
 };
 use credentials_core::secret::Secret;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -215,6 +216,30 @@ fn read_put_payload(options: &ParsedOptions, is_cookie: bool) -> Result<Vec<u8>,
             "--payload-file <path> is required without a terminal for the hidden interactive prompt".to_string(),
         )),
     }
+}
+
+/// The post-create note when Model Catalog proved it has no models for this
+/// vendor's gateway plane yet. Only an exact `gateway_model_coverage: "none"`
+/// member in the daemon's create result qualifies: an older daemon omits the
+/// member, and unknown answers never carry it, so both stay silent. The vendor's
+/// display name comes from the model-vendor catalog row its provider id resolves to.
+fn gateway_no_models_note(
+    vendor: Option<credentials_core::ModelVendor>,
+    reply: &serde_json::Value,
+) -> Option<String> {
+    use credentials_core::gateway::{GATEWAY_MODEL_COVERAGE_FIELD, GATEWAY_MODEL_COVERAGE_NONE};
+    if reply
+        .get(GATEWAY_MODEL_COVERAGE_FIELD)
+        .and_then(serde_json::Value::as_str)
+        != Some(GATEWAY_MODEL_COVERAGE_NONE)
+    {
+        return None;
+    }
+    let vendor = vendor?;
+    Some(format!(
+        "Note: no model uses {} gateway keys yet, so this key has no effect until the model list supports them.",
+        vendor.display_name()
+    ))
 }
 
 pub(super) fn cmd_put(
@@ -439,7 +464,10 @@ pub(super) fn cmd_put(
         ),
     };
     if let Some(settings) = gateway {
-        commit_put(AdminOpBody::GatewayCreate {
+        let vendor = ids
+            .first()
+            .and_then(|provider_id| gateway_provider_vendor(provider_id));
+        let reply = commit_put(AdminOpBody::GatewayCreate {
             this_computer_only: None,
             v: ADMIN_OP_SCHEMA_V2,
             id: id.clone(),
@@ -452,6 +480,11 @@ pub(super) fn cmd_put(
             provider_ids: ids,
         })?;
         println!("created {id}");
+        // Advice on stderr, verdict on stdout: a script reading stdout still gets
+        // only `created <id>` while an operator sees the note right after it.
+        if let Some(note) = gateway_no_models_note(vendor, &reply) {
+            eprintln!("{note}");
+        }
         return Ok(());
     }
     // CREATE-ONLY by default. An overwrite is either an explicit --expected-hash CAS
@@ -990,4 +1023,47 @@ pub(super) fn read_key_file(path: &str) -> Result<String, CliError> {
     let raw = String::from_utf8(bytes)
         .map_err(|error| CliError::Io(format!("reading {label}: {error}")))?;
     Ok(raw.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gateway_no_models_note;
+    use credentials_core::ModelVendor;
+    use serde_json::json;
+
+    #[test]
+    fn gateway_no_models_note_uses_catalog_display_name_and_requires_none() {
+        let none = json!({"stored": true, "gateway_model_coverage": "none"});
+        assert_eq!(
+            gateway_no_models_note(Some(ModelVendor::OpenAI), &none).as_deref(),
+            Some("Note: no model uses OpenAI gateway keys yet, so this key has no effect until the model list supports them.")
+        );
+        assert_eq!(
+            gateway_no_models_note(Some(ModelVendor::Moonshot), &none).as_deref(),
+            Some("Note: no model uses Moonshot AI gateway keys yet, so this key has no effect until the model list supports them.")
+        );
+        assert_eq!(
+            gateway_no_models_note(Some(ModelVendor::XAI), &none).as_deref(),
+            Some("Note: no model uses xAI gateway keys yet, so this key has no effect until the model list supports them.")
+        );
+        // Resolved through the provider id a gateway command actually carries.
+        let moonshot_vendor =
+            credentials_core::gateway::gateway_provider_vendor("moonshotai-gw-acme");
+        assert_eq!(moonshot_vendor, Some(ModelVendor::Moonshot));
+
+        for reply in [
+            json!({"stored": true}), // older daemon: member absent
+            json!({"stored": true, "gateway_model_coverage": "models"}),
+            json!({"stored": true, "gateway_model_coverage": "unknown"}),
+            json!({"stored": true, "gateway_model_coverage": null}),
+            json!({"stored": true, "gateway_model_coverage": true}),
+        ] {
+            assert!(
+                gateway_no_models_note(Some(ModelVendor::OpenAI), &reply).is_none(),
+                "{reply}"
+            );
+        }
+        // Never claim a vendor we cannot name from the provider id.
+        assert!(gateway_no_models_note(None, &none).is_none());
+    }
 }

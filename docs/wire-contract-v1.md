@@ -3023,8 +3023,9 @@ A converted copy keeps the `resource` it had, but no longer follows a later chan
 The member watches keys ending in `.{member_box}`. It normally applies only a
 generation greater than the last it committed for that home. Restoration after
 locally re-enabling sharing or after the store upgrade described above, and insertion of
-previously blocked copies, may use the same generation from a point read. A valid newer `ended` removes that home's
-automatic copies, never operator copies. A missing key, delete, purge, bucket reset,
+previously blocked copies, may use the same generation: the member then reads the home's
+current value from the hub directly instead of waiting for a new one. A valid newer
+`ended` removes that home's automatic copies, never operator copies. A missing key, delete, purge, bucket reset,
 hub outage, invalid value or failed open is not an `ended`. A snapshot itself grants
 no access: every `federation.remote_token` is checked by the home under the current
 pairing and grants.

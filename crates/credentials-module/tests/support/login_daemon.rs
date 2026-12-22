@@ -1670,6 +1670,10 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
     );
     assert_eq!(row("apikey:openai")["account_id"], "none");
     assert_eq!(row("apikey:voyage")["display_name"], "Voyage AI");
+    let pagerduty = row("apikey:pagerduty");
+    assert_eq!(pagerduty["mode"], "key");
+    assert_eq!(pagerduty["display_name"], "PagerDuty");
+    assert!(pagerduty.get("fields").is_none());
     assert_eq!(
         row("apikey:openai")["display_name"],
         api_key_provider("openai").unwrap().display_name

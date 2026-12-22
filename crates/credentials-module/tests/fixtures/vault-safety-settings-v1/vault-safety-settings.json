@@ -2059,6 +2059,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "PagerDuty",
+                "id": "apikey:pagerduty",
+                "mode": "key",
+                "provider": "pagerduty"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Parallel",
                 "id": "apikey:parallel",
                 "mode": "key",
@@ -5246,6 +5254,14 @@
                 "id": "apikey:ovhcloud",
                 "mode": "key",
                 "provider": "ovhcloud"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "PagerDuty",
+                "id": "apikey:pagerduty",
+                "mode": "key",
+                "provider": "pagerduty"
               },
               {
                 "account_id": "none",

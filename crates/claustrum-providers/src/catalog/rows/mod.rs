@@ -16,6 +16,7 @@ const AREAS: &[&[ApiKeyProvider]] = &[
     models::DECEMBER_MODELS,
     services::DECEMBER_SERVICES,
     media::MEDIA_SERVICES,
+    services::CONNECTORS,
 ];
 
 const fn row_count() -> usize {

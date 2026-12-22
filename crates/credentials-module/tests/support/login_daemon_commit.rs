@@ -1229,6 +1229,46 @@ async fn d_id_login_encodes_dashboard_pair_once_for_probe_and_storage() {
 }
 
 #[tokio::test]
+async fn pagerduty_login_trims_keys_and_refuses_empty_input_without_network() {
+    let rig = rig(TestHooks {
+        transport: Some(Arc::new(NoOutbound)),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    for (input, finished) in [
+        ("   ", failure("key_rejected")),
+        (
+            "  example-key \n",
+            json!({"event":"done", "id":"apikey:pagerduty", "identity":{}, "notes":["key_unvalidated"]}),
+        ),
+    ] {
+        let started = call(
+            &rig,
+            "login.start",
+            json!({"provider":"pagerduty", "replace":false}),
+        )
+        .await;
+        assert_eq!(started["mode"], "key");
+        let mut watch = watch_waiting(&rig, id(&started), 53).await;
+        assert_eq!(
+            call(
+                &rig,
+                "login.complete",
+                json!({"session": id(&started), "key":input})
+            )
+            .await,
+            json!({})
+        );
+        watch_event(&mut watch, 53, finished).await;
+        watch_end(&mut watch, 53).await;
+    }
+    assert_eq!(
+        rig.store.get("apikey:pagerduty").unwrap().payload.expose(),
+        b"example-key"
+    );
+}
+
+#[tokio::test]
 async fn an_empty_key_is_refused_before_the_provider_probe() {
     for key in ["", "   "] {
         let rig = rig(TestHooks {

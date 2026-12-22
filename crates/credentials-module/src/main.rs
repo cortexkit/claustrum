@@ -17842,11 +17842,11 @@ mod tests {
     fn health_summary_puts_complete_commands_last_and_omits_suffixes() {
         for (logins, corrupt, expected) in [
             (
-                &["oauth:anthropic:dogaseker"][..],
+                &["oauth:anthropic:work"][..],
                 &[][..],
-                "1 login needs signing in again: oauth:anthropic:dogaseker. \
+                "1 login needs signing in again: oauth:anthropic:work. \
                  Signing in again usually fixes it: run \
-                 `ck auth login --provider anthropic --id oauth:anthropic:dogaseker --replace`",
+                 `ck auth login --provider anthropic --id oauth:anthropic:work --replace`",
             ),
             (
                 &["apikey:exa"],

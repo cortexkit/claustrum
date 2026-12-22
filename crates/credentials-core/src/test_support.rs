@@ -3,6 +3,29 @@ pub use claustrum_providers::test_support::TestTempDir;
 pub mod fleet_records;
 pub mod secret_page;
 
+thread_local! {
+    static KEEP_DRIVE_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn keeps_drive_flush() -> bool {
+    KEEP_DRIVE_FLUSH.get()
+}
+
+/// Open stores on this thread with the vault's real durability settings. Other tests
+/// skip the drive flush.
+#[cfg(test)]
+pub(crate) fn with_drive_flush<T>(body: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            KEEP_DRIVE_FLUSH.set(false);
+        }
+    }
+    KEEP_DRIVE_FLUSH.set(true);
+    let _reset = Reset;
+    body()
+}
+
 /// Park a real Windows CLI with its database handle still open. The parent test
 /// waits for the ready line before starting a competing operation, then releases
 /// the process through stdin. No timing assumption is needed to establish overlap.

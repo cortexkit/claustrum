@@ -2045,5 +2045,12 @@ pub(super) fn configure_durability(store: &SqliteStore) -> Result<(), StoreError
             conn.pragma_update(None, "fullfsync", "ON")?;
             conn.pragma_update(None, "checkpoint_fullfsync", "ON")
         })
-        .map_err(|error| StoreError::Backend(error.to_string()))
+        .map_err(|error| StoreError::Backend(error.to_string()))?;
+    // A full drive flush per commit stalls every other program on a developer's Mac, and
+    // test stores are thrown away. This code is not compiled into the vault.
+    #[cfg(any(test, feature = "test-support"))]
+    if !crate::test_support::keeps_drive_flush() {
+        store.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)?;
+    }
+    Ok(())
 }

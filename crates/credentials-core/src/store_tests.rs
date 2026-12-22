@@ -1032,7 +1032,7 @@ fn unadmitted_broker_action_and_unknown_rotation_roll_back_without_waking() {
 
 #[test]
 fn migration_enables_full_sync_for_commits_and_checkpoints() {
-    let (_dir, store) = tmp_store(0x57);
+    let (_dir, store) = crate::test_support::with_drive_flush(|| tmp_store(0x57));
     store
         .store
         .with_conn(|conn| {
@@ -1047,6 +1047,18 @@ fn migration_enables_full_sync_for_commits_and_checkpoints() {
             Ok(())
         })
         .unwrap();
+}
+
+/// Without this, a full test run on a Mac stalls the disk for every other program.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn test_stores_do_not_flush_the_drive() {
+    let (_dir, store) = tmp_store(0x58);
+    let flush: i64 = store
+        .store
+        .with_conn(|conn| conn.pragma_query_value(None, "fullfsync", |row| row.get(0)))
+        .unwrap();
+    assert_eq!(flush, 0);
 }
 
 #[test]

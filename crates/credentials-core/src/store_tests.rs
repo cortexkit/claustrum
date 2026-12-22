@@ -5892,7 +5892,7 @@ fn agent_move_migration_pins_columns() {
     };
     let before = store.with_conn(remote_columns).unwrap();
     assert_eq!(before.last().map(String::as_str), Some("person_id"));
-    EncryptedStore::migrate(&store).unwrap();
+    migrate_through_for_test(&store, 80).unwrap();
     assert_eq!(store.with_conn(remote_columns).unwrap(), before);
     store
         .with_conn(|conn| {

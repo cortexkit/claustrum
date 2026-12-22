@@ -1631,7 +1631,7 @@ Before placing a build that advertises `grant-revoke/v1`, obtain explicit
 approval and record evidence of all of the following. A successful bind or an
 empty durable is not evidence that these prerequisites are met.
 
-- **Local bus provisioning.** On the vault's authenticated box account, provide
+- **Local bus provisioning, where Message Bus is installed.** On the vault's authenticated box account, provide
   `m_claustrum_revokes` filtered to `event.cingulate.grant_revoke.v1.claustrum`,
   with only Cingulate authorized to publish requests. Cingulate's confirmation
   durable must filter `event.claustrum.grant_revoke_applied.v1.cingulate`. Verify
@@ -1642,7 +1642,7 @@ empty durable is not evidence that these prerequisites are met.
   request. The vault does not create, change or validate these settings. A full
   ack-pending window holds back new deliveries until a slot frees; it does not
   stop work or redelivery for messages already admitted.
-- **One continuous store.** Exactly one store consumes that durable throughout
+- **One continuous store per durable.** Exactly one store consumes that durable throughout
   its lifetime, not just one vault process at a time. A second vault or a
   different store path, even a sequential swap on the same box, cannot inherit
   safety from the old store's acknowledgements. A box account match does not
@@ -1669,7 +1669,8 @@ empty durable is not evidence that these prerequisites are met.
   fleet errors, including `recovery_reset`.
 
 On each start, the vault holds back gated grants until its local durable has no
-unread or unacknowledged requests. This does not block the daemon from
+unread or unacknowledged requests, unless the supervisor proves Message Bus is
+not installed as described below. This does not block the daemon from
 registering, admin and Approvals management calls, or independently authorized
 access. For covered calls there is at most a two-second wait from arrival. An
 interactive caller then gets a fresh card; an unattended caller gets
@@ -1681,6 +1682,26 @@ different authenticated account closes the barrier and needs its own fresh
 drain, even on a return to a previously used account. This barrier does not
 clear the separate pause on fleet grants while their signed records catch up
 after recovery or adoption.
+
+#### A computer without Message Bus
+
+The vault can serve its saved grants without a drain when one successful
+supervisor `catalog.list` reply reports `catalog_complete: true`, contains no
+`ckbus` entry, and either contains no Approvals (`cingulate`) entry or lists
+Approvals with the capability `grant-revoke-without-bus/v1`. A missing
+capability on a stopped Approvals is not enough. A stopped, disabled, failed
+or restarting Message Bus is still installed. A partial reply during startup
+or reload, a failed catalog read, a failed bus connection, and a missing
+connection file do not prove absence. An older supervisor that does not return
+the boolean `catalog_complete: true` leaves the startup barrier closed unless
+the durable drains. Restore the bus and let it drain, or upgrade to a
+supervisor that can report a complete catalog and to compatible Approvals if
+installed.
+
+The vault keeps checking in the background. If Message Bus is later installed,
+the vault starts its reader without closing the gate for the first box account.
+A removal already pending when someone uninstalls Message Bus stays visible as
+pending in Approvals and does not hold a barrier opened under this rule.
 
 Gated grants are lasting saved allows from a person's card, including timed
 and saved `session` allows, and lasting allows of unproved legacy provenance.

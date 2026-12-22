@@ -116,6 +116,7 @@ mod secret_use;
 #[cfg(test)]
 #[path = "../tests/fixtures/secrets_page_fleet_producer.rs"]
 mod secrets_page_fleet_samples;
+mod supervisor_catalog;
 #[cfg(test)]
 #[path = "../tests/fixtures/bot-grants-switch-v1/check.rs"]
 mod switch_samples;
@@ -1140,20 +1141,6 @@ where
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;
-    // Keep retrying the local bus independently of hub setup and route admission.
-    // Dropping the sender on loop exit cancels the worker.
-    let (_stop_grant_revokes, revoke_stop) = tokio::sync::oneshot::channel();
-    let connection_path = config.connection_file_path.clone();
-    let machine = surface
-        .fleet_record_guard()
-        .map(|guard| guard.machine_id().to_owned());
-    let grant_revokes =
-        grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
-    tokio::spawn(grant_revokes.run(
-        async move || grant_revoke_consumer::connect_local(&connection_path).await,
-        move || machine.clone(),
-        revoke_stop,
-    ));
     let _org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
     // The outbound client: this vault's own connection to subc for calls it makes as a
     // consumer (callosum's pairing and key lookups, a peer vault, insula). Built once,
@@ -1171,6 +1158,27 @@ where
             config.launch_nonce.as_deref(),
         ),
     };
+    // Keep retrying the local bus independently of hub setup and route admission.
+    // Dropping the sender on loop exit cancels the worker.
+    let (_stop_grant_revokes, revoke_stop) = tokio::sync::oneshot::channel();
+    let connection_path = config.connection_file_path.clone();
+    let catalog_client = outbound.clone();
+    let machine = surface
+        .fleet_record_guard()
+        .map(|guard| guard.machine_id().to_owned());
+    let grant_revokes =
+        grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
+    tokio::spawn(grant_revokes.run(
+        async move || {
+            catalog_client
+                .control_request(&json!({"op":"catalog.list"}), federation::HOME_OP_DEADLINE)
+                .await
+                .map_err(|_| ())
+        },
+        async move || grant_revoke_consumer::connect_local(&connection_path).await,
+        move || machine.clone(),
+        revoke_stop,
+    ));
     // The home side asks callosum about pairings and keys, the remote reader fetches
     // tokens from other members' vaults, and the usage relay sends insula batches.
     // Clones share one connection and one binding cache.

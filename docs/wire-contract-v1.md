@@ -4639,6 +4639,27 @@ instead of replaying the stored `check_required`. Cingulate defines
 allowed by the grant to end; the vault does not send that reply, and it is not
 a confirmation outcome. See the [startup and placement rules](operator-runbook.md#delayed-grant-revocations).
 
+##### Startup rule without Message Bus
+
+Gated grants wait for the local durable to drain unless one successful
+supervisor `catalog.list` reply proves all three facts: top-level
+`catalog_complete` is the boolean `true`, no `ckbus` entry is listed in any
+state, and no `cingulate` entry is listed or the listed Approvals advertises
+`grant-revoke-without-bus/v1`. The facts cannot be combined from separate
+replies. A failed read, a partial catalog during startup or reload, unknown
+Approvals capabilities, or a missing or non-boolean flag is not proof of
+absence. An older supervisor that omits `catalog_complete` cannot open the
+barrier without a drain. A failed bus connection is not proof either.
+
+The vault keeps checking with bounded backoff. When Message Bus appears, the
+reader attaches normally and processes waiting removals. Readiness from an
+authoritative bus absence has no box account: the first authenticated binding
+does not close the barrier, but a subsequent change of account requires a fresh
+drain unless the supervisor proves bus absence again while the barrier is
+closed. Startup readiness is not persisted. A removal already pending when
+Message Bus is uninstalled remains visible as pending in Approvals and does not
+hold a barrier that opens under this rule.
+
 Producer samples: [`crates/credentials-module/tests/fixtures/grant-revoke-v1/`](../crates/credentials-module/tests/fixtures/grant-revoke-v1/).
 
 ### Secret home: one vault holds every Fonso secret

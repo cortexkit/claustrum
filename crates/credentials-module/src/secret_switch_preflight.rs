@@ -413,12 +413,12 @@ fn member_id(fingerprint: &str) -> String {
 
 /// The capabilities Approvals (`cingulate`) declares in a `catalog.list` reply.
 pub(crate) fn approvals_capabilities(catalog: &Value) -> Option<BTreeSet<String>> {
-    let modules = catalog.get("modules")?.as_array()?;
+    use crate::supervisor_catalog::{module_id, modules, provides};
     Some(
-        modules
+        modules(catalog)?
             .iter()
-            .filter(|entry| entry["module_id"] == "cingulate")
-            .filter_map(|entry| entry["capabilities"]["provides"].as_array())
+            .filter(|entry| module_id(entry) == Some("cingulate"))
+            .filter_map(provides)
             .flatten()
             .filter_map(|capability| capability.as_str().map(str::to_owned))
             .collect(),

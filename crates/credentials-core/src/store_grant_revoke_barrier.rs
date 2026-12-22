@@ -15,6 +15,7 @@ enum State {
     #[default]
     Inactive,
     AwaitingAccount,
+    ReadyWithoutBus,
     Bound {
         binding: RevokeBinding,
         ready: bool,
@@ -60,34 +61,50 @@ impl GrantRevokeBarrier {
         });
     }
 
-    /// Bind an authenticated box account. Reconnecting on the same account keeps its readiness.
+    /// Open without a drain after the supervisor confirms that no bus is installed and
+    /// Approvals is absent or declares it can operate without one. This has no account.
+    pub fn open_without_bus(&self) {
+        self.state.send_if_modified(|state| {
+            if matches!(
+                state,
+                State::AwaitingAccount | State::Bound { ready: false, .. }
+            ) {
+                *state = State::ReadyWithoutBus;
+                self.closed.store(false, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Bind an authenticated box account. A same-account reconnect or the first binding
+    /// after a catalog-proven bus absence keeps readiness.
     pub fn bind(&self, account: &str) -> Option<RevokeBinding> {
         if account.is_empty() {
             return None;
         }
         let mut result = None;
         self.state.send_if_modified(|state| {
-            match state {
+            let ready = match state {
                 State::Inactive => return false,
                 State::Bound { binding, .. } if &*binding.0 == account => {
                     result = Some(binding.clone());
                     return false;
                 }
-                _ => {}
-            }
-            self.closed.store(true, Ordering::Release);
+                State::ReadyWithoutBus => true,
+                _ => false,
+            };
+            self.closed.store(!ready, Ordering::Release);
             let binding = RevokeBinding(Arc::from(account));
             result = Some(binding.clone());
-            *state = State::Bound {
-                binding,
-                ready: false,
-            };
+            *state = State::Bound { binding, ready };
             true
         });
         result
     }
 
-    /// Open only for an authoritative drain of the current binding.
+    /// A drain can open the barrier only for the current authenticated binding.
     pub fn drained(&self, observed: &RevokeBinding) {
         self.state.send_if_modified(|state| match state {
             State::Bound { binding, ready } if !*ready && Arc::ptr_eq(&binding.0, &observed.0) => {
@@ -263,6 +280,36 @@ mod tests {
         ] {
             assert_eq!(lasting_grant_is_gated(provenance), gated, "{provenance}");
         }
+    }
+
+    #[test]
+    fn grant_revoke_barrier_keeps_bus_absence_readiness_only_for_the_first_binding() {
+        let barrier = GrantRevokeBarrier::default();
+        barrier.arm();
+        barrier.open_without_bus();
+        assert!(!barrier.is_closed());
+
+        let first = barrier.bind("box_a").unwrap();
+        assert!(!barrier.is_closed(), "the first account is not a switch");
+        barrier.bind("box_a").unwrap();
+        assert!(!barrier.is_closed());
+
+        let second = barrier.bind("box_b").unwrap();
+        assert!(
+            barrier.is_closed(),
+            "a different account needs its own drain"
+        );
+        barrier.drained(&first);
+        assert!(barrier.is_closed());
+        barrier.drained(&second);
+        assert!(!barrier.is_closed());
+
+        barrier.open_without_bus();
+        barrier.bind("box_a").unwrap();
+        assert!(
+            barrier.is_closed(),
+            "a prior drain keeps its account binding"
+        );
     }
 
     #[tokio::test]

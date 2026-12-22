@@ -13,6 +13,8 @@ mod grant_revoke_consumer;
 mod grant_revoke_producer;
 #[path = "support/revoke_harness.rs"]
 mod revoke_harness;
+#[path = "../src/supervisor_catalog.rs"]
+mod supervisor_catalog;
 
 use grant_revoke_consumer::{Consumer, Delivery, Invalid, InvalidCounts};
 use revoke_harness::{Command, Durable, Peer, A, B, SUBJECT};
@@ -43,6 +45,7 @@ fn published_revoke_bus_api_uses_the_locked_connection_types() {
     // Compile the worker with the actual bus client, without contacting any daemon or broker.
     let _typecheck = |worker: Consumer, path: std::path::PathBuf, stop| {
         tokio::spawn(worker.run(
+            async || Err(()),
             async move || {
                 let client = grant_revoke_consumer::connect_local(&path).await?;
                 let connection: cortexkit_bus_nats::NatsConnection = client.connection();
@@ -99,6 +102,133 @@ fn seed(db: &SqliteConnection, at: i64) {
 
 fn count(db: &SqliteConnection, sql: &str) -> i64 {
     db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+async fn catalog_opened(
+    changes: &mut credentials_core::store::grant_revoke_barrier::GrantRevokeChanges,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(120), changes.changed())
+        .await
+        .expect("a complete catalog did not open the barrier")
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_unreadable_then_readable_opens_without_a_bus_and_reopens_after_restart() {
+    let (root, store, counts) = rig("grant-revoke-catalog-restart");
+    let mut peer = Peer::new();
+    let running = peer.start_with_catalog(store.clone(), counts.clone());
+    let mut changes = store.grant_revoke_barrier().subscribe();
+    peer.catalog(Err(())).await;
+    let Command::Connect(reply) = peer.next().await else {
+        panic!("a catalog error still allows an ordinary bus connection attempt");
+    };
+    assert!(store.grant_revoke_barrier().is_closed());
+    assert!(reply.send(None).is_ok());
+
+    peer.catalog(Ok(json!({"catalog_complete":true,"modules":[]})))
+        .await;
+    catalog_opened(&mut changes).await;
+    assert!(!store.grant_revoke_barrier().is_closed());
+    running.stop().await;
+    drop(store);
+
+    let store = open(&root);
+    let mut peer = Peer::new();
+    let running = peer.start_with_catalog(store.clone(), counts);
+    let mut changes = store.grant_revoke_barrier().subscribe();
+    assert!(
+        store.grant_revoke_barrier().is_closed(),
+        "readiness is not persisted"
+    );
+    peer.catalog(Ok(json!({"catalog_complete":true,"modules":[]})))
+        .await;
+    catalog_opened(&mut changes).await;
+    assert!(!store.grant_revoke_barrier().is_closed());
+    running.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_completion_and_approvals_capability_must_agree_in_one_reply() {
+    let (_root, store, counts) = rig("grant-revoke-catalog-completion");
+    let mut peer = Peer::new();
+    let running = peer.start_with_catalog(store.clone(), counts);
+    let mut changes = store.grant_revoke_barrier().subscribe();
+    let compatible = json!({
+        "module_id":"cingulate", "capabilities":{"provides":["grant-revoke-without-bus/v1"]}
+    });
+    peer.catalog(Ok(json!({"catalog_complete":false,"modules":[compatible]})))
+        .await;
+    let Command::Connect(reply) = peer.next().await else {
+        panic!("an incomplete catalog is not proof of bus absence");
+    };
+    assert!(store.grant_revoke_barrier().is_closed());
+    assert!(reply.send(None).is_ok());
+
+    peer.catalog(Ok(
+        json!({"catalog_complete":true,"modules":[{"module_id":"cingulate"}]}),
+    ))
+    .await;
+    let Command::Catalog(reply) = peer.next().await else {
+        panic!("an absent bus with incompatible Approvals requires another catalog read");
+    };
+    assert!(
+        store.grant_revoke_barrier().is_closed(),
+        "do not combine two replies"
+    );
+    reply
+        .send(Ok(json!({"catalog_complete":true,"modules":[compatible]})))
+        .unwrap();
+    catalog_opened(&mut changes).await;
+    assert!(!store.grant_revoke_barrier().is_closed());
+    running.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_later_bus_installation_applies_waiting_revoke_without_closing_first_binding() {
+    let (root, store, counts) = rig("grant-revoke-catalog-later-bus");
+    let db = SqliteConnection::open(root.join("store.db")).unwrap();
+    seed(&db, 1_000_000);
+    let mut peer = Peer::new();
+    let running = peer.start_with_catalog(store.clone(), counts);
+    let barrier = store.grant_revoke_barrier();
+    let mut changes = barrier.subscribe();
+    peer.catalog(Ok(json!({"catalog_complete":true,"modules":[]})))
+        .await;
+    catalog_opened(&mut changes).await;
+    assert!(!barrier.is_closed());
+
+    peer.catalog(Ok(json!({"catalog_complete":false,"modules":[
+        {"module_id":"ckbus", "state":"starting"}
+    ]})))
+    .await;
+    let session = peer.connect(Some(A)).await;
+    peer.attach(A, true).await;
+    let pull = peer.pull(A).await;
+    assert!(
+        !barrier.is_closed(),
+        "the first real account is not a switch"
+    );
+
+    let mut durable = Durable::default();
+    durable.enqueue(1);
+    durable.admit(1);
+    assert!(pull
+        .send(session.event(
+            SUBJECT,
+            bytes(request("waiting", MODULE_ID, "cg_sample")),
+            1
+        ))
+        .is_ok());
+    let (confirmation, receipt) = peer.publish(A).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&confirmation.bytes).unwrap()["outcome"],
+        "revoked"
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM secret_flow_grants"), 0);
+    receipt.send(confirmation.publish_id).unwrap();
+    durable.ack(&mut peer, A, 1).await;
+    running.stop().await;
 }
 
 #[tokio::test(start_paused = true)]

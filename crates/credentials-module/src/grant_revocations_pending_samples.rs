@@ -76,6 +76,21 @@ mod grant_revocations_pending_samples {
         VaultRecord::new_static(CredentialKind::ApiKey, "fixture", MATERIAL.to_vec(), None)
     }
 
+    fn enable_desktop_approvals(store: &EncryptedStore) {
+        store
+            .set_federation_self_member_audited(
+                &format!("fed-computer:{DESKTOP}"),
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .set_secret_desktop_confirm_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            )
+            .unwrap();
+    }
+
     fn scoped_category_grant(store: &EncryptedStore) {
         store.create(SCOPED_ID, &static_record()).unwrap();
         store
@@ -92,8 +107,12 @@ mod grant_revocations_pending_samples {
         })).unwrap();
         let request_key = "revocations-sample-category";
         EncryptedStore::fix_access_request_id_for_test(request_key, &"ab".repeat(32));
+        approve_read_grant(store, &op, request_key);
+    }
+
+    fn approve_read_grant(store: &EncryptedStore, op: &AdminOpBody, request_key: &str) {
         let AccessRequestOutcome::File(filing) =
-            store.request_access(request_key, &op, || NOW).unwrap()
+            store.request_access(request_key, op, || NOW).unwrap()
         else {
             panic!("expected an access card for the category grant");
         };
@@ -114,18 +133,7 @@ mod grant_revocations_pending_samples {
         const BASAL_CHANNEL: u16 = 61;
         const READER_CHANNEL: u16 = 62;
         let (surface, admin, store) = scoped_rig(200);
-        store
-            .set_federation_self_member_audited(
-                &format!("fed-computer:{DESKTOP}"),
-                AuditCtx::admin(AuditOp::FederationSelfSet),
-            )
-            .unwrap();
-        store
-            .set_secret_desktop_confirm_audited(
-                true,
-                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
-            )
-            .unwrap();
+        enable_desktop_approvals(&store);
         admin.record_bind_at(BASAL_CHANNEL, 1, reserved("basal"), "");
         admin.record_bind_at(READER_CHANNEL, 1, reserved(READER), "");
 
@@ -257,5 +265,68 @@ mod grant_revocations_pending_samples {
             "CK_EMIT_SECRET_VECTORS",
             &json!({"samples":SET, "cases":cases}),
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catalog_without_bus_lets_saved_flow_and_enrolled_plugin_grants_serve() {
+        use credentials_core::enrollment::{enrollment_secret_hash, EnrollmentPoll};
+
+        const BASAL_CHANNEL: u16 = 71;
+        const PLUGIN_CHANNEL: u16 = 72;
+        const PLUGIN: &str = "fixture-plugin";
+        let (surface, admin, store) = scoped_rig(201);
+        enable_desktop_approvals(&store);
+        admin.record_bind_at(BASAL_CHANNEL, 1, reserved("basal"), "");
+        let flow = sf_run(false);
+        named_key(&store, &flow);
+        approve_flow(&store, &sf_install(false));
+
+        let secret = "a1".repeat(32);
+        let enrollment = store
+            .propose_enrollment(PLUGIN, &enrollment_secret_hash(&secret).unwrap())
+            .unwrap();
+        store
+            .approve_enrollment_with_grants(&enrollment.request_id, PLUGIN, false, "operator")
+            .unwrap();
+        let EnrollmentPoll::Approved { token, .. } = store
+            .poll_enrollment(&enrollment.request_id, &secret)
+            .unwrap()
+        else {
+            panic!("the fixture plugin must be enrolled");
+        };
+        store.create(SCOPED_ID, &static_record()).unwrap();
+        let op = serde_json::from_value(json!({
+            "op":"admin.grant_create_v2", "v":ADMIN_OP_SCHEMA_V2,
+            "principal_kind":"enrolled", "principal_id":PLUGIN,
+            "selector_kind":"exact", "selector":SCOPED_ID, "operation":"read",
+        })).unwrap();
+        approve_read_grant(&store, &op, "catalog-no-bus-plugin-grant");
+        let plugin = json!({"credential_id":SCOPED_ID,"enrollment_token":token});
+
+        let worker = crate::grant_revoke_consumer::Consumer::new(store.clone(), Default::default());
+        let mut changes = store.grant_revoke_barrier().subscribe();
+        let send = async |channel, method, params| -> Value {
+            let bytes = scoped_route_reply_bytes(&surface, &admin, channel, method, params).await;
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let pending = json!({"result":{"error":{"code":"grant_revocations_pending","class":"transient"}}});
+        assert_eq!(send(BASAL_CHANNEL, "secret.use", flow.clone()).await, pending);
+        assert_eq!(send(PLUGIN_CHANNEL, OP_GET_SCOPED, plugin.clone()).await, pending);
+
+        let (stop, cancelled) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(worker.run(
+            async || Ok(json!({"catalog_complete":true,"modules":[]})),
+            async || -> Result<cortexkit_bus_client::BusClient, ()> {
+                panic!("a complete catalog without ckbus must not dial the bus")
+            },
+            || None,
+            cancelled,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(10), changes.changed())
+            .await.unwrap().unwrap();
+        assert_eq!(send(BASAL_CHANNEL, "secret.use", flow).await["result"]["status"], "released");
+        assert_eq!(send(PLUGIN_CHANNEL, OP_GET_SCOPED, plugin).await["result"]["payload"], json!(MATERIAL));
+        stop.send(()).unwrap();
+        task.await.unwrap();
     }
 }

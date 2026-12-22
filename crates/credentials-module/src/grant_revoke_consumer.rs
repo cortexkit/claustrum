@@ -8,6 +8,7 @@ use credentials_core::{
     store::grant_revoke::{GrantRevokeApplication, GrantRevokeRejection, RevokeConfirmation},
     EncryptedStore,
 };
+use serde_json::Value;
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use tokio::{
     sync::{oneshot, watch},
@@ -27,6 +28,40 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 // Let EventReader's 30-second pull expire, but revisit pending when the durable is idle.
 const IO_WINDOW: Duration = Duration::from_secs(35);
+const WITHOUT_BUS: &str = "grant-revoke-without-bus/v1";
+
+#[derive(Debug, PartialEq, Eq)]
+enum CatalogStatus {
+    BusListed,
+    BusAbsent { approvals_compatible: bool },
+}
+
+fn catalog_status(reply: &Value) -> Option<CatalogStatus> {
+    use crate::supervisor_catalog::{module_id, modules, provides};
+
+    let mut approvals_compatible = true;
+    for entry in modules(reply)? {
+        match module_id(entry).filter(|id| !id.is_empty())? {
+            // Even a stopped or disabled installation can have unprocessed requests.
+            "ckbus" => return Some(CatalogStatus::BusListed),
+            CINGULATE => {
+                approvals_compatible &= provides(entry).is_some_and(|caps| {
+                    caps.iter().all(Value::is_string)
+                        && caps.iter().any(|cap| cap.as_str() == Some(WITHOUT_BUS))
+                });
+            }
+            _ => {}
+        }
+    }
+    // Older supervisors omit catalog_complete. An absent member means unknown,
+    // not that the modules visible during startup or reload are the whole catalog.
+    if reply.get("catalog_complete").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(CatalogStatus::BusAbsent {
+        approvals_compatible,
+    })
+}
 
 pub(super) async fn connect_local(path: &Path) -> Result<BusClient, ()> {
     let subc = SubcConsumer::connect(path, ConsumerOptions::default())
@@ -142,13 +177,14 @@ impl Consumer {
 
     pub(super) async fn run<C: Connection>(
         self,
+        catalog: impl AsyncFnMut() -> Result<Value, ()>,
         connect: impl AsyncFnMut() -> Result<C, ()>,
         machine: impl Fn() -> Option<String>,
         stop: oneshot::Receiver<()>,
     ) {
         let (finished, cancelled) = oneshot::channel();
         tokio::join!(self.finalize(cancelled), async {
-            self.run_reader(connect, machine, stop).await;
+            self.run_reader(catalog, connect, machine, stop).await;
             let _ = finished.send(());
         });
     }
@@ -169,6 +205,7 @@ impl Consumer {
 
     async fn run_reader<C: Connection>(
         &self,
+        mut catalog: impl AsyncFnMut() -> Result<Value, ()>,
         mut connect: impl AsyncFnMut() -> Result<C, ()>,
         machine: impl Fn() -> Option<String>,
         mut stop: oneshot::Receiver<()>,
@@ -178,7 +215,19 @@ impl Consumer {
             let connected = tokio::select! {
                 biased;
                 _ = &mut stop => return,
-                result = timeout(IO_WINDOW, connect()) => result,
+                result = timeout(IO_WINDOW, async {
+                    if let Some(CatalogStatus::BusAbsent { approvals_compatible }) =
+                        catalog().await.ok().as_ref().and_then(catalog_status)
+                    {
+                        if approvals_compatible {
+                            self.store.grant_revoke_barrier().open_without_bus();
+                        }
+                        return Err(());
+                    }
+                    // A catalog failure is not proof of absence. An ordinary authenticated
+                    // connection and drain can still establish readiness.
+                    connect().await
+                }) => result,
             };
             if let Ok(Ok(client)) = connected {
                 let mut changes = client.changes();
@@ -415,5 +464,94 @@ impl Reader for EventReader {
 impl Acknowledge for EventDelivery {
     async fn ack(self) -> Result<(), ()> {
         EventDelivery::ack(&self).await.map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use serde_json::json;
+
+    macro_rules! catalog_case {
+        ($name:ident, $rows:tt, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(catalog_status(&json!({"catalog_complete": true, "modules": $rows})), $expected);
+            }
+        };
+    }
+
+    const OPEN: Option<CatalogStatus> = Some(CatalogStatus::BusAbsent {
+        approvals_compatible: true,
+    });
+    const CLOSED: Option<CatalogStatus> = Some(CatalogStatus::BusAbsent {
+        approvals_compatible: false,
+    });
+    const LISTED: Option<CatalogStatus> = Some(CatalogStatus::BusListed);
+
+    catalog_case!(catalog_neither_module_opens, [], OPEN);
+    catalog_case!(catalog_no_bus_compatible_approvals_opens, [
+        {"module_id":"cingulate", "capabilities":{"provides":["grant-revoke-without-bus/v1"]}}
+    ], OPEN);
+    catalog_case!(catalog_no_bus_old_approvals_stays_closed, [
+        {"module_id":"cingulate", "state":"running", "capabilities":{"provides":["permissions/v1"]}}
+    ], CLOSED);
+    catalog_case!(catalog_no_bus_stopped_approvals_without_capabilities_stays_closed, [
+        {"module_id":"cingulate", "state":"stopped"}
+    ], CLOSED);
+    catalog_case!(catalog_no_bus_malformed_capabilities_stays_closed, [
+        {"module_id":"cingulate", "capabilities":{"provides":["grant-revoke-without-bus/v1", null]}}
+    ], CLOSED);
+    catalog_case!(catalog_ckbus_stopped_blocks_bypass, [
+        {"module_id":"ckbus", "state":"stopped"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_disabled_blocks_bypass, [
+        {"module_id":"ckbus", "state":"disabled"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_restarting_blocks_bypass, [
+        {"module_id":"ckbus", "state":"restarting"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_failed_blocks_bypass, [
+        {"module_id":"ckbus", "state":"failed"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_starting_blocks_bypass, [
+        {"module_id":"ckbus", "state":"starting"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_not_ready_blocks_bypass, [
+        {"module_id":"ckbus", "state":"running", "ready":false}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_running_blocks_bypass_even_with_compatible_approvals, [
+        {"module_id":"cingulate", "capabilities":{"provides":["grant-revoke-without-bus/v1"]}},
+        {"module_id":"ckbus", "state":"running"}
+    ], LISTED);
+    catalog_case!(catalog_ckbus_unknown_state_blocks_bypass, [
+        {"module_id":"ckbus", "state":42}
+    ], LISTED);
+    catalog_case!(catalog_missing_module_id_cannot_prove_absence, [{}], None);
+
+    #[test]
+    fn catalog_missing_modules_array_cannot_prove_absence() {
+        assert_eq!(catalog_status(&json!({"catalog_complete":true})), None);
+    }
+
+    #[test]
+    fn catalog_missing_completeness_cannot_prove_absence() {
+        assert_eq!(catalog_status(&json!({"modules":[]})), None);
+    }
+
+    #[test]
+    fn catalog_false_completeness_cannot_prove_absence() {
+        assert_eq!(
+            catalog_status(&json!({"catalog_complete":false,"modules":[]})),
+            None
+        );
+    }
+
+    #[test]
+    fn catalog_string_completeness_cannot_prove_absence() {
+        assert_eq!(
+            catalog_status(&json!({"catalog_complete":"true","modules":[]})),
+            None
+        );
     }
 }

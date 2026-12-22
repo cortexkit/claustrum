@@ -7,6 +7,9 @@ use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
 use tokio::net::TcpStream;
 
+#[path = "../../supervisor_catalog.rs"]
+mod supervisor_catalog;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -51,9 +54,7 @@ pub async fn catalog_module_presence(
         return Err("catalog.list was refused".into());
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    let modules = value
-        .get("modules")
-        .and_then(Value::as_array)
+    let modules = supervisor_catalog::modules(&value)
         .ok_or_else(|| "catalog.list returned no modules array".to_string())?;
     Ok(module_presence(modules, module_id))
 }
@@ -64,9 +65,7 @@ pub async fn catalog_module_presence(
 pub async fn catalog_vault_presence(stream: &mut TcpStream) -> Result<ModulePresence, String> {
     let response = read_catalog_response(stream).await?;
     let value: Value = serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-    Ok(value
-        .get("modules")
-        .and_then(Value::as_array)
+    Ok(supervisor_catalog::modules(&value)
         .map(|modules| module_presence(modules, MODULE_ID))
         .unwrap_or(ModulePresence::Absent))
 }
@@ -97,7 +96,7 @@ pub(crate) enum ModulePresence {
 
 fn module_presence(modules: &[Value], module_id: &str) -> ModulePresence {
     for module in modules {
-        if module.get("module_id").and_then(Value::as_str) != Some(module_id) {
+        if supervisor_catalog::module_id(module) != Some(module_id) {
             continue;
         }
         // Match the member first: a present-but-undecodable `state` (for

@@ -31,6 +31,7 @@ impl Client {
 }
 
 pub(super) enum Command {
+    Catalog(oneshot::Sender<Result<serde_json::Value, ()>>),
     Connect(oneshot::Sender<Option<Client>>),
     Attach(&'static str, String, oneshot::Sender<bool>),
     Pending(&'static str, oneshot::Sender<Result<bool, ()>>),
@@ -113,9 +114,36 @@ impl Peer {
         counts: Arc<InvalidCounts>,
         machine: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Running {
+        self.start_worker(store, counts, machine, false)
+    }
+
+    pub(super) fn start_with_catalog(
+        &self,
+        store: Arc<EncryptedStore>,
+        counts: Arc<InvalidCounts>,
+    ) -> Running {
+        self.start_worker(store, counts, || None, true)
+    }
+
+    fn start_worker(
+        &self,
+        store: Arc<EncryptedStore>,
+        counts: Arc<InvalidCounts>,
+        machine: impl Fn() -> Option<String> + Send + Sync + 'static,
+        script_catalog: bool,
+    ) -> Running {
         let worker = Consumer::new(store, counts);
         let commands = self.commands.clone();
+        let catalogs = self.commands.clone();
         let (stop, cancelled) = oneshot::channel();
+        let catalog = async move || {
+            if !script_catalog {
+                return Err(());
+            }
+            let (reply, result) = oneshot::channel();
+            catalogs.send(Command::Catalog(reply)).map_err(|_| ())?;
+            result.await.map_err(|_| ())?
+        };
         let connected = async move || {
             let (reply, result) = oneshot::channel();
             commands.send(Command::Connect(reply)).map_err(|_| ())?;
@@ -123,7 +151,7 @@ impl Peer {
         };
         Running(
             stop,
-            tokio::spawn(worker.run(connected, machine, cancelled)),
+            tokio::spawn(worker.run(catalog, connected, machine, cancelled)),
         )
     }
 
@@ -147,6 +175,13 @@ impl Peer {
         };
         assert!(reply.send(Some(client.clone())).is_ok());
         Session { changes, client }
+    }
+
+    pub(super) async fn catalog(&mut self, value: Result<serde_json::Value, ()>) {
+        let Command::Catalog(reply) = self.next().await else {
+            panic!("expected a fresh supervisor catalog read");
+        };
+        reply.send(value).unwrap();
     }
 
     pub(super) async fn attach(&mut self, account: &str, exists: bool) {

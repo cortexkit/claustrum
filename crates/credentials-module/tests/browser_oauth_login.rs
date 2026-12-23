@@ -22,6 +22,8 @@ const HANG_GUARD: Duration = Duration::from_secs(120);
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/login_harness_install.rs"]
+mod login_harness_install;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 

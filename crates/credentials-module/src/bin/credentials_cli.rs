@@ -143,6 +143,8 @@ mod github_apps;
 mod google_login;
 #[path = "cli_support/import_picker.rs"]
 mod import_picker;
+#[path = "cli_support/login_harness.rs"]
+mod login_harness;
 #[path = "cli_support/login_listener.rs"]
 mod login_listener;
 #[cfg(test)]
@@ -772,7 +774,12 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "this-computer-only" => cmd_this_computer_only(&global, options),
         "clear-condition" => cmd_clear_condition(&global, &args),
         "reclassify" => cmd_reclassify(&global, &args),
-        "login" => cmd_login(&global, &args),
+        "login" => {
+            if let Some(id) = cmd_login(&global, &args)? {
+                login_harness::offer(&global, &args, &id);
+            }
+            Ok(())
+        }
         "invalidate" => cmd_invalidate(&global, &args),
         "reactivate" => cmd_reactivate(&global, &args),
         "logout" => cmd_logout(&global, &args),
@@ -1668,6 +1675,7 @@ fn help_verb(verb: &str) -> String {
               computer to confirm that they should keep using the new key.\n\
              At the ask setting, new keys that would join the media group ask first\n\
              (default No). Without a terminal, skip the group.\n\
+             If chats on this sign-in need a program that is missing, asks to install it.\n\
              After API-key providers, Company AI gateway enrolls a LiteLLM, Portkey,\n\
              Cloudflare or custom gateway. It asks for settings and a hidden key,\n\
              never replaces, and confirms with default No. It does not check the key.\n\

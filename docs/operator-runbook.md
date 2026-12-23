@@ -413,6 +413,19 @@ credential on an existing id and **keeps its handles**; it is the usual repair f
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
 
+#### Programs that a plan needs
+
+Chats on some plans run through the provider's own program: Claude Code for a Claude
+plan, Antigravity for a Google Antigravity plan. After such a sign-in is stored,
+`ck auth login` asks the CortexKit service whether a usable program is on this computer,
+including one you installed yourself. If not, it asks once whether to install it (default
+No) and shows the download. Ctrl-C during the download ends the command, and the install
+goes on in the background. After a No, a failed install, without a terminal or with
+`--json`, one line on stderr names the command instead, for example
+`ck harness install claude-code`. If the service gives no answer within five seconds,
+nothing is shown. None of this changes the exit code or stdout of the sign-in.
+`ck auth import` doesn't ask.
+
 #### Claude: sign in again before the token ends
 
 Every Claude browser sign-in through `ck auth` or the desktop requests a 1-year token;

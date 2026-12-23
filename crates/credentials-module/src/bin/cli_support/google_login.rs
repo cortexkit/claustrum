@@ -38,14 +38,14 @@ pub fn validate_client_flags(args: &[String], provider: &str) -> Result<(), CliE
     Ok(())
 }
 
-/// Drive a Google authorization-code login and commit the resulting record.
+/// Drive a Google authorization-code login, commit the resulting record and return its id.
 pub fn cmd_login(
     global: &GlobalArgs,
     args: &[String],
     provider: &str,
     id_override: Option<String>,
     replace_override: bool,
-) -> Result<(), CliError> {
+) -> Result<String, CliError> {
     let wire = GoogleLoginProvider::parse(provider).expect("caller checked Google provider");
     let id = optional(args, "--id")
         .or(id_override)
@@ -146,7 +146,7 @@ pub fn cmd_login(
             args,
         )?;
         println!("logged in and replaced {id}");
-        return Ok(());
+        return Ok(id);
     }
 
     let result = commit_login_admin(
@@ -168,7 +168,7 @@ pub fn cmd_login(
     }
     result?;
     println!("logged in and stored {id}");
-    Ok(())
+    Ok(id)
 }
 
 pub(super) fn cmd_own_client(

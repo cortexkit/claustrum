@@ -674,7 +674,7 @@ fn cmd_other_api_key_login(
     global: &GlobalArgs,
     args: &[String],
     choice: &OtherApiKeyChoice,
-) -> Result<(), CliError> {
+) -> Result<Option<String>, CliError> {
     let id = choice.key.id();
     let replace = choice.replace;
     let preflighted_key = preflight_login(
@@ -686,7 +686,7 @@ fn cmd_other_api_key_login(
     let ProviderPrompt::Proceed { media_picked } =
         put_prompt::provider(global, id, replace, false)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let media = if replace {
         MediaChoice::default()
@@ -722,7 +722,7 @@ fn cmd_other_api_key_login(
         if replace { "replaced" } else { "stored" }
     );
     print_unknown_charge_basis_note(global, id);
-    Ok(())
+    Ok(Some(id.to_string()))
 }
 
 fn print_unchecked_api_key_note(reason: &str) {
@@ -736,7 +736,7 @@ fn gateway_kind_choices() -> impl Iterator<Item = (&'static str, &'static str, &
         .chain([("Other", "", "")])
 }
 
-fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<String>, CliError> {
     use credentials_core::gateway::{
         gateway_login_vendors, normalize_gateway_base_url, normalize_gateway_header_name,
         sort_gateway_headers, validate_gateway_settings, GatewayAuth, GatewaySettings,
@@ -880,7 +880,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
         .map_err(cancelled)?
     {
         println!("Gateway login cancelled; nothing stored.");
-        return Ok(());
+        return Ok(None);
     }
     let record = VaultRecord::new_static(
         CredentialKind::ApiKey,
@@ -907,10 +907,12 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
     )?;
     println!("logged in and stored {id}");
     print_unknown_charge_basis_note(global, &id);
-    Ok(())
+    Ok(Some(id))
 }
 
-pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+/// Sign in and store the credential. Returns its id, or `None` when the person decided
+/// not to store one.
+pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<String>, CliError> {
     let explicit_ids = provider_id_flags(args)?;
     let explicit_id = optional(args, "--id");
     // Refuse own-client flags before entering another provider's login flow.
@@ -958,7 +960,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         optional(args, "--provider").is_none() && interactive.provider == OTHER_API_KEY_PROVIDER;
     let other = if from_other {
         let Some(choice) = pick_other_api_key(global)? else {
-            return Ok(());
+            return Ok(None);
         };
         Some(choice)
     } else {
@@ -1035,7 +1037,8 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     }
 
     if let Some(provider) = own_client {
-        return google_login::cmd_own_client(global, args, target_id, provider);
+        google_login::cmd_own_client(global, args, target_id.clone(), provider)?;
+        return Ok(Some(target_id));
     }
 
     if !route_api_key && !login_replace(args, interactive.replace) {
@@ -1064,7 +1067,8 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             &provider,
             interactive.id_override,
             interactive.replace,
-        );
+        )
+        .map(Some);
     }
 
     if route_api_key {
@@ -1222,7 +1226,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
         // No follow-up hint: consumers reach a new key through their category or exact
         // grant, so pointing at `mint-handle` here steered operators to the legacy path.
-        return Ok(());
+        return Ok(Some(id));
     }
 
     // The proprietary browser-poll / callback flows (Cursor, Devin, Snowflake,
@@ -1256,7 +1260,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             args,
         )?;
         println!("logged in and {receipt} {}", special.id);
-        return Ok(());
+        return Ok(Some(special.id));
     }
 
     // Each provider's auth-code wire is checked against that provider's own
@@ -1291,14 +1295,15 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         )));
     }
     if uses_device_login(wire, requested_device) {
-        return cmd_device_login(
+        cmd_device_login(
             global,
             args,
             &provider,
             &id,
             wire,
             login_replace(args, interactive.replace),
-        );
+        )?;
+        return Ok(Some(id));
     }
 
     #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -1485,7 +1490,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         result?;
         println!("logged in and stored {id}");
     }
-    Ok(())
+    Ok(Some(id))
 }
 
 /// `logout` = stop serving a credential, reversibly: retire + revoke all its handles

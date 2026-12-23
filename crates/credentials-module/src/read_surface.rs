@@ -2885,10 +2885,7 @@ fn project_list_scoped_with_providers(
 /// historical single `read` value so existing principals do not gain new rows. First use
 /// is idempotent per (subject, principal, operation), so this writes at most two rows per
 /// principal, ever.
-fn list_scoped_first_use_operations(
-    rows: &[ScopedListRow],
-    saved_view_narrowed: bool,
-) -> Vec<GrantOperation> {
+fn list_scoped_first_use_operations(rows: &[ScopedListRow]) -> Vec<GrantOperation> {
     let mut exercised = std::collections::BTreeSet::new();
     for row in rows {
         if row.operations.contains(&GrantOperation::Read) {
@@ -2897,7 +2894,7 @@ fn list_scoped_first_use_operations(
             exercised.insert(GrantOperation::List);
         }
     }
-    if exercised.is_empty() && !saved_view_narrowed {
+    if exercised.is_empty() {
         exercised.insert(GrantOperation::Read);
     }
     exercised.into_iter().collect()
@@ -4420,8 +4417,7 @@ impl ReadSurface {
                 },
             )
         });
-        let first_use_operations =
-            list_scoped_first_use_operations(&snapshot.list.rows, snapshot.saved_view_narrowed);
+        let first_use_operations = list_scoped_first_use_operations(&snapshot.list.rows);
         let (result, _) = project_scoped_inventory(snapshot, self.watches.charge_basis_now());
         // RECORD THE SUCCESS, because this op's SILENCE WAS INDISTINGUISHABLE FROM ITS
         // ABSENCE, and that cost a consumer a debugging session on 2026-09-20.
@@ -4545,6 +4541,11 @@ impl ReadSurface {
             .scoped_inventory_snapshot(subject, &caller.declared, include_keys)
             .map_err(|_| ReadError::StoreError)?
             .ok_or(ReadError::NotFound)?;
+        // A list doesn't say that something is missing from it, and a consumer would take
+        // the missing sign-ins for removed ones.
+        if snapshot.revocations_pending {
+            return Err(ReadError::GrantRevocationsPending);
+        }
         #[cfg(test)]
         self.run_incarnation_hook("inventory-projection");
         Ok((kind, snapshot))

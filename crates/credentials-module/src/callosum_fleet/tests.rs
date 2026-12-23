@@ -2399,6 +2399,71 @@ async fn fleet_guard_retries_failed_callosum_reports_with_fresh_reads_and_new_se
     drop(timer);
 }
 
+/// Commit the secrets switch directly in the store file, with no caught-up notice after it.
+fn commit_secret_switch(path: &Path) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO secret_switch_runs
+                 (run_id, role, inventory_baseline, committed_at_ms, catch_up_after_receipt_id)
+             VALUES ('switch', 'home', x'00', 1,
+                 (SELECT COALESCE(MAX(receipt_id), 0) FROM fleet_records_caught_up_receipts));
+             UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1;",
+        )
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(236);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    // A notice from before the switch must not count as the one the switch waits for.
+    store.record_fleet_caught_up(Some(FLEET), 6).unwrap();
+    let (calls, mut received) = mpsc::unbounded_channel::<Value>();
+    assert!(surface
+        .fleet_carrier
+        .stub
+        .set(Arc::new(move |call| {
+            let reply = match call.request["method"].as_str().unwrap() {
+                keybook::DEVICES => json!({"devices":[]}),
+                keybook::PEERS => json!({"peers":[]}),
+                _ => {
+                    calls.send(call.request).unwrap();
+                    json!({})
+                }
+            };
+            Box::pin(std::future::ready(Ok(reply)))
+        }))
+        .is_ok());
+    let (writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
+    let quiet = Duration::from_secs(3600);
+    assert!(
+        tokio::time::timeout(quiet, received.recv()).await.is_err(),
+        "a vault that has not switched asks for nothing"
+    );
+
+    commit_secret_switch(&db);
+    writes.send(()).unwrap();
+    let started = tokio::time::Instant::now();
+    let ask = json!({"method":"callosum.fleet_resync","params":{}});
+    assert_eq!(received.recv().await.unwrap(), ask);
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "asked right after the switch"
+    );
+    assert_eq!(received.recv().await.unwrap(), ask);
+    assert_eq!(started.elapsed(), super::lifecycle::RESYNC_INTERVAL);
+
+    assert!(store.record_fleet_caught_up(Some(FLEET), 6).unwrap());
+    writes.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(quiet, received.recv()).await.is_err(),
+        "the notice ends the requests"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
     use std::sync::atomic::AtomicU64;

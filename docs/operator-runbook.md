@@ -1844,8 +1844,10 @@ registering, admin and Approvals management calls, or independently authorized
 access. For covered calls there is at most a two-second wait from arrival. An
 interactive caller then gets a fresh card; an unattended caller gets
 `grant_revocations_pending` with class `transient`. No credential, token or
-signature is released through the gated grant. Consumer list and watch views
-show only the items and operations still authorized without gated grants. After
+signature is released through the gated grant. `credential.list_scoped` and
+`auth.watch_scoped` answer the same when the caller has a gated `read` or `list`
+grant, and so do `bot_grants.active` and `bot_grants.watch`: a consumer would take
+what is missing from a shorter list for removed. An open watch stays quiet. After
 first drain a later outage on that same account does not suspend access; a
 different authenticated account closes the barrier and needs its own fresh
 drain, even on a return to a previously used account. This barrier does not

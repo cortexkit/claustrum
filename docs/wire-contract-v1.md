@@ -1032,6 +1032,12 @@ operation; record-level refusals such as `kind_not_signable` still apply after c
 `grants == grant_tuples.length`. `view` is the deterministic SHA-256 validator over the
 returned rows and tuples; changes outside the caller's visibility do not move it.
 
+The list is never shortened for a passing reason. After a start, and after a change of the
+bus account, the vault doesn't know yet which permissions were removed in the meantime. If
+a `read` or `list` permission of the caller has to wait for that, the call waits up to
+2 seconds and then answers `grant_revocations_pending` (transient): keep the rows you have,
+and ask again. Permissions from the command line and declared grants never wait.
+
 `org_id` is also an optional top-level string on local API-key rows with read or list
 coverage. It is omitted when unknown, not returned as null. It identifies the provider
 organization, not the credential's account, and does not change `account_id`.
@@ -2739,6 +2745,8 @@ route channel and binding epoch. Each notice is sheddable (`ADMISSION=2`):
 - Committed store writes wake recomputation off the async reactor. Bursts coalesce
   over about 250 ms; a notice is sent only if this caller's `view` or `keys` changed.
   Losing grants yields the smaller (possibly empty) view, not an ending.
+- While `credential.list_scoped` would answer `grant_revocations_pending`, a new watch is
+  refused with it, without waiting, and an open one sends nothing.
 
 An unauthorized open, or an open beyond the cap, gets the same `RESPONSE` body as
 an unauthorized `credential.list_scoped`:
@@ -8711,6 +8719,13 @@ write; expiry of one contributing row does not change it if another still
 covers the same binding and repository. Two snapshots at the same grants-mode
 generation have the same bindings.
 
+After a start, and after a change of the bus account, the vault doesn't know yet which
+permissions were removed in the meantime. While that would leave out a grant,
+`bot_grants.active` waits up to 2 seconds and then answers `grant_revocations_pending`
+(transient), and so does a new `bot_grants.watch`, without waiting. An open watch sends
+nothing until the bindings are complete again. Keep the bindings you have, and ask again.
+Changes made in that time advance the generation together, at most once.
+
 A watch body is exactly `{mode, generation, kind: "changed", epoch, seq}`.
 Sequence 1 is the opening snapshot. Re-read `bot_grants.active` to get bindings;
 later notices carry no bindings. In grants mode Service Connections routes bot
@@ -10462,6 +10477,10 @@ fields with the wrong type return `invalid_params`.
 | `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 139,720 characters. Delivery is at least once. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
 | `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
+
+After its secrets switch the vault holds approved secret permissions back until it
+has a `fleet.records_caught_up` newer than the switch. It asks for one with
+`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
 
 Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to
 continue, even across a process restart. An absent `next_cursor` ends the scan;

@@ -1161,7 +1161,7 @@ impl EncryptedStore {
                     Some(&principal_id),
                     schema_version,
                 )?;
-                let saved_view_narrowed = if closed_at_snapshot || self.grant_revoke_barrier().is_closed() {
+                let revocations_pending = if closed_at_snapshot || self.grant_revoke_barrier().is_closed() {
                     grant_revoke_barrier::partition_read_grants(
                         conn, (principal_kind, &principal_id), schema_version, &mut grants,
                     )?.iter().any(|grant| matches!(grant.operation, GrantOperation::Read | GrantOperation::List))
@@ -1449,7 +1449,7 @@ impl EncryptedStore {
                     BTreeMap::new()
                 };
                 Ok(Some(ScopedInventorySnapshot {
-                    saved_view_narrowed,
+                    revocations_pending,
                     principal_id,
                     list: ScopedListSnapshot { rows, grants },
                     key_versions: keys,

@@ -3319,9 +3319,9 @@ async fn serve_read_request_inner(
             )
             .await?
             {
-                secret_use::UseAnswer::Reply(reply)
-                    if method == "secret.use" && reply["status"] == "approval_required" =>
-                {
+                secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required" => {
+                    // The sender of permission cards sleeps without a timer while no card is
+                    // open, so every method that can file one has to wake it.
                     routes.access_card_wake().notify_one();
                     wrap_result(reply)
                 }
@@ -3586,8 +3586,18 @@ async fn serve_read_request_inner(
         }
         OP_LIST_SCOPED => match serde_json::from_value::<ListScopedParams>(request.params) {
             Ok(params) => {
-                let surface = Arc::clone(surface);
-                match blocking_task(move || surface.list_scoped(&caller, &params)).await? {
+                let request = Arc::new((caller, params));
+                let answer = grant_deadline
+                    .recheck(
+                        barrier,
+                        || {
+                            let (surface, request) = (Arc::clone(surface), Arc::clone(&request));
+                            blocking_task(move || surface.list_scoped(&request.0, &request.1))
+                        },
+                        |answer| matches!(answer, Ok(Err(GrantRevocationsPending))),
+                    )
+                    .await?;
+                match answer {
                     Ok(result) => wrap_result(result),
                     Err(code) => wrap_result(json!({
                         "error": read_surface::ErrorBody { code, class: code.class() }

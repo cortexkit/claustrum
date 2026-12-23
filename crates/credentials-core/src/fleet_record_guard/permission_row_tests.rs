@@ -589,7 +589,8 @@ async fn permission_revoke_received_after_grant_window_retries_without_narrowing
         guard.recheck_work(&store, later).unwrap(),
         RecheckWork {
             retry: true,
-            next_deadline_ms: None
+            next_deadline_ms: None,
+            awaiting_catch_up: false
         }
     );
     assert_eq!(

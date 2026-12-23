@@ -76,14 +76,27 @@ impl Rig {
     }
 
     fn read_at(&self, text: &ApproverText, now: u64) -> Result<SignableText, TextNotSignable> {
+        self.read_named(text, now, &|_| None)
+    }
+
+    fn read_named(
+        &self,
+        text: &ApproverText,
+        now: u64,
+        fonso_name: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<SignableText, TextNotSignable> {
         self.store
             .read_approver_text(
-                MACHINE,
-                &self.fingerprint,
+                &Reader {
+                    machine: MACHINE,
+                    fingerprint: &self.fingerprint,
+                    now_ms: now,
+                    local_time: &texts::local_time,
+                    fonso_name,
+                },
                 text.input.clone(),
                 &text.statements,
                 text.payload.as_deref(),
-                now,
             )
             .unwrap()
     }
@@ -138,10 +151,97 @@ fn approver_text_questions_for_every_kind() {
         .into_iter()
         .map(|(name, text)| (name, rig.question(&text)))
         .collect();
-    for (name, question) in &asked {
-        assert!(question.chars().count() <= 200, "{name}");
-        println!("(\"{name}\", {question:?}),");
-    }
+    assert_eq!(
+        asked,
+        [
+            (
+                "permission-bot",
+                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/demo until you remove it. Allowed: Change, Read, Send",
+            ),
+            (
+                "permission-keep",
+                "Let Fonso agent_4444444444444444 keep using the bot github_app:20418 in example-org/demo until you remove it. Allowed: Change, Read, Send",
+            ),
+            (
+                "permission-secret-until",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud until 14 Dec 2023, 23:13.",
+            ),
+            (
+                "permission-automation-secret",
+                "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it.",
+            ),
+            (
+                "permission-bundle",
+                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/repo-01 until you remove it, and 38 more. 39 permissions, listed in Alfonso.",
+            ),
+            (
+                "secret-once",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud once.",
+            ),
+            (
+                "secret-hour",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud for an hour.",
+            ),
+            (
+                "secret-several-hosts",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud, dns.hetzner.com until you remove it.",
+            ),
+            (
+                "local-sudo",
+                "Allow Fonso agent_4444444444444444 to run apt upgrade with sudo as root once.",
+            ),
+            (
+                "local-ssh",
+                "Allow Fonso agent_4444444444444444 to sign in to deploy@server.example.org port 22 with the SSH key signing:deploy once.",
+            ),
+            (
+                "automation-secret",
+                "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud.",
+            ),
+            (
+                "automation-sign-in",
+                "Allow the automation daily-report (version 7) to use the sign-in tokenkey:appstoreconnect:release at api.appstoreconnect.apple.com/v1/apps.",
+            ),
+            (
+                "automation-new-sign-in",
+                "Allow the automation daily-report (version 7) to use the new sign-in for appstoreconnect at api.appstoreconnect.apple.com/v1/apps.",
+            ),
+            (
+                "automation-three-items",
+                "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud, and 2 more. 3 requests, listed in Alfonso.",
+            ),
+            (
+                "secret-delete",
+                "Delete the secret hetzner.",
+            ),
+            (
+                "secret-delete-everywhere",
+                "Delete the secret hetzner on all your computers.",
+            ),
+            (
+                "bot-repository",
+                "Allow Fonso agent_4444444444444444 to use the bot example-bot in example-org/demo until you remove it. Allowed: contents write, metadata read",
+            ),
+            (
+                "plugin-connect",
+                "Connect the plugin sample-plugin and give it read access to apikey:openai until you remove it, and 1 more. 2 permissions, listed in Alfonso.",
+            ),
+            (
+                "plugin-more-access",
+                "Give the plugin sample-plugin read access to apikey:openai until you remove it.",
+            ),
+            (
+                "one-time-action",
+                "Allow Fonso agent_4444444444444444 to do pull_request.merge once in example-org/demo on api.github.com as the bot example-bot. number: 12",
+            ),
+            (
+                "recovery-passkey",
+                "Make a recovery file that your passkey opens, for the recovery key 0123456789abcdef.",
+            ),
+        ]
+        .map(|(name, question)| (name, question.to_owned()))
+    );
+    assert!(asked.iter().all(|(_, text)| text.chars().count() <= 200));
 }
 
 /// Every change of what is allowed gives another question.
@@ -341,9 +441,7 @@ fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
     distinct("bot repository", manifests);
 
     let base = texts::added_access_statement();
-    let grant = |selector: &str, operation: &str| {
-        json!([{"selector_kind":"exact","selector":selector,"operation":operation}])
-    };
+    let grant = |selector: &str, operation: &str| json!([{"selector_kind":"exact","selector":selector,"operation":operation}]);
     let mut accesses = vec![
         rig.question(&texts::access(fp, &base)),
         rig.question(&texts::access(fp, &texts::plugin_statement())),
@@ -385,6 +483,35 @@ fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
     );
 }
 
+/// Every question that names a Fonso shows the looked-up name beside the end of its id, and
+/// the signed bytes stay what they were.
+#[test]
+fn approver_text_names_the_fonso_and_keeps_the_end_of_its_id() {
+    let rig = Rig::new("approver-fonso-names");
+    let asked = std::cell::RefCell::new(BTreeSet::new());
+    for (kind, text) in texts::every_kind(&rig.fingerprint) {
+        let plain = rig.question(&text);
+        let named = rig
+            .read_named(&text, NOW as u64, &|id| {
+                asked.borrow_mut().insert(id.to_owned());
+                Some("Cedar".into())
+            })
+            .unwrap();
+        assert_eq!(named.input(), text.input, "{kind}");
+        assert_eq!(
+            named.question(),
+            plain.replace(&format!("Fonso {AGENT}"), "Cedar (agent …4444)"),
+            "{kind}"
+        );
+        // A name that isn't fit for the question gives the question without a name.
+        for bad in ["Cedar\nOak".to_owned(), "n".repeat(41), "Oak) once".into()] {
+            let read = rig.read_named(&text, NOW as u64, &|_| Some(bad.clone()));
+            assert_eq!(read.unwrap().question(), plain, "{kind} {bad:?}");
+        }
+    }
+    assert_eq!(asked.into_inner(), BTreeSet::from([AGENT.to_owned()]));
+}
+
 /// A name too long for the line is cut, but two different names never read the same.
 #[test]
 fn approver_text_long_names_stay_apart_and_unreadable_ones_are_refused() {
@@ -408,7 +535,7 @@ fn approver_text_long_names_stay_apart_and_unreadable_ones_are_refused() {
     let (one, two) = (ask(&long("1")).unwrap(), ask(&long("2")).unwrap());
     assert_ne!(one, two);
     for question in [&one, &two] {
-        assert_eq!(question.chars().count(), 200);
+        assert_eq!(question.chars().count(), 200, "{question}");
         assert!(question.contains("aaaa") && question.contains("zzzz"));
         assert!(question.ends_with(" for api.hetzner.cloud once."));
     }
@@ -458,14 +585,10 @@ fn approver_text_refuses_wrong_digests_keys_and_statement_kinds() {
         // Another statement of the same kind, whose digest the envelope doesn't hold.
         let mut other = text.clone();
         let mut statement: Value = serde_json::from_slice(&other.statements[0]).unwrap();
-        let time = [
-            "request_expires_at_ms",
-            "expires_at_ms",
-            "deliver_until_ms",
-        ]
-        .into_iter()
-        .find(|member| statement.get(member).is_some())
-        .unwrap();
+        let time = ["request_expires_at_ms", "expires_at_ms", "deliver_until_ms"]
+            .into_iter()
+            .find(|member| statement.get(member).is_some())
+            .unwrap();
         statement[time] = json!(statement[time].as_i64().unwrap() + 1);
         other.statements[0] = texts::jcs(&statement);
         rig.refuses(&other, name);
@@ -495,7 +618,11 @@ fn approver_text_refuses_wrong_digests_keys_and_statement_kinds() {
             name,
         );
         input.as_object_mut().unwrap().remove("extra");
-        let tag = if input.get("v").is_some() { "v" } else { "kind" };
+        let tag = if input.get("v").is_some() {
+            "v"
+        } else {
+            "kind"
+        };
         input[tag] = json!(input[tag].as_str().unwrap().replace("/v1", "/v9"));
         rig.refuses(
             &ApproverText {
@@ -595,18 +722,30 @@ fn approver_text_refuses_a_statement_the_vault_would_not_write() {
         let text = texts::secret_envelope(fp, vec![texts::jcs(&statement)], decision, duration);
         rig.refuses(&text, why);
     }
-    let duplicate = String::from_utf8(usual.clone())
-        .unwrap()
-        .replacen('{', "{\"coverage\":\"agent_and_workers\",", 1);
+    let duplicate = String::from_utf8(usual.clone()).unwrap().replacen(
+        '{',
+        "{\"coverage\":\"agent_and_workers\",",
+        1,
+    );
     rig.refuses(
         &texts::secret_envelope(fp, vec![duplicate.into_bytes()], "allow", "once"),
         "duplicate member",
     );
 
     for (why, statement, decision, duration) in [
-        ("delete as allow", texts::delete_statement(1, false), "allow", "once"),
+        (
+            "delete as allow",
+            texts::delete_statement(1, false),
+            "allow",
+            "once",
+        ),
         ("allow as delete", usual.clone(), "delete", "none"),
-        ("duration the card did not offer", usual.clone(), "allow", "version"),
+        (
+            "duration the card did not offer",
+            usual.clone(),
+            "allow",
+            "version",
+        ),
         (
             "fleet card for an hour",
             texts::fleet_use_statement(1, &texts::web_call(Some(AGENT)), &api),
@@ -722,6 +861,14 @@ fn approver_text_refuses_an_approval_stored_up_for_later() {
 #[test]
 fn approver_text_reads_a_real_plugin_statement() {
     let rig = Rig::new("approver-real-access");
+    rig.store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (name, value, updated_at_ms) VALUES (?1, 'true', 0)",
+                [crate::store::store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING],
+            )
+        })
+        .unwrap();
     let op: crate::AdminOpBody = serde_json::from_value(json!({
         "op":"admin.grant_create_v2", "v":2, "principal_kind":"reserved",
         "principal_id":"sample-module", "selector_kind":"exact", "selector":"apikey:openai",
@@ -918,7 +1065,7 @@ fn approver_key_is_made_once_and_audited_once_per_change() {
     assert_eq!(rig.store.fleet_desktop_key().unwrap(), None);
     assert_eq!(
         rig.store.approver_key_withdrawals().unwrap(),
-        [rig.fingerprint.clone()]
+        std::slice::from_ref(&rig.fingerprint)
     );
     let hash = Some(rig.fingerprint.clone());
     assert_eq!(
@@ -936,7 +1083,11 @@ fn approver_key_is_made_once_and_audited_once_per_change() {
 
 #[test]
 fn approver_key_and_its_audit_row_commit_together() {
-    for op in ["approver_key_create", "approver_key_sign", "approver_key_delete"] {
+    for op in [
+        "approver_key_create",
+        "approver_key_sign",
+        "approver_key_delete",
+    ] {
         let rig = Rig::new(&format!("approver-atomic-{op}"));
         if op == "approver_key_create" {
             rig.store.delete_approver_key(20).unwrap();
@@ -1127,7 +1278,9 @@ fn approver_key_shows_in_no_inventory_and_no_other_table() {
                 while let Some(row) = rows.next()? {
                     for column in 0..width {
                         use rusqlite::types::ValueRef;
-                        if let ValueRef::Blob(bytes) | ValueRef::Text(bytes) = row.get_ref(column)? {
+                        if let ValueRef::Blob(bytes) | ValueRef::Text(bytes) =
+                            row.get_ref(column)?
+                        {
                             if bytes == envelope || bytes.windows(32).any(|w| w == SCALAR) {
                                 return Ok(true);
                             }

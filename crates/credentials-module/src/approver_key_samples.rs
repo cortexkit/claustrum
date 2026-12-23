@@ -82,12 +82,7 @@ async fn approver_key_pins_producer_samples() {
         .await;
     rig.devices.lock().unwrap().refuse = None;
     record
-        .call(
-            &mut rig,
-            "status-after-a-refused-create",
-            STATUS,
-            empty(),
-        )
+        .call(&mut rig, "status-after-a-refused-create", STATUS, empty())
         .await;
 
     let created = record.call(&mut rig, "create", CREATE, empty()).await;
@@ -100,6 +95,19 @@ async fn approver_key_pins_producer_samples() {
     let fp = fingerprint(&public_key);
 
     let kinds = texts::every_kind(&fp);
+    // Neither the vault nor Agents and Projects knows a name yet.
+    let known = rig.fonsos.lock().unwrap().reply.clone();
+    rig.fonsos.lock().unwrap().reply = Ok(fonso_list(&[]));
+    record
+        .call(
+            &mut rig,
+            "sign-permission-bot-without-names",
+            SIGN,
+            params(&kinds[0].1),
+        )
+        .await;
+    rig.fonsos.lock().unwrap().reply = known;
+    rig.add_bot();
     for (name, text) in &kinds {
         let body = record
             .call(&mut rig, &format!("sign-{name}"), SIGN, params(text))
@@ -202,7 +210,12 @@ async fn record_sign_refusals(
         record.call(rig, case, SIGN, params(&text)).await;
     }
     record
-        .call(rig, "refused-sign-invalid-params", SIGN, json!({"input_b64url":"AA"}))
+        .call(
+            rig,
+            "refused-sign-invalid-params",
+            SIGN,
+            json!({"input_b64url":"AA"}),
+        )
         .await;
 
     let placeless = {

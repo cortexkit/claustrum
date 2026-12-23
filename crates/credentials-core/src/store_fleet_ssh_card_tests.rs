@@ -573,7 +573,7 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
 #[test]
 fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
     use crate::store::{
-        approver_key::NewApproverKey,
+        approver_key::{NewApproverKey, Reader},
         fleet_records::{DesktopKeyChange, LocalDeviceObservation},
     };
     let (_root, store) = setup("fleet-ssh-vault-key", SSH_MACHINE);
@@ -612,12 +612,16 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
     let answer = envelope(&request, &statement, "once", &held.fingerprint);
     let text = store
         .read_approver_text(
-            SSH_MACHINE,
-            &held.fingerprint,
+            &Reader {
+                machine: SSH_MACHINE,
+                fingerprint: &held.fingerprint,
+                now_ms: NOW as u64,
+                local_time: &crate::test_support::approver_texts::local_time,
+                fonso_name: &|_| None,
+            },
             answer.clone(),
             &[statement],
             None,
-            NOW as u64,
         )
         .unwrap()
         .unwrap();
@@ -627,7 +631,10 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
         "{}",
         text.question()
     );
-    let signature = store.sign_approver_text(SSH_MACHINE, text).unwrap().unwrap();
+    let signature = store
+        .sign_approver_text(SSH_MACHINE, text)
+        .unwrap()
+        .unwrap();
     feed(&store, signed_record("card-1", &answer, &signature));
     store.settle_fleet_card_answers(&keys, NOW).unwrap();
     assert_eq!(once_grants(&store), 1);

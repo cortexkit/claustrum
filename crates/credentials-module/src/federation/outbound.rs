@@ -109,7 +109,7 @@ impl RegistrationClaims {
     }
 
     /// Take over what the service announced when it accepted this connection.
-    pub(crate) fn note_capabilities(&self, announced: &[String]) {
+    pub fn note_capabilities(&self, announced: &[String]) {
         let asks_here = announced
             .iter()
             .any(|capability| capability == crate::desktop_confirm::ANSWER_AT_CAPABILITY);

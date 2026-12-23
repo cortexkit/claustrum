@@ -18,6 +18,8 @@ use crate::{
 
 mod keybook;
 mod lifecycle;
+#[cfg(test)]
+pub(crate) use lifecycle::Stub;
 pub(crate) use lifecycle::{Callosum, Carrier, Ticket, RETRY_INTERVAL};
 
 #[cfg(test)]

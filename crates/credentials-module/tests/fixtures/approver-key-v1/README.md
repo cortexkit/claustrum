@@ -17,7 +17,9 @@ Each entry of `cases` has:
 - `case`: its name.
 - `caller` and `request`: who called, and the exact `method` and `params`.
 - `question`: the exact text the person saw in "Verify it's you", or `null` when nobody was
-  asked.
+  asked. The vault shows a Fonso's name with the end of its id when Agents and Projects knows
+  the name, a bot's name when the vault knows it, and times in this computer's time zone (one
+  hour ahead of UTC in the samples). Names never change what is signed.
 - `answer`: what the CortexKit service told the vault about the answer. It is not part of the
   reply, and Alfonso never sees it.
 - `connected_devices_calls`: what the vault asked of Connected Devices. It is not part of the
@@ -32,7 +34,7 @@ Each entry of `cases` has:
 | `status-*` | `held` only while Connected Devices and the vault list the key as this computer's. |
 | `create`, `create-again` | The same key both times. The vault registers it each time, which repairs a first try that broke off. |
 | `refused-create-*` | `approver_registration_unavailable` may be tried again. `approver_registration_refused` names the key that is registered instead, when there is one. |
-| `sign-permission-*` | Permission records: `statements_b64url` holds the record and `payload_b64url` its grant payload. `sign-permission-bundle` has 39 permissions. |
+| `sign-permission-*` | Permission records: `statements_b64url` holds the record and `payload_b64url` its grant payload. `sign-permission-bundle` has 39 permissions. In `sign-permission-bot-without-names` nobody knows the names, so the question shows the ids. |
 | `sign-secret-*`, `sign-local-*`, `sign-automation-*` | `ck-secret-use-envelope/v1` with its statements. `sign-automation-three-items` answers three requests with one envelope. |
 | `sign-bot-repository`, `sign-plugin-*`, `sign-one-time-action`, `sign-recovery-passkey` | The envelopes about one request. |
 | `refused-sign-*` | Every refusal of `approver.sign`. `question` shows which ones come before anybody is asked. |

@@ -10306,9 +10306,20 @@ clock, and a name that can't be shown as it is. `fleet-revoke/v1`,
 `fleet-setting/v1` and `ck-config-consent-local/v1` are not signable.
 
 **The question** is one line of at most 200 characters. It names who is allowed
-what, where and for how long. A long name is cut in the middle and carries a code
-of the whole name. For several permissions or requests it names the first one and
-the number.
+what, where and for how long, with times in this computer's time zone. For
+several permissions or requests it names the first one and the number. When the
+line is too long, the list of what an action covers gives way first, then a
+destination, then a name; the action and the duration never do. A cut name or
+destination carries a code of the whole one.
+
+A Fonso is shown by its name and the last four characters of its id, "Cedar
+(agent …4444)", and a bot by the name the vault stores for its App. The vault
+asks Agents and Projects (`agent.fleet_identity`) for the Fonso's name for at most
+two seconds. It shows the whole id instead when there is no answer, when the id
+isn't listed, when another Fonso has the same name and ending, or when the name
+has more than 40 characters or anything but letters, digits, spaces, `-` and `_`,
+or a word that could be read as part of the sentence, such as "to" or "once". A
+name never changes what is signed, and a failed lookup never stops a signature.
 
 **The answer.** The question goes to the CortexKit service with
 `"answer_at":"this_computer"`, so no phone and no other computer can answer it,

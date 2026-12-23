@@ -5,11 +5,11 @@ use std::{
 };
 
 use credentials_core::{
+    store::{GrantOperation, SelectorKind},
     test_support::{
         approver_texts::{self as texts, ApproverText, FLEET, MACHINE, MEMBER, NOW},
         TestTempDir,
     },
-    store::{GrantOperation, SelectorKind},
     AuditEntry, CredentialKind, EncryptedStore, VaultRecord,
 };
 use serde_json::{json, Value};
@@ -107,6 +107,21 @@ fn fingerprint(bytes: &[u8]) -> String {
     credentials_core::agent_policy::policy_sha256(bytes)
 }
 
+/// Agents and Projects' list of Fonsos.
+struct Fonsos {
+    reply: Result<Value, OutboundError>,
+    after: Duration,
+    calls: usize,
+}
+
+fn fonso_list(rows: &[(&str, &str)]) -> Value {
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(id, name)| json!({"agentId":id, "displayName":name, "role":"head"}))
+        .collect();
+    json!({"agents": rows, "generation": 6, "unchanged": false})
+}
+
 /// The CortexKit service, which puts a question to the person.
 struct Service {
     asked: Mutex<Vec<Value>>,
@@ -168,6 +183,7 @@ struct Rig {
     egress: Egress,
     replies: mpsc::Receiver<Frame>,
     devices: Arc<Mutex<Devices>>,
+    fonsos: Arc<Mutex<Fonsos>>,
     service: Arc<Service>,
     db: std::path::PathBuf,
     _root: TestTempDir,
@@ -176,9 +192,8 @@ struct Rig {
 impl Rig {
     fn new(seed: u8) -> Self {
         let rig = Self::without_service(seed);
-        rig.admin.attach_desktop_confirmation(
-            Arc::clone(&rig.service) as Arc<dyn OperatorConfirmation>
-        );
+        rig.admin
+            .attach_desktop_confirmation(Arc::clone(&rig.service) as Arc<dyn OperatorConfirmation>);
         rig
     }
 
@@ -209,6 +224,31 @@ impl Rig {
                 Box::pin(std::future::ready(reply))
             }))
             .is_ok());
+        let fonsos = Arc::new(Mutex::new(Fonsos {
+            reply: Ok(fonso_list(&[
+                ("agent_0000000000000001", "Ada"),
+                (texts::AGENT, "Cedar"),
+                ("agent_5555555555555555", "Oak"),
+            ])),
+            after: Duration::ZERO,
+            calls: 0,
+        }));
+        let names = Arc::clone(&fonsos);
+        assert!(surface
+            .approver_key
+            .fonsos
+            .set(Arc::new(move |call| {
+                let expected = json!({"method":"agent.fleet_identity", "params":{}});
+                assert_eq!(call.request, expected);
+                let mut names = names.lock().unwrap();
+                names.calls += 1;
+                let (reply, after) = (names.reply.clone(), names.after);
+                Box::pin(async move {
+                    tokio::time::sleep(after).await;
+                    reply
+                })
+            }))
+            .is_ok());
         let service = Arc::new(Service {
             asked: Mutex::default(),
             reply: Mutex::new(yes_here()),
@@ -224,6 +264,7 @@ impl Rig {
             egress: Egress { control, route },
             replies,
             devices,
+            fonsos,
             service,
             db,
             _root,
@@ -277,9 +318,8 @@ impl Rig {
             ),
             (CALLOSUM, reserved("callosum"), String::new(), None, None),
         ] {
-            self.admin.record_connector_bind(
-                channel, 1, principal, &harness, app, scope, None, None,
-            );
+            self.admin
+                .record_connector_bind(channel, 1, principal, &harness, app, scope, None, None);
             self.routes.install(channel, 1);
         }
     }
@@ -349,6 +389,25 @@ impl Rig {
 
     fn answer_with(&self, reply: Value) {
         *self.service.reply.lock().unwrap() = reply;
+    }
+
+    /// The vault holds the App that the texts call 20418, by its name.
+    fn add_bot(&self) {
+        self.store
+            .create(
+                "github_app:cedar-alfonso",
+                &VaultRecord::new_static(CredentialKind::SigningKey, "test", vec![8; 32], None),
+            )
+            .unwrap();
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET github_app_id = '20418', github_app_agent = ?1,
+                    github_app_slug = 'cedar-alfonso', github_app_created_at_ms = 0
+                 WHERE credential_id = 'github_app:cedar-alfonso'",
+                [texts::AGENT],
+            )
+            .unwrap();
     }
 
     fn hold(&self) -> mpsc::UnboundedReceiver<Held> {
@@ -448,7 +507,10 @@ async fn approver_parameters_are_closed() {
         (SIGN, with("payload_b64url", Value::Null)),
         (SIGN, with("input_b64url", json!("not base64!"))),
         (SIGN, with("statements_b64url", json!([]))),
-        (SIGN, with("statements_b64url", json!(vec![one.clone(); 17]))),
+        (
+            SIGN,
+            with("statements_b64url", json!(vec![one.clone(); 17])),
+        ),
     ] {
         let (kind, body) = rig.call_on(DESKTOP, method, params.clone()).await;
         assert_eq!(kind, FrameType::Error, "{method} {params}");
@@ -539,22 +601,12 @@ async fn approver_signs_only_what_a_person_confirmed_at_this_computer() {
     rig.answer_with(yes_here());
     let reply = rig.sign(&text).await;
     verified(&reply, &text.input, &public_key);
-    let question = rig
-        .store
-        .read_approver_text(
-            MACHINE,
-            &fingerprint(&public_key),
-            text.input.clone(),
-            &text.statements,
-            text.payload.as_deref(),
-            NOW as u64,
-        )
-        .unwrap()
-        .unwrap();
+    let question = "Allow Cedar (agent …4444) to use the bot github_app:20418 in \
+        example-org/demo until you remove it. Allowed: Change, Read, Send";
     assert_eq!(
         rig.asked(),
         [json!({
-            "op":"operator.confirm", "summary":question.question(), "route_channel":DESKTOP,
+            "op":"operator.confirm", "summary":question, "route_channel":DESKTOP,
             "route_epoch":1, "answer_at":"this_computer",
         })]
     );
@@ -621,10 +673,7 @@ async fn approver_question_crosses_the_control_connection_with_its_place() {
     control.note_capabilities(&["operator-confirm-answer-at/v1".to_owned()]);
     let phone = json!({"op":"operator.confirm", "outcome":"confirmed",
         "answered_at":"paired_device", "interactive":true});
-    for (reply, expected) in [
-        (yes_here(), Ok(())),
-        (phone, Err(HereRefusal::Unavailable)),
-    ] {
+    for (reply, expected) in [(yes_here(), Ok(())), (phone, Err(HereRefusal::Unavailable))] {
         let ask = confirm_here(
             Some(&control),
             OperatorConfirmRequest::new("Allow it?", DESKTOP, 1),
@@ -799,6 +848,80 @@ async fn approver_refuses_texts_before_any_question() {
     assert!(rig.signatures().is_empty());
 }
 
+/// A name comes from the row with this Fonso's id, or not at all.
+#[tokio::test]
+async fn approver_question_names_the_right_fonso_or_none() {
+    let mut rig = Rig::new(121);
+    let text = texts::permission(&fingerprint(&rig.create().await), texts::one_bot());
+    let whole = format!("Allow Fonso {} to use ", texts::AGENT);
+    let named = "Allow Cedar (agent …4444) to use ".to_owned();
+    let twin = "agent_9999999999994444";
+    let mut damaged = fonso_list(&[(texts::AGENT, "Cedar")]);
+    damaged["agents"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!(7));
+    let unavailable = || Err(OutboundError::Unavailable("no reply".into()));
+    for (reply, start) in [
+        (
+            Ok(fonso_list(&[(twin, "Oak"), (texts::AGENT, "Cedar")])),
+            &named,
+        ),
+        (Ok(damaged), &named),
+        // Only others are known.
+        (Ok(fonso_list(&[(twin, "Oak")])), &whole),
+        // The name and the end of the id would fit both.
+        (
+            Ok(fonso_list(&[(texts::AGENT, "Cedar"), (twin, "Cedar")])),
+            &whole,
+        ),
+        (Ok(fonso_list(&[(texts::AGENT, "Cedar\nOak")])), &whole),
+        (Ok(fonso_list(&[(texts::AGENT, &"n".repeat(41))])), &whole),
+        (Ok(json!({"unchanged":true})), &whole),
+        (unavailable(), &whole),
+    ] {
+        rig.fonsos.lock().unwrap().reply = reply.clone();
+        let signed = rig.sign(&text).await;
+        assert!(signed.get("signature_b64url").is_some(), "{reply:?}");
+        let asked = rig.asked();
+        let question = asked[0]["summary"].as_str().unwrap();
+        assert!(question.starts_with(start.as_str()), "{question}");
+    }
+
+    // Nobody looks up a name for a text that names no Fonso, or that isn't signable.
+    rig.fonsos.lock().unwrap().calls = 0;
+    let fp = fingerprint(&rig.create().await);
+    rig.sign(&texts::passkey(&fp, MEMBER, "0123456789abcdef"))
+        .await;
+    rig.sign(&texts::permission(&"cd".repeat(32), texts::one_bot()))
+        .await;
+    assert_eq!(rig.fonsos.lock().unwrap().calls, 0);
+}
+
+/// The last moment at which a name still counts, and the first one at which it doesn't.
+#[tokio::test(start_paused = true)]
+async fn approver_question_waits_two_seconds_for_a_name_and_no_longer() {
+    let mut rig = Rig::new(122);
+    let public_key = rig.create().await;
+    let text = texts::permission(&fingerprint(&public_key), texts::one_bot());
+    let never = Duration::from_secs(1_000_000);
+    for (after, named) in [
+        (Duration::from_millis(1_999), true),
+        (Duration::from_millis(2_001), false),
+        (never, false),
+    ] {
+        rig.fonsos.lock().unwrap().after = after;
+        let started = tokio::time::Instant::now();
+        // The rig gives up on a reply after a minute of the paused clock.
+        let reply = rig.sign(&text).await;
+        verified(&reply, &text.input, &public_key);
+        assert!(started.elapsed() < Duration::from_secs(3), "{after:?}");
+        let asked = rig.asked();
+        let question = asked[0]["summary"].as_str().unwrap();
+        assert_eq!(question.starts_with("Allow Cedar "), named, "{question}");
+    }
+}
+
 // ---- making, registering, deleting -------------------------------------------------------
 
 #[tokio::test]
@@ -831,12 +954,7 @@ async fn approver_key_is_held_only_once_connected_devices_lists_it() {
         ),
     ] {
         rig.devices.lock().unwrap().refuse = Some(refuse.clone());
-        assert_eq!(
-            &rig.call(CREATE, json!({})).await,
-            expected,
-            "{}",
-            refuse.0
-        );
+        assert_eq!(&rig.call(CREATE, json!({})).await, expected, "{}", refuse.0);
         assert_eq!(rig.call(STATUS, json!({})).await, none);
         assert_eq!(
             rig.sign(&text).await,
@@ -1022,7 +1140,7 @@ async fn approver_key_deletion_repeats_the_withdrawal_until_it_gets_through() {
         rig.surface.approver_key.pass_completed.notified().await;
         assert_eq!(
             rig.store.approver_key_withdrawals().unwrap(),
-            [old.clone()]
+            std::slice::from_ref(&old)
         );
     }
     rig.devices.lock().unwrap().down = false;
@@ -1153,28 +1271,12 @@ async fn approver_signature_makes_the_guard_apply_a_permission() {
     let fp = fingerprint(&public_key);
     let now = callosum_fleet::now_ms();
     let text = texts::permission_at(&fp, texts::one_bot(), now);
-    rig.store
-        .create(
-            "github_app:example-bot",
-            &VaultRecord::new_static(CredentialKind::SigningKey, "test", vec![8; 32], None),
-        )
-        .unwrap();
-    rusqlite::Connection::open(&rig.db)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET github_app_id = '20418', github_app_agent = ?1,
-                github_app_slug = 'example-bot', github_app_created_at_ms = 0
-             WHERE credential_id = 'github_app:example-bot'",
-            [texts::AGENT],
-        )
-        .unwrap();
+    rig.add_bot();
     let reply = rig.sign(&text).await;
     let signature = verified(&reply, &text.input, &public_key);
     let (key, container) = texts::container(&text, &fp, &signature);
     let deliver = json!({"container_b64url":URL_SAFE_NO_PAD.encode(container)});
-    let (_, delivered) = rig
-        .call_on(CALLOSUM, "fleet.record_deliver", deliver)
-        .await;
+    let (_, delivered) = rig.call_on(CALLOSUM, "fleet.record_deliver", deliver).await;
     assert_eq!(delivered, wrap_result(json!({})));
     let answer = rig.store.fleet_held_record(&key).unwrap().unwrap().answer;
     assert_eq!(
@@ -1212,11 +1314,7 @@ impl tracing::Subscriber for Lines {
     fn event(&self, event: &tracing::Event<'_>) {
         struct Fields(String);
         impl tracing::field::Visit for Fields {
-            fn record_debug(
-                &mut self,
-                field: &tracing::field::Field,
-                value: &dyn std::fmt::Debug,
-            ) {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 self.0.push_str(&format!(" {field}={value:?}"));
             }
         }
@@ -1245,6 +1343,7 @@ async fn approver_log_lines_name_no_key_text_or_signature() {
         "hetzner".to_owned(),
         "example-org".to_owned(),
         "daily-report".to_owned(),
+        "Cedar".to_owned(),
     ];
     for (_, text) in texts::every_kind(&fp) {
         let params = params(&text);

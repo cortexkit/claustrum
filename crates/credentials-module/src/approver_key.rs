@@ -4,14 +4,19 @@
 //! answered "Verify it's you" at this computer. See the wire contract, "This computer's
 //! approval key in the vault".
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::MAX_ENVELOPE_ITEMS,
     federation::is_lower_hex_sha256,
     store::{
-        approver_key::{HeldApproverKey, NewApproverKey},
+        approver_key::{HeldApproverKey, NewApproverKey, Reader, SignableText},
         fleet_records::DesktopKeyChange,
     },
     StoreOpError,
@@ -26,7 +31,7 @@ use crate::{
     blocking_task,
     callosum_fleet::{self, Callosum},
     desktop_confirm::{confirm_here, HereRefusal},
-    federation::{OutboundClient, OutboundError},
+    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     invalid_params,
     operator_admission::{admitted_bind, valid_remove_summary, OperatorBind},
     route_result_frame, send_live_operator_frame, uniform_not_found, wrap_result, ModuleError,
@@ -44,6 +49,9 @@ pub(crate) const DELETE: &str = "approver.key_delete";
 
 const REGISTER: &str = "callosum.vault_approval_key_register";
 const REMOVE: &str = "callosum.vault_approval_key_remove";
+
+/// How long the question to the person may wait for the Fonso's name.
+const NAME_LOOKUP_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -74,6 +82,9 @@ pub(crate) struct Keeper {
     wake: Notify,
     #[cfg(test)]
     fixed_scalar: std::sync::OnceLock<[u8; 32]>,
+    /// Stands in for Agents and Projects.
+    #[cfg(test)]
+    fonsos: std::sync::OnceLock<callosum_fleet::Stub>,
     #[cfg(test)]
     pass_completed: Notify,
 }
@@ -375,24 +386,25 @@ async fn sign(
     let Some(machine) = machine(surface) else {
         return Ok(Err(Refusal::KeyMissing));
     };
-    let store = Arc::clone(surface.store());
-    let own_machine = machine.clone();
-    let text = blocking_task(move || {
-        store.read_approver_text(
-            &own_machine,
-            &key.fingerprint,
-            params.input,
-            &params.statements,
-            params.payload.as_deref(),
-            callosum_fleet::now_ms(),
-        )
-    })
-    .await?;
-    let text = match text {
-        Ok(Ok(text)) if valid_remove_summary(text.question()) => text,
-        Ok(_) => return Ok(Err(Refusal::NotSignable)),
-        Err(error) => return Ok(Err(error.into())),
+    let request = Arc::new(TextRequest {
+        machine: machine.clone(),
+        fingerprint: key.fingerprint,
+        params,
+    });
+    let mut text = match read_text(surface, &request, HashMap::new()).await? {
+        Ok(read) => read,
+        Err(refusal) => return Ok(Err(refusal)),
     };
+    if !text.fonsos.is_empty() {
+        let names = fonso_names(surface, admin.home().outbound(), &text.fonsos).await;
+        if !names.is_empty() {
+            text = match read_text(surface, &request, names).await? {
+                Ok(read) => read,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+        }
+    }
+    let text = text.text;
     // No `kind`: a named operation could be let through without a question.
     let question = OperatorConfirmRequest::new(text.question(), header.channel, header.epoch);
     if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, SIGN).await {
@@ -416,6 +428,115 @@ async fn sign(
         Ok(None) => Err(Refusal::KeyMissing),
         Err(error) => Err(error.into()),
     })
+}
+
+struct TextRequest {
+    machine: String,
+    fingerprint: String,
+    params: SignParams,
+}
+
+struct ReadText {
+    text: SignableText,
+    /// The ids of the Fonsos that the question names.
+    fonsos: BTreeSet<String>,
+}
+
+async fn read_text(
+    surface: &Arc<ReadSurface>,
+    request: &Arc<TextRequest>,
+    names: HashMap<String, String>,
+) -> Result<Result<ReadText, Refusal>, ModuleError> {
+    let surface = Arc::clone(surface);
+    let request = Arc::clone(request);
+    blocking_task(move || {
+        let fonsos = RefCell::new(BTreeSet::new());
+        let reader = Reader {
+            machine: &request.machine,
+            fingerprint: &request.fingerprint,
+            now_ms: callosum_fleet::now_ms(),
+            local_time: &local_time,
+            fonso_name: &|id| {
+                fonsos.borrow_mut().insert(id.to_owned());
+                names.get(id).cloned()
+            },
+        };
+        let read = surface.store().read_approver_text(
+            &reader,
+            request.params.input.clone(),
+            &request.params.statements,
+            request.params.payload.as_deref(),
+        );
+        match read {
+            Ok(Ok(text)) if valid_remove_summary(text.question()) => Ok(ReadText {
+                text,
+                fonsos: fonsos.into_inner(),
+            }),
+            Ok(_) => Err(Refusal::NotSignable),
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
+}
+
+/// In this computer's time zone, as the person's own clock shows it.
+fn local_time(at_ms: i64) -> Option<chrono::NaiveDateTime> {
+    // Recorded questions must not depend on where the tests run.
+    #[cfg(test)]
+    return credentials_core::test_support::approver_texts::local_time(at_ms);
+    #[cfg(not(test))]
+    chrono::DateTime::from_timestamp_millis(at_ms)
+        .map(|at| at.with_timezone(&chrono::Local).naive_local())
+}
+
+/// What Agents and Projects calls these Fonsos. A name only helps the person to recognise
+/// the Fonso, so no answer in time gives no names and never stops the signature.
+async fn fonso_names(
+    surface: &Arc<ReadSurface>,
+    client: Option<&OutboundClient>,
+    ids: &BTreeSet<String>,
+) -> HashMap<String, String> {
+    let reply = tokio::time::timeout(NAME_LOOKUP_LIMIT, ask_fonso_names(surface, client)).await;
+    let Ok(Some(reply)) = reply else {
+        return HashMap::new();
+    };
+    let rows: Vec<(&str, &str)> = reply["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row["agentId"].as_str()?, row["displayName"].as_str()?)))
+        .collect();
+    let end = |id: &str| id.chars().rev().take(4).collect::<String>();
+    ids.iter()
+        .filter_map(|id| {
+            let (_, name) = rows.iter().find(|(row, _)| row == id)?;
+            // The question shows a name and the end of an id. If another Fonso has both,
+            // only the whole id tells them apart.
+            let unique = !rows
+                .iter()
+                .any(|(other, called)| other != id && called == name && end(other) == end(id));
+            unique.then(|| (id.clone(), (*name).to_owned()))
+        })
+        .collect()
+}
+
+async fn ask_fonso_names(
+    #[allow(unused_variables)] surface: &ReadSurface,
+    client: Option<&OutboundClient>,
+) -> Option<Value> {
+    let call = RouteCall {
+        target: management_surface("entorhinal"),
+        prelude: None,
+        request: json!({"method": "agent.fleet_identity", "params": {}}),
+    };
+    #[cfg(test)]
+    if let Some(stub) = surface.approver_key.fonsos.get() {
+        return stub(call).await.ok();
+    }
+    client?
+        .call("entorhinal-approver-names", call, NAME_LOOKUP_LIMIT)
+        .await
+        .ok()
 }
 
 // ---- Connected Devices ----------------------------------------------------------------

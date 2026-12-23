@@ -38,6 +38,11 @@ pub struct ApproverText {
     pub payload: Option<Vec<u8>>,
 }
 
+/// This computer's clock in the fixtures: one hour ahead of UTC.
+pub fn local_time(at_ms: i64) -> Option<chrono::NaiveDateTime> {
+    chrono::DateTime::from_timestamp_millis(at_ms + 3_600_000).map(|at| at.naive_utc())
+}
+
 pub fn request_id(n: u8) -> String {
     format!("01HF7YAT00{n:016}")
 }

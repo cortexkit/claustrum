@@ -1,0 +1,1306 @@
+{
+  "cases": [
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 1
+      },
+      "name": "use-v1-api-key",
+      "sha256": "de3174feb14cf2e29ec73080df785ee615749d638cc81bed9aae48079d0cb81b",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0",
+      "v": "ck-secret-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://x.test"
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "site_login",
+          "name": "login"
+        },
+        "version": 1
+      },
+      "name": "use-v1-login",
+      "sha256": "0fb9543c8e2af25e267040b36989338bc08d14cf1e10810e769c78e697a5dd14",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJzaXRlX2xvZ2luIiwibmFtZSI6ImxvZ2luIn0sInVzZSI6eyJvcmlnaW4iOiJodHRwczovL3gudGVzdCJ9LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjEifQ",
+      "v": "ck-secret-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "query:api_key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": ""
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 1
+      },
+      "name": "use-v1-every-path",
+      "sha256": "938f679de366b13912cbd8ed6c80a5cc3a5fa21dab66f818658134e66513e4e4",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoicXVlcnk6YXBpX2tleSIsInBhdGhfcHJlZml4IjoiIn0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MSJ9",
+      "v": "ck-secret-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "agent_and_workers",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 1
+      },
+      "name": "use-v1-fonso-and-workers",
+      "sha256": "fc766c483f9bf75904b2416e5d30f5d340f613857655c1c8382f92bc61efa91e",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6ImFnZW50X2FuZF93b3JrZXJzIiwiZHVyYXRpb25zIjpbInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0",
+      "v": "ck-secret-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": null,
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 1,
+          "kind": "worker",
+          "owner": "reserved:prefrontal-core",
+          "reference": "W"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 1
+      },
+      "name": "use-v1-worker-without-fonso",
+      "sha256": "92c8076470290e8d21a3a704c8dd8122bfdfbd53d9d2589390d6de3296dd0bfa",
+      "statement_b64url": "eyJhZ2VudF9pZCI6bnVsbCwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwiaG91ciIsInNlc3Npb24iLCJwZXJtYW5lbnQiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzY29wZSI6eyJlcG9jaCI6MSwia2luZCI6IndvcmtlciIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiVyJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0",
+      "v": "ck-secret-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": "fed-computer:11111111111111111111111111111111",
+        "coverage": "scope",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 2
+      },
+      "name": "use-v2-asked-from-another-computer",
+      "sha256": "85857258154f6af8b1ea34a5f1bbe2517e9526952891fb45d8d659c72c564d0d",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwiaG91ciIsInNlc3Npb24iLCJwZXJtYW5lbnQiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7Imhvc3QiOiJ4LnRlc3QiLCJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MiJ9",
+      "v": "ck-secret-use-statement/v2"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": false,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "*.y.test",
+              "path_prefix": ""
+            },
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 3
+      },
+      "name": "use-v3-several-rules",
+      "sha256": "6186898ae052695067bb6dbb5194052032572ed8e374221d162482ddbdb0fc69",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwicnVsZXMiOlt7Imhvc3QiOiIqLnkudGVzdCIsInBhdGhfcHJlZml4IjoiIn0seyJob3N0IjoieC50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MyJ9",
+      "v": "ck-secret-use-statement/v3"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": "fed-computer:11111111111111111111111111111111",
+        "coverage": "scope",
+        "destination": {
+          "flat": false,
+          "kind": "api_key",
+          "location": "authorization_bearer",
+          "methods": null,
+          "rules": [
+            {
+              "host": "*.y.test",
+              "path_prefix": ""
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 3
+      },
+      "name": "use-v3-any-host-below-a-domain",
+      "sha256": "ffc8585706195e54d1e1976188d1784f04c851b289447fd7c2d1d334810383d6",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIiwiaG91ciIsInNlc3Npb24iLCJwZXJtYW5lbnQiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJydWxlcyI6W3siaG9zdCI6IioueS50ZXN0IiwicGF0aF9wcmVmaXgiOiIifV19LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjMifQ",
+      "v": "ck-secret-use-statement/v3"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://a.test",
+            "https://b.test"
+          ]
+        },
+        "durations": [
+          "once",
+          "hour",
+          "session",
+          "permanent"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "site_login",
+          "name": "login"
+        },
+        "version": 3
+      },
+      "name": "use-v3-several-origins",
+      "sha256": "55aaf9a81863b7285ab08ca9ee0d0897a65293d33f39f9bf28c79e250130aeb7",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJzaXRlX2xvZ2luIiwibmFtZSI6ImxvZ2luIn0sInVzZSI6eyJvcmlnaW5zIjpbImh0dHBzOi8vYS50ZXN0IiwiaHR0cHM6Ly9iLnRlc3QiXX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92MyJ9",
+      "v": "ck-secret-use-statement/v3"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "session"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 4
+      },
+      "name": "use-v4-api-key",
+      "sha256": "82fe838007cb40f4370e4410c2cf09878fbdb2178e87a4ef511d540bb36b0321",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJob3N0IjoieC50ZXN0IiwibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9LCJ2IjoiY2stc2VjcmV0LXVzZS1zdGF0ZW1lbnQvdjQifQ",
+      "v": "ck-secret-use-statement/v4"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "flat": false,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": null,
+          "rules": [
+            {
+              "host": "*.y.test",
+              "path_prefix": ""
+            },
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "once",
+          "session"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 4
+      },
+      "name": "use-v4-several-rules",
+      "sha256": "7f0f628aeeda214db0b92a6d1227055a4c723dd862f5406be4fff09f172a89f2",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IioueS50ZXN0IiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiJ4LnRlc3QiLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn1dfSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3Y0In0",
+      "v": "ck-secret-use-statement/v4"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "coverage": "scope",
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://x.test"
+          ]
+        },
+        "durations": [
+          "once",
+          "session"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "kind": "agent_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000001",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "site_login",
+          "name": "login"
+        },
+        "version": 4
+      },
+      "name": "use-v4-login",
+      "sha256": "21128b475e18ff656fa9347b700d19d2005805d57f810b06d33958add099ba8a",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6InNpdGVfbG9naW4iLCJuYW1lIjoibG9naW4ifSwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8veC50ZXN0In0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9",
+      "v": "ck-secret-use-statement/v4"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "command": "apt upgrade",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "local_program",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "program": {
+          "expects": "password prompt",
+          "kind": "sudo",
+          "purpose": "update packages",
+          "secret": {
+            "incarnation": "00000000000000000000000000000149",
+            "kind": "local_program",
+            "name": "sudo"
+          },
+          "undoable": "no",
+          "user": "root"
+        },
+        "request_id": "01HF7YAT000000000000000005",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "version": 1,
+        "workdir": "/home/alice"
+      },
+      "name": "local-v1-sudo",
+      "sha256": "3493464600e90e48e9458f167af772e6148f4974da067d100ec89cb62d0668c2",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoiYXB0IHVwZ3JhZGUiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6InBhc3N3b3JkIHByb21wdCIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInByb2dyYW0iOiJzdWRvIiwicHVycG9zZSI6InVwZGF0ZSBwYWNrYWdlcyIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ0YXJnZXQiOnsidXNlciI6InJvb3QifSwidW5kb2FibGUiOiJubyIsInVzZSI6InN1ZG9fcGFzc3dvcmQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjEiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ",
+      "v": "ck-secret-local-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "command": "ssh server",
+        "coverage": "scope",
+        "durations": [
+          "once",
+          "hour",
+          "session"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "local_program",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "program": {
+          "host": "x.test",
+          "key": {
+            "credential_id": "signing:agent:ssh",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "incarnation": "00000000000000000000000000000149"
+          },
+          "kind": "ssh",
+          "port": 22,
+          "user": "alice"
+        },
+        "request_id": "01HF7YAT000000000000000005",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "version": 1,
+        "workdir": "/home/alice"
+      },
+      "name": "local-v1-ssh-older-vault",
+      "sha256": "0fdfc07e4812be946ecc372bafe7f56cd99f0f287a76821eeca007839dc1b2bd",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoic3NoIHNlcnZlciIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSIsImhvdXIiLCJzZXNzaW9uIl0sImtleSI6eyJjcmVkZW50aWFsX2lkIjoic2lnbmluZzphZ2VudDpzc2giLCJmaW5nZXJwcmludCI6IlNIQTI1NjpBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSJ9LCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJwcm9ncmFtIjoic3NoIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDUiLCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwidGFyZ2V0Ijp7Imhvc3QiOiJ4LnRlc3QiLCJwb3J0IjoyMiwidXNlciI6ImFsaWNlIn0sInVzZSI6InNzaF9zaWduIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YxIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0",
+      "v": "ck-secret-local-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": "fed-computer:11111111111111111111111111111111",
+        "command": "ssh server",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "kind": "local_program",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "program": {
+          "host": "x.test",
+          "key": {
+            "credential_id": "signing:agent:ssh",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "incarnation": "00000000000000000000000000000149"
+          },
+          "kind": "ssh",
+          "port": 22,
+          "user": "alice"
+        },
+        "request_id": "01HF7YAT000000000000000005",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "version": 1,
+        "workdir": "/home/alice"
+      },
+      "name": "local-v1-ssh-asked-from-another-computer",
+      "sha256": "5fdc8958fb303fd3251aaf9d2e8f6292d20340de27bd4e538fac241ef0fe90fe",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiY29tbWFuZCI6InNzaCBzZXJ2ZXIiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwia2V5Ijp7ImNyZWRlbnRpYWxfaWQiOiJzaWduaW5nOmFnZW50OnNzaCIsImZpbmdlcnByaW50IjoiU0hBMjU2OkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5In0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInByb2dyYW0iOiJzc2giLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwNSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJ0YXJnZXQiOnsiaG9zdCI6IngudGVzdCIsInBvcnQiOjIyLCJ1c2VyIjoiYWxpY2UifSwidXNlIjoic3NoX3NpZ24iLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjEiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ",
+      "v": "ck-secret-local-use-statement/v1"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "command": "apt upgrade",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "kind": "local_program",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "program": {
+          "expects": "password prompt",
+          "kind": "sudo",
+          "purpose": "update packages",
+          "secret": {
+            "incarnation": "00000000000000000000000000000149",
+            "kind": "local_program",
+            "name": "sudo"
+          },
+          "undoable": "no",
+          "user": "root"
+        },
+        "request_id": "01HF7YAT000000000000000005",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "version": 2,
+        "workdir": "/home/alice"
+      },
+      "name": "local-v2-sudo",
+      "sha256": "c2bcecbca04e08aea34a71b0142ce53287dcf28d0e6f32a3c7ca42968fb64362",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoiYXB0IHVwZ3JhZGUiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6InBhc3N3b3JkIHByb21wdCIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJzdWRvIiwicHVycG9zZSI6InVwZGF0ZSBwYWNrYWdlcyIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ0YXJnZXQiOnsidXNlciI6InJvb3QifSwidW5kb2FibGUiOiJubyIsInVzZSI6InN1ZG9fcGFzc3dvcmQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ",
+      "v": "ck-secret-local-use-statement/v2"
+    },
+    {
+      "facts": {
+        "agent_id": "agent-A",
+        "asking_member_id": null,
+        "command": "ssh server",
+        "coverage": "scope",
+        "durations": [
+          "once"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "kind": "local_program",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "program": {
+          "host": "x.test",
+          "key": {
+            "credential_id": "signing:agent:ssh",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "incarnation": "00000000000000000000000000000149"
+          },
+          "kind": "ssh",
+          "port": 22,
+          "user": "alice"
+        },
+        "request_id": "01HF7YAT000000000000000005",
+        "scope": {
+          "epoch": 7,
+          "kind": "head",
+          "owner": "reserved:prefrontal-core",
+          "reference": "H"
+        },
+        "version": 2,
+        "workdir": "/home/alice"
+      },
+      "name": "local-v2-ssh",
+      "sha256": "6f7ee46c4029b957814963528d9a8ffe5c7b995fc2e6fcbb7784b47e57fc83de",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoic3NoIHNlcnZlciIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSJdLCJrZXkiOnsiY3JlZGVudGlhbF9pZCI6InNpZ25pbmc6YWdlbnQ6c3NoIiwiZmluZ2VycHJpbnQiOiJTSEEyNTY6QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkifSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6InNzaCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInRhcmdldCI6eyJob3N0IjoieC50ZXN0IiwicG9ydCI6MjIsInVzZXIiOiJhbGljZSJ9LCJ1c2UiOiJzc2hfc2lnbiIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9",
+      "v": "ck-secret-local-use-statement/v2"
+    },
+    {
+      "facts": {
+        "asking_member_id": null,
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 1
+      },
+      "name": "flow-v1-api-key",
+      "sha256": "8adc1c479bc03ec9c45acf62a5ec31b21143cc0b19bb63996dca79fb1a3c6a2b",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDExIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7Imhvc3QiOiJ4LnRlc3QiLCJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YxIn0",
+      "v": "ck-secret-flow-statement/v1"
+    },
+    {
+      "facts": {
+        "asking_member_id": null,
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://x.test"
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "site_login",
+          "name": "login"
+        },
+        "version": 1
+      },
+      "name": "flow-v1-login",
+      "sha256": "3ef9a24f51e0c7f149eb442a028fec3c9ecab46d2f167fd4fc9666beaba8e22f",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDExIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoic2l0ZV9sb2dpbiIsIm5hbWUiOiJsb2dpbiJ9LCJ1c2UiOnsib3JpZ2luIjoiaHR0cHM6Ly94LnRlc3QifSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9",
+      "v": "ck-secret-flow-statement/v1"
+    },
+    {
+      "facts": {
+        "asking_member_id": "fed-computer:11111111111111111111111111111111",
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 2
+      },
+      "name": "flow-v2-on-another-computer",
+      "sha256": "923da79c609340ee7ae3ae92250bf81fb85ee61e5ff7807f025a05faee7c4e78",
+      "statement_b64url": "eyJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiZHVyYXRpb25zIjpbInZlcnNpb24iXSwiZmxvdyI6eyJjb2RlX2hhc2giOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwiZmxvd19pZCI6ImRhaWx5LWZldGNoIiwiaW5zdGFsbF9pZCI6Imluc3RhbGwtQSIsInZlcnNpb24iOjd9LCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAxMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJob3N0IjoieC50ZXN0IiwibG9jYXRpb24iOiJoZWFkZXI6WC1BcGktS2V5IiwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MiJ9",
+      "v": "ck-secret-flow-statement/v2"
+    },
+    {
+      "facts": {
+        "asking_member_id": null,
+        "destination": {
+          "flat": false,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET"
+          ],
+          "rules": [
+            {
+              "host": "*.y.test",
+              "path_prefix": ""
+            },
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 3
+      },
+      "name": "flow-v3-several-rules",
+      "sha256": "9ec14f6b540ca7a87e7718eb9ee1e08fb4f522c99824f0c5b46f43face25bc89",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDExIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInJ1bGVzIjpbeyJob3N0IjoiKi55LnRlc3QiLCJwYXRoX3ByZWZpeCI6IiJ9LHsiaG9zdCI6IngudGVzdCIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifV19LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YzIn0",
+      "v": "ck-secret-flow-statement/v3"
+    },
+    {
+      "facts": {
+        "asking_member_id": null,
+        "destination": {
+          "flat": false,
+          "kind": "api_key",
+          "location": "authorization_bearer",
+          "methods": [
+            "GET"
+          ],
+          "rules": [
+            {
+              "host": "*.y.test",
+              "path_prefix": ""
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "agent_api_key",
+          "name": "key"
+        },
+        "version": 3
+      },
+      "name": "flow-v3-any-host-below-a-domain",
+      "sha256": "e4a3c25091f2ddf2775f9eab629d4f84c4feed179c9d655acdb8a256b519573a",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDExIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJrZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiYXV0aG9yaXphdGlvbl9iZWFyZXIiLCJtZXRob2RzIjpbIkdFVCJdLCJydWxlcyI6W3siaG9zdCI6IioueS50ZXN0IiwicGF0aF9wcmVmaXgiOiIifV19LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YzIn0",
+      "v": "ck-secret-flow-statement/v3"
+    },
+    {
+      "facts": {
+        "asking_member_id": "fed-computer:11111111111111111111111111111111",
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://a.test",
+            "https://b.test"
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_secret",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000011",
+        "secret": {
+          "incarnation": "00000000000000000000000000000149",
+          "kind": "site_login",
+          "name": "login"
+        },
+        "version": 3
+      },
+      "name": "flow-v3-several-origins",
+      "sha256": "a59d1b7b3c0ea8e7676a6778eec4724cd8e076ba769ce19de8f8bd835a950c6e",
+      "statement_b64url": "eyJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiZHVyYXRpb25zIjpbInZlcnNpb24iXSwiZmxvdyI6eyJjb2RlX2hhc2giOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwiZmxvd19pZCI6ImRhaWx5LWZldGNoIiwiaW5zdGFsbF9pZCI6Imluc3RhbGwtQSIsInZlcnNpb24iOjd9LCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAxMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6InNpdGVfbG9naW4iLCJuYW1lIjoibG9naW4ifSwidXNlIjp7Im9yaWdpbnMiOlsiaHR0cHM6Ly9hLnRlc3QiLCJodHRwczovL2IudGVzdCJdfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MyJ9",
+      "v": "ck-secret-flow-statement/v3"
+    },
+    {
+      "facts": {
+        "credential": {
+          "id": "github",
+          "incarnation": "00000000000000000000000000000149",
+          "name": "GitHub key"
+        },
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_credential",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000012",
+        "version": 1
+      },
+      "name": "flow-credential-v1",
+      "sha256": "ea9f0cc8027c668b5d25d8cefb510aca3b6504fe261adb0bdb1ef89a4353af8a",
+      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJHaXRIdWIga2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MSJ9",
+      "v": "ck-secret-flow-credential-statement/v1"
+    },
+    {
+      "facts": {
+        "credential": {
+          "id": "github",
+          "incarnation": "00000000000000000000000000000149",
+          "name": "GitHub key"
+        },
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_credential",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000012",
+        "version": 2
+      },
+      "name": "flow-credential-v2",
+      "sha256": "c823d2d9d642852d5b4cbfe870219eecd4153cac20ac2e8a9957db7549fbc38d",
+      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJHaXRIdWIga2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MiJ9",
+      "v": "ck-secret-flow-credential-statement/v2"
+    },
+    {
+      "facts": {
+        "connection": {
+          "connect_ref": "mail-1",
+          "name": "Work mail",
+          "provider": "Example Mail"
+        },
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_connection",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000013",
+        "version": 1
+      },
+      "name": "flow-connect-v1",
+      "sha256": "76350c23514434db90403ba617e2133793723adf27f2c0db2e5ed09802606a4c",
+      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
+      "v": "ck-secret-flow-connect-statement/v1"
+    },
+    {
+      "facts": {
+        "connection": {
+          "connect_ref": "mail-1",
+          "name": "Work mail",
+          "provider": "Example Mail"
+        },
+        "destination": {
+          "kind": "login",
+          "origins": [
+            "https://x.test"
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": false,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_connection",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000013",
+        "version": 1
+      },
+      "name": "flow-connect-v1-login",
+      "sha256": "e2f3c253dbb676386953a7c26e3246f932b49b057aa4700a7f71650d2811903c",
+      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsib3JpZ2luIjoiaHR0cHM6Ly94LnRlc3QifSwidiI6ImNrLXNlY3JldC1mbG93LWNvbm5lY3Qtc3RhdGVtZW50L3YxIn0",
+      "v": "ck-secret-flow-connect-statement/v1"
+    },
+    {
+      "facts": {
+        "connection": {
+          "connect_ref": "mail-1",
+          "name": "Work mail",
+          "provider": "Example Mail"
+        },
+        "destination": {
+          "flat": true,
+          "kind": "api_key",
+          "location": "header:X-Api-Key",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "rules": [
+            {
+              "host": "x.test",
+              "path_prefix": "/repos/a"
+            }
+          ]
+        },
+        "durations": [
+          "version"
+        ],
+        "expires_at_ms": 1700000600000,
+        "fleet": true,
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "kind": "flow_connection",
+        "member_id": "fed-computer:22222222222222222222222222222222",
+        "request_id": "01HF7YAT000000000000000013",
+        "version": 2
+      },
+      "name": "flow-connect-v2",
+      "sha256": "05c83bb89af48719f885e0dd7e96ba331225e8338624d1fe7e2e765bdc905b1e",
+      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9",
+      "v": "ck-secret-flow-connect-statement/v2"
+    },
+    {
+      "facts": {
+        "change": {
+          "display_name": "Garden",
+          "final_name": "garden",
+          "grants": [
+            {
+              "operation": "read",
+              "selector": {
+                "kind": "category",
+                "value": "embedding-provider"
+              }
+            },
+            {
+              "operation": "list",
+              "selector": {
+                "kind": "exact",
+                "value": "signing:garden"
+              }
+            }
+          ],
+          "kind": "enroll",
+          "proposed_name": "garden-app"
+        },
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "expires_at_ms": 1700003600000,
+        "fleet": false,
+        "issued_at_ms": 1700000000000,
+        "kind": "vault_access",
+        "op_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "principal": "enrolled:garden",
+        "request_id": "abababababababababababababababababababababababababababababababab"
+      },
+      "name": "vault-access-enroll",
+      "sha256": "fb66e0557d1649459a6e3d2bd9e2806db777b9efbc9826f823874992bed2fcd3",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImRpc3BsYXlfbmFtZSI6IkdhcmRlbiIsImV4cGlyZXNfYXRfbXMiOjE3MDAwMDM2MDAwMDAsImZpbmFsX25hbWUiOiJnYXJkZW4iLCJncmFudHMiOlt7Im9wZXJhdGlvbiI6InJlYWQiLCJzZWxlY3RvciI6ImVtYmVkZGluZy1wcm92aWRlciIsInNlbGVjdG9yX2tpbmQiOiJjYXRlZ29yeSJ9LHsib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoic2lnbmluZzpnYXJkZW4iLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwia2luZCI6ImVucm9sbCIsIm9wX3NoYTI1NiI6ImNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2QiLCJwcmluY2lwYWwiOiJlbnJvbGxlZDpnYXJkZW4iLCJwcm9wb3NlZF9uYW1lIjoiZ2FyZGVuLWFwcCIsInJlcXVlc3RfaWQiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ",
+      "v": "ck-vault-access-statement/v1"
+    },
+    {
+      "facts": {
+        "change": {
+          "display_name": null,
+          "final_name": "garden",
+          "grants": [],
+          "kind": "enroll",
+          "proposed_name": "garden-app"
+        },
+        "computer": null,
+        "expires_at_ms": 1700003600000,
+        "fleet": false,
+        "issued_at_ms": 1700000000000,
+        "kind": "vault_access",
+        "op_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "principal": "enrolled:garden",
+        "request_id": "abababababababababababababababababababababababababababababababab"
+      },
+      "name": "vault-access-enroll-without-grants",
+      "sha256": "7b893903f7aa91037180b560ae1d59413697151122e233cb17688891f8b34b98",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmaW5hbF9uYW1lIjoiZ2FyZGVuIiwiZ3JhbnRzIjpbXSwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJraW5kIjoiZW5yb2xsIiwib3Bfc2hhMjU2IjoiY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZCIsInByaW5jaXBhbCI6ImVucm9sbGVkOmdhcmRlbiIsInByb3Bvc2VkX25hbWUiOiJnYXJkZW4tYXBwIiwicmVxdWVzdF9pZCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9",
+      "v": "ck-vault-access-statement/v1"
+    },
+    {
+      "facts": {
+        "change": {
+          "grant": {
+            "operation": "read",
+            "selector": {
+              "kind": "exact",
+              "value": "signing:garden"
+            }
+          },
+          "kind": "grant"
+        },
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "expires_at_ms": 1700003600000,
+        "fleet": false,
+        "issued_at_ms": 1700000000000,
+        "kind": "vault_access",
+        "op_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "principal": "enrolled:garden",
+        "request_id": "abababababababababababababababababababababababababababababababab"
+      },
+      "name": "vault-access-grant",
+      "sha256": "c2771ded95bce00203936995ec204513bdb6a60d7917e4d089a3905b9c10b624",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImV4cGlyZXNfYXRfbXMiOjE3MDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoic2lnbmluZzpnYXJkZW4iLCJzZWxlY3Rvcl9raW5kIjoiZXhhY3QifV0sImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwia2luZCI6ImdyYW50Iiwib3Bfc2hhMjU2IjoiY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZCIsInByaW5jaXBhbCI6ImVucm9sbGVkOmdhcmRlbiIsInJlcXVlc3RfaWQiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwidiI6ImNrLXZhdWx0LWFjY2Vzcy1zdGF0ZW1lbnQvdjEifQ",
+      "v": "ck-vault-access-statement/v1"
+    },
+    {
+      "facts": {
+        "change": {
+          "grant": {
+            "operation": "read",
+            "selector": {
+              "kind": "exact",
+              "value": "signing:bus-leaf:v1"
+            }
+          },
+          "kind": "grant"
+        },
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "expires_at_ms": 1700003600000,
+        "fleet": false,
+        "issued_at_ms": 1700000000000,
+        "kind": "vault_access",
+        "op_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "principal": "enrolled:garden",
+        "request_id": "abababababababababababababababababababababababababababababababab"
+      },
+      "name": "vault-access-to-a-reserved-id",
+      "sha256": "845c3cbf52bfb4a80ee0b0aa77a2777a1425f1058ed11c1ee4da4607887c1cc8",
+      "statement_b64url": "eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImV4cGlyZXNfYXRfbXMiOjE3MDAwMDM2MDAwMDAsImdyYW50cyI6W3sib3BlcmF0aW9uIjoicmVhZCIsInNlbGVjdG9yIjoic2lnbmluZzpidXMtbGVhZjp2MSIsInNlbGVjdG9yX2tpbmQiOiJleGFjdCJ9XSwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJraW5kIjoiZ3JhbnQiLCJvcF9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicHJpbmNpcGFsIjoiZW5yb2xsZWQ6Z2FyZGVuIiwicmVxdWVzdF9pZCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLXN0YXRlbWVudC92MSJ9",
+      "v": "ck-vault-access-statement/v1"
+    }
+  ],
+  "tag": "vault-statements-v1"
+}

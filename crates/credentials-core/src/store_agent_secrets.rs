@@ -281,3 +281,7 @@ mod operator_tests;
 #[cfg(test)]
 #[path = "store_agent_secret_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_cingulate_vault_statements_tests.rs"]
+mod cingulate_vault_statements_tests;

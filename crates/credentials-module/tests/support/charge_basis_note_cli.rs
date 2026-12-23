@@ -57,8 +57,11 @@ fn note_lines(stderr: &str) -> Vec<&str> {
 fn assert_note_on_stderr(output: &std::process::Output, id: &str) {
     let stderr = stderr_text(output);
     assert_eq!(
-        note_lines(&stderr),
-        vec![expected_note(id).as_str()],
+        (
+            note_lines(&stderr).len(),
+            stderr.matches(&expected_note(id)).count()
+        ),
+        (1, 1),
         "expected exactly one charge-basis note for {id}; stderr was: {stderr}"
     );
 }

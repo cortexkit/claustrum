@@ -599,8 +599,11 @@ impl VaultRecord {
     ) -> Self {
         let expires_at_ms = oauth.expires_at_ms;
         let refresh_adapter = refresh_adapter.into();
-        let detected_plan = (refresh_adapter == "openai")
-            .then(|| crate::plan_detection::chatgpt_plan(oauth.access_token.expose()));
+        // An xAI token without a plan number reports nothing, so a new record gets no
+        // observation from it. A ChatGPT record always notes that its token was read.
+        let detected_plan =
+            crate::plan_detection::access_token_plan(&refresh_adapter, oauth.access_token.expose())
+                .filter(|plan| refresh_adapter != "xai" || plan.raw.is_some());
         VaultRecord {
             schema_version: RECORD_SCHEMA_VERSION,
             kind: CredentialKind::Oauth,

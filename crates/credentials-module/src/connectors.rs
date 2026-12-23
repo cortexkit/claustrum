@@ -33,12 +33,24 @@ const PLAN_NAMES: &[(&str, &str, &str)] = &[
     ("anthropic", "pro", "Pro"),
     ("anthropic", "max_5x", "Max 5x"),
     ("anthropic", "max_20x", "Max 20x"),
+    ("anthropic", "enterprise", "Enterprise"),
+    ("openai", "free", "Free"),
+    ("openai", "go", "Go"),
     ("openai", "plus", "Plus"),
     ("openai", "pro_100", "Pro Lite"),
     ("openai", "pro_200", "Pro"),
     ("openai", "pro_500", "Pro Max"),
+    ("openai", "edu", "Edu"),
+    ("openai", "enterprise", "Enterprise"),
     ("google", "ultra_5x", "AI Ultra"),
     ("xai", "premium", "Premium"),
+    ("xai", "free", "Free"),
+    ("xai", "supergrok", "SuperGrok"),
+    ("xai", "supergrok_lite", "SuperGrok Lite"),
+    ("xai", "supergrok_heavy", "SuperGrok Heavy"),
+    ("xai", "supergrok_plus", "SuperGrok Plus"),
+    ("xai", "x_premium", "X Premium"),
+    ("xai", "x_premium_plus", "X Premium+"),
     ("meta", "power_usage", "Power usage"),
     ("kimi-code-plan-global", "allegro", "Allegro"),
     ("ollama-cloud", "free", "Free"),
@@ -808,6 +820,34 @@ mod tests {
                 "{}",
                 provider.key
             );
+        }
+    }
+
+    #[test]
+    fn connectors_name_every_tier_the_vault_detects() {
+        for (provider, tier, name) in [
+            ("openai", "free", "Free"),
+            ("openai", "go", "Go"),
+            ("openai", "plus", "Plus"),
+            ("openai", "pro_100", "Pro Lite"),
+            ("openai", "pro_200", "Pro"),
+            ("openai", "pro_500", "Pro Max"),
+            ("openai", "edu", "Edu"),
+            ("openai", "enterprise", "Enterprise"),
+            ("anthropic", "pro", "Pro"),
+            ("anthropic", "max_5x", "Max 5x"),
+            ("anthropic", "max_20x", "Max 20x"),
+            ("anthropic", "enterprise", "Enterprise"),
+            ("xai", "free", "Free"),
+            ("xai", "supergrok", "SuperGrok"),
+            ("xai", "supergrok_lite", "SuperGrok Lite"),
+            ("xai", "supergrok_heavy", "SuperGrok Heavy"),
+            ("xai", "supergrok_plus", "SuperGrok Plus"),
+            ("xai", "x_premium", "X Premium"),
+            ("xai", "x_premium_plus", "X Premium+"),
+        ] {
+            assert_eq!(plan_name(provider, tier), Some(name), "{provider}/{tier}");
+            assert!(credentials_core::plan_tier::valid_plan_tier(tier), "{tier}");
         }
     }
 

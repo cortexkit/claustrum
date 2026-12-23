@@ -1577,26 +1577,40 @@ ids cannot contain it. An unchanged set writes no audit entry and does not move 
 A credential can hold an operator override in migration 16's plaintext
 `credential_plan_tiers` table. Pricing owns its vocabulary; arbitrary valid identifiers,
 including future pricing plans, remain allowed. The vault also seals `detected_plan`
-beside identity: the mapped tier (possibly absent), raw provider string (possibly absent),
-and observation time in Unix milliseconds. No migration or record schema bump is needed:
+beside identity: the mapped tier (possibly absent), raw provider value as text (possibly
+absent), and observation time in Unix milliseconds. No migration or record schema bump is needed:
 records are JSON, and the decoder in `4ddc294` ignores unknown fields. Rollback reads them
 but discards detection metadata when it rewrites a record.
 
-Detection uses exact known strings only:
+Detection uses exact known values only:
 
 - ChatGPT (`openai` adapter): access-token JWT claim
-  `https://api.openai.com/auth.chatgpt_plan_type`: `pro` → `pro_200`, `prolite` → `pro_100`,
-  `plus` → `plus`. Read every newly minted token at login and refresh; no HTTP call.
-- Claude (`anthropic` adapter): bearer `GET https://api.anthropic.com/api/oauth/profile`,
-  `organization.rate_limit_tier`: `default_claude_max_20x` → `max_20x`,
+  `https://api.openai.com/auth.chatgpt_plan_type`: `free` → `free`, `go` → `go`,
+  `plus` → `plus`, `prolite` → `pro_100`, `pro` → `pro_200`, `promax` → `pro_500`,
+  `edu` and `education` → `edu`, and `enterprise`, `hc`, `ent26`, `hc_consumption`, `law`,
+  `finserv`, `enterprise_cbp_automation`, `enterprise_cbp_usage_based` → `enterprise`.
+  `team`, `business` and the other values OpenAI uses are unknown strings here, because
+  nothing shows which seat they are. Read every newly minted token at login and refresh;
+  no HTTP call.
+- xAI (`xai` adapter): the number in the access-token JWT claim `tier`: `0` → `free`,
+  `1` → `supergrok`, `3` → `x_premium`, `4` → `x_premium_plus`, `5` → `supergrok_heavy`,
+  `6` → `supergrok_lite`, `7` → `supergrok_plus`. Any other number yields no tier and is
+  kept as the raw value. A claim that is not a number counts as missing. Read at login and
+  refresh, as for ChatGPT; no HTTP call. A login token without the number adds no
+  observation, so on a repeated login to the same account the earlier one stays until the
+  next refresh.
+- Claude (`anthropic` adapter): bearer `GET https://api.anthropic.com/api/oauth/profile`.
+  `organization.organization_type` is checked first: `claude_enterprise` → `enterprise`,
+  and `claude_team` yields no tier whatever its rate limit is. For both, that field is the
+  raw value. Otherwise `organization.rate_limit_tier`: `default_claude_max_20x` → `max_20x`,
   `default_claude_max_5x` → `max_5x`, `default_claude_pro` → `pro`. When that field is
   absent, `organization.organization_type` equal to `claude_pro` maps to `pro`.
   `claude_max` alone cannot distinguish the Max prices. These fields are grounded in
   public Claude Code examples, not an independently captured live profile.
 
-Unknown provider strings, empty or missing claims yield no tier, never a guessed plan
-(including a future OpenAI $500 plan). A successful unknown observation clears the old
-detected tier. Network, non-200 and malformed profile responses keep the old observation.
+Unknown provider values, empty or missing claims yield no tier, never a guessed plan.
+A successful unknown observation clears the old detected tier. Network, non-200
+and malformed profile responses keep the old observation.
 
 Claude login bounds its profile request at five seconds before deposit; failure produces a
 note and still deposits tokens. For refreshing Claude logins, refresh commits tokens

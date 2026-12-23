@@ -258,11 +258,17 @@ async fn a_fresh_home_has_cards_before_the_first_route_is_served() {
     let home = Home::new();
     let mut start = home.start(ASKS, false).await;
     let ask = start.asked().await;
-    // While the question is open the vault answers probes, but binds no route.
+    // While the question is open the vault answers probes, but binds no route. The frame
+    // loop would finish the bind before the health check that follows it.
     start.bind().await;
-    start.send(FrameType::Ping, 900, Value::Null).await;
-    let pong = start.recv().await;
-    assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 900));
+    start
+        .send(FrameType::Request, 900, json!({"op": "health.check"}))
+        .await;
+    let health = start.recv().await;
+    assert_eq!(
+        (health.header.ty, health.header.corr),
+        (FrameType::Response, 900)
+    );
     assert_eq!(home.mode(), None);
     start.answer(&ask, no_root()).await;
     start.bound().await;

@@ -334,6 +334,7 @@ struct RelaySlot {
     webhook_url: String,
 }
 
+#[allow(clippy::too_many_arguments)] // Each step outside this process is its own test seam.
 fn run_create(
     args: CreateArgs,
     mut commit: impl FnMut(AdminOpBody) -> RouteCommit,

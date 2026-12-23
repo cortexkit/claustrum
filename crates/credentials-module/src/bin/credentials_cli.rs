@@ -2162,6 +2162,10 @@ fn help_verb(verb: &str) -> String {
              \x20 antigravity     antigravity-accounts.json, defaults to activeIndex\n\
              \n\
              NOTES\n\
+             After you import a login, the other program must stop using it. OpenAI,\n\
+             Anthropic and Antigravity replace a login's token at each renewal and end the\n\
+             login when two programs renew it. Use `ck auth login` instead: it gives the\n\
+             vault its own login. API keys can be shared.\n\
              A detectable account mismatch refuses until you pass identity flags to override\n\
              or clear it.\n\
              When media defaults are set to ask, each new key that would join the\n\

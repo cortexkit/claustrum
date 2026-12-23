@@ -550,6 +550,15 @@ token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login
 
+**For a login, use `ck auth login` rather than `import` when you can.** It gives the vault
+its own login, next to the one in the other program. An imported login is the same login in
+two places. OpenAI, Anthropic and Antigravity replace a login's token at each renewal and end
+the whole login when two programs renew it, so both programs would ask you to sign in again.
+If you import a login anyway, the other program must stop using it: sign in again there right
+after the import, or remove the login there. The picker names each program and login before it
+asks **Import this batch?**, default **No**. API keys can be shared, so none of this applies
+to them.
+
 `import` bootstraps from another tool's files. Run it with no flags to pick from detected
 accounts, or name the source:
 

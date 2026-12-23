@@ -1354,6 +1354,12 @@ checks again at commit and refuses effects that the operator did not confirm.
 The confirmation is Verify it's you (Touch ID, Windows Hello or a password).
 If the prompt appears on another device, check the asking computer's name.
 
+On a Linux computer without a screen, such as a server you reach over SSH, the
+question appears in the terminal where you ran `ck auth`, and you answer with your
+account's password. This needs the `polkit` package, a terminal (not a script or a
+pipe) and an account that has a password; set one with `passwd` if you sign in with
+an SSH key only.
+
 | When an admin operation widens | Operations |
 |---|---|
 | Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets, retiring a manifest machine and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, initializing the policy root, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |

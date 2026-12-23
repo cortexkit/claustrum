@@ -30,7 +30,7 @@ pub struct OpenRoute<S = TcpStream> {
     pub epoch: u32,
 }
 
-pub async fn connect(connection_file_path: &Path) -> Result<TcpStream, String> {
+async fn connect(connection_file_path: &Path) -> Result<TcpStream, String> {
     let conn = connection_file::read_for_client(connection_file_path)
         .map_err(|e| format!("no subc connection file: {e}"))?;
     let endpoint = conn
@@ -1138,7 +1138,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn connect_local_or_tcp_uses_local_when_present_and_plain_connect_stays_tcp() {
+    async fn connect_local_or_tcp_uses_local_when_present() {
         let dir = SocketTestDir::new("prefers-local");
         let sock_path = dir.path().join("l.sock");
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1169,7 +1169,7 @@ pub(crate) mod tests {
         unix_server.await.unwrap();
         assert_tcp_not_dialed(&tcp);
 
-        // Plain `connect` (used by commands that stay on TCP) ignores local_endpoint.
+        // Control: the TCP endpoint in the same file works, so leaving it alone was a choice.
         let tcp_server = tokio::spawn(async move {
             let (mut stream, _) = tcp.accept().await.unwrap();
             serve_catalog_requests(&mut stream, &info, 1).await;

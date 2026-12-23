@@ -227,9 +227,6 @@ pub(crate) mod flow {
             .map(PathBuf::from)
             .or_else(discover_subc_connection_file)
             .ok_or_else(unreachable_daemon)?;
-        // Recover restores with the local endpoint so a "Verify it's you" question
-        // about this non-dumpable process can reach its own terminal. Only a file
-        // with no local endpoint falls back to TCP; other local failures refuse.
         let mut stream = route_client::connect_local_or_tcp(&connection_file)
             .await
             .map_err(|_| unreachable_daemon())?;

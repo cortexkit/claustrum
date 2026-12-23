@@ -260,6 +260,26 @@ pub(crate) async fn probe_api_key(
             Ok(resp) => ValidationOutcome::Warning(format!("unexpected status {}", resp.status)),
             Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
         },
+        KeyValidation::GithubUser { url } => {
+            // GitHub refuses any request without a User-Agent.
+            headers.extend([
+                ("Accept", "application/vnd.github+json"),
+                ("X-GitHub-Api-Version", "2026-03-10"),
+                ("User-Agent", "cortexkit-claustrum"),
+            ]);
+            match transport.get(url, &headers).await {
+                Ok(resp) if resp.status == 200 => ValidationOutcome::Valid,
+                Ok(resp) if resp.status == 401 => {
+                    ValidationOutcome::Invalid("unauthorized (status 401)".to_string())
+                }
+                // A 403 also covers rate limits and a refused User-Agent, so it does not
+                // show that the key is bad.
+                Ok(resp) => {
+                    ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+                }
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
+            }
+        }
         KeyValidation::PostForInvalidKey { url, body } => match transport
             .post(url, &headers, "application/json", body.as_bytes().to_vec())
             .await

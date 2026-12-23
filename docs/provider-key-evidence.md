@@ -1540,6 +1540,77 @@ and [MCP hosts](https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-s
 The key is unchecked at login because a single-region check can reject a key
 from the other region. No live request was made.
 
+## GitHub connector
+
+GitHub is a service connector, not a model provider. Every GitHub page in this section
+was read on 2026-12-23. No request was sent to the GitHub API.
+
+### Filled-in token form
+
+[Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens),
+section "Pre-filling fine-grained personal access token details using URL parameters",
+gives the form's address, `https://github.com/settings/personal-access-tokens/new`, and
+says: "Each supported field can be set using a specific query parameter." Its table
+lists the parameters this row uses:
+
+| parameter | GitHub's text | value in this row |
+| --- | --- | --- |
+| `name` | "Pre-fills the token's display name." (≤ 40 characters) | `CortexKit` |
+| `description` | "Pre-fills the description for the token." (≤ 1024 chars) | `Read-only access for CortexKit` |
+| `<permission>` | "The permissions the token should have." | the four below |
+
+The page's "Repository permissions" table confirms each permission name and that it
+supports `read`:
+
+| parameter name | display name | access levels |
+| --- | --- | --- |
+| `issues` | Issues | `read`, `write` |
+| `pull_requests` | Pull requests | `read`, `write` |
+| `contents` | Contents | `read`, `write` |
+| `actions` | Actions | `read`, `write` |
+
+`metadata` is left out because GitHub adds it. About an example address that sets only
+`contents=read`, the page says: "Try the URL to create a token with `contents:read` and
+`metadata:read`".
+
+The address leaves two optional fields to GitHub's defaults. For `target_name`, the owner
+of the repositories: "If not provided, defaults to the current user's account." A person
+who wants an organization's repositories must change the resource owner on the form. For
+`expires_in`: "If not provided, the default is 30 days, or less if the target has a token
+lifetime policy set."
+
+### Checks
+
+"Checks" is not available for fine-grained tokens. The same page lists this among "The
+major gaps in fine-grained personal access tokens": "Using fine-grained personal access
+token to call the Checks API." The parameter table has no `checks` entry, and
+[Permissions required for fine-grained personal access tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+has no "Checks" section. The `actions` permission covers GitHub Actions workflow runs and
+jobs, but not check runs that other CI services report.
+
+### Key check
+
+[Get the authenticated user](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
+documents `GET /user` with "200 - OK", "401 - Requires authentication" and "403 -
+Forbidden". Its note gives the headers: "Most endpoints use `Authorization: Bearer
+<YOUR-TOKEN>` and `Accept: application/vnd.github+json` headers, plus
+`X-GitHub-Api-Version: 2026-03-10`."
+[API Versions](https://docs.github.com/en/rest/about-the-rest-api/api-versions) lists
+`2026-03-10` as supported with no end date, and `2022-11-28` until March 10, 2028.
+[Getting started with the REST API](https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api)
+adds: "Requests with no `User-Agent` header will be rejected."
+
+Only a 401 refuses the key. [Troubleshooting the REST API](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#rate-limit-errors)
+says a rate limit also answers "`403 Forbidden` or `429 Too Many Requests`", so a 403 does
+not show that a key is bad.
+
+### Token types
+
+[GitHub's token formats](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github#githubs-token-formats)
+lists `github_pat_` for fine-grained and `ghp_` for classic personal access tokens. It also
+lists `gho_`, `ghu_` and `ghs_` for OAuth and GitHub App tokens. Provider rows have no
+prefix rule, so the vault does not refuse these other tokens by their prefix.
+
 ## Fusiform provider skips
 
 This table mirrors `FUSIFORM_PROVIDER_SKIPS` in the catalog. An uncovered provider

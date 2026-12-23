@@ -236,6 +236,14 @@ mod tests {
                     }
                     KeyValidation::FirecrawlCreditUsage { .. } => "firecrawl",
                     KeyValidation::TinyFishWallet { .. } => "tinyfish",
+                    KeyValidation::GithubUser { .. } => {
+                        expected.extend([
+                            ("Accept", "application/vnd.github+json"),
+                            ("X-GitHub-Api-Version", "2026-03-10"),
+                            ("User-Agent", "cortexkit-claustrum"),
+                        ]);
+                        "github"
+                    }
                     KeyValidation::GetEndpoint { .. } => {
                         // A check's non-key headers must survive a different key descriptor.
                         row.validation = KeyValidation::GetEndpoint {
@@ -284,6 +292,7 @@ mod tests {
                 "aws",
                 "firecrawl",
                 "tinyfish",
+                "github",
                 "get",
                 "cloudflare",
                 "post-for-invalid-key",
@@ -464,6 +473,105 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Runs the GitHub check over real HTTP against a local server standing in for
+    /// api.github.com. With `Some(status)` the server sends that reply. With `None` it
+    /// reads the request and never answers. Returns the request and the check's result.
+    async fn github_check_against_stand_in(
+        key: &'static str,
+        reply: Option<u16>,
+    ) -> (String, ValidationOutcome) {
+        use credentials_core::http::{ReqwestTransport, REQUEST_TIMEOUT};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::sync::oneshot;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut row = *credentials_core::catalog::api_key_provider("github").unwrap();
+        row.validation = KeyValidation::GithubUser {
+            url: Box::leak(
+                format!("http://{}/user", listener.local_addr().unwrap()).into_boxed_str(),
+            ),
+        };
+        let (request_tx, request_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut request).await.unwrap(), 0);
+            }
+            request_tx.send(request).unwrap();
+            match reply {
+                Some(status) => {
+                    // The body repeats the key, so a check that copied GitHub's reply into
+                    // its result would leak the key.
+                    let body = format!(r#"{{"message":"{key}"}}"#);
+                    stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                None => std::future::pending().await,
+            }
+        });
+        let transport = ReqwestTransport::new().unwrap();
+        let check = tokio::spawn(async move { validate_key(&transport, &row, key, None).await });
+        let request = request_rx.await.unwrap();
+        if reply.is_none() {
+            // The request has arrived, so moving the clock past the limit ends the wait
+            // for a reply rather than the connection attempt.
+            tokio::time::pause();
+            tokio::time::advance(REQUEST_TIMEOUT + std::time::Duration::from_secs(1)).await;
+        }
+        let outcome = check.await.unwrap();
+        server.abort();
+        (request, outcome)
+    }
+
+    #[tokio::test]
+    async fn github_check_refuses_only_a_401_and_never_repeats_the_key() {
+        const KEY: &str = "github_pat_inert_fixture";
+        for status in [200, 401, 403, 500] {
+            let (request, outcome) = github_check_against_stand_in(KEY, Some(status)).await;
+            let expected = match status {
+                200 => ValidationOutcome::Valid,
+                401 => ValidationOutcome::Invalid("unauthorized (status 401)".into()),
+                _ => ValidationOutcome::Warning(format!("unexpected status {status}")),
+            };
+            assert!(outcome == expected, "status {status}: {outcome:?}");
+            assert!(request.starts_with("GET /user HTTP/1.1\r\n"));
+            let header = |name: &str| {
+                request
+                    .lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .filter(|(found, _)| found.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value)
+                    .collect::<Vec<_>>()
+            };
+            assert!(header("authorization") == [format!("Bearer {KEY}")]);
+            assert_eq!(header("accept"), ["application/vnd.github+json"]);
+            assert_eq!(header("x-github-api-version"), ["2026-03-10"]);
+            assert_eq!(header("user-agent"), ["cortexkit-claustrum"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn github_check_that_times_out_keeps_the_key_and_never_repeats_it() {
+        const KEY: &str = "github_pat_inert_fixture";
+        let (_, outcome) = github_check_against_stand_in(KEY, None).await;
+        let ValidationOutcome::Warning(message) = &outcome else {
+            panic!("a timeout says nothing about the key: {outcome:?}");
+        };
+        assert!(message.starts_with("transport error: "));
+        assert!(!message.contains(KEY));
+        assert!(!format!("{outcome:?}").contains(KEY));
     }
 
     #[tokio::test]

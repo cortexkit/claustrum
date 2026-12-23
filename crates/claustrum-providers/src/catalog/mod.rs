@@ -250,6 +250,9 @@ pub enum KeyValidation {
     FirecrawlCreditUsage { url: &'static str },
     /// TinyFish's wallet read returns a documented `INVALID_API_KEY` error code.
     TinyFishWallet { url: &'static str },
+    /// GitHub's signed-in user read. Only a 401 refuses the key: GitHub also answers 403
+    /// for rate limits, which say nothing about the key.
+    GithubUser { url: &'static str },
     GetEndpoint {
         url: &'static str,
         extra_headers: &'static [(&'static str, &'static str)],
@@ -356,7 +359,7 @@ pub struct ApiKeyProvider {
 pub const PENDING_FUSIFORM_PROVIDER_IDS: &[(&str, &str)] = &[];
 
 /// Hosted service connectors do not have model-provider identities in Fusiform.
-pub const NON_MODEL_CONNECTOR_KEYS: &[&str] = &["pagerduty"];
+pub const NON_MODEL_CONNECTOR_KEYS: &[&str] = &["pagerduty", "github"];
 
 /// Reviewed Fusiform ids deliberately not carried by an API-key row, paired with
 /// one of the reasons below. Unreviewed providers remain gaps, not automatic skips.
@@ -1879,6 +1882,68 @@ mod tests {
     }
 
     #[test]
+    fn github_key_is_a_connector_with_a_filled_in_read_only_token_form() {
+        let row = api_key_provider("github").expect("GitHub key row");
+        assert_eq!(row.default_id, "apikey:github");
+        assert_eq!(row.display_name, "GitHub");
+        assert_eq!(row.categories, &[CredentialCategory::Connector]);
+        for id in ["apikey:github", "apikey:github:work"] {
+            assert_eq!(category_defaults(id), ["connector"], "{id}");
+            assert_eq!(
+                api_key_provider_for_credential(id).map(|row| row.key),
+                Some("github"),
+                "{id}"
+            );
+        }
+        assert_eq!(row.hosts, &["api.github.com"]);
+        assert_eq!(row.auth, Some(BEARER_AUTH));
+        assert!(row.fusiform_provider_id.is_none());
+        assert_eq!(
+            row.validation,
+            KeyValidation::GithubUser {
+                url: "https://api.github.com/user"
+            }
+        );
+
+        let form = url::Url::parse(row.dashboard_url).unwrap();
+        assert_eq!(form.host_str(), Some("github.com"));
+        assert_eq!(form.path(), "/settings/personal-access-tokens/new");
+        let fields: Vec<_> = form.query_pairs().into_owned().collect();
+        assert_eq!(
+            fields,
+            [
+                ("name", "CortexKit"),
+                ("description", "Read-only access for CortexKit"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+                ("contents", "read"),
+                ("actions", "read"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+    }
+
+    #[test]
+    fn github_key_does_not_take_over_other_github_credentials() {
+        for (id, service) in [
+            ("copilot:github", Some("github-copilot")),
+            ("copilot:github:work", Some("github-copilot")),
+            ("github_app:github", None),
+            ("oauth:github", None),
+            ("apikey:github-copilot", None),
+            ("apikey:githubx", None),
+        ] {
+            assert_eq!(provider(id), service, "{id}");
+            assert!(api_key_provider_for_credential(id).is_none(), "{id}");
+            assert!(
+                !category_defaults(id).contains(&"connector".to_owned()),
+                "{id}"
+            );
+        }
+        assert!(login_provider("github").is_none());
+    }
+
+    #[test]
     #[should_panic(expected = "non-model row is not a connector")]
     fn fusiform_non_model_exemption_rejects_model_rows() {
         let mut row = API_KEY_PROVIDERS[0];
@@ -2711,6 +2776,7 @@ mod tests {
             KeyValidation::AwsApiKeyGet { url }
             | KeyValidation::FirecrawlCreditUsage { url }
             | KeyValidation::TinyFishWallet { url }
+            | KeyValidation::GithubUser { url }
             | KeyValidation::GetEndpoint { url, .. }
             | KeyValidation::PostForInvalidKey { url, .. } => Some(url),
             KeyValidation::CloudflareWorkersAiModels { api_base } => Some(api_base),
@@ -3532,6 +3598,7 @@ mod tests {
             ("ideogram", &["ideogram"]),
             ("wellsaid", &["wellsaid"]),
             ("pagerduty", &[]),
+            ("github", &[]),
         ];
         assert_eq!(
             API_KEY_PROVIDERS
@@ -3575,8 +3642,8 @@ mod tests {
         // 9 search APIs, ElevenLabs, fal.ai and Replicate for media, Voyage for embeddings,
         // 46 additional media and speech APIs,
         // 245 more rows from the Fusiform provider list (see docs/provider-key-evidence.md),
-        // and the PagerDuty connector.
-        assert_eq!(API_KEY_PROVIDERS.len(), 362);
+        // and the PagerDuty and GitHub connectors.
+        assert_eq!(API_KEY_PROVIDERS.len(), 363);
         assert_eq!(LOGIN_PROVIDERS.len(), 23);
         // The category tests below pin the model, search, media and embedding rows
         // and require every row to be listed.
@@ -4148,6 +4215,7 @@ mod tests {
                     || entry.key == "anthropic"
                     || entry.key == "inception"
                     || entry.key == "pagerduty"
+                    || entry.key == "github"
                     || entry.key == "cloudflare-workers-ai",
                 "api-key row {} is in no category list",
                 entry.key
@@ -4226,7 +4294,7 @@ mod tests {
                     "ideogram",
                     "wellsaid",
                 ])
-                .chain(["pagerduty"])
+                .chain(["pagerduty", "github"])
                 .collect::<Vec<_>>()
         );
     }
@@ -5282,6 +5350,7 @@ mod source_ownership_tests {
                 ("ideogram", vec![]),
                 ("wellsaid", vec![]),
                 ("pagerduty", vec![]),
+                ("github", vec![]),
             ]
         );
         let login: Vec<_> = LOGIN_PROVIDERS

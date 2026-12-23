@@ -1127,6 +1127,7 @@ crates/claustrum-providers/src/catalog/rows/routers.rs INLINE_237 docs.herogpu.c
 crates/claustrum-providers/src/catalog/rows/routers.rs INLINE_238 docs.herogpu.com
 crates/claustrum-providers/src/catalog/rows/routers.rs INLINE_239 zro.moonmath.ai
 crates/claustrum-providers/src/catalog/rows/routers.rs INLINE_240 zro.moonmath.ai
+crates/claustrum-providers/src/catalog/rows/services.rs GITHUB_NEW_TOKEN_URL github.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_001 docs.tavily.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_002 app.tavily.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_003 help.kagi.com
@@ -1161,6 +1162,8 @@ crates/claustrum-providers/src/catalog/rows/services.rs INLINE_031 replicate.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_032 api.replicate.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_033 docs.pagerduty.com
 crates/claustrum-providers/src/catalog/rows/services.rs INLINE_034 support.pagerduty.com
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_035 docs.github.com
+crates/claustrum-providers/src/catalog/rows/services.rs INLINE_036 api.github.com
 crates/claustrum-providers/src/device_flow.rs INLINE_001 auth.openai.com
 crates/claustrum-providers/src/device_flow.rs INLINE_002 auth.openai.com
 crates/claustrum-providers/src/device_flow.rs INLINE_003 auth.openai.com

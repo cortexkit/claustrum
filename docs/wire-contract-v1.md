@@ -2865,7 +2865,7 @@ Refusals use the ordinary `result.error` object with `code`, `class`, and option
 | Code | Class / remedy |
 | --- | --- |
 | `not_found` | `permanent`; no information about other grants or audiences |
-| `store_error` | `transient`; the scoped grant lookup or the required backup-enable audit failed |
+| `store_error` | `transient`; the vault could not read its store, or the required backup-enable audit failed |
 | `account_login_required` | `auth_required`; run `ck account login` |
 | `machine_revoked`, `machine_not_found`, `account_not_active` | `auth_required`; re-login |
 | `account_deleted` | `auth_required` |

@@ -128,6 +128,16 @@ pub(crate) enum CandidateError {
     Store,
 }
 
+impl From<CandidateError> for AccountTokenError {
+    fn from(error: CandidateError) -> Self {
+        match error {
+            CandidateError::NoMachineKey | CandidateError::Unusable => Self::login(),
+            // Signing in again can't help when the vault couldn't read its own store.
+            CandidateError::Store => Self::new("store_error", ErrorClass::Transient),
+        }
+    }
+}
+
 pub(crate) fn candidate(
     engine: &RefreshEngine,
     path: &std::path::Path,

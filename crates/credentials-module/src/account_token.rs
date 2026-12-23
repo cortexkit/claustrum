@@ -253,8 +253,8 @@ impl ReadSurface {
                 .account_tokens
                 .path()
                 .ok_or_else(AccountTokenError::login)?;
-            let key = candidate(&surface.engine, &path).map_err(|_| AccountTokenError::login())?;
-            Ok((kind, id, key))
+            let key = candidate(&surface.engine, &path)?;
+            Ok::<_, AccountTokenError>((kind, id, key))
         })
         .await
         .map_err(|_| AccountTokenError::network())??;
@@ -294,7 +294,7 @@ impl ReadSurface {
                 .account_tokens
                 .signer_opens
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            verify_machine_key(&surface.engine, candidate).map_err(|_| AccountTokenError::login())
+            verify_machine_key(&surface.engine, candidate).map_err(AccountTokenError::from)
         })
         .await
         .map_err(|_| AccountTokenError::network())??;

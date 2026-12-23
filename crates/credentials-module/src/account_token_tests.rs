@@ -515,6 +515,21 @@ async fn account_identity_checks_the_live_machine_pointer_after_authorization() 
     );
     assert!(rig.http.requests().is_empty());
 }
+
+#[tokio::test]
+async fn account_token_store_fault_does_not_ask_for_a_sign_in() {
+    let rig = Rig::new(Vec::new());
+    // Break the key lookup while leaving grant lookup intact.
+    rusqlite::Connection::open(&rig.db)
+        .unwrap()
+        .execute_batch("ALTER TABLE credentials RENAME COLUMN envelope TO unavailable_envelope;")
+        .unwrap();
+    let refused = error(rig.call().await);
+    assert_eq!(refused.code, "store_error");
+    assert_eq!(refused.class, ErrorClass::Transient);
+    assert!(rig.http.requests().is_empty());
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }

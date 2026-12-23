@@ -353,6 +353,23 @@ fn system_credential_write_replaces_what_a_stopped_write_left() {
     assert!(!left.exists());
 }
 
+#[test]
+fn system_credential_keeps_a_file_that_only_another_computer_can_open() {
+    let place = Place::new("moved-home");
+    place.put(KeySlot::Next, 1);
+    // What this computer can't open looks like the credential of another name.
+    fs::rename(place.file(KeySlot::Next), place.file(KeySlot::Current)).unwrap();
+    let foreign = fs::read(place.file(KeySlot::Current)).unwrap();
+    assert!(place
+        .store
+        .load_slot(&place.vault(), KeySlot::Current)
+        .is_err());
+    let new = place.put(KeySlot::Current, 2);
+    assert_eq!(place.id(KeySlot::Current), Some(new));
+    let kept = place.root.join("vault-key/master-key.cred.unopened");
+    assert_eq!(fs::read(kept).unwrap(), foreign);
+}
+
 /// Does what the store does, and fails from the given write on, like a computer that
 /// stops there.
 struct StopsBeforeWrite<'a> {

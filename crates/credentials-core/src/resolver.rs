@@ -51,11 +51,15 @@ use zeroize::Zeroizing;
 
 use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
+mod aside;
 mod choice;
 #[cfg(target_os = "linux")]
 mod key_folder;
+#[cfg(test)]
+mod memory_stores;
 mod native;
 mod source_record;
+pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
 pub use choice::{
     choose_key_source, look_at_recovery_custody, preflight_recovery_custody, KeyChoice,
     RefusedSource,

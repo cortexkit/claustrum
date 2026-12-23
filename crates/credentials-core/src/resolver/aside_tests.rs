@@ -1,0 +1,174 @@
+use super::*;
+use crate::{
+    resolver::{
+        memory_stores::{descriptor, names, seal, Fails, Stores},
+        resolve_for_db_with, ResolverConfig,
+    },
+    test_support::TestTempDir,
+};
+use cortexkit_store::acquire_store_lease;
+use std::fs;
+
+const DATE: &str = "2026-12-23";
+
+fn lease(vault: &Path) -> StoreLease {
+    acquire_store_lease(&descriptor(vault)).unwrap()
+}
+
+fn vault(root: &Path, source: &KeySource) -> PathBuf {
+    let vault = root.join("claustrum");
+    fs::create_dir(&vault).unwrap();
+    seal(&vault, 1);
+    source_record::record_source(&vault, source).unwrap();
+    vault
+}
+
+fn opens(stores: &Stores, vault: &Path) -> bool {
+    let source = source_record::read_key_source(vault).unwrap().unwrap();
+    let backend = stores.backend(&source);
+    let config = ResolverConfig {
+        data_dir: vault.into(),
+        source,
+    };
+    let id = source_record::store_key_id(vault).unwrap().unwrap();
+    resolve_for_db_with(&config, id, backend.as_ref()).is_ok()
+}
+
+#[test]
+fn a_vault_set_aside_opens_in_its_new_folder_and_leaves_no_key_behind() {
+    for (platform, source) in [
+        ("linux", KeySource::SecretService),
+        ("linux", KeySource::SystemCredential),
+        ("macos", KeySource::Keychain),
+        ("windows", KeySource::CredentialManager),
+    ] {
+        let root = TestTempDir::new("aside-opens");
+        let vault = vault(&root, &source);
+        // Names taken by an earlier vault, or by its key alone, are not used again.
+        fs::create_dir(root.join("claustrum.aside-2026-12-23")).unwrap();
+        fs::create_dir(root.join("claustrum.aside-2026-12-23-2-key")).unwrap();
+        let stores = Stores::new(&[]);
+        stores.put(&source, &vault, KeySlot::Next, 9);
+        stores.put(&source, &vault, KeySlot::Current, 1);
+        let backends = |source: &KeySource| stores.backend(source);
+        let aside =
+            set_vault_aside_with(&vault, DATE, lease(&vault), false, platform, &backends).unwrap();
+        assert_eq!(aside, root.join("claustrum.aside-2026-12-23-3"));
+        assert!(!vault.exists());
+        assert!(opens(&stores, &aside));
+        let ids = key_ids(stores.backend(&source).as_ref(), &aside).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(stores.keys.borrow().keys().all(|key| key.1 == aside));
+    }
+}
+
+#[test]
+fn a_vault_with_a_key_file_moves_and_its_file_stays() {
+    let root = TestTempDir::new("aside-file");
+    let file = KeySource::OperatorPath {
+        path: root.canonicalize().unwrap().join("operator.key"),
+    };
+    let vault = vault(&root, &file);
+    let key = crate::MasterKey::from_bytes([1; 32]);
+    file.backend()
+        .store_slot(&vault, KeySlot::Current, &key)
+        .unwrap();
+    let stores = Stores::new(&[]);
+    let backends = |source: &KeySource| stores.backend(source);
+    let aside =
+        set_vault_aside_with(&vault, DATE, lease(&vault), false, "linux", &backends).unwrap();
+    let source = source_record::read_key_source(&aside).unwrap().unwrap();
+    assert_eq!(source, file);
+    assert!(source
+        .backend()
+        .load_slot(&aside, KeySlot::Current)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn a_vault_stays_when_its_key_cannot_move_with_it() {
+    let source = KeySource::SystemCredential;
+    for fails in [Fails::Load, Fails::Store, Fails::AfterStore] {
+        let root = TestTempDir::new("aside-stays");
+        let vault = vault(&root, &source);
+        let before = names(&vault);
+        let mut stores = Stores::new(&[]);
+        stores.put(&source, &vault, KeySlot::Current, 1);
+        stores.fails.insert("system-credential", fails.clone());
+        let backends = |source: &KeySource| stores.backend(source);
+        let result = set_vault_aside_with(&vault, DATE, lease(&vault), false, "linux", &backends);
+        assert!(result.is_err(), "{fails:?}");
+        assert_eq!(names(&root), ["claustrum"], "{fails:?}");
+        // The lease file is made by the lease itself.
+        assert!(before.iter().all(|name| names(&vault).contains(name)));
+        assert_eq!(stores.keys.borrow().len(), 1);
+    }
+
+    // An empty vault loses nothing with a key that no longer opens.
+    let root = TestTempDir::new("aside-empty-unreadable");
+    let vault = vault(&root, &source);
+    let stores = Stores::new(&[("system-credential", Fails::Load)]);
+    let backends = |source: &KeySource| stores.backend(source);
+    let aside =
+        set_vault_aside_with(&vault, DATE, lease(&vault), true, "linux", &backends).unwrap();
+    assert!(aside.join("store.db").is_file() && !vault.exists());
+}
+
+#[test]
+fn a_shut_keyring_does_not_hold_a_vault_that_does_not_use_it() {
+    let root = TestTempDir::new("aside-shut-keyring");
+    let source = KeySource::SystemCredential;
+    let vault = vault(&root, &source);
+    let stores = Stores::new(&[("secret-service", Fails::Load)]);
+    stores.put(&source, &vault, KeySlot::Current, 1);
+    let backends = |source: &KeySource| stores.backend(source);
+    let aside =
+        set_vault_aside_with(&vault, DATE, lease(&vault), false, "linux", &backends).unwrap();
+    assert!(opens(&stores, &aside));
+}
+
+#[test]
+fn a_move_stopped_before_the_old_key_was_removed_is_finished_later() {
+    let root = TestTempDir::new("aside-stopped");
+    let source = KeySource::SecretService;
+    let vault = vault(&root, &source);
+    let mut stores = Stores::new(&[("secret-service", Fails::Clear)]);
+    stores.put(&source, &vault, KeySlot::Current, 1);
+    let aside = {
+        let backends = |source: &KeySource| stores.backend(source);
+        set_vault_aside_with(&vault, DATE, lease(&vault), false, "linux", &backends).unwrap()
+    };
+    stores.put(&source, &vault, KeySlot::Current, 1);
+    stores.fails.clear();
+    let backends = |source: &KeySource| stores.backend(source);
+    finish_setting_aside_with(&vault, "linux", &backends).unwrap();
+    assert!(stores.keys.borrow().keys().all(|key| key.1 == aside));
+    assert!(opens(&stores, &aside));
+    assert!(!vault.exists());
+
+    // A key that no folder set aside has stays where it is.
+    stores.put(&source, &vault, KeySlot::Current, 7);
+    finish_setting_aside_with(&vault, "linux", &backends).unwrap();
+    assert_eq!(stores.keys.borrow().len(), 2);
+}
+
+#[test]
+fn a_key_without_its_vault_is_kept_for_the_new_folder() {
+    let root = TestTempDir::new("aside-key-only");
+    let source = KeySource::SystemCredential;
+    let vault = vault(&root, &source);
+    let stores = Stores::new(&[]);
+    stores.put(&source, &vault, KeySlot::Current, 1);
+    // Somebody moved the vault by hand, and its key stayed behind.
+    let moved = root.join("moved");
+    fs::rename(&vault, &moved).unwrap();
+    let backends = |source: &KeySource| stores.backend(source);
+    let aside = set_key_aside_with(&vault, DATE, "linux", &backends).unwrap();
+    assert!(!vault.exists());
+    assert_eq!(names(&aside), ["key-source"]);
+    // As the message says: with its files in that folder the vault opens.
+    fs::rename(moved.join("store.db"), aside.join("store.db")).unwrap();
+    assert!(opens(&stores, &aside));
+    assert_eq!(stores.keys.borrow().len(), 1);
+}

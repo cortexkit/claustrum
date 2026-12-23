@@ -1,131 +1,17 @@
 use super::*;
-use crate::{resolver::bootstrap_with_backend, store::EncryptedStore, test_support::TestTempDir};
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
-use std::{cell::RefCell, collections::HashMap, fs, rc::Rc};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fails {
-    Never,
-    Store,
-    /// The value is written, and the write is reported as failed.
-    AfterStore,
-    Load,
-    OtherValue,
-    Clear,
-}
-
-/// Key stores in memory, one map for each source, as on one computer.
-#[derive(Clone)]
-struct Stores {
-    keys: Rc<RefCell<HashMap<(&'static str, PathBuf, bool), [u8; 32]>>>,
-    fails: HashMap<&'static str, Fails>,
-    /// Every folder a store was asked about.
-    asked: Rc<RefCell<Vec<PathBuf>>>,
-}
-
-struct Memory {
-    source: &'static str,
-    fails: Fails,
-    stores: Stores,
-}
-
-fn no() -> MasterKeyError {
-    MasterKeyError::KeyStoreUnwritable("not here".into())
-}
-
-impl Memory {
-    fn key(&self, dir: &Path, slot: KeySlot) -> (&'static str, PathBuf, bool) {
-        self.stores.asked.borrow_mut().push(dir.into());
-        (self.source, dir.into(), slot == KeySlot::Next)
-    }
-}
-
-impl MasterKeyStore for Memory {
-    fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
-        let key = self.key(dir, slot);
-        match self.fails {
-            Fails::Load => Err(no()),
-            Fails::OtherValue => Ok(Some(MasterKey::from_bytes([0; 32]))),
-            _ => {
-                let keys = self.stores.keys.borrow();
-                Ok(keys.get(&key).map(|bytes| MasterKey::from_bytes(*bytes)))
-            }
-        }
-    }
-    fn store_slot(&self, dir: &Path, slot: KeySlot, key: &MasterKey) -> Result<(), MasterKeyError> {
-        let place = self.key(dir, slot);
-        if self.fails == Fails::Store {
-            return Err(no());
-        }
-        self.stores.keys.borrow_mut().insert(place, *key.as_bytes());
-        match self.fails {
-            Fails::AfterStore => Err(no()),
-            _ => Ok(()),
-        }
-    }
-    fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-        let place = self.key(dir, slot);
-        self.stores.keys.borrow_mut().remove(&place);
-        match self.fails {
-            Fails::Clear => Err(no()),
-            _ => Ok(()),
-        }
-    }
-}
+use crate::{
+    resolver::{
+        bootstrap_with_backend,
+        memory_stores::{names, seal, Fails, Stores},
+    },
+    test_support::TestTempDir,
+};
+use std::fs;
 
 impl Stores {
-    fn new(fails: &[(&'static str, Fails)]) -> Self {
-        Self {
-            keys: Rc::default(),
-            fails: fails.iter().copied().collect(),
-            asked: Rc::default(),
-        }
-    }
-
-    fn backend(&self, source: &KeySource) -> Box<dyn MasterKeyStore> {
-        Box::new(Memory {
-            source: source.name(),
-            fails: self
-                .fails
-                .get(source.name())
-                .copied()
-                .unwrap_or(Fails::Never),
-            stores: self.clone(),
-        })
-    }
-
-    fn put(&self, source: &KeySource, dir: &Path, slot: KeySlot, byte: u8) -> KeyId {
-        let key = MasterKey::from_bytes([byte; 32]);
-        self.backend(source).store_slot(dir, slot, &key).unwrap();
-        key.key_id()
-    }
-
     fn choose(&self, dir: &Path, platform: &str) -> Result<KeyChoice, MasterKeyError> {
         choose(dir, None, None, platform, &|source| self.backend(source))
     }
-}
-
-fn names(root: &Path) -> Vec<std::ffi::OsString> {
-    let mut names: Vec<_> = fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    names.sort();
-    names
-}
-
-fn seal(data_dir: &Path, byte: u8) {
-    let store = open_sqlite(&StorageDescriptor {
-        module_id: crate::contract::MODULE_ID.into(),
-        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
-        isolation: Isolation::Module,
-        backend: StorageBackend::Sqlite {
-            path: data_dir.join("store.db").to_string_lossy().into_owned(),
-        },
-    })
-    .unwrap();
-    EncryptedStore::migrate(&store).unwrap();
-    EncryptedStore::open(store, MasterKey::from_bytes([byte; 32])).unwrap();
 }
 
 #[test]
@@ -144,7 +30,10 @@ fn a_new_vault_takes_the_first_way_that_really_works() {
         (Store, Store, None),
         (Load, OtherValue, None),
     ] {
-        let stores = Stores::new(&[("secret-service", keyring), ("system-credential", system)]);
+        let stores = Stores::new(&[
+            ("secret-service", keyring.clone()),
+            ("system-credential", system.clone()),
+        ]);
         let choice = stores.choose(&vault, "linux").unwrap();
         assert_eq!(choice.source.as_ref().map(KeySource::name), expected);
         assert!(!choice.existing);
@@ -154,6 +43,17 @@ fn a_new_vault_takes_the_first_way_that_really_works() {
             None => 2,
         };
         assert_eq!(choice.refused.len(), refused);
+        assert_eq!(
+            choice.why().as_deref(),
+            match refused {
+                0 => None,
+                1 => Some("No keyring is open."),
+                _ => Some(
+                    "No keyring is open, and the system could not encrypt a test key for \
+                     this account."
+                ),
+            }
+        );
         // The trial has a name of its own, and nothing of it stays, failed or not.
         assert!(stores.asked.borrow().iter().all(|asked| *asked != vault));
         assert!(stores.keys.borrow().is_empty(), "{keyring:?} {system:?}");
@@ -184,7 +84,10 @@ fn macos_and_windows_have_one_way_and_report_its_fault() {
         assert_eq!(choice.unwrap().source.unwrap().name(), name);
         let broken = Stores::new(&[(name, Fails::Store)]);
         let error = broken.choose(&root.join("vault"), platform).unwrap_err();
-        assert!(matches!(error, MasterKeyError::KeyStoreUnwritable(_)));
+        assert!(matches!(
+            error,
+            MasterKeyError::NativeStoreUnavailable { .. }
+        ));
     }
 }
 
@@ -309,6 +212,18 @@ fn recovery_puts_the_key_where_a_new_vault_would_have_it() {
         ("system-credential", Fails::Store),
     ]);
     assert_eq!(find(&stores, Some(id)), Err(Unavailable));
+    // A key file from another computer doesn't open here, and gives way if the system
+    // works, but not if it doesn't.
+    for (fails, expected) in [
+        (Fails::LoadFor(vault.clone()), Ok((system.clone(), false))),
+        (Fails::Load, Err(Unavailable)),
+    ] {
+        let stores = Stores::new(&[
+            ("secret-service", Fails::Load),
+            ("system-credential", fails),
+        ]);
+        assert_eq!(find(&stores, Some(id)), expected);
+    }
 
     // Recovered earlier over SSH: the key stays there although the keyring is open now.
     let stores = Stores::new(&[]);
@@ -325,5 +240,35 @@ fn recovery_puts_the_key_where_a_new_vault_would_have_it() {
         let stores = Stores::new(&[]);
         stores.put(source, &vault, slot, 2);
         assert_eq!(find(&stores, Some(id)), Err(Occupied));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_older_linux_is_named_as_the_reason() {
+    use crate::resolver::SystemCredential;
+    use std::{os::unix::fs::symlink, time::Duration};
+    let root = TestTempDir::new("choice-older-linux");
+    let old = root.join("systemd-creds");
+    let stand_in = "tests/fixtures/systemd-creds-stand-in.sh";
+    symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join(stand_in), &old).unwrap();
+    // What systemd 255 says to `--user`.
+    fs::write(root.join("mode"), "older\n").unwrap();
+    for program in [old, root.join("missing")] {
+        let vault = root.join("data/claustrum");
+        let choice = choose(&vault, None, None, "linux", &|source| match source {
+            KeySource::SystemCredential => Box::new(SystemCredential::with_program(
+                &program,
+                Duration::from_secs(10),
+            )),
+            source => Stores::new(&[("secret-service", Fails::Load)]).backend(source),
+        })
+        .unwrap();
+        assert!(choice.source.is_none());
+        assert_eq!(
+            choice.why().unwrap(),
+            "No keyring is open, and this Linux has no systemd credentials for accounts."
+        );
+        assert!(!root.join("data").exists());
     }
 }

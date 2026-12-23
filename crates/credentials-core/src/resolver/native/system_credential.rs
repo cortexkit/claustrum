@@ -229,6 +229,14 @@ impl MasterKeyStore for SystemCredential {
         if !bool::from(opened.as_bytes().ct_eq(key.as_bytes())) {
             return Err(refused("systemd-creds did not give back the same key"));
         }
+        // A file that doesn't open here although the system does its work comes from
+        // another computer or account. Keep it under another name.
+        if matches!(
+            self.load_slot(dir, slot),
+            Err(MasterKeyError::NativeStoreUnavailable { .. })
+        ) {
+            folder.keep_as(&file_name(slot), &format!("{}.unopened", file_name(slot)))?;
+        }
         folder.replace(&file_name(slot), &sealed)
     }
 

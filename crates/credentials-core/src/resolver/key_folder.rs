@@ -78,6 +78,13 @@ impl KeyFolder {
         fsync_parent_dir(&path).map_err(MasterKeyError::Io)
     }
 
+    /// Give a file another name in the same folder.
+    pub(super) fn keep_as(&self, name: &str, new_name: &str) -> Result<(), MasterKeyError> {
+        let new = self.path.join(new_name);
+        std::fs::rename(self.path.join(name), &new).map_err(MasterKeyError::Io)?;
+        fsync_parent_dir(&new).map_err(MasterKeyError::Io)
+    }
+
     /// Remove a file, and the folder with it once nothing is left inside.
     pub(super) fn remove(&self, name: &str) -> Result<(), MasterKeyError> {
         if !self.check()? {

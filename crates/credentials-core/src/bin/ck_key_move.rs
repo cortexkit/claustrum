@@ -32,7 +32,9 @@ fn key_source_label(source: &KeySource) -> String {
         KeySource::Keychain => "the macOS keychain".to_string(),
         KeySource::CredentialManager => "Windows Credential Manager".to_string(),
         KeySource::SecretService => "Linux Secret Service".to_string(),
-        KeySource::SystemCredential => "the key file systemd encrypted beside the vault".to_string(),
+        KeySource::SystemCredential => {
+            "the key file systemd encrypted beside the vault".to_string()
+        }
     }
 }
 

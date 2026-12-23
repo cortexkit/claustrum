@@ -343,53 +343,100 @@ async fn grant_revoke_barrier_policy_token_checks_both_authorities_on_mint_and_c
     }
 }
 
+/// After a start the vault doesn't know yet which permissions were removed while it was
+/// off. Service Connections takes a bot's repositories away when they leave this list, so
+/// until then the list must be refused, not shortened.
 #[tokio::test(start_paused = true)]
-async fn grant_revoke_barrier_bot_inventory_and_watch_use_the_ungated_projection() {
-    let (mut rig, _, _) = setup_grants().await;
-    let sql = |rig: &Rig, provenance| {
-        assert_eq!(
-            Connection::open(&rig.path)
-                .unwrap()
-                .execute(
-                    "UPDATE fleet_accepted_grants SET provenance=?1",
-                    [provenance],
-                )
-                .unwrap(),
-            1
-        );
+async fn grant_revoke_barrier_refuses_bot_grants_until_the_list_is_whole() {
+    let (mut rig, _, fleet) = setup_grants().await;
+    fleet.allow_repo(&rig, "02", "org/removed", None).await;
+    let provenance = |rig: &Rig, provenance| {
+        Connection::open(&rig.path)
+            .unwrap()
+            .execute(
+                "UPDATE fleet_accepted_grants SET provenance=?1",
+                [provenance],
+            )
+            .unwrap();
     };
-    sql(&rig, "card");
+    provenance(&rig, "card");
+    let repositories = |view: &Value| view["bindings"][0]["resources"].clone();
+    let before = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        repositories(&before),
+        json!(["org/r", "org/removed", "org/s"])
+    );
+    let recorded = |rig: &Rig| {
+        Connection::open(&rig.path)
+            .unwrap()
+            .query_row("SELECT generation FROM bot_grants_view", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let pending = refusal("grant_revocations_pending", "transient");
+
     rig.store.grant_revoke_barrier().arm();
     let first = rig.store.grant_revoke_barrier().bind("box_bot").unwrap();
-    let closed = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
-    assert_eq!(closed["mode"], "grants");
-    assert_eq!(closed["bindings"], json!([]));
+    let asked = tokio::time::Instant::now();
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        pending
+    );
+    assert_eq!(asked.elapsed(), Duration::from_secs(2));
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "plexus");
     ingress
         .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
         .await;
-    let initial = rig.notice(1, 41, 1).await;
-    assert_eq!(initial["generation"], closed["generation"]);
+    assert_eq!(reply(&mut rig, 41).await, pending);
 
-    rig.store.grant_revoke_barrier().drained(&first);
-    let open = rig.notice(1, 41, 2).await;
-    assert_ne!(open["generation"], closed["generation"]);
-    let usable = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
-    assert_eq!(
-        usable["bindings"][0]["resources"],
-        json!(["org/r", "org/s"])
+    // The removal that waited is applied before the list is served again.
+    let remove = fixtures::device_revoke(
+        "a1".repeat(16),
+        GRANT_FLEET,
+        "02".repeat(16),
+        20,
+        &fleet.key,
     );
-    assert_eq!(usable["generation"], open["generation"]);
+    fleet.deliver(&rig, &remove).await;
+    assert_eq!(json!(recorded(&rig)), before["generation"]);
+    rig.store.grant_revoke_barrier().drained(&first);
+    let whole = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(repositories(&whole), json!(["org/r", "org/s"]));
+    assert_ne!(whole["generation"], before["generation"]);
 
-    sql(&rig, "operator");
-    rig.store
+    // An open watch says nothing about a list it can't read, and tells once it can.
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 42))
+        .await;
+    assert_eq!(
+        rig.notice(1, 42, 1).await["generation"],
+        whole["generation"]
+    );
+    let second = rig
+        .store
         .grant_revoke_barrier()
         .bind("box_bot_next")
         .unwrap();
+    // Long enough for its own retries. The next notice is still number 2.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    fleet.allow_repo(&rig, "03", "org/t", None).await;
+    rig.store.grant_revoke_barrier().drained(&second);
+    let notice = rig.notice(1, 42, 2).await;
+    let after = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(notice["generation"], after["generation"]);
+    assert_eq!(repositories(&after), json!(["org/r", "org/s", "org/t"]));
+
+    // Permissions from the command line never wait.
+    provenance(&rig, "operator");
+    rig.store
+        .grant_revoke_barrier()
+        .bind("box_bot_last")
+        .unwrap();
     assert_eq!(
         rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
-        usable
+        after
     );
 }
 

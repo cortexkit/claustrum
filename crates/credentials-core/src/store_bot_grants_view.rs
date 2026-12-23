@@ -61,6 +61,13 @@ struct Projection {
     next_expiry_ms: Option<u64>,
 }
 
+/// What a read finds. Consumers take bindings away when they disappear from this view, so
+/// a view that has to leave some out for now must never be served or recorded as whole.
+enum Reading {
+    Whole(Projection),
+    RevocationsPending,
+}
+
 impl Projection {
     fn read(
         tx: &Transaction<'_>,
@@ -68,9 +75,9 @@ impl Projection {
         mode: Option<AuthorizationMode>,
         now: u64,
         closed_at_snapshot: bool,
-    ) -> rusqlite::Result<Self> {
+    ) -> rusqlite::Result<Reading> {
         if mode != Some(AuthorizationMode::Grants) {
-            return Ok(Self::default());
+            return Ok(Reading::Whole(Self::default()));
         }
         let records = FleetRecordTransaction::for_read(tx, store);
         let mut pairs = BTreeMap::<(String, String), BTreeSet<String>>::new();
@@ -81,7 +88,7 @@ impl Projection {
                 closed_at_snapshot || store.grant_revoke_barrier().is_closed(),
                 &pair.key,
             )? {
-                continue;
+                return Ok(Reading::RevocationsPending);
             }
             // Inventory already checked that this is the unique active App and
             // that its recorded agent is the row's holder.
@@ -119,10 +126,10 @@ impl Projection {
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
         bindings.sort_unstable_by(|a, b| (&a.agent, &a.identity).cmp(&(&b.agent, &b.identity)));
-        Ok(Self {
+        Ok(Reading::Whole(Self {
             bindings: Some(bindings),
             next_expiry_ms,
-        })
+        }))
     }
 
     fn digest(&self) -> rusqlite::Result<Option<String>> {
@@ -163,15 +170,21 @@ impl EncryptedStore {
             result => result?,
         };
         if recorded.dirty {
-            let view = Projection::read(tx, self, authorization_mode(tx)?, clock(), false)?;
-            recorded.record(tx, view.digest()?)?;
+            // While removals are pending the view stays dirty; the first whole read after
+            // them records it.
+            if let Reading::Whole(view) =
+                Projection::read(tx, self, authorization_mode(tx)?, clock(), false)?
+            {
+                recorded.record(tx, view.digest()?)?;
+            }
         }
         Ok(())
     }
 
     /// Return the projection and generation from the same SQLite snapshot. If
     /// expiry changed the view, recompute it in the transaction that records the
-    /// new generation so concurrent commits cannot separate the two.
+    /// new generation so concurrent commits cannot separate the two. Refuses while
+    /// unread permission removals would leave grants out, and then records nothing.
     pub fn bot_grants_snapshot(
         &self,
         clock: impl Fn() -> u64,
@@ -186,8 +199,18 @@ impl EncryptedStore {
                 SecretHomeRole::StoreError => return Err(rusqlite::Error::InvalidQuery),
             }
             let mode = authorization_mode(tx)?.ok_or(rusqlite::Error::InvalidQuery)?;
-            let view =
-                Projection::read(tx, self, Some(mode), clock(), !write && closed_at_snapshot)?;
+            let view = match Projection::read(
+                tx,
+                self,
+                Some(mode),
+                clock(),
+                !write && closed_at_snapshot,
+            )? {
+                Reading::Whole(view) => view,
+                Reading::RevocationsPending => {
+                    return Ok(Err(StoreOpError::GrantRevocationsPending));
+                }
+            };
             let recorded = Recorded::read(tx)?;
             let digest = view.digest()?;
             let generation = if write {

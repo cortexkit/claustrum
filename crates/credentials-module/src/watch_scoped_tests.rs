@@ -193,7 +193,7 @@ mod scoped_watch {
         assert_eq!(tokio::time::Instant::now(), cancelled);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn grant_revoke_barrier_watch_retries_a_failed_account_change_snapshot() {
         let mut rig = Rig::new();
         rig.bind(52, reserved("inventory-watcher"));
@@ -211,14 +211,17 @@ mod scoped_watch {
 
         rig.surface.force_scoped_grant_lookup_error_for_test();
         let second = rig.store.grant_revoke_barrier().bind("box_replacement").unwrap();
-        let closed = rig.notice(52, 1, 2).await;
-        assert_ne!(open["view"], closed["view"]);
+        let later = "apikey:gate-watch-later";
+        rig.store.create(later, &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"fixture".to_vec(), None)).unwrap();
+        rig.grant("inventory-watcher", later);
+        // Long enough for its own retries. The next notice is still number 2.
+        tokio::time::sleep(Duration::from_secs(120)).await;
         rig.store.grant_revoke_barrier().drained(&second);
-        assert_eq!(open["view"], rig.notice(52, 1, 3).await["view"]);
+        assert_ne!(open["view"], rig.notice(52, 1, 2).await["view"]);
     }
 
-    #[tokio::test]
-    async fn grant_revoke_barrier_list_projects_each_operation_before_recording_first_use() {
+    #[tokio::test(start_paused = true)]
+    async fn grant_revoke_barrier_list_is_refused_rather_than_shortened() {
         let rig = Rig::new();
         let id = "apikey:gate-list";
         let caller = "gate-list-reader";
@@ -241,14 +244,14 @@ mod scoped_watch {
                 .filter(|event| event.credential_id == OP_LIST_SCOPED && event.kind == "scoped_first_use")
                 .map(|event| event.detail.unwrap()).collect::<std::collections::BTreeSet<_>>()
         };
-        assert_eq!(list().await["result"]["credentials"], json!([]));
-        assert!(uses().is_empty());
-
+        let pending = json!({"result": {"error": {"code": "grant_revocations_pending", "class": "transient"}}});
+        let asked = tokio::time::Instant::now();
+        assert_eq!(list().await, pending);
+        assert_eq!(asked.elapsed(), Duration::from_secs(2));
+        // A permission that doesn't wait can't make up for one that does.
         mark("list", "operator");
-        let subset = list().await;
-        assert_eq!(subset["result"]["credentials"][0]["id"], id);
-        assert_eq!(subset["result"]["credentials"][0]["operations"], json!(["list"]));
-        assert_eq!(uses(), ["list".to_owned()].into());
+        assert_eq!(list().await, pending);
+        assert!(uses().is_empty());
 
         barrier.drained(&binding);
         let open = list().await;
@@ -256,7 +259,11 @@ mod scoped_watch {
         assert_eq!(operations.len(), 2);
         assert!(operations.contains(&json!("read")));
         assert!(operations.contains(&json!("list")));
-        assert_eq!(uses(), ["list".to_owned(), "read".to_owned()].into());
+        assert_eq!(uses(), ["read".to_owned()].into());
+
+        mark("read", "operator");
+        barrier.bind("box_list_next").unwrap();
+        assert_eq!(list().await, open, "permissions from the command line never wait");
     }
 
     #[tokio::test]

@@ -143,8 +143,23 @@ pub(crate) fn bot_grants_snapshot(
         .bot_grants_snapshot(|| surface.watches.bot_grants_now())
         .map_err(|error| match error {
             StoreOpError::NotFound => crate::read_surface::ReadError::NotFound,
+            StoreOpError::GrantRevocationsPending => {
+                crate::read_surface::ReadError::GrantRevocationsPending
+            }
             _ => crate::read_surface::ReadError::StoreError,
         })
+}
+
+/// The `bot_grants.active` reply body.
+fn bot_grants_active_reply(surface: &ReadSurface) -> Value {
+    match bot_grants_snapshot(surface) {
+        Ok(view) => json!(view),
+        Err(crate::read_surface::ReadError::NotFound) => refusal("not_found", "permanent"),
+        Err(crate::read_surface::ReadError::GrantRevocationsPending) => {
+            refusal(crate::grant_revoke_wait::PENDING, "transient")
+        }
+        Err(_) => refusal("store_error", "transient"),
+    }
 }
 
 pub(crate) async fn serve(
@@ -267,16 +282,24 @@ pub(crate) async fn serve(
             };
         }
     }
+    if method == OP_BOT_GRANTS_ACTIVE {
+        let reply = crate::grant_revoke_wait::Deadline::current()
+            .recheck(
+                surface.store().grant_revoke_barrier(),
+                || async {
+                    let surface = Arc::clone(surface);
+                    tokio::task::spawn_blocking(move || bot_grants_active_reply(&surface))
+                        .await
+                        .unwrap_or_else(|_| refusal("store_error", "transient"))
+                },
+                crate::grant_revoke_wait::pending_body,
+            )
+            .await;
+        return crate::send_route_result(writer, header, crate::wrap_result(reply)).await;
+    }
     let surface = Arc::clone(surface);
     let method = method.to_owned();
     let reply = tokio::task::spawn_blocking(move || {
-        if method == OP_BOT_GRANTS_ACTIVE {
-            return match bot_grants_snapshot(&surface) {
-                Ok(view) => json!(view),
-                Err(crate::read_surface::ReadError::NotFound) => refusal("not_found", "permanent"),
-                Err(_) => refusal("store_error", "transient"),
-            };
-        }
         let store = surface.store();
         if method == OP_POLICY_ACTIVE {
             return policy_active_snapshot(store);

@@ -2531,6 +2531,50 @@ async fn grant_revoke_barrier_interactive_secret_and_ssh_routes_file_one_fresh_c
     }
 }
 
+/// The sender of permission cards has no timer while no card is open, so a request that
+/// files the first card must wake it, whichever method made the request.
+#[tokio::test(start_paused = true)]
+async fn every_method_that_needs_an_approval_wakes_the_card_sender() {
+    use tokio::time::{timeout, Duration};
+
+    for method in ["secret.use", "secret.ssh_sign"] {
+        let flow = SecretFlow::new(209).await;
+        sc_programs(&flow.store, true);
+        let call = if method == "secret.ssh_sign" {
+            sc_ssh_call(&sc_ssh_seed(&flow.store))
+        } else {
+            sc_sudo_seed(&flow.store);
+            secret_golden("use.request.local_program")
+        };
+        let admin = secret_route_admin(&flow, 209, "aft");
+        let routes = Arc::new(RouteEpochs::default());
+        let (writer, mut replies) = mpsc::channel(1);
+        let frame = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            92,
+            1,
+            1,
+            serde_json::to_vec(&json!({"method": method, "params": call})).unwrap(),
+        )
+        .unwrap();
+        let request = RouteRequest::decode(frame);
+        let caller = admin.route_caller(92);
+        let carrier = secret_carrier(&request, &admin, &caller);
+        dispatch_request(request, &writer, &flow.surface, &admin, caller, None, carrier, &routes)
+            .await
+            .unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_slice(&replies.recv().await.unwrap().body).unwrap();
+        assert_eq!(reply["result"]["status"], "approval_required", "{method}: {reply}");
+        assert!(
+            timeout(Duration::from_secs(1), routes.access_card_wake().notified()).await.is_ok(),
+            "{method} left the card sender asleep"
+        );
+    }
+}
+
 #[test]
 fn local_ops_preserve_every_legacy_golden_byte() {
     let mut pinned = String::new();

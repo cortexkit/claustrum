@@ -117,6 +117,8 @@ pub enum Recheck {
 pub struct RecheckWork {
     pub retry: bool,
     pub next_deadline_ms: Option<u64>,
+    /// The secrets switch is committed, but no caught-up notice newer than it has arrived.
+    pub awaiting_catch_up: bool,
 }
 
 struct Evaluation<'a> {
@@ -449,8 +451,11 @@ impl FleetRecordGuard {
             let mut work = RecheckWork {
                 retry: lock.has_failed(),
                 next_deadline_ms: None,
+                awaiting_catch_up: false,
             };
+            let catch_up = tx.secret_catch_up_status()?;
             let fleet = tx.current_fleet()?;
+            work.awaiting_catch_up = !fleet.is_empty() && catch_up == SecretCatchUpStatus::Pending;
             work.retry |= !fleet.is_empty() && tx.has_off_target_containers(&fleet)?;
             let mut deadline = |time| {
                 if time > now_ms {
@@ -473,8 +478,7 @@ impl FleetRecordGuard {
                     deadline(end.saturating_add(1));
                 }
             }
-            work.retry |=
-                awaiting_switch && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete;
+            work.retry |= awaiting_switch && catch_up == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {
                 if let Some(expiry) = grant.expires_at_ms {
                     deadline(expiry);

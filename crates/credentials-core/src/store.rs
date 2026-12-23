@@ -914,7 +914,8 @@ pub struct ScopedInventoryCondition {
 
 pub struct ScopedInventorySnapshot {
     pub principal_id: String,
-    pub saved_view_narrowed: bool,
+    /// Read or list grants are left out until unread permission removals are applied.
+    pub revocations_pending: bool,
     pub list: ScopedListSnapshot,
     pub key_versions: Vec<(String, u64)>,
     pub providers: Vec<RegisteredProvider>,

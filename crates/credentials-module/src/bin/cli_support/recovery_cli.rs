@@ -641,7 +641,9 @@ fn preflight_recover_at(
     let verified = preflight.authenticate(key).map_err(recover_error)?;
     let custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
         // This Linux computer has no store for the key, so only a person's password is left.
-        Err(RecoveryCustodyError::Unavailable) if cfg!(target_os = "linux") && key_path.is_none() => {
+        Err(RecoveryCustodyError::Unavailable)
+            if cfg!(target_os = "linux") && key_path.is_none() =>
+        {
             if !io::stdin().is_terminal() {
                 return Err(RecoveryRefusal::KeyStoreUnavailable.with_detail(
                     "this computer needs a password for the vault; run the command in a terminal",

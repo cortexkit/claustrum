@@ -1,0 +1,315 @@
+//! Which way a vault without a key gets one: the first that this computer can use without
+//! a person, found by really trying it. Setting up a vault and recovering one both ask here.
+//!
+//! A vault that has a key keeps its way. Nothing here ever moves a key.
+
+use super::{
+    ensure_vault_dir, native_source_for, source_record, KeyId, KeySlot, KeySource, MasterKey,
+    MasterKeyError, MasterKeyStore, RecoveryCustody, RecoveryCustodyError, ResolverConfig,
+    StoreKeyState,
+};
+use std::path::{Path, PathBuf};
+use subtle::ConstantTimeEq;
+
+/// Makes the store for a source. Tests hand in stores of their own.
+pub(super) type Backends<'a> = &'a dyn Fn(&KeySource) -> Box<dyn MasterKeyStore>;
+
+#[derive(Debug)]
+pub struct KeyChoice {
+    /// `None` when no way works by itself, so that only a password is left.
+    pub source: Option<KeySource>,
+    /// Whether the vault has its key already.
+    pub existing: bool,
+    /// The ways that were tried and don't work here, in the order they were tried.
+    pub refused: Vec<RefusedSource>,
+}
+
+#[derive(Debug)]
+pub struct RefusedSource {
+    pub source: KeySource,
+    pub reason: MasterKeyError,
+}
+
+/// The ways that need no person, best first.
+pub(super) fn sources_for(platform: &str) -> Vec<KeySource> {
+    let mut sources = vec![native_source_for(platform)];
+    if platform == "linux" {
+        sources.push(KeySource::SystemCredential);
+    }
+    sources
+}
+
+/// Find how the vault at `data_dir` keeps its key, or how it can. A trial writes, reads
+/// and deletes a value of its own under a name of its own, and nothing else is written.
+pub fn choose_key_source(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+) -> Result<KeyChoice, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    choose(
+        data_dir,
+        flag_path,
+        env_path.as_deref(),
+        std::env::consts::OS,
+        &KeySource::backend,
+    )
+}
+
+pub(super) fn choose(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+) -> Result<KeyChoice, MasterKeyError> {
+    let state = source_record::store_key_state(data_dir)?;
+    let found = |source, existing| KeyChoice {
+        source: Some(source),
+        existing,
+        refused: Vec::new(),
+    };
+    if let Some(source) =
+        source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?
+    {
+        let recorded = source_record::read_key_source(data_dir)?.is_some();
+        let existing = state != StoreKeyState::NeverKeyed
+            || match backends(&source).load_slot(data_dir, KeySlot::Current) {
+                Ok(key) => key.is_some(),
+                // The record says that there is a key. That it can't be read now is for
+                // the command that needs it to report.
+                Err(_) if recorded => true,
+                Err(error) => return Err(error),
+            };
+        return Ok(found(source, existing));
+    }
+    if state != StoreKeyState::NeverKeyed {
+        // Without a record only a macOS vault from before the record can have its key here.
+        let source = KeySource::Keychain;
+        if platform == "macos" && has_key(backends(&source).as_ref(), data_dir)? {
+            return Ok(found(source, true));
+        }
+        return Err(sealed_elsewhere(data_dir, state));
+    }
+    let mut refused = Vec::new();
+    for source in sources_for(platform) {
+        let backend = backends(&source);
+        match try_store(backend.as_ref(), data_dir) {
+            Ok(()) => {
+                let existing = data_dir.exists() && has_key(backend.as_ref(), data_dir)?;
+                return Ok(KeyChoice {
+                    source: Some(source),
+                    existing,
+                    refused,
+                });
+            }
+            // Elsewhere the system's own store is the only way.
+            Err(error) if platform != "linux" => return Err(error),
+            Err(reason) => refused.push(RefusedSource { source, reason }),
+        }
+    }
+    Ok(KeyChoice {
+        source: None,
+        existing: false,
+        refused,
+    })
+}
+
+pub(super) fn sealed_elsewhere(data_dir: &Path, state: StoreKeyState) -> MasterKeyError {
+    if state == StoreKeyState::Unverified {
+        return MasterKeyError::KeyStoreUnwritable(
+            "could not confirm that the vault has never been keyed; no new key was written".into(),
+        );
+    }
+    MasterKeyError::StoreAlreadySealed(data_dir.into())
+}
+
+fn has_key(backend: &dyn MasterKeyStore, data_dir: &Path) -> Result<bool, MasterKeyError> {
+    Ok(backend.load_slot(data_dir, KeySlot::Current)?.is_some())
+}
+
+/// Store a random value for a vault that doesn't exist, read it back and delete it. The
+/// value and everything made for it are removed whatever happens.
+pub(super) fn try_store(
+    backend: &dyn MasterKeyStore,
+    data_dir: &Path,
+) -> Result<(), MasterKeyError> {
+    let place = TrialVault::beside(data_dir)?;
+    let value = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
+    let tried = backend
+        .store_slot(&place.path, KeySlot::Current, &value)
+        .and_then(|()| backend.load_slot(&place.path, KeySlot::Current))
+        .and_then(|read| match read {
+            Some(read) if bool::from(read.as_bytes().ct_eq(value.as_bytes())) => Ok(()),
+            _ => Err(MasterKeyError::KeyStoreUnwritable(
+                "a test value could not be read back".into(),
+            )),
+        });
+    let removed = backend.clear_slot(&place.path, KeySlot::Current);
+    tried.and(removed)
+}
+
+/// An empty folder beside the vault's. The name of a stored key comes from the vault's
+/// folder, so this gives the trial a name that no vault has, in the place that counts.
+struct TrialVault {
+    path: PathBuf,
+    /// Folders above it that weren't there, the deepest first.
+    made: Vec<PathBuf>,
+}
+
+impl TrialVault {
+    fn beside(data_dir: &Path) -> Result<Self, MasterKeyError> {
+        let data_dir = std::path::absolute(data_dir).map_err(MasterKeyError::Io)?;
+        let name = data_dir.file_name().ok_or_else(|| {
+            MasterKeyError::KeyPathInvalid("the vault's folder must have a name".into())
+        })?;
+        let mut nonce = [0u8; 8];
+        getrandom::getrandom(&mut nonce).map_err(|_| MasterKeyError::Csprng)?;
+        let mut trial = std::ffi::OsString::from(".");
+        trial.push(name);
+        trial.push(format!("-check-{:016x}", u64::from_be_bytes(nonce)));
+        let made = data_dir
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| !folder.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        let place = Self {
+            path: data_dir.with_file_name(trial),
+            made,
+        };
+        ensure_vault_dir(&place.path)?;
+        Ok(place)
+    }
+}
+
+impl Drop for TrialVault {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+        for folder in &self.made {
+            // Refused by the system if somebody has put something into it meanwhile.
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+/// Where a recovered key goes, after checking that no other key is there. The caller must
+/// hold the writer lease and must have checked the operator path before taking it.
+/// A copied `key-source` describes the old computer, not this destination.
+pub fn preflight_recovery_custody(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    key_id: KeyId,
+) -> Result<RecoveryCustody, RecoveryCustodyError> {
+    custody(data_dir, key_path, Some(key_id))
+}
+
+/// The same check before the vault is there and its key id is known, so that a recovery
+/// that can't end well stops before it downloads anything: any key counts as another
+/// vault's. It leaves no folder behind.
+pub fn look_at_recovery_custody(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+) -> Result<(), RecoveryCustodyError> {
+    let there = data_dir.exists();
+    let looked = custody(data_dir, key_path, None).map(drop);
+    if !there {
+        let _ = std::fs::remove_dir(data_dir);
+    }
+    looked
+}
+
+fn custody(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    key_id: Option<KeyId>,
+) -> Result<RecoveryCustody, RecoveryCustodyError> {
+    use RecoveryCustodyError::Unavailable;
+
+    ensure_vault_dir(data_dir).map_err(|_| Unavailable)?;
+    let platform = std::env::consts::OS;
+    let (source, current_matches) = match key_path {
+        Some(path) => {
+            let source = KeySource::OperatorPath {
+                path: std::path::absolute(path).map_err(|_| Unavailable)?,
+            };
+            let matches = inspect_recovery_slots(source.backend().as_ref(), data_dir, key_id)?;
+            (source, matches)
+        }
+        None => recovery_source(data_dir, key_id, sources_for(platform), &KeySource::backend)?,
+    };
+    if !super::key_source_is_supported(&source, platform) {
+        return Err(Unavailable);
+    }
+    Ok(RecoveryCustody {
+        config: ResolverConfig {
+            data_dir: data_dir.to_owned(),
+            source,
+        },
+        current_matches,
+        new_password: None,
+    })
+}
+
+/// The way that has the vault's key already, or else the first that works.
+pub(super) fn recovery_source(
+    data_dir: &Path,
+    key_id: Option<KeyId>,
+    sources: Vec<KeySource>,
+    backends: Backends,
+) -> Result<(KeySource, bool), RecoveryCustodyError> {
+    let only_way = sources.len() == 1;
+    let mut free = Vec::new();
+    for source in sources {
+        // Every way is looked at before one is chosen. A key of another vault in any of
+        // them must not be passed over.
+        match inspect_recovery_slots(backends(&source).as_ref(), data_dir, key_id) {
+            Ok(true) => return Ok((source, true)),
+            Ok(false) => free.push(source),
+            Err(RecoveryCustodyError::Unavailable) => {}
+            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
+        }
+    }
+    if !only_way {
+        // A password store that is open and has this key already stays in use. A locked one
+        // says nothing about its key: if no other way is left, the caller asks a person for
+        // a new password, and the locked file is kept aside.
+        match inspect_recovery_slots(backends(&KeySource::Password).as_ref(), data_dir, key_id) {
+            Ok(true) => return Ok((KeySource::Password, true)),
+            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
+            Ok(false) | Err(RecoveryCustodyError::Unavailable) => {}
+        }
+    }
+    free.into_iter()
+        .find(|source| only_way || try_store(backends(source).as_ref(), data_dir).is_ok())
+        .map(|source| (source, false))
+        .ok_or(RecoveryCustodyError::Unavailable)
+}
+
+pub(super) fn inspect_recovery_slots(
+    backend: &dyn MasterKeyStore,
+    data_dir: &Path,
+    key_id: Option<KeyId>,
+) -> Result<bool, RecoveryCustodyError> {
+    let read = |slot| {
+        backend
+            .load_slot(data_dir, slot)
+            .map(|key| key.map(|key| key.key_id()))
+            .map_err(|_| RecoveryCustodyError::Unavailable)
+    };
+    let current = read(KeySlot::Current)?;
+    // A matching Current doesn't make it safe to ignore Next: an aborted rotation
+    // may have left a different key there that recovery must not overwrite.
+    let next = read(KeySlot::Next)?;
+    if [current, next]
+        .into_iter()
+        .flatten()
+        .any(|id| Some(id) != key_id)
+    {
+        return Err(RecoveryCustodyError::Occupied);
+    }
+    Ok(current.is_some())
+}
+
+#[cfg(test)]
+#[path = "choice_tests.rs"]
+mod tests;

@@ -4,6 +4,7 @@ use crate::store::EncryptedStore;
 use crate::test_support::TestTempDir;
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 
 /// The cheapest settings that a file may have, so a test spends no time on them.
 const CHEAP: Cost = Cost {
@@ -268,7 +269,7 @@ fn bootstrap_never_replaces_a_key_and_resumes_a_stopped_first_setup() {
     std::fs::remove_file(vault.file()).unwrap();
     assert!(matches!(
         again(&vault, FIRST),
-        Err(MasterKeyError::KeyStoreUnwritable(_))
+        Err(MasterKeyError::StoreAlreadySealed(_))
     ));
     assert!(!vault.file().exists());
 }
@@ -496,10 +497,20 @@ fn a_recovery_under_a_new_password_keeps_the_replaced_file_aside() {
     let (vault, key) = Vault::bootstrapped("recover");
     let forgotten = std::fs::read(vault.file()).unwrap();
     vault.restart_computer();
-    assert!(matching_custody(&vault.dir, key.key_id()).is_none());
+    let sources = || vec![KeySource::SecretService, KeySource::SystemCredential];
+    // Neither of the system's own stores works, as on an older server.
+    let backends = |source: &KeySource| -> Box<dyn MasterKeyStore> {
+        match source {
+            KeySource::Password => source.backend(),
+            _ => Box::new(Refusing),
+        }
+    };
+    let look =
+        |id| crate::resolver::choice::recovery_source(&vault.dir, Some(id), sources(), &backends);
+    assert_eq!(look(key.key_id()), Err(RecoveryCustodyError::Unavailable));
 
     let new = NewPassword::with_cost(&password(SECOND), CHEAP).unwrap();
-    let custody = custody(&vault.dir, Some(new));
+    let custody = RecoveryCustody::with_derived_password(&vault.dir, new);
     assert!(!custody.current_matches);
     // Asking for the password wrote nothing.
     assert_eq!(std::fs::read(vault.file()).unwrap(), forgotten);
@@ -509,9 +520,24 @@ fn a_recovery_under_a_new_password_keeps_the_replaced_file_aside() {
     assert_eq!(std::fs::read(aside).unwrap(), forgotten);
     assert!(vault.opens_with(SECOND, &key));
     // Open and with the right key: a second recovery has nothing to ask.
-    assert!(matching_custody(&vault.dir, key.key_id()).is_some_and(|c| c.current_matches));
+    assert_eq!(look(key.key_id()), Ok((KeySource::Password, true)));
     let other = MasterKey::from_bytes([3; 32]).key_id();
-    assert!(matching_custody(&vault.dir, other).is_none());
+    assert_eq!(look(other), Err(RecoveryCustodyError::Occupied));
+}
+
+/// A store that this computer doesn't have.
+struct Refusing;
+
+impl MasterKeyStore for Refusing {
+    fn load_slot(&self, _: &Path, _: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
+    fn store_slot(&self, _: &Path, _: KeySlot, _: &MasterKey) -> Result<(), MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
+    fn clear_slot(&self, _: &Path, _: KeySlot) -> Result<(), MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
 }
 
 #[test]

@@ -7,17 +7,22 @@
 //! Every change writes the file as a whole, after the wrapping key that opens it is in the
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
-use super::{key_folder, KeySlot, KeySource, KeychainCli, MasterKeyError, MasterKeyStore};
 use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
+use super::{KeySlot, KeySource, KeychainCli, MasterKeyError, MasterKeyStore};
 use crate::key::{KeyId, MasterKey};
 use crate::secret::Secret;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+
+#[cfg(unix)]
+use super::key_folder::KeyFolder;
 
 mod key_memory;
 mod sealed_file;
 use key_memory::KeyMemory;
+#[cfg(not(unix))]
+use no_key_folder::KeyFolder;
 use sealed_file::{Cost, Kdf, SealedFile, MAX_FILE_BYTES};
 
 const FILE_NAME: &str = "sealed-key.json";
@@ -97,54 +102,51 @@ pub struct PasswordStore {
 /// Held while a sealed key file is read, changed and replaced, so that two commands can't
 /// drop each other's change. The vault itself only reads the file, and needs no lock.
 struct FolderLock {
-    folder: PathBuf,
-    #[cfg(unix)]
+    folder: KeyFolder,
     _lock: std::fs::File,
 }
 
 impl FolderLock {
     fn take(data_dir: &Path) -> Result<Self, MasterKeyError> {
-        let folder = key_folder::ensure(data_dir)?;
-        #[cfg(unix)]
-        {
-            let lock = std::fs::File::open(&folder).map_err(MasterKeyError::Io)?;
-            lock.lock().map_err(MasterKeyError::Io)?;
-            Ok(Self {
-                folder,
-                _lock: lock,
-            })
-        }
-        #[cfg(not(unix))]
-        Ok(Self { folder })
-    }
-
-    fn replace_file(&self, name: &str, bytes: &[u8]) -> Result<(), MasterKeyError> {
-        let temp = self.folder.join(format!(".{name}.tmp"));
-        // A stopped write can leave this name behind, and the lock is ours.
-        match std::fs::remove_file(&temp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(MasterKeyError::Io(e))
-            }
-            _ => {}
-        }
-        super::write_key_file(&temp, bytes)?;
-        cortexkit_lease::durable_replace(&temp, &self.folder.join(name)).map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            MasterKeyError::KeyStoreUnwritable(e.to_string())
-        })
+        let folder = KeyFolder::for_vault(data_dir)?;
+        let _lock = folder.lock()?;
+        Ok(Self { folder, _lock })
     }
 }
 
 fn read_file(data_dir: &Path) -> Result<Option<SealedFile>, MasterKeyError> {
-    let folder = key_folder::path_for(data_dir)?;
-    match key_folder::check(&folder) {
-        Err(MasterKeyError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        result => result?,
+    KeyFolder::for_vault(data_dir)?
+        .read(FILE_NAME, MAX_FILE_BYTES)?
+        .map(|bytes| SealedFile::parse(&bytes))
+        .transpose()
+}
+
+/// Only Linux uses this store. Other builds compile it, and find no file.
+#[cfg(not(unix))]
+mod no_key_folder {
+    use super::*;
+
+    pub(super) struct KeyFolder;
+
+    fn unsupported<T>() -> Result<T, MasterKeyError> {
+        Err(MasterKeyError::KeyStoreUnwritable(
+            "only Linux keeps a key behind a password".into(),
+        ))
     }
-    match super::read_owner_only_file(&folder.join(FILE_NAME), MAX_FILE_BYTES) {
-        Ok(bytes) => SealedFile::parse(&bytes).map(Some),
-        Err(MasterKeyError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+
+    impl KeyFolder {
+        pub(super) fn for_vault(_: &Path) -> Result<Self, MasterKeyError> {
+            Ok(Self)
+        }
+        pub(super) fn read(&self, _: &str, _: u64) -> Result<Option<Vec<u8>>, MasterKeyError> {
+            Ok(None)
+        }
+        pub(super) fn replace(&self, _: &str, _: &[u8]) -> Result<(), MasterKeyError> {
+            unsupported()
+        }
+        pub(super) fn lock(&self) -> Result<std::fs::File, MasterKeyError> {
+            unsupported()
+        }
     }
 }
 
@@ -251,7 +253,7 @@ impl PasswordStore {
         }
         self.remember(&name, &new.wrapping)?;
         step(Step::KeyRemembered);
-        if let Err(error) = lock.replace_file(FILE_NAME, &file.to_bytes()) {
+        if let Err(error) = lock.folder.replace(FILE_NAME, &file.to_bytes()) {
             // The replace can fail after the new file is visible. Then the file needs
             // the new wrapping key, so only drop a key that no file uses.
             if !matches!(read_file(data_dir), Ok(Some(stored)) if stored == file) {
@@ -353,11 +355,9 @@ impl PasswordStore {
         if recorded && existing.is_some() {
             return Err(already_provisioned());
         }
-        if source_record::store_key_state(data_dir)? != source_record::StoreKeyState::NeverKeyed {
-            return Err(MasterKeyError::KeyStoreUnwritable(
-                "this vault already has a master key in another place; no new key was written"
-                    .into(),
-            ));
+        let state = source_record::store_key_state(data_dir)?;
+        if state != source_record::StoreKeyState::NeverKeyed {
+            return Err(super::choice::sealed_elsewhere(data_dir, state));
         }
         if existing.is_some() {
             // A first setup stopped before it recorded the source. Its key has sealed
@@ -503,7 +503,7 @@ impl MasterKeyStore for PasswordStore {
             return Err(damaged());
         }
         file.seal(&service, slot, &wrapping, key)?;
-        lock.replace_file(FILE_NAME, &file.to_bytes())?;
+        lock.folder.replace(FILE_NAME, &file.to_bytes())?;
         match self.load_slot(data_dir, slot)? {
             Some(stored) if same_key(&stored, key) => Ok(()),
             _ => Err(MasterKeyError::KeyStoreUnwritable(
@@ -521,27 +521,7 @@ impl MasterKeyStore for PasswordStore {
             return Ok(());
         };
         file.clear(slot);
-        lock.replace_file(FILE_NAME, &file.to_bytes())
-    }
-}
-
-/// The custody for a recovery onto this computer when its password store already holds the
-/// recovered key and is open, so there is nothing to ask. `None` otherwise.
-pub(super) fn matching_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustody> {
-    let current = PasswordStore::system()
-        .load_slot(data_dir, KeySlot::Current)
-        .ok()??;
-    (current.key_id() == key_id).then(|| custody(data_dir, None))
-}
-
-fn custody(data_dir: &Path, new_password: Option<NewPassword>) -> RecoveryCustody {
-    RecoveryCustody {
-        config: ResolverConfig {
-            data_dir: data_dir.to_owned(),
-            source: KeySource::Password,
-        },
-        current_matches: new_password.is_none(),
-        new_password,
+        lock.folder.replace(FILE_NAME, &file.to_bytes())
     }
 }
 
@@ -552,7 +532,21 @@ impl RecoveryCustody {
         data_dir: &Path,
         password: &VaultPassword,
     ) -> Result<Self, MasterKeyError> {
-        Ok(custody(data_dir, Some(NewPassword::derive(password)?)))
+        Ok(Self::with_derived_password(
+            data_dir,
+            NewPassword::derive(password)?,
+        ))
+    }
+
+    fn with_derived_password(data_dir: &Path, new_password: NewPassword) -> Self {
+        Self {
+            config: ResolverConfig {
+                data_dir: data_dir.to_owned(),
+                source: KeySource::Password,
+            },
+            current_matches: false,
+            new_password: Some(new_password),
+        }
     }
 }
 
@@ -566,11 +560,8 @@ pub(crate) fn install_recovered(
 ) -> Result<(), RecoveryCustodyError> {
     let install = || {
         let lock = FolderLock::take(data_dir)?;
-        let path = lock.folder.join(FILE_NAME);
-        match super::read_owner_only_file(&path, MAX_FILE_BYTES) {
-            Ok(bytes) => lock.replace_file(REPLACED_FILE_NAME, &bytes)?,
-            Err(MasterKeyError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
+            lock.folder.replace(REPLACED_FILE_NAME, &bytes)?;
         }
         PasswordStore::system().publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
     };

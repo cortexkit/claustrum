@@ -356,6 +356,7 @@ fn place(source: &KeySource) -> String {
         KeySource::Keychain => "the macOS keychain".into(),
         KeySource::CredentialManager => "Windows Credential Manager".into(),
         KeySource::SecretService => "the desktop's keyring".into(),
+        KeySource::SystemCredential => "a file that the system encrypts".into(),
         KeySource::Password => "a file behind a password".into(),
         KeySource::OperatorPath { path } => format!("the file {}", path.display()),
     }

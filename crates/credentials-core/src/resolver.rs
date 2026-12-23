@@ -11,6 +11,8 @@
 //! - [`CredentialManager`] (Windows): a per-user DPAPI-protected generic credential.
 //! - [`SecretService`] (Linux): the unlocked default collection on the session bus.
 //!   No backend requests an interactive unlock or executes a Secret Service prompt.
+//! - [`SystemCredential`] (Linux server): a file beside the vault that systemd encrypted
+//!   for this computer and account.
 //! - [`PasswordStore`] (Linux server without a desktop): the key sealed in a file beside
 //!   the vault's folder, under a password entered once after each restart.
 //! - [`OperatorPathStore`] (headless/server): an operator-provisioned key file that
@@ -51,11 +53,19 @@ use zeroize::Zeroizing;
 
 use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
+mod choice;
+#[cfg(unix)]
+// Only Linux has every store that keeps files there.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod key_folder;
 mod native;
 mod password;
 mod source_record;
-pub use native::{CredentialManager, SecretService};
+pub use choice::{
+    choose_key_source, look_at_recovery_custody, preflight_recovery_custody, KeyChoice,
+    RefusedSource,
+};
+pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
 use source_record::StoreKeyState;
@@ -78,6 +88,9 @@ pub enum KeySource {
     CredentialManager,
     /// Linux Secret Service, in an already-unlocked default collection.
     SecretService,
+    /// A key file that systemd encrypted for this computer and account (Linux, systemd
+    /// 256 or newer). It lies beside the vault's folder, never in it.
+    SystemCredential,
     /// A file beside the vault's folder, sealed with a password that a person enters once
     /// after each restart of the computer. Linux only.
     Password,
@@ -157,6 +170,9 @@ pub enum MasterKeyError {
     KeySourceConflict { recorded: String, requested: String },
     /// Bootstrap could not write the new key to the chosen store.
     KeyStoreUnwritable(String),
+    /// The vault's records are sealed under a key that this computer doesn't have, for
+    /// example because its folder came back from a backup. A new key can't open it.
+    StoreAlreadySealed(PathBuf),
     /// Stored key material is not a valid 32-byte hex key.
     InvalidKeyMaterial(String),
     /// Bootstrap was attempted but a master key is ALREADY provisioned in this
@@ -331,6 +347,14 @@ impl std::fmt::Display for MasterKeyError {
                     write!(f, "key store is not writable: {m}")
                 }
             }
+            MasterKeyError::StoreAlreadySealed(data_dir) => write!(
+                f,
+                "this vault is already sealed under a key that isn't on this computer, so no \
+                 new key was written\n  bring it back with its recovery key: \
+                 ck auth recover --data-dir {}\n  or restore the original key to the place \
+                 where this vault kept it",
+                shell_quoted(data_dir)
+            ),
             MasterKeyError::InvalidKeyMaterial(m) => {
                 write!(f, "stored key material is invalid: {m}")
             }
@@ -340,14 +364,30 @@ impl std::fmt::Display for MasterKeyError {
                  present); pass --key-path <file> or CK_MASTER_KEY_PATH=<file> for a new vault; \
                  a recorded keychain vault must be opened on macOS",
             ),
+            MasterKeyError::NativeStoreUnavailable {
+                backend: "secret-service",
+                reason,
+            } => write!(
+                f,
+                "secret-service: this computer's keyring can't be used: {reason}\n  the keyring \
+                 opens when you sign in at this computer's desktop; a login over SSH doesn't \
+                 open it\n  a new vault on a server needs no keyring: `ck auth bootstrap` \
+                 finds a way that works there\n  a vault that already keeps its key in the \
+                 keyring opens again once you have signed in at the desktop",
+            ),
+            MasterKeyError::NativeStoreUnavailable {
+                backend: "system-credential",
+                reason,
+            } => write!(
+                f,
+                "system-credential: the system can't encrypt or open the vault's key: {reason}\n  \
+                 such a key opens only on the computer and under the account that made it\n  \
+                 if this is another computer or a new installation, bring the vault back with \
+                 its recovery key: `ck auth recover`",
+            ),
             MasterKeyError::NativeStoreUnavailable { backend, reason } => write!(
                 f,
-                "{backend} master-key store unavailable: {reason}; {}; pass --key-path <file> or CK_MASTER_KEY_PATH=<file> to select a checked key file for a new vault (no fallback); a recorded {backend} vault cannot be redirected by an override",
-                if *backend == "secret-service" {
-                    "start a D-Bus session with Secret Service and unlock the keyring before retrying"
-                } else {
-                    "sign in as the vault owner and restore access to Windows Credential Manager before retrying"
-                }
+                "{backend} master-key store unavailable: {reason}; sign in as the vault owner and restore access to Windows Credential Manager before retrying; pass --key-path <file> or CK_MASTER_KEY_PATH=<file> to select a checked key file for a new vault (no fallback); a recorded {backend} vault cannot be redirected by an override",
             ),
             MasterKeyError::Io(e) => write!(f, "key resolution io: {e}"),
             MasterKeyError::Csprng => f.write_str("OS CSPRNG failed generating a master key"),
@@ -543,8 +583,22 @@ impl KeySource {
             KeySource::Keychain => Box::new(KeychainCli),
             KeySource::CredentialManager => Box::new(CredentialManager),
             KeySource::SecretService => Box::new(SecretService),
+            KeySource::SystemCredential => Box::new(SystemCredential::default()),
             KeySource::Password => Box::new(PasswordStore::system()),
             KeySource::OperatorPath { path } => Box::new(OperatorPathStore { path: path.clone() }),
+        }
+    }
+
+    /// The name of this way of keeping the key, as the `key-source` record has it. For a
+    /// key file it leaves out the path.
+    pub fn name(&self) -> &'static str {
+        match self {
+            KeySource::Keychain => "keychain",
+            KeySource::CredentialManager => "credential-manager",
+            KeySource::SecretService => "secret-service",
+            KeySource::SystemCredential => "system-credential",
+            KeySource::Password => "password",
+            KeySource::OperatorPath { .. } => "file",
         }
     }
 }
@@ -673,7 +727,14 @@ pub fn resolve_for_db_read_only(
     config: &ResolverConfig,
     db_key_id: KeyId,
 ) -> Result<MasterKey, MasterKeyError> {
-    let backend = config.source.backend();
+    resolve_for_db_with(config, db_key_id, config.source.backend().as_ref())
+}
+
+fn resolve_for_db_with(
+    config: &ResolverConfig,
+    db_key_id: KeyId,
+    backend: &dyn MasterKeyStore,
+) -> Result<MasterKey, MasterKeyError> {
     // A slot-local load error (a corrupt/unparseable `Current`) must NOT abort the search
     // before the OTHER slot is tried — a mid-handover vault whose matching key lives in
     // `Next` must still recover even if `Current` is damaged. Remember the first load
@@ -730,8 +791,15 @@ pub fn heal_pending_rotation(
     config: &ResolverConfig,
     db_key_id: KeyId,
 ) -> Result<(), MasterKeyError> {
+    heal_pending_rotation_with(config, db_key_id, config.source.backend().as_ref())
+}
+
+fn heal_pending_rotation_with(
+    config: &ResolverConfig,
+    db_key_id: KeyId,
+    backend: &dyn MasterKeyStore,
+) -> Result<(), MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
-    let backend = config.source.backend();
     let dir = &config.data_dir;
 
     // Already clean: the database is sealed under `Current`.
@@ -774,7 +842,9 @@ fn key_source_is_supported(source: &KeySource, platform: &str) -> bool {
     match source {
         KeySource::Keychain => platform == "macos",
         KeySource::CredentialManager => platform == "windows",
-        KeySource::SecretService | KeySource::Password => platform == "linux",
+        KeySource::SecretService | KeySource::SystemCredential | KeySource::Password => {
+            platform == "linux"
+        }
         KeySource::OperatorPath { .. } => true,
     }
 }
@@ -814,67 +884,6 @@ pub struct RecoveryCustody {
     pub(crate) new_password: Option<NewPassword>,
 }
 
-/// Inspect the destination for an authenticated recovery. The caller must hold
-/// the writer lease and must have checked the operator path before taking it.
-/// A copied `key-source` describes the old computer, not this destination.
-pub fn preflight_recovery_custody(
-    data_dir: &Path,
-    key_path: Option<&Path>,
-    key_id: KeyId,
-) -> Result<RecoveryCustody, RecoveryCustodyError> {
-    use RecoveryCustodyError::Unavailable;
-
-    ensure_vault_dir(data_dir).map_err(|_| Unavailable)?;
-    let platform = std::env::consts::OS;
-    let source = match key_path {
-        Some(path) => KeySource::OperatorPath {
-            path: std::path::absolute(path).map_err(|_| Unavailable)?,
-        },
-        None => native_source_for(platform),
-    };
-    if !key_source_is_supported(&source, platform) {
-        return Err(Unavailable);
-    }
-    let current_matches = match inspect_recovery_slots(source.backend().as_ref(), data_dir, key_id)
-    {
-        // Without a store of the system's, a password store that already has this key and
-        // is open stays in use. Otherwise the caller asks a person for a new password.
-        Err(Unavailable) if platform == "linux" && key_path.is_none() => {
-            return password::matching_custody(data_dir, key_id).ok_or(Unavailable);
-        }
-        result => result?,
-    };
-    Ok(RecoveryCustody {
-        config: ResolverConfig {
-            data_dir: data_dir.to_owned(),
-            source,
-        },
-        current_matches,
-        new_password: None,
-    })
-}
-
-fn inspect_recovery_slots(
-    backend: &dyn MasterKeyStore,
-    data_dir: &Path,
-    key_id: KeyId,
-) -> Result<bool, RecoveryCustodyError> {
-    let read = |slot| {
-        backend
-            .load_slot(data_dir, slot)
-            .map(|key| key.map(|key| key.key_id()))
-            .map_err(|_| RecoveryCustodyError::Unavailable)
-    };
-    let current = read(KeySlot::Current)?;
-    // A matching Current doesn't make it safe to ignore Next: an aborted rotation
-    // may have left a different key there that recovery must not overwrite.
-    let next = read(KeySlot::Next)?;
-    if [current, next].into_iter().flatten().any(|id| id != key_id) {
-        return Err(RecoveryCustodyError::Occupied);
-    }
-    Ok(current.is_some())
-}
-
 /// Create a fresh vault's master key in the selected store. Refuses if a key already
 /// exists, and never switches to a key file when the native store is unavailable.
 pub fn bootstrap(config: &ResolverConfig) -> Result<MasterKey, MasterKeyError> {
@@ -887,30 +896,42 @@ fn bootstrap_with_backend(
 ) -> Result<MasterKey, MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
     let recorded = source_record::check_record(config)?;
+    let state = source_record::store_key_state(&config.data_dir)?;
+    if state == StoreKeyState::Keyed
+        && !key_source_is_supported(&config.source, std::env::consts::OS)
+    {
+        return Err(MasterKeyError::StoreAlreadySealed(config.data_dir.clone()));
+    }
     refuse_unsupported_bootstrap(&config.source, recorded, std::env::consts::OS)?;
-    // A locked password store has a key in this slot too; only its password is missing.
-    let occupied = match backend.load_slot(&config.data_dir, KeySlot::Current) {
-        Err(MasterKeyError::PasswordNeeded) => true,
-        result => result?.is_some(),
+    let provisioned = if state == StoreKeyState::Keyed {
+        // Any other key would only stand in the way of recovering this vault.
+        let sealed = || MasterKeyError::StoreAlreadySealed(config.data_dir.clone());
+        let key_id = source_record::store_key_id(&config.data_dir)?.ok_or_else(sealed)?;
+        match resolve_for_db_with(config, key_id, backend) {
+            // A locked password store has the key as well; only its password is missing.
+            Ok(_) | Err(MasterKeyError::PasswordNeeded) => true,
+            Err(MasterKeyError::NoKeyVisible { .. } | MasterKeyError::NoSlotMatchesDb { .. }) => {
+                return Err(sealed())
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        match backend.load_slot(&config.data_dir, KeySlot::Current) {
+            Err(MasterKeyError::PasswordNeeded) => true,
+            result => result?.is_some(),
+        }
     };
-    if occupied {
+    if provisioned {
+        // A setup that stopped between the key and the record is finished here. Without
+        // the record the vault would look for its key in the system's first store.
+        source_record::record_source(&config.data_dir, &config.source)?;
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));
     }
-    if recorded {
-        let refusal = match source_record::store_key_state(&config.data_dir)? {
-            StoreKeyState::NeverKeyed => None,
-            StoreKeyState::Keyed => Some(
-                "the vault is already sealed under a master key; restore the original key in its recorded key store (no new key was written)",
-            ),
-            StoreKeyState::Unverified => Some(
-                "could not confirm that the vault has never been keyed; no new key was written",
-            ),
-        };
-        if let Some(message) = refusal {
-            return Err(MasterKeyError::KeyStoreUnwritable(message.to_string()));
-        }
+    // Whether or not a record is there: a vault that came back from a backup has none.
+    if state != StoreKeyState::NeverKeyed {
+        return Err(choice::sealed_elsewhere(&config.data_dir, state));
     }
     let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
     backend.store_slot(&config.data_dir, KeySlot::Current, &key)?;
@@ -922,11 +943,16 @@ fn bootstrap_with_backend(
 /// stale key a prior aborted rotation left there. The `Current` slot is untouched,
 /// so the vault still opens under the current key until the database is re-wrapped.
 pub fn stage_next(config: &ResolverConfig, new_key: &MasterKey) -> Result<(), MasterKeyError> {
+    stage_next_with(config, new_key, config.source.backend().as_ref())
+}
+
+fn stage_next_with(
+    config: &ResolverConfig,
+    new_key: &MasterKey,
+    backend: &dyn MasterKeyStore,
+) -> Result<(), MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
-    config
-        .source
-        .backend()
-        .store_slot(&config.data_dir, KeySlot::Next, new_key)
+    backend.store_slot(&config.data_dir, KeySlot::Next, new_key)
 }
 
 /// Promote the `Next` slot to `Current` and clear `Next` (rotation's final step).
@@ -935,8 +961,14 @@ pub fn stage_next(config: &ResolverConfig, new_key: &MasterKey) -> Result<(), Ma
 /// idempotent: a crash before promotion still resolves to `Next` (which matches the
 /// re-wrapped database); a `Next` already cleared (already promoted) is a no-op.
 pub fn promote_next(config: &ResolverConfig) -> Result<(), MasterKeyError> {
+    promote_next_with(config, config.source.backend().as_ref())
+}
+
+fn promote_next_with(
+    config: &ResolverConfig,
+    backend: &dyn MasterKeyStore,
+) -> Result<(), MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
-    let backend = config.source.backend();
     let Some(next) = backend.load_slot(&config.data_dir, KeySlot::Next)? else {
         // Already promoted (next is empty): nothing to do.
         return Ok(());
@@ -944,6 +976,16 @@ pub fn promote_next(config: &ResolverConfig) -> Result<(), MasterKeyError> {
     backend.store_slot(&config.data_dir, KeySlot::Current, &next)?;
     backend.clear_slot(&config.data_dir, KeySlot::Next)?;
     Ok(())
+}
+
+/// A path as a person can paste it into the shell of this system.
+pub fn shell_quoted(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        format!("'{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
 }
 
 /// Create or tighten the vault directory: `0700` on Unix, owner-only DACL on Windows.

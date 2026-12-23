@@ -2432,9 +2432,7 @@ fn help_verb(verb: &str) -> String {
              Re-seal readable rows under the new key. Rows newly marked corrupt are listed\n\
              separately from rows already marked corrupt before rotation."
         }
-        "bootstrap" => {
-            password_cli::BOOTSTRAP_HELP
-        }
+        "bootstrap" => password_cli::BOOTSTRAP_HELP,
         "unlock" => password_cli::UNLOCK_HELP,
         "key" | "key password" => password_cli::key_help(verb),
         "overrides" => return usage_short(),

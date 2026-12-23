@@ -150,6 +150,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.3",
         "connect-flow-v1.4",
         "connect-flow-v1.5",
+        "connect-flow-v1.6",
         "login-providers-own-client-v1",
         "login-warning-v1",
     ] {
@@ -1535,9 +1536,10 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
         .find(|row| row["provider"] == "appstoreconnect")
         .unwrap()["fields"]
         .clone();
+    let key_url = credentials_core::catalog::api_key_provider("openai").unwrap().dashboard_url;
     let expected = json!({"providers":{
         "appstoreconnect":{"connected":false,"display_name":"App Store Connect","mode":"key","fields":fields},
-        "openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key"},
+        "openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key","key_url":key_url},
         "cursor":{"unknown":true},"unknown-id":{"unknown":true}
     }});
     assert_eq!(result(&desktop), expected);
@@ -1696,11 +1698,48 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
         transport(&frame, "invalid_params");
         cases.insert(name.into(), record_sample(&bad, &frame));
     }
+    // The v1 sample predates the `key_url` member, so it is pinned without it.
+    let mut stripped = 0;
+    for case in cases.values_mut() {
+        if let Some(openai) = case.pointer_mut("/body/result/providers/openai") {
+            stripped += usize::from(openai.as_object_mut().unwrap().remove("key_url").is_some());
+        }
+    }
+    assert_eq!(stripped, 3);
     pin_sample(
         "connect-flow-v1",
         "connect-describe.json",
         json!({"method": DESCRIBE,"cases":cases}),
     );
+}
+
+/// The phone builds its key page from this reply, so a key row says where the key is made.
+#[tokio::test]
+async fn connect_describe_key_url_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let params = json!({"providers":["github","openai","appstoreconnect","google-workspace"]});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone()).await;
+    let phone = paired_phone(&rig, DESCRIBE, &params, NOW + 1).await;
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let reply = result(frame);
+        for id in ["github", "openai"] {
+            let row = credentials_core::catalog::api_key_provider(id).unwrap();
+            assert_eq!(reply["providers"][id]["key_url"], row.dashboard_url);
+        }
+        // A key made of several fields and a browser sign-in have no such page.
+        for id in ["appstoreconnect", "google-workspace"] {
+            assert!(reply["providers"][id].get("key_url").is_none());
+        }
+    }
+    pin_sample("connect-flow-v1.6", "connect-describe.json", json!({
+        "method": DESCRIBE,
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    }));
 }
 
 #[tokio::test]

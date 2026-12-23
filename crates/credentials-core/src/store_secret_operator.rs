@@ -208,6 +208,10 @@ pub struct SecretSwitchLocalState {
     pub bot_switch_run: Option<bool>,
     /// The applied `secrets_sync` setting.
     pub secrets_sync: bool,
+    /// Whether Connected Devices has reported the current fleet's records caught up to
+    /// this vault at least once. It sends that on the route it delivers records on, so a
+    /// receipt shows that approved records can arrive here.
+    pub fleet_records_arrive: bool,
 }
 
 /// The result of `home set`: what is stored now, and whether the call changed it.
@@ -233,9 +237,10 @@ impl EncryptedStore {
         use crate::store::policy_token::{authorization_mode, AuthorizationMode};
         Ok(self.store.with_conn(|conn| {
             let read = conn.unchecked_transaction()?;
-            let catch_up =
-                crate::store::fleet_records::FleetRecordTransaction::for_read(&read, self)
-                    .secret_catch_up_status()?;
+            let records =
+                crate::store::fleet_records::FleetRecordTransaction::for_read(&read, self);
+            let catch_up = records.secret_catch_up_status()?;
+            let fleet_records_arrive = records.caught_up_in_current_fleet()?;
             let bot_switch_run =
                 authorization_mode(&read)?.map(|mode| mode == AuthorizationMode::Grants);
             Ok(SecretSwitchLocalState {
@@ -243,6 +248,7 @@ impl EncryptedStore {
                 role: secret_home_role_conn(&read),
                 bot_switch_run,
                 secrets_sync: Self::secrets_sync_read_only(&read)?,
+                fleet_records_arrive,
             })
         })?)
     }

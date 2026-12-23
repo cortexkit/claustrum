@@ -18,7 +18,7 @@ use super::{
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
 use credentials_core::catalog::{
-    new_sign_in_offered, sign_in_warning, ExchangeWire, SignInWarning,
+    new_sign_in_offered, sign_in_warning, ExchangeWire, SignInWarning, PLAN_RULES_SHOWN,
 };
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
@@ -218,6 +218,7 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("github-copilot", "GitHub Copilot"),
     ("kimi", "Kimi Code"),
     ("meta", "Meta Muse (coding subscription)"),
+    ("google", "Google Gemini CLI (Code Assist)"),
     ("antigravity", "Antigravity (Gemini 3)"),
     ("cursor", "Cursor"),
     ("devin", "Devin"),
@@ -306,7 +307,7 @@ fn accept_sign_in_warning(args: &[String], warning: &SignInWarning) -> Result<bo
     println!("{text}\n");
     let choice = dialoguer::Select::with_theme(&dialoguer::theme::ColorfulTheme::default())
         .with_prompt("How do you want to go on?")
-        .items(&["Use an API key instead", "Sign in anyway"])
+        .items(["Use an API key instead", "Sign in anyway"])
         .default(0)
         .interact()
         .map_err(|error| CliError::Usage(format!("sign-in cancelled: {error}")))?;
@@ -337,6 +338,9 @@ fn login_picker_rows() -> Vec<(String, String, String)> {
     let mut rows = Vec::new();
     for &(key, name) in LOGIN_PICKER_ROWS {
         let wire = login_provider(key).expect("picker rows are valid providers");
+        if !new_sign_in_offered(wire.default_id) {
+            continue;
+        }
         rows.push((
             key.to_string(),
             name.to_string(),
@@ -1041,7 +1045,8 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
                  Use an API key: ck auth login --provider {provider}"
             )));
         }
-        if let Some(warning) = sign_in_warning(&default_login_id(&provider)) {
+        let warning = sign_in_warning(&default_login_id(&provider));
+        if let Some(warning) = warning.filter(|_| PLAN_RULES_SHOWN) {
             if !accept_sign_in_warning(args, warning)? {
                 let key = parse_credential_id(warning.instead);
                 return cmd_login(
@@ -2016,7 +2021,7 @@ mod tests {
         assert_eq!(antigravity.default_id, "antigravity:google");
         assert_eq!(antigravity.redirect_uri, "http://127.0.0.1:51121/callback");
         assert!(antigravity.paste_prompt.contains("51121"));
-        assert!(!LOGIN_PICKER_ROWS.iter().any(|(key, _)| *key == "google"));
+        assert!(LOGIN_PICKER_ROWS.contains(&("google", "Google Gemini CLI (Code Assist)")));
         assert!(LOGIN_PICKER_ROWS.contains(&("antigravity", "Antigravity (Gemini 3)")));
     }
 
@@ -2053,8 +2058,7 @@ mod tests {
         // that shadowed the ChatGPT login behind apikey:openai.
         assert_eq!(default_login_id("openai"), "chatgpt:openai");
         assert_eq!(default_login_id("xai"), "oauth:xai");
-        // Gemini CLI's sign-in is no longer offered, so the name means the API key.
-        assert_eq!(default_login_id("google"), "apikey:google");
+        assert_eq!(default_login_id("google"), "oauth:google");
         assert_eq!(default_login_id("antigravity"), "antigravity:google");
         assert_eq!(default_login_id("meta"), "oauth:meta");
     }

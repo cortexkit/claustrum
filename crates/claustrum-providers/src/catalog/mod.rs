@@ -13,6 +13,7 @@ mod sign_in_warning;
 mod token_keys;
 pub use sign_in_warning::{
     new_sign_in_offered, sign_in_warning, sign_in_warning_for_id, ProviderRules, SignInWarning,
+    PLAN_RULES_SHOWN,
 };
 pub use token_keys::{
     TokenKeyField, TokenKeyFieldKind, TokenKeyJwtFormat, TokenKeyProvider, TOKEN_KEY_PROVIDERS,
@@ -1360,7 +1361,33 @@ pub fn api_key_provider_for_credential(id: &str) -> Option<&'static ApiKeyProvid
     }
 }
 
+/// Providers whose own guides send people to a host that shares no word with their name.
+/// `ck auth login` prints the address, but the apps don't offer it as a button: nobody can
+/// tell such a page from a forged one before typing a password there.
+const KEY_PAGES_ON_UNRECOGNISABLE_HOSTS: &[&str] = &["agentrouter", "ainetcafe"];
+
 impl ApiKeyProvider {
+    /// The page where a person makes a key, for a "Get a key" button. `None` when
+    /// `dashboard_url` is only documentation or its host can't be recognised.
+    pub fn key_page(&self) -> Option<&'static str> {
+        let url = url::Url::parse(self.dashboard_url).ok()?;
+        let is_documentation = |part: &str| {
+            let part = part.to_ascii_lowercase();
+            matches!(
+                part.as_str(),
+                "docs" | "doc" | "support" | "wiki" | "help" | "guide" | "guides"
+            ) || [".md", ".html", ".txt"]
+                .iter()
+                .any(|end| part.ends_with(end))
+        };
+        let first_label = url.host_str()?.split('.').next()?;
+        let page = url.scheme() == "https"
+            && !is_documentation(first_label)
+            && !url.path_segments()?.any(is_documentation)
+            && !KEY_PAGES_ON_UNRECOGNISABLE_HOSTS.contains(&self.key);
+        page.then_some(self.dashboard_url)
+    }
+
     /// Convert dashboard input to the value consumers use with the row's auth scheme.
     pub fn key_for_storage<'a>(&self, input: &'a str) -> Result<Cow<'a, str>, &'static str> {
         match self.entry {
@@ -1926,6 +1953,78 @@ mod tests {
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
+    }
+
+    /// People type a password on these pages. A new row whose host shares no word with the
+    /// provider's name fails here until somebody has checked who runs it.
+    #[test]
+    fn key_pages_are_on_a_host_the_provider_is_known_by() {
+        const CHECKED: &[(&str, &str)] = &[
+            // Alibaba Cloud's own domain.
+            ("alibaba-cn", "bailian.console.aliyun.com"),
+            ("alibaba-coding-plan-cn", "bailian.console.aliyun.com"),
+            ("alibaba-token-plan-cn", "bailian.console.aliyun.com"),
+            // Ant Group's Ling models.
+            ("bailing", "chat.ant-ling.com"),
+            // Moonshot AI's Kimi platform.
+            ("moonshotai-cn", "platform.kimi.com"),
+            // OVHcloud's customer area.
+            ("ovhcloud", "www.ovh.com"),
+            // Pioneer's own llms.txt sends people to Fastino.
+            ("pioneer", "agent.fastino.ai"),
+            // Baidu's cloud console.
+            ("qianfan", "console.bce.baidu.com"),
+            // RunAnywhere makes Wally.
+            ("wally", "console.runanywhere.ai"),
+            // Zhipu AI's own platform.
+            ("zhipu-coding-plan", "bigmodel.cn"),
+            ("zhipuai", "bigmodel.cn"),
+        ];
+        let words = |text: &str| -> Vec<String> {
+            text.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|word| word.len() > 2)
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut unchecked = Vec::new();
+        let mut listed = 0;
+        for row in API_KEY_PROVIDERS {
+            let Some(page) = row.key_page() else { continue };
+            let url = url::Url::parse(page).unwrap();
+            let host = url.host_str().unwrap();
+            let plain: String = host.chars().filter(char::is_ascii_alphanumeric).collect();
+            let known = words(row.key)
+                .iter()
+                .chain(&words(row.display_name))
+                .filter(|word| !matches!(word.as_str(), "api" | "key" | "the" | "platform"))
+                .any(|word| plain.contains(word.as_str()))
+                || plain.contains(&row.key.replace('-', ""));
+            if known {
+                continue;
+            }
+            if CHECKED.contains(&(row.key, host)) {
+                listed += 1;
+            } else {
+                unchecked.push((row.key, host.to_owned()));
+            }
+        }
+        assert!(unchecked.is_empty(), "check who runs these: {unchecked:?}");
+        assert_eq!(listed, CHECKED.len(), "a checked entry is no longer needed");
+    }
+
+    #[test]
+    fn a_key_page_is_never_documentation_or_an_unrecognisable_host() {
+        for (key, page) in [
+            ("openai", Some("https://platform.openai.com/api-keys")),
+            ("zerogpu", None),        // documentation
+            ("stepping-stone", None), // a wiki
+            ("agentrouter", None),
+            ("ainetcafe", None),
+        ] {
+            assert_eq!(api_key_provider(key).unwrap().key_page(), page, "{key}");
+        }
+        assert!(api_key_provider("github").unwrap().key_page().is_some());
     }
 
     #[test]

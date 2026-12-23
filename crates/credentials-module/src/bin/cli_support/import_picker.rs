@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 
-use credentials_core::catalog::sign_in_warning_for_id;
+use credentials_core::catalog::{sign_in_warning_for_id, PLAN_RULES_SHOWN};
 use credentials_core::record::VaultRecord;
 #[cfg(all(debug_assertions, feature = "import-prompt-seam"))]
 use serde::Deserialize;
@@ -502,7 +502,7 @@ where
         if classify_inventory_row(inventory, id) != ImportAction::Create {
             continue;
         }
-        if let Some(warning) = sign_in_warning_for_id(id) {
+        if let Some(warning) = sign_in_warning_for_id(id).filter(|_| PLAN_RULES_SHOWN) {
             if !warned.contains(&warning) {
                 println!("\n{}", login_cli::sign_in_warning_text(warning));
                 warned.push(warning);

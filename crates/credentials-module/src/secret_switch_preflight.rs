@@ -11,8 +11,9 @@
 //! 3. the bot permission switch has run on this vault;
 //! 4. this vault's applied `secrets_sync` is true (never `login_sharing`);
 //! 5. this vault's Approvals declares every capability the fleet cards need;
-//! 6. Connected Devices reports `fleet_records: true` for every paired computer,
-//!    this one included;
+//! 6. Connected Devices can be read, and has delivered to this vault in the current
+//!    fleet, so the answered card can arrive. Another computer is not checked here: a
+//!    record waits for it, and it runs this same check before its own switch;
 //! 7. each paired vault has applied everything this vault delivered to it, nothing
 //!    is waiting to be published to it, and it has no active sync condition or
 //!    unresolved same-name conflict;
@@ -28,11 +29,7 @@
 //! single bound stream, an entry that states no mode, or a sync status older than
 //! [`MAX_SOURCE_AGE_MS`] reads as unknown.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
@@ -105,15 +102,13 @@ pub(crate) struct Observed<T> {
     pub(crate) observed_at_ms: i64,
 }
 
-/// What `callosum.paired_devices_read` says about the computers' fleet delivery.
+/// The computers `callosum.paired_devices_read` lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PairedComputers {
     /// This vault's member id, derived from the reply's `self` key.
     pub(crate) self_member: String,
-    /// The reply's `self.fleet_records`.
-    pub(crate) self_fleet_records: bool,
-    /// Each paired computer's device fingerprint and its `fleet_records`.
-    pub(crate) computers: BTreeMap<String, bool>,
+    /// The other paired computers' device fingerprints.
+    pub(crate) computers: BTreeSet<String>,
 }
 
 /// Everything the checks decide on, read before any check runs.
@@ -176,8 +171,8 @@ pub(crate) enum Refusal {
     ApprovalsCapabilityMissing {
         capability: &'static str,
     },
-    /// The computer whose fleet delivery is not ready, by member id; `None` when
-    /// Connected Devices could not be read.
+    /// This computer's member id when no fleet record route has reached this vault yet;
+    /// `None` when Connected Devices could not be read.
     FleetDeliveryNotReady {
         computer: Option<String>,
     },
@@ -259,7 +254,7 @@ impl Readiness<'_> {
     fn peer_modes(&self) -> Vec<PeerMode> {
         let mut members = BTreeSet::new();
         if let Some(devices) = &self.devices {
-            members.extend(devices.value.computers.keys().map(|fp| member_id(fp)));
+            members.extend(devices.value.computers.iter().map(|fp| member_id(fp)));
         }
         if let Some(sync) = &self.sync {
             members.extend(
@@ -312,19 +307,14 @@ impl Readiness<'_> {
         let Some(devices) = self.fresh(self.devices.as_ref()) else {
             return Err(Refusal::FleetDeliveryNotReady { computer: None });
         };
-        if !devices.self_fleet_records {
+        if !local.fleet_records_arrive {
             return Err(Refusal::FleetDeliveryNotReady {
                 computer: Some(devices.self_member.clone()),
             });
         }
-        if let Some((fingerprint, _)) = devices.computers.iter().find(|(_, ready)| !**ready) {
-            return Err(Refusal::FleetDeliveryNotReady {
-                computer: Some(member_id(fingerprint)),
-            });
-        }
         if let Some(fingerprint) = devices
             .computers
-            .keys()
+            .iter()
             .find(|fingerprint| !self.sync_live(fingerprint))
         {
             return Err(Refusal::SyncNotLive {
@@ -425,32 +415,24 @@ pub(crate) fn approvals_capabilities(catalog: &Value) -> Option<BTreeSet<String>
     )
 }
 
-/// Read the computers' fleet delivery from a `callosum.paired_devices_read` reply.
+/// Read the paired computers from a `callosum.paired_devices_read` reply.
 /// `None` for a reply this build cannot read, which fails the check like no reply.
 pub(crate) fn decode_paired_computers(body: &Value) -> Option<PairedComputers> {
     let Lookup::Found(self_member) = federation::decode_self_member(body) else {
         return None;
     };
-    let mut computers = BTreeMap::new();
+    let mut computers = BTreeSet::new();
     for row in body.get("devices")?.as_array()? {
         let fingerprint = row.get("fingerprint")?.as_str()?;
         if !is_lower_hex_16_bytes(fingerprint) {
             return None;
         }
-        if row.get("class")?.as_str()? == "computer"
-            && computers
-                .insert(
-                    fingerprint.to_owned(),
-                    row.get("fleet_records") == Some(&json!(true)),
-                )
-                .is_some()
-        {
+        if row.get("class")?.as_str()? == "computer" && !computers.insert(fingerprint.to_owned()) {
             return None;
         }
     }
     Some(PairedComputers {
         self_member,
-        self_fleet_records: body["self"].get("fleet_records") == Some(&json!(true)),
         computers,
     })
 }

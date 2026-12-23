@@ -876,6 +876,7 @@ fn interactive_browser_choice_precedes_the_link_and_callback_wait() {
 }
 
 #[test]
+#[ignore = "the plan rules are off: PLAN_RULES_SHOWN"]
 fn a_new_plan_sign_in_offers_the_api_key_first() {
     for (provider, rules, key_prompt) in [
         (
@@ -907,6 +908,7 @@ fn a_new_plan_sign_in_offers_the_api_key_first() {
 }
 
 #[test]
+#[ignore = "the plan rules are off: PLAN_RULES_SHOWN"]
 fn a_new_gemini_cli_sign_in_points_to_the_api_key() {
     let fixture = Fixture::new();
     let output = fixture
@@ -922,6 +924,7 @@ fn a_new_gemini_cli_sign_in_points_to_the_api_key() {
 }
 
 #[test]
+#[ignore = "the plan rules are off: PLAN_RULES_SHOWN"]
 fn a_new_plan_sign_in_without_a_terminal_needs_the_flag() {
     let fixture = Fixture::new();
     let output = fixture
@@ -947,6 +950,22 @@ fn a_new_plan_sign_in_without_a_terminal_needs_the_flag() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("doesn't allow"), "{stderr}");
+}
+
+#[test]
+fn a_new_plan_sign_in_starts_without_a_question() {
+    let fixture = Fixture::new();
+    for provider in ["anthropic", "antigravity", "google"] {
+        let output = fixture
+            .command(provider, &["--approve-on", "other", "--browser", "show"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let shown = [output.stdout, output.stderr].concat();
+        let shown = String::from_utf8_lossy(&shown);
+        assert!(!shown.contains("doesn't allow"), "{provider}: {shown}");
+        assert!(shown.contains("https://"), "{provider}: {shown}");
+    }
 }
 
 #[test]

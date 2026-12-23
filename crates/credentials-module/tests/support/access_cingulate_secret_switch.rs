@@ -65,8 +65,8 @@ pub(super) fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
 }
 
 /// A single forwarding vault on which every readiness check passes: bot permissions
-/// switched, secrets sync on, Approvals declaring every capability, this computer
-/// reporting fleet delivery with no other computer paired, and two live heads. It holds
+/// switched, secrets sync on, Approvals declaring every capability, Connected Devices
+/// delivering here with no other computer paired, and two live heads. It holds
 /// a permanent permission for each head and one for an agent that no longer exists.
 pub(super) async fn ready() -> Fixture {
     let f = Fixture::on_machine(MIGRATION_MACHINE).await;
@@ -94,7 +94,11 @@ pub(super) async fn ready() -> Fixture {
         .unwrap();
     f.stand
         .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
-    f.answer(PAIRED_DEVICES, paired_devices(true));
+    f.rig
+        .store
+        .fleet_records_caught_up(MIGRATION_FLEET, 1)
+        .unwrap();
+    f.answer(PAIRED_DEVICES, paired_devices());
     f.answer(
         FLEET_IDENTITY,
         Reply::Ok(json!({"agents": HEADS
@@ -105,11 +109,11 @@ pub(super) async fn ready() -> Fixture {
     f
 }
 
-/// Connected Devices with no other computer paired, and this one's fleet delivery.
-fn paired_devices(fleet_records: bool) -> Reply {
+/// Connected Devices with no other computer paired.
+fn paired_devices() -> Reply {
     Reply::Ok(json!({
         "devices": [],
-        "self": {"static_public_key_hex": "ab".repeat(32), "fleet_records": fleet_records},
+        "self": {"static_public_key_hex": "ab".repeat(32)},
     }))
 }
 
@@ -205,15 +209,11 @@ async fn dry_run_reports_the_plan_and_each_refusal_by_code_and_writes_nothing() 
     );
     assert_eq!(first["confirmed"], false);
 
-    f.answer(PAIRED_DEVICES, paired_devices(false));
-    let undelivered = dry_run(&f, &all_readers()).await.unwrap();
-    assert_eq!(undelivered["refusal"]["code"], "fleet_delivery_not_ready");
-    f.answer(PAIRED_DEVICES, paired_devices(true));
-
     f.stand.forget_answers();
-    let headless = dry_run(&f, &all_readers()).await.unwrap();
-    assert_eq!(headless["refusal"]["code"], "fleet_delivery_not_ready");
-    f.answer(PAIRED_DEVICES, paired_devices(true));
+    f.answer(PAIRED_DEVICES, Reply::RetrySafe("unavailable".into()));
+    let unread = dry_run(&f, &all_readers()).await.unwrap();
+    assert_eq!(unread["refusal"]["code"], "fleet_delivery_not_ready");
+    f.answer(PAIRED_DEVICES, paired_devices());
     let headless = dry_run(&f, &all_readers()).await.unwrap();
     assert_eq!(headless["refusal"]["code"], "agent_heads_unavailable");
     assert_eq!(headless["permissions"], Value::Null);
@@ -260,9 +260,23 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
     f.stand
         .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
 
-    f.answer(PAIRED_DEVICES, paired_devices(false));
-    assert!(refused(start(&f, &all_readers()).await).starts_with("fleet_delivery_not_ready/"));
-    f.answer(PAIRED_DEVICES, paired_devices(true));
+    // No receipt for the current fleet: one for another fleet does not count.
+    let receipts = |fleet: &str| {
+        f.rig
+            .db()
+            .execute(
+                "UPDATE fleet_records_caught_up_receipts SET fleet_id = ?1",
+                [fleet],
+            )
+            .unwrap();
+    };
+    receipts(&"c".repeat(32));
+    let message = refused(start(&f, &all_readers()).await);
+    assert!(
+        message.starts_with("fleet_delivery_not_ready/permanent: remedy_member=fed-computer:"),
+        "{message}"
+    );
+    receipts(MIGRATION_FLEET);
 
     f.answer(FLEET_IDENTITY, Reply::RouteRefusal("unavailable".into()));
     assert_eq!(
@@ -299,7 +313,7 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
     unidentified
         .stand
         .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
-    unidentified.answer(PAIRED_DEVICES, paired_devices(true));
+    unidentified.answer(PAIRED_DEVICES, paired_devices());
     assert_eq!(
         refused(start(&unidentified, &all_readers()).await),
         "machine_id_unavailable/permanent"

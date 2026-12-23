@@ -39,6 +39,9 @@ pub(crate) fn reply(
                     if let Some(client) = row.get("client") {
                         value["client"] = client.clone();
                     }
+                    if let Some(url) = row.get("key_url") {
+                        value["key_url"] = url.clone();
+                    }
                     value
                 }
                 None => json!({"unknown":true}),

@@ -21,6 +21,13 @@ pub struct SignInWarning {
     pub instead: &'static str,
 }
 
+/// Whether `ck auth` shows these warnings and stops offering Gemini CLI's sign-in.
+///
+/// Off until the product decision to turn it on. `login.providers` carries the warnings
+/// either way, and each app keeps its own switch. Turning it on brings back the question,
+/// so document `--sign-in-anyway` again and enable the tests ignored for this switch.
+pub const PLAN_RULES_SHOWN: bool = false;
+
 const SIGN_IN_WARNINGS: &[(&str, SignInWarning)] = &[
     (
         "oauth:anthropic",
@@ -52,7 +59,7 @@ const SIGN_IN_WARNINGS: &[(&str, SignInWarning)] = &[
 /// account, and nothing here needs it: Gemini works with an API key. Logins that exist
 /// keep refreshing, and a person can still sign in to them again.
 pub fn new_sign_in_offered(default_id: &str) -> bool {
-    default_id != "oauth:google"
+    !PLAN_RULES_SHOWN || default_id != "oauth:google"
 }
 
 /// The warning to show before a new sign-in with the login entry `default_id`.

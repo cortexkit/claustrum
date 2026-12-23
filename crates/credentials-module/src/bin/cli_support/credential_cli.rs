@@ -802,7 +802,8 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         println!("replaced {id}");
     } else {
         // Scripts use this form, so it informs and doesn't ask.
-        if let Some(warning) = credentials_core::catalog::sign_in_warning_for_id(&id) {
+        let warning = credentials_core::catalog::sign_in_warning_for_id(&id);
+        if let Some(warning) = warning.filter(|_| credentials_core::catalog::PLAN_RULES_SHOWN) {
             eprintln!("{}", login_cli::sign_in_warning_text(warning));
         }
         let media = MediaChoice::for_create(global, &id, Question::Import, false)?;

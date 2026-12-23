@@ -128,7 +128,6 @@
               "device_option": false,
               "display_name": "AbliteratedLLM",
               "id": "apikey:abliteratedllm",
-              "key_url": "https://abliteratedllm.dev/docs/authentication",
               "mode": "key",
               "provider": "abliteratedllm"
             },
@@ -155,7 +154,6 @@
               "device_option": false,
               "display_name": "Adaption",
               "id": "apikey:adaption",
-              "key_url": "https://docs.adaptionlabs.ai/api/resources/models/methods/list",
               "mode": "key",
               "provider": "adaption"
             },
@@ -164,7 +162,6 @@
               "device_option": false,
               "display_name": "Adzuki AI",
               "id": "apikey:adzuki",
-              "key_url": "https://adzukiai.com/docs",
               "mode": "key",
               "provider": "adzuki"
             },
@@ -173,7 +170,6 @@
               "device_option": false,
               "display_name": "AgentRouter",
               "id": "apikey:agentrouter",
-              "key_url": "https://ps.air-outer.com/console/token",
               "mode": "key",
               "provider": "agentrouter"
             },
@@ -209,7 +205,6 @@
               "device_option": false,
               "display_name": "AIGROW",
               "id": "apikey:aigrow",
-              "key_url": "https://aigrow.gg/ai-api/guide",
               "mode": "key",
               "provider": "aigrow"
             },
@@ -236,7 +231,6 @@
               "device_option": false,
               "display_name": "ainetcafe",
               "id": "apikey:ainetcafe",
-              "key_url": "https://microquickjs.com",
               "mode": "key",
               "provider": "ainetcafe"
             },
@@ -245,7 +239,6 @@
               "device_option": false,
               "display_name": "AI Power Grid",
               "id": "apikey:aipg",
-              "key_url": "https://aipowergrid.io/docs/integrations",
               "mode": "key",
               "provider": "aipg"
             },
@@ -254,7 +247,6 @@
               "device_option": false,
               "display_name": "AI Stupid Level",
               "id": "apikey:aistupidlevel",
-              "key_url": "https://aistupidlevel.info/router/docs",
               "mode": "key",
               "provider": "aistupidlevel"
             },
@@ -263,7 +255,6 @@
               "device_option": false,
               "display_name": "Aixy",
               "id": "apikey:aixy",
-              "key_url": "https://docs.aixy-gateway.com/quickstart",
               "mode": "key",
               "provider": "aixy"
             },
@@ -362,7 +353,6 @@
               "device_option": false,
               "display_name": "AnonRouter",
               "id": "apikey:anonrouter",
-              "key_url": "https://docs.anonrouter.ai/authentication",
               "mode": "key",
               "provider": "anonrouter"
             },
@@ -416,7 +406,6 @@
               "device_option": false,
               "display_name": "Augure",
               "id": "apikey:augure",
-              "key_url": "https://augureai.ca/docs/api",
               "mode": "key",
               "provider": "augure"
             },
@@ -542,7 +531,6 @@
               "device_option": false,
               "display_name": "Bumo Router",
               "id": "apikey:bumo",
-              "key_url": "https://bumo.ai/docs/api/openai-sdk",
               "mode": "key",
               "provider": "bumo"
             },
@@ -587,7 +575,6 @@
               "device_option": false,
               "display_name": "cheapaimodel",
               "id": "apikey:cheapaimodel",
-              "key_url": "https://cheapaimodel.ai/docs/concepts/authentication",
               "mode": "key",
               "provider": "cheapaimodel"
             },
@@ -596,7 +583,6 @@
               "device_option": false,
               "display_name": "CheapestToken",
               "id": "apikey:cheapest-token",
-              "key_url": "https://cheapest-token.com/docs/opencode",
               "mode": "key",
               "provider": "cheapest-token"
             },
@@ -605,7 +591,6 @@
               "device_option": false,
               "display_name": "cheapllm.shop",
               "id": "apikey:cheapllm",
-              "key_url": "https://cheapllm.shop/docs",
               "mode": "key",
               "provider": "cheapllm"
             },
@@ -686,7 +671,6 @@
               "device_option": false,
               "display_name": "Concentrate",
               "id": "apikey:concentrate",
-              "key_url": "https://concentrate.ai/docs",
               "mode": "key",
               "provider": "concentrate"
             },
@@ -695,7 +679,6 @@
               "device_option": false,
               "display_name": "Confidential AI",
               "id": "apikey:confidential-ai",
-              "key_url": "https://confidential.ai/docs/inference-api/get-started",
               "mode": "key",
               "provider": "confidential-ai"
             },
@@ -722,7 +705,6 @@
               "device_option": false,
               "display_name": "CrossModel",
               "id": "apikey:crossmodel",
-              "key_url": "https://www.crossmodel.ai/docs/authentication",
               "mode": "key",
               "provider": "crossmodel"
             },
@@ -758,7 +740,6 @@
               "device_option": false,
               "display_name": "Decision Models",
               "id": "apikey:decisionmodels",
-              "key_url": "https://decisionmodels.io/docs/quickstart",
               "mode": "key",
               "provider": "decisionmodels"
             },
@@ -803,7 +784,6 @@
               "device_option": false,
               "display_name": "DotHoosh",
               "id": "apikey:dothoosh",
-              "key_url": "https://gateway.dothoosh.com/docs",
               "mode": "key",
               "provider": "dothoosh"
             },
@@ -875,7 +855,6 @@
               "device_option": false,
               "display_name": "Entrim",
               "id": "apikey:entrim",
-              "key_url": "https://docs.entrim.ai/model-api/",
               "mode": "key",
               "provider": "entrim"
             },
@@ -929,7 +908,6 @@
               "device_option": false,
               "display_name": "50X",
               "id": "apikey:fiftyx",
-              "key_url": "https://ai.50x.energy/llms.txt",
               "mode": "key",
               "provider": "fiftyx"
             },
@@ -974,7 +952,6 @@
               "device_option": false,
               "display_name": "Fortytwo",
               "id": "apikey:fortytwo",
-              "key_url": "https://docs.fortytwo.network/docs/models",
               "mode": "key",
               "provider": "fortytwo"
             },
@@ -1001,7 +978,6 @@
               "device_option": false,
               "display_name": "Frequency",
               "id": "apikey:frequency",
-              "key_url": "https://docs.miraiminds.co/v2/llm",
               "mode": "key",
               "provider": "frequency"
             },
@@ -1028,7 +1004,6 @@
               "device_option": false,
               "display_name": "Gisoo",
               "id": "apikey:gisoo",
-              "key_url": "https://gisoo.pro/docs/authentication",
               "mode": "key",
               "provider": "gisoo"
             },
@@ -1091,7 +1066,6 @@
               "device_option": false,
               "display_name": "GraphN",
               "id": "apikey:graphn",
-              "key_url": "https://graphn.ai/docs/inference-quickstart",
               "mode": "key",
               "provider": "graphn"
             },
@@ -1163,7 +1137,6 @@
               "device_option": false,
               "display_name": "Hostinger Router",
               "id": "apikey:hostinger-router",
-              "key_url": "https://www.hostinger.com/support/what-is-hostinger-ai-router-and-how-to-get-started/",
               "mode": "key",
               "provider": "hostinger-router"
             },
@@ -1181,7 +1154,6 @@
               "device_option": false,
               "display_name": "Huawei Cloud MAAS",
               "id": "apikey:huawei-maas",
-              "key_url": "https://support.huaweicloud.com/model-call-maas/model-call-021.html",
               "mode": "key",
               "provider": "huawei-maas"
             },
@@ -1190,7 +1162,6 @@
               "device_option": false,
               "display_name": "Hubris",
               "id": "apikey:hubris",
-              "key_url": "https://hubris.pro/docs/quickstart",
               "mode": "key",
               "provider": "hubris"
             },
@@ -1253,7 +1224,6 @@
               "device_option": false,
               "display_name": "Infer by Flow7",
               "id": "apikey:infer",
-              "key_url": "https://infer.flow7.org/docs",
               "mode": "key",
               "provider": "infer"
             },
@@ -1280,7 +1250,6 @@
               "device_option": false,
               "display_name": "Inference Cooperative",
               "id": "apikey:inference-coop",
-              "key_url": "https://docs.inference.coop/guides/api-access/",
               "mode": "key",
               "provider": "inference-coop"
             },
@@ -1298,7 +1267,6 @@
               "device_option": false,
               "display_name": "Inferris",
               "id": "apikey:inferris",
-              "key_url": "https://inferris.ai/developers.md",
               "mode": "key",
               "provider": "inferris"
             },
@@ -1352,7 +1320,6 @@
               "device_option": false,
               "display_name": "Isoquant",
               "id": "apikey:isoquant",
-              "key_url": "https://isoquant.ai/docs",
               "mode": "key",
               "provider": "isoquant"
             },
@@ -1397,7 +1364,6 @@
               "device_option": false,
               "display_name": "JoinGonka",
               "id": "apikey:joingonka",
-              "key_url": "https://gate.joingonka.ai/docs",
               "mode": "key",
               "provider": "joingonka"
             },
@@ -1496,7 +1462,6 @@
               "device_option": false,
               "display_name": "Klavo AI",
               "id": "apikey:klavo",
-              "key_url": "https://ai.klavo.ru/docs",
               "mode": "key",
               "provider": "klavo"
             },
@@ -1523,7 +1488,6 @@
               "device_option": false,
               "display_name": "KoRouter",
               "id": "apikey:korouter",
-              "key_url": "https://korouter.ai/docs",
               "mode": "key",
               "provider": "korouter"
             },
@@ -1532,7 +1496,6 @@
               "device_option": false,
               "display_name": "Kosmik Compute",
               "id": "apikey:kosmik",
-              "key_url": "https://api.koscompute.com/docs/overview/quickstart/",
               "mode": "key",
               "provider": "kosmik"
             },
@@ -1550,7 +1513,6 @@
               "device_option": false,
               "display_name": "Kunavo",
               "id": "apikey:kunavo",
-              "key_url": "https://kunavo.com/docs/quickstart?utm_source=models.dev&utm_medium=directory",
               "mode": "key",
               "provider": "kunavo"
             },
@@ -1568,7 +1530,6 @@
               "device_option": false,
               "display_name": "Liquid Inference",
               "id": "apikey:liquid",
-              "key_url": "https://inference.ai.exchange/docs/quickstart",
               "mode": "key",
               "provider": "liquid"
             },
@@ -1577,7 +1538,6 @@
               "device_option": false,
               "display_name": "LithosAI",
               "id": "apikey:lithosai",
-              "key_url": "https://docs.lithosai.com/authentication",
               "mode": "key",
               "provider": "lithosai"
             },
@@ -1586,7 +1546,6 @@
               "device_option": false,
               "display_name": "DevPass (LLM Gateway)",
               "id": "apikey:llmgateway",
-              "key_url": "https://docs.llmgateway.io/features/api-keys",
               "mode": "key",
               "provider": "llmgateway"
             },
@@ -1595,7 +1554,6 @@
               "device_option": false,
               "display_name": "LLM Gateway",
               "id": "apikey:llmgateway-providers",
-              "key_url": "https://docs.llmgateway.io/features/api-keys",
               "mode": "key",
               "provider": "llmgateway-providers"
             },
@@ -1604,7 +1562,6 @@
               "device_option": false,
               "display_name": "LLMTR",
               "id": "apikey:llmtr",
-              "key_url": "https://llmtr.com/docs/en/api-keys/",
               "mode": "key",
               "provider": "llmtr"
             },
@@ -1613,7 +1570,6 @@
               "device_option": false,
               "display_name": "Logits",
               "id": "apikey:logits",
-              "key_url": "https://logits.com/docs",
               "mode": "key",
               "provider": "logits"
             },
@@ -1676,7 +1632,6 @@
               "device_option": false,
               "display_name": "Lyceum",
               "id": "apikey:lyceum",
-              "key_url": "https://docs.lyceum.technology/docs/inference/serverless",
               "mode": "key",
               "provider": "lyceum"
             },
@@ -1685,7 +1640,6 @@
               "device_option": false,
               "display_name": "Mallard AI",
               "id": "apikey:mallard",
-              "key_url": "https://mallardai.co.uk/docs/",
               "mode": "key",
               "provider": "mallard"
             },
@@ -1820,7 +1774,6 @@
               "device_option": false,
               "display_name": "ModelScope",
               "id": "apikey:modelscope",
-              "key_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
               "mode": "key",
               "provider": "modelscope"
             },
@@ -1838,7 +1791,6 @@
               "device_option": false,
               "display_name": "Moneo",
               "id": "apikey:moneo",
-              "key_url": "https://moneo.one/api.html",
               "mode": "key",
               "provider": "moneo"
             },
@@ -1955,7 +1907,6 @@
               "device_option": false,
               "display_name": "Nodecode",
               "id": "apikey:nodecode",
-              "key_url": "https://nodecode.ai/docs/cyber",
               "mode": "key",
               "provider": "nodecode"
             },
@@ -1964,7 +1915,6 @@
               "device_option": false,
               "display_name": "nokeep",
               "id": "apikey:nokeep",
-              "key_url": "https://nokeep.ai/docs",
               "mode": "key",
               "provider": "nokeep"
             },
@@ -1991,7 +1941,6 @@
               "device_option": false,
               "display_name": "Oathbreaker AI",
               "id": "apikey:oathbreaker",
-              "key_url": "https://oathbreaker.ai/docs",
               "mode": "key",
               "provider": "oathbreaker"
             },
@@ -2000,7 +1949,6 @@
               "device_option": false,
               "display_name": "Obscurify.ai",
               "id": "apikey:obscurify",
-              "key_url": "https://obscurify.ai/llms.txt",
               "mode": "key",
               "provider": "obscurify"
             },
@@ -2081,7 +2029,6 @@
               "device_option": false,
               "display_name": "Outer Labs",
               "id": "apikey:outerlabs",
-              "key_url": "https://outerlabs.ai/docs.md",
               "mode": "key",
               "provider": "outerlabs"
             },
@@ -2099,7 +2046,6 @@
               "device_option": false,
               "display_name": "PagerDuty",
               "id": "apikey:pagerduty",
-              "key_url": "https://support.pagerduty.com/main/docs/api-access-keys",
               "mode": "key",
               "provider": "pagerduty"
             },
@@ -2117,7 +2063,6 @@
               "device_option": false,
               "display_name": "ParalonCloud",
               "id": "apikey:paraloncloud",
-              "key_url": "https://paraloncloud.com/docs/inference-api",
               "mode": "key",
               "provider": "paraloncloud"
             },
@@ -2162,7 +2107,6 @@
               "device_option": false,
               "display_name": "Phala",
               "id": "apikey:phala",
-              "key_url": "https://docs.phala.com/phala-cloud/confidential-ai/confidential-model/confidential-ai-api",
               "mode": "key",
               "provider": "phala"
             },
@@ -2171,7 +2115,6 @@
               "device_option": false,
               "display_name": "Phase Router",
               "id": "apikey:phase",
-              "key_url": "https://router.phase.xyz/docs",
               "mode": "key",
               "provider": "phase"
             },
@@ -2234,7 +2177,6 @@
               "device_option": false,
               "display_name": "Powerspring",
               "id": "apikey:powerspring",
-              "key_url": "https://powerspring.eu/docs/quickstart",
               "mode": "key",
               "provider": "powerspring"
             },
@@ -2243,7 +2185,6 @@
               "device_option": false,
               "display_name": "PrimaLabs",
               "id": "apikey:primalabs",
-              "key_url": "https://docs.primalabs.ai/inference/authentication",
               "mode": "key",
               "provider": "primalabs"
             },
@@ -2306,7 +2247,6 @@
               "device_option": false,
               "display_name": "Rayline",
               "id": "apikey:rayline",
-              "key_url": "https://docs.rayline.ai/tools/opencode",
               "mode": "key",
               "provider": "rayline"
             },
@@ -2333,7 +2273,6 @@
               "device_option": false,
               "display_name": "Refuseless",
               "id": "apikey:refuseless",
-              "key_url": "https://docs.refuseless.com/api-reference/credits/get-credit-balance-and-key-spend",
               "mode": "key",
               "provider": "refuseless"
             },
@@ -2342,7 +2281,6 @@
               "device_option": false,
               "display_name": "Regolo AI",
               "id": "apikey:regolo-ai",
-              "key_url": "https://docs.regolo.ai/getting-started/quick-start/",
               "mode": "key",
               "provider": "regolo-ai"
             },
@@ -2423,7 +2361,6 @@
               "device_option": false,
               "display_name": "Runcrate",
               "id": "apikey:runcrate",
-              "key_url": "https://www.runcrate.ai/docs/account/authentication",
               "mode": "key",
               "provider": "runcrate"
             },
@@ -2459,7 +2396,6 @@
               "device_option": false,
               "display_name": "SAGG",
               "id": "apikey:sagg",
-              "key_url": "https://api.privatedeskai.com/docs",
               "mode": "key",
               "provider": "sagg"
             },
@@ -2495,7 +2431,6 @@
               "device_option": false,
               "display_name": "SandBase",
               "id": "apikey:sandbase",
-              "key_url": "https://www.sandbase.ai/llms.txt",
               "mode": "key",
               "provider": "sandbase"
             },
@@ -2522,7 +2457,6 @@
               "device_option": false,
               "display_name": "Scaleway",
               "id": "apikey:scaleway",
-              "key_url": "https://www.scaleway.com/en/docs/generative-apis/api-cli/using-generative-apis/",
               "mode": "key",
               "provider": "scaleway"
             },
@@ -2531,7 +2465,6 @@
               "device_option": false,
               "display_name": "SearXNG",
               "id": "apikey:searxng",
-              "key_url": "https://docs.searxng.org/admin/settings/settings.html",
               "mode": "key",
               "provider": "searxng"
             },
@@ -2549,7 +2482,6 @@
               "device_option": false,
               "display_name": "SenseNova (China)",
               "id": "apikey:sensenova",
-              "key_url": "https://platform.sensenova.cn/docs",
               "mode": "key",
               "provider": "sensenova"
             },
@@ -2594,7 +2526,6 @@
               "device_option": false,
               "display_name": "SOKKAN Router",
               "id": "apikey:sokkan",
-              "key_url": "https://router.sokkan.ch/docs",
               "mode": "key",
               "provider": "sokkan"
             },
@@ -2630,7 +2561,6 @@
               "device_option": false,
               "display_name": "SparrowCodes",
               "id": "apikey:sparrowcodes",
-              "key_url": "https://sparrowcodes.com/docs",
               "mode": "key",
               "provider": "sparrowcodes"
             },
@@ -2666,7 +2596,6 @@
               "device_option": false,
               "display_name": "STACKIT",
               "id": "apikey:stackit",
-              "key_url": "https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models",
               "mode": "key",
               "provider": "stackit"
             },
@@ -2684,7 +2613,6 @@
               "device_option": false,
               "display_name": "SteadyRouter",
               "id": "apikey:steadyrouter",
-              "key_url": "https://www.steadyrouter.com/site/docs.html?utm_source=models.dev",
               "mode": "key",
               "provider": "steadyrouter"
             },
@@ -2729,7 +2657,6 @@
               "device_option": false,
               "display_name": "stepping stone AG",
               "id": "apikey:stepping-stone",
-              "key_url": "https://wiki.stoney-cloud.com/w/index.php?title=Category:AI_on_Demand&oldid=998",
               "mode": "key",
               "provider": "stepping-stone"
             },
@@ -2792,7 +2719,6 @@
               "device_option": false,
               "display_name": "Synthetic",
               "id": "apikey:synthetic",
-              "key_url": "https://dev.synthetic.new/docs/api/overview",
               "mode": "key",
               "provider": "synthetic"
             },
@@ -2801,7 +2727,6 @@
               "device_option": false,
               "display_name": "Synthorai",
               "id": "apikey:synthorai",
-              "key_url": "https://synthorai.io/docs/",
               "mode": "key",
               "provider": "synthorai"
             },
@@ -2828,7 +2753,6 @@
               "device_option": false,
               "display_name": "TeamoRouter",
               "id": "apikey:teamorouter",
-              "key_url": "https://teamorouter.com/docs/api-integration",
               "mode": "key",
               "provider": "teamorouter"
             },
@@ -2900,7 +2824,6 @@
               "device_option": false,
               "display_name": "ToAPIs",
               "id": "apikey:toapis",
-              "key_url": "https://docs.toapis.com",
               "mode": "key",
               "provider": "toapis"
             },
@@ -2936,7 +2859,6 @@
               "device_option": false,
               "display_name": "Tokenify",
               "id": "apikey:tokenify",
-              "key_url": "https://www.tokenify.dev/docs/",
               "mode": "key",
               "provider": "tokenify"
             },
@@ -2945,7 +2867,6 @@
               "device_option": false,
               "display_name": "TokenLab",
               "id": "apikey:tokenlab",
-              "key_url": "https://tokenlab.sh/docs/en/api-reference/chat/create-completion",
               "mode": "key",
               "provider": "tokenlab"
             },
@@ -2954,7 +2875,6 @@
               "device_option": false,
               "display_name": "TokenWatt",
               "id": "apikey:tokenwatt",
-              "key_url": "https://www.tokenwatt.io/api.html",
               "mode": "key",
               "provider": "tokenwatt"
             },
@@ -2981,7 +2901,6 @@
               "device_option": false,
               "display_name": "TrustedTokens",
               "id": "apikey:trustedtokens",
-              "key_url": "https://trustedtokens.eu/docs",
               "mode": "key",
               "provider": "trustedtokens"
             },
@@ -2990,7 +2909,6 @@
               "device_option": false,
               "display_name": "Turion",
               "id": "apikey:turion",
-              "key_url": "https://turion.ai/docs/getting-started/auth/",
               "mode": "key",
               "provider": "turion"
             },
@@ -3044,7 +2962,6 @@
               "device_option": false,
               "display_name": "UplinkSwitch",
               "id": "apikey:uplinkswitch",
-              "key_url": "https://uplinkswitch.ai/guides/sdks",
               "mode": "key",
               "provider": "uplinkswitch"
             },
@@ -3062,7 +2979,6 @@
               "device_option": false,
               "display_name": "Vancine",
               "id": "apikey:vancine",
-              "key_url": "https://vancine.com/docs",
               "mode": "key",
               "provider": "vancine"
             },
@@ -3089,7 +3005,6 @@
               "device_option": false,
               "display_name": "Verda",
               "id": "apikey:verda",
-              "key_url": "https://docs.verda.com/inference/quickstart/",
               "mode": "key",
               "provider": "verda"
             },
@@ -3125,7 +3040,6 @@
               "device_option": false,
               "display_name": "Volcengine Ark Coding Plan",
               "id": "apikey:volcengine-coding-plan",
-              "key_url": "https://www.volcengine.com/docs/82379/1928261",
               "mode": "key",
               "provider": "volcengine-coding-plan"
             },
@@ -3188,7 +3102,6 @@
               "device_option": false,
               "display_name": "Watt Cloud",
               "id": "apikey:watt",
-              "key_url": "https://www.watt-cloud.com/docs/",
               "mode": "key",
               "provider": "watt"
             },
@@ -3260,7 +3173,6 @@
               "device_option": false,
               "display_name": "Xpersona",
               "id": "apikey:xpersona",
-              "key_url": "https://www.xpersona.co/docs",
               "mode": "key",
               "provider": "xpersona"
             },
@@ -3269,7 +3181,6 @@
               "device_option": false,
               "display_name": "xxapi",
               "id": "apikey:xxapi",
-              "key_url": "https://docs.xxapi.ai/codex",
               "mode": "key",
               "provider": "xxapi"
             },
@@ -3305,7 +3216,6 @@
               "device_option": false,
               "display_name": "Zeldoc",
               "id": "apikey:zeldoc",
-              "key_url": "https://docs.zeldoc.ai/connect-opencode#generate-an-api-key",
               "mode": "key",
               "provider": "zeldoc"
             },
@@ -3314,7 +3224,6 @@
               "device_option": false,
               "display_name": "Zenifra",
               "id": "apikey:zenifra",
-              "key_url": "https://docs.zenifra.com/en/docs/ai/get-started",
               "mode": "key",
               "provider": "zenifra"
             },
@@ -3332,7 +3241,6 @@
               "device_option": false,
               "display_name": "ZeroGPU",
               "id": "apikey:zerogpu",
-              "key_url": "https://docs.herogpu.com/docs/quickstart.md",
               "mode": "key",
               "provider": "zerogpu"
             },
@@ -3359,7 +3267,6 @@
               "device_option": false,
               "display_name": "Zro",
               "id": "apikey:zro",
-              "key_url": "https://zro.moonmath.ai/docs/quickstart",
               "mode": "key",
               "provider": "zro"
             },
@@ -3672,7 +3579,6 @@
               "device_option": false,
               "display_name": "AbliteratedLLM",
               "id": "apikey:abliteratedllm",
-              "key_url": "https://abliteratedllm.dev/docs/authentication",
               "mode": "key",
               "provider": "abliteratedllm"
             },
@@ -3699,7 +3605,6 @@
               "device_option": false,
               "display_name": "Adaption",
               "id": "apikey:adaption",
-              "key_url": "https://docs.adaptionlabs.ai/api/resources/models/methods/list",
               "mode": "key",
               "provider": "adaption"
             },
@@ -3708,7 +3613,6 @@
               "device_option": false,
               "display_name": "Adzuki AI",
               "id": "apikey:adzuki",
-              "key_url": "https://adzukiai.com/docs",
               "mode": "key",
               "provider": "adzuki"
             },
@@ -3717,7 +3621,6 @@
               "device_option": false,
               "display_name": "AgentRouter",
               "id": "apikey:agentrouter",
-              "key_url": "https://ps.air-outer.com/console/token",
               "mode": "key",
               "provider": "agentrouter"
             },
@@ -3753,7 +3656,6 @@
               "device_option": false,
               "display_name": "AIGROW",
               "id": "apikey:aigrow",
-              "key_url": "https://aigrow.gg/ai-api/guide",
               "mode": "key",
               "provider": "aigrow"
             },
@@ -3780,7 +3682,6 @@
               "device_option": false,
               "display_name": "ainetcafe",
               "id": "apikey:ainetcafe",
-              "key_url": "https://microquickjs.com",
               "mode": "key",
               "provider": "ainetcafe"
             },
@@ -3789,7 +3690,6 @@
               "device_option": false,
               "display_name": "AI Power Grid",
               "id": "apikey:aipg",
-              "key_url": "https://aipowergrid.io/docs/integrations",
               "mode": "key",
               "provider": "aipg"
             },
@@ -3798,7 +3698,6 @@
               "device_option": false,
               "display_name": "AI Stupid Level",
               "id": "apikey:aistupidlevel",
-              "key_url": "https://aistupidlevel.info/router/docs",
               "mode": "key",
               "provider": "aistupidlevel"
             },
@@ -3807,7 +3706,6 @@
               "device_option": false,
               "display_name": "Aixy",
               "id": "apikey:aixy",
-              "key_url": "https://docs.aixy-gateway.com/quickstart",
               "mode": "key",
               "provider": "aixy"
             },
@@ -3906,7 +3804,6 @@
               "device_option": false,
               "display_name": "AnonRouter",
               "id": "apikey:anonrouter",
-              "key_url": "https://docs.anonrouter.ai/authentication",
               "mode": "key",
               "provider": "anonrouter"
             },
@@ -3960,7 +3857,6 @@
               "device_option": false,
               "display_name": "Augure",
               "id": "apikey:augure",
-              "key_url": "https://augureai.ca/docs/api",
               "mode": "key",
               "provider": "augure"
             },
@@ -4086,7 +3982,6 @@
               "device_option": false,
               "display_name": "Bumo Router",
               "id": "apikey:bumo",
-              "key_url": "https://bumo.ai/docs/api/openai-sdk",
               "mode": "key",
               "provider": "bumo"
             },
@@ -4131,7 +4026,6 @@
               "device_option": false,
               "display_name": "cheapaimodel",
               "id": "apikey:cheapaimodel",
-              "key_url": "https://cheapaimodel.ai/docs/concepts/authentication",
               "mode": "key",
               "provider": "cheapaimodel"
             },
@@ -4140,7 +4034,6 @@
               "device_option": false,
               "display_name": "CheapestToken",
               "id": "apikey:cheapest-token",
-              "key_url": "https://cheapest-token.com/docs/opencode",
               "mode": "key",
               "provider": "cheapest-token"
             },
@@ -4149,7 +4042,6 @@
               "device_option": false,
               "display_name": "cheapllm.shop",
               "id": "apikey:cheapllm",
-              "key_url": "https://cheapllm.shop/docs",
               "mode": "key",
               "provider": "cheapllm"
             },
@@ -4230,7 +4122,6 @@
               "device_option": false,
               "display_name": "Concentrate",
               "id": "apikey:concentrate",
-              "key_url": "https://concentrate.ai/docs",
               "mode": "key",
               "provider": "concentrate"
             },
@@ -4239,7 +4130,6 @@
               "device_option": false,
               "display_name": "Confidential AI",
               "id": "apikey:confidential-ai",
-              "key_url": "https://confidential.ai/docs/inference-api/get-started",
               "mode": "key",
               "provider": "confidential-ai"
             },
@@ -4266,7 +4156,6 @@
               "device_option": false,
               "display_name": "CrossModel",
               "id": "apikey:crossmodel",
-              "key_url": "https://www.crossmodel.ai/docs/authentication",
               "mode": "key",
               "provider": "crossmodel"
             },
@@ -4302,7 +4191,6 @@
               "device_option": false,
               "display_name": "Decision Models",
               "id": "apikey:decisionmodels",
-              "key_url": "https://decisionmodels.io/docs/quickstart",
               "mode": "key",
               "provider": "decisionmodels"
             },
@@ -4347,7 +4235,6 @@
               "device_option": false,
               "display_name": "DotHoosh",
               "id": "apikey:dothoosh",
-              "key_url": "https://gateway.dothoosh.com/docs",
               "mode": "key",
               "provider": "dothoosh"
             },
@@ -4419,7 +4306,6 @@
               "device_option": false,
               "display_name": "Entrim",
               "id": "apikey:entrim",
-              "key_url": "https://docs.entrim.ai/model-api/",
               "mode": "key",
               "provider": "entrim"
             },
@@ -4473,7 +4359,6 @@
               "device_option": false,
               "display_name": "50X",
               "id": "apikey:fiftyx",
-              "key_url": "https://ai.50x.energy/llms.txt",
               "mode": "key",
               "provider": "fiftyx"
             },
@@ -4518,7 +4403,6 @@
               "device_option": false,
               "display_name": "Fortytwo",
               "id": "apikey:fortytwo",
-              "key_url": "https://docs.fortytwo.network/docs/models",
               "mode": "key",
               "provider": "fortytwo"
             },
@@ -4545,7 +4429,6 @@
               "device_option": false,
               "display_name": "Frequency",
               "id": "apikey:frequency",
-              "key_url": "https://docs.miraiminds.co/v2/llm",
               "mode": "key",
               "provider": "frequency"
             },
@@ -4572,7 +4455,6 @@
               "device_option": false,
               "display_name": "Gisoo",
               "id": "apikey:gisoo",
-              "key_url": "https://gisoo.pro/docs/authentication",
               "mode": "key",
               "provider": "gisoo"
             },
@@ -4635,7 +4517,6 @@
               "device_option": false,
               "display_name": "GraphN",
               "id": "apikey:graphn",
-              "key_url": "https://graphn.ai/docs/inference-quickstart",
               "mode": "key",
               "provider": "graphn"
             },
@@ -4707,7 +4588,6 @@
               "device_option": false,
               "display_name": "Hostinger Router",
               "id": "apikey:hostinger-router",
-              "key_url": "https://www.hostinger.com/support/what-is-hostinger-ai-router-and-how-to-get-started/",
               "mode": "key",
               "provider": "hostinger-router"
             },
@@ -4725,7 +4605,6 @@
               "device_option": false,
               "display_name": "Huawei Cloud MAAS",
               "id": "apikey:huawei-maas",
-              "key_url": "https://support.huaweicloud.com/model-call-maas/model-call-021.html",
               "mode": "key",
               "provider": "huawei-maas"
             },
@@ -4734,7 +4613,6 @@
               "device_option": false,
               "display_name": "Hubris",
               "id": "apikey:hubris",
-              "key_url": "https://hubris.pro/docs/quickstart",
               "mode": "key",
               "provider": "hubris"
             },
@@ -4797,7 +4675,6 @@
               "device_option": false,
               "display_name": "Infer by Flow7",
               "id": "apikey:infer",
-              "key_url": "https://infer.flow7.org/docs",
               "mode": "key",
               "provider": "infer"
             },
@@ -4824,7 +4701,6 @@
               "device_option": false,
               "display_name": "Inference Cooperative",
               "id": "apikey:inference-coop",
-              "key_url": "https://docs.inference.coop/guides/api-access/",
               "mode": "key",
               "provider": "inference-coop"
             },
@@ -4842,7 +4718,6 @@
               "device_option": false,
               "display_name": "Inferris",
               "id": "apikey:inferris",
-              "key_url": "https://inferris.ai/developers.md",
               "mode": "key",
               "provider": "inferris"
             },
@@ -4896,7 +4771,6 @@
               "device_option": false,
               "display_name": "Isoquant",
               "id": "apikey:isoquant",
-              "key_url": "https://isoquant.ai/docs",
               "mode": "key",
               "provider": "isoquant"
             },
@@ -4941,7 +4815,6 @@
               "device_option": false,
               "display_name": "JoinGonka",
               "id": "apikey:joingonka",
-              "key_url": "https://gate.joingonka.ai/docs",
               "mode": "key",
               "provider": "joingonka"
             },
@@ -5040,7 +4913,6 @@
               "device_option": false,
               "display_name": "Klavo AI",
               "id": "apikey:klavo",
-              "key_url": "https://ai.klavo.ru/docs",
               "mode": "key",
               "provider": "klavo"
             },
@@ -5067,7 +4939,6 @@
               "device_option": false,
               "display_name": "KoRouter",
               "id": "apikey:korouter",
-              "key_url": "https://korouter.ai/docs",
               "mode": "key",
               "provider": "korouter"
             },
@@ -5076,7 +4947,6 @@
               "device_option": false,
               "display_name": "Kosmik Compute",
               "id": "apikey:kosmik",
-              "key_url": "https://api.koscompute.com/docs/overview/quickstart/",
               "mode": "key",
               "provider": "kosmik"
             },
@@ -5094,7 +4964,6 @@
               "device_option": false,
               "display_name": "Kunavo",
               "id": "apikey:kunavo",
-              "key_url": "https://kunavo.com/docs/quickstart?utm_source=models.dev&utm_medium=directory",
               "mode": "key",
               "provider": "kunavo"
             },
@@ -5112,7 +4981,6 @@
               "device_option": false,
               "display_name": "Liquid Inference",
               "id": "apikey:liquid",
-              "key_url": "https://inference.ai.exchange/docs/quickstart",
               "mode": "key",
               "provider": "liquid"
             },
@@ -5121,7 +4989,6 @@
               "device_option": false,
               "display_name": "LithosAI",
               "id": "apikey:lithosai",
-              "key_url": "https://docs.lithosai.com/authentication",
               "mode": "key",
               "provider": "lithosai"
             },
@@ -5130,7 +4997,6 @@
               "device_option": false,
               "display_name": "DevPass (LLM Gateway)",
               "id": "apikey:llmgateway",
-              "key_url": "https://docs.llmgateway.io/features/api-keys",
               "mode": "key",
               "provider": "llmgateway"
             },
@@ -5139,7 +5005,6 @@
               "device_option": false,
               "display_name": "LLM Gateway",
               "id": "apikey:llmgateway-providers",
-              "key_url": "https://docs.llmgateway.io/features/api-keys",
               "mode": "key",
               "provider": "llmgateway-providers"
             },
@@ -5148,7 +5013,6 @@
               "device_option": false,
               "display_name": "LLMTR",
               "id": "apikey:llmtr",
-              "key_url": "https://llmtr.com/docs/en/api-keys/",
               "mode": "key",
               "provider": "llmtr"
             },
@@ -5157,7 +5021,6 @@
               "device_option": false,
               "display_name": "Logits",
               "id": "apikey:logits",
-              "key_url": "https://logits.com/docs",
               "mode": "key",
               "provider": "logits"
             },
@@ -5220,7 +5083,6 @@
               "device_option": false,
               "display_name": "Lyceum",
               "id": "apikey:lyceum",
-              "key_url": "https://docs.lyceum.technology/docs/inference/serverless",
               "mode": "key",
               "provider": "lyceum"
             },
@@ -5229,7 +5091,6 @@
               "device_option": false,
               "display_name": "Mallard AI",
               "id": "apikey:mallard",
-              "key_url": "https://mallardai.co.uk/docs/",
               "mode": "key",
               "provider": "mallard"
             },
@@ -5364,7 +5225,6 @@
               "device_option": false,
               "display_name": "ModelScope",
               "id": "apikey:modelscope",
-              "key_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
               "mode": "key",
               "provider": "modelscope"
             },
@@ -5382,7 +5242,6 @@
               "device_option": false,
               "display_name": "Moneo",
               "id": "apikey:moneo",
-              "key_url": "https://moneo.one/api.html",
               "mode": "key",
               "provider": "moneo"
             },
@@ -5499,7 +5358,6 @@
               "device_option": false,
               "display_name": "Nodecode",
               "id": "apikey:nodecode",
-              "key_url": "https://nodecode.ai/docs/cyber",
               "mode": "key",
               "provider": "nodecode"
             },
@@ -5508,7 +5366,6 @@
               "device_option": false,
               "display_name": "nokeep",
               "id": "apikey:nokeep",
-              "key_url": "https://nokeep.ai/docs",
               "mode": "key",
               "provider": "nokeep"
             },
@@ -5535,7 +5392,6 @@
               "device_option": false,
               "display_name": "Oathbreaker AI",
               "id": "apikey:oathbreaker",
-              "key_url": "https://oathbreaker.ai/docs",
               "mode": "key",
               "provider": "oathbreaker"
             },
@@ -5544,7 +5400,6 @@
               "device_option": false,
               "display_name": "Obscurify.ai",
               "id": "apikey:obscurify",
-              "key_url": "https://obscurify.ai/llms.txt",
               "mode": "key",
               "provider": "obscurify"
             },
@@ -5625,7 +5480,6 @@
               "device_option": false,
               "display_name": "Outer Labs",
               "id": "apikey:outerlabs",
-              "key_url": "https://outerlabs.ai/docs.md",
               "mode": "key",
               "provider": "outerlabs"
             },
@@ -5643,7 +5497,6 @@
               "device_option": false,
               "display_name": "PagerDuty",
               "id": "apikey:pagerduty",
-              "key_url": "https://support.pagerduty.com/main/docs/api-access-keys",
               "mode": "key",
               "provider": "pagerduty"
             },
@@ -5661,7 +5514,6 @@
               "device_option": false,
               "display_name": "ParalonCloud",
               "id": "apikey:paraloncloud",
-              "key_url": "https://paraloncloud.com/docs/inference-api",
               "mode": "key",
               "provider": "paraloncloud"
             },
@@ -5706,7 +5558,6 @@
               "device_option": false,
               "display_name": "Phala",
               "id": "apikey:phala",
-              "key_url": "https://docs.phala.com/phala-cloud/confidential-ai/confidential-model/confidential-ai-api",
               "mode": "key",
               "provider": "phala"
             },
@@ -5715,7 +5566,6 @@
               "device_option": false,
               "display_name": "Phase Router",
               "id": "apikey:phase",
-              "key_url": "https://router.phase.xyz/docs",
               "mode": "key",
               "provider": "phase"
             },
@@ -5778,7 +5628,6 @@
               "device_option": false,
               "display_name": "Powerspring",
               "id": "apikey:powerspring",
-              "key_url": "https://powerspring.eu/docs/quickstart",
               "mode": "key",
               "provider": "powerspring"
             },
@@ -5787,7 +5636,6 @@
               "device_option": false,
               "display_name": "PrimaLabs",
               "id": "apikey:primalabs",
-              "key_url": "https://docs.primalabs.ai/inference/authentication",
               "mode": "key",
               "provider": "primalabs"
             },
@@ -5850,7 +5698,6 @@
               "device_option": false,
               "display_name": "Rayline",
               "id": "apikey:rayline",
-              "key_url": "https://docs.rayline.ai/tools/opencode",
               "mode": "key",
               "provider": "rayline"
             },
@@ -5877,7 +5724,6 @@
               "device_option": false,
               "display_name": "Refuseless",
               "id": "apikey:refuseless",
-              "key_url": "https://docs.refuseless.com/api-reference/credits/get-credit-balance-and-key-spend",
               "mode": "key",
               "provider": "refuseless"
             },
@@ -5886,7 +5732,6 @@
               "device_option": false,
               "display_name": "Regolo AI",
               "id": "apikey:regolo-ai",
-              "key_url": "https://docs.regolo.ai/getting-started/quick-start/",
               "mode": "key",
               "provider": "regolo-ai"
             },
@@ -5967,7 +5812,6 @@
               "device_option": false,
               "display_name": "Runcrate",
               "id": "apikey:runcrate",
-              "key_url": "https://www.runcrate.ai/docs/account/authentication",
               "mode": "key",
               "provider": "runcrate"
             },
@@ -6003,7 +5847,6 @@
               "device_option": false,
               "display_name": "SAGG",
               "id": "apikey:sagg",
-              "key_url": "https://api.privatedeskai.com/docs",
               "mode": "key",
               "provider": "sagg"
             },
@@ -6039,7 +5882,6 @@
               "device_option": false,
               "display_name": "SandBase",
               "id": "apikey:sandbase",
-              "key_url": "https://www.sandbase.ai/llms.txt",
               "mode": "key",
               "provider": "sandbase"
             },
@@ -6066,7 +5908,6 @@
               "device_option": false,
               "display_name": "Scaleway",
               "id": "apikey:scaleway",
-              "key_url": "https://www.scaleway.com/en/docs/generative-apis/api-cli/using-generative-apis/",
               "mode": "key",
               "provider": "scaleway"
             },
@@ -6075,7 +5916,6 @@
               "device_option": false,
               "display_name": "SearXNG",
               "id": "apikey:searxng",
-              "key_url": "https://docs.searxng.org/admin/settings/settings.html",
               "mode": "key",
               "provider": "searxng"
             },
@@ -6093,7 +5933,6 @@
               "device_option": false,
               "display_name": "SenseNova (China)",
               "id": "apikey:sensenova",
-              "key_url": "https://platform.sensenova.cn/docs",
               "mode": "key",
               "provider": "sensenova"
             },
@@ -6138,7 +5977,6 @@
               "device_option": false,
               "display_name": "SOKKAN Router",
               "id": "apikey:sokkan",
-              "key_url": "https://router.sokkan.ch/docs",
               "mode": "key",
               "provider": "sokkan"
             },
@@ -6174,7 +6012,6 @@
               "device_option": false,
               "display_name": "SparrowCodes",
               "id": "apikey:sparrowcodes",
-              "key_url": "https://sparrowcodes.com/docs",
               "mode": "key",
               "provider": "sparrowcodes"
             },
@@ -6210,7 +6047,6 @@
               "device_option": false,
               "display_name": "STACKIT",
               "id": "apikey:stackit",
-              "key_url": "https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models",
               "mode": "key",
               "provider": "stackit"
             },
@@ -6228,7 +6064,6 @@
               "device_option": false,
               "display_name": "SteadyRouter",
               "id": "apikey:steadyrouter",
-              "key_url": "https://www.steadyrouter.com/site/docs.html?utm_source=models.dev",
               "mode": "key",
               "provider": "steadyrouter"
             },
@@ -6273,7 +6108,6 @@
               "device_option": false,
               "display_name": "stepping stone AG",
               "id": "apikey:stepping-stone",
-              "key_url": "https://wiki.stoney-cloud.com/w/index.php?title=Category:AI_on_Demand&oldid=998",
               "mode": "key",
               "provider": "stepping-stone"
             },
@@ -6336,7 +6170,6 @@
               "device_option": false,
               "display_name": "Synthetic",
               "id": "apikey:synthetic",
-              "key_url": "https://dev.synthetic.new/docs/api/overview",
               "mode": "key",
               "provider": "synthetic"
             },
@@ -6345,7 +6178,6 @@
               "device_option": false,
               "display_name": "Synthorai",
               "id": "apikey:synthorai",
-              "key_url": "https://synthorai.io/docs/",
               "mode": "key",
               "provider": "synthorai"
             },
@@ -6372,7 +6204,6 @@
               "device_option": false,
               "display_name": "TeamoRouter",
               "id": "apikey:teamorouter",
-              "key_url": "https://teamorouter.com/docs/api-integration",
               "mode": "key",
               "provider": "teamorouter"
             },
@@ -6444,7 +6275,6 @@
               "device_option": false,
               "display_name": "ToAPIs",
               "id": "apikey:toapis",
-              "key_url": "https://docs.toapis.com",
               "mode": "key",
               "provider": "toapis"
             },
@@ -6480,7 +6310,6 @@
               "device_option": false,
               "display_name": "Tokenify",
               "id": "apikey:tokenify",
-              "key_url": "https://www.tokenify.dev/docs/",
               "mode": "key",
               "provider": "tokenify"
             },
@@ -6489,7 +6318,6 @@
               "device_option": false,
               "display_name": "TokenLab",
               "id": "apikey:tokenlab",
-              "key_url": "https://tokenlab.sh/docs/en/api-reference/chat/create-completion",
               "mode": "key",
               "provider": "tokenlab"
             },
@@ -6498,7 +6326,6 @@
               "device_option": false,
               "display_name": "TokenWatt",
               "id": "apikey:tokenwatt",
-              "key_url": "https://www.tokenwatt.io/api.html",
               "mode": "key",
               "provider": "tokenwatt"
             },
@@ -6525,7 +6352,6 @@
               "device_option": false,
               "display_name": "TrustedTokens",
               "id": "apikey:trustedtokens",
-              "key_url": "https://trustedtokens.eu/docs",
               "mode": "key",
               "provider": "trustedtokens"
             },
@@ -6534,7 +6360,6 @@
               "device_option": false,
               "display_name": "Turion",
               "id": "apikey:turion",
-              "key_url": "https://turion.ai/docs/getting-started/auth/",
               "mode": "key",
               "provider": "turion"
             },
@@ -6588,7 +6413,6 @@
               "device_option": false,
               "display_name": "UplinkSwitch",
               "id": "apikey:uplinkswitch",
-              "key_url": "https://uplinkswitch.ai/guides/sdks",
               "mode": "key",
               "provider": "uplinkswitch"
             },
@@ -6606,7 +6430,6 @@
               "device_option": false,
               "display_name": "Vancine",
               "id": "apikey:vancine",
-              "key_url": "https://vancine.com/docs",
               "mode": "key",
               "provider": "vancine"
             },
@@ -6633,7 +6456,6 @@
               "device_option": false,
               "display_name": "Verda",
               "id": "apikey:verda",
-              "key_url": "https://docs.verda.com/inference/quickstart/",
               "mode": "key",
               "provider": "verda"
             },
@@ -6669,7 +6491,6 @@
               "device_option": false,
               "display_name": "Volcengine Ark Coding Plan",
               "id": "apikey:volcengine-coding-plan",
-              "key_url": "https://www.volcengine.com/docs/82379/1928261",
               "mode": "key",
               "provider": "volcengine-coding-plan"
             },
@@ -6732,7 +6553,6 @@
               "device_option": false,
               "display_name": "Watt Cloud",
               "id": "apikey:watt",
-              "key_url": "https://www.watt-cloud.com/docs/",
               "mode": "key",
               "provider": "watt"
             },
@@ -6804,7 +6624,6 @@
               "device_option": false,
               "display_name": "Xpersona",
               "id": "apikey:xpersona",
-              "key_url": "https://www.xpersona.co/docs",
               "mode": "key",
               "provider": "xpersona"
             },
@@ -6813,7 +6632,6 @@
               "device_option": false,
               "display_name": "xxapi",
               "id": "apikey:xxapi",
-              "key_url": "https://docs.xxapi.ai/codex",
               "mode": "key",
               "provider": "xxapi"
             },
@@ -6849,7 +6667,6 @@
               "device_option": false,
               "display_name": "Zeldoc",
               "id": "apikey:zeldoc",
-              "key_url": "https://docs.zeldoc.ai/connect-opencode#generate-an-api-key",
               "mode": "key",
               "provider": "zeldoc"
             },
@@ -6858,7 +6675,6 @@
               "device_option": false,
               "display_name": "Zenifra",
               "id": "apikey:zenifra",
-              "key_url": "https://docs.zenifra.com/en/docs/ai/get-started",
               "mode": "key",
               "provider": "zenifra"
             },
@@ -6876,7 +6692,6 @@
               "device_option": false,
               "display_name": "ZeroGPU",
               "id": "apikey:zerogpu",
-              "key_url": "https://docs.herogpu.com/docs/quickstart.md",
               "mode": "key",
               "provider": "zerogpu"
             },
@@ -6903,7 +6718,6 @@
               "device_option": false,
               "display_name": "Zro",
               "id": "apikey:zro",
-              "key_url": "https://zro.moonmath.ai/docs/quickstart",
               "mode": "key",
               "provider": "zro"
             },

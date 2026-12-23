@@ -1623,8 +1623,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         if let Ok((_, Selection::Browser(wire, _, _) | Selection::Device(wire, _))) =
             start(entry.key, entry.default_id, None)
         {
-            // Left out below: Google forbids this sign-in in other programs.
-            if wire.default_id == entry.default_id && entry.default_id != "oauth:google" {
+            if wire.default_id == entry.default_id {
                 expected.insert(entry.default_id);
             }
         }
@@ -1725,8 +1724,13 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             },
         })
     );
-    // Google forbids Gemini CLI's sign-in in other programs, so the list leaves it out.
-    assert!(!ids.contains(&"oauth:google"));
+    assert_eq!(
+        row("oauth:google"),
+        json!({
+            "id": "oauth:google", "provider": "google", "display_name": "Gemini",
+            "mode": "browser", "device_option": false, "account_id": "none",
+        })
+    );
     assert!(
         !ids.contains(&"oauth:snowflake"),
         "oauth:snowflake must not be listed"
@@ -1757,9 +1761,14 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             "provider",
         ];
         if row["mode"] == "key" {
-            assert!(row["key_url"].as_str().unwrap().starts_with("https://"));
-            expected.push("key_url");
-            expected.sort_unstable();
+            let page = api_key_provider(row["provider"].as_str().unwrap())
+                .unwrap()
+                .key_page();
+            assert_eq!(row.get("key_url").and_then(Value::as_str), page);
+            if page.is_some() {
+                expected.push("key_url");
+                expected.sort_unstable();
+            }
         }
         if row["provider"] == "mcp" {
             expected.push("resource_required");

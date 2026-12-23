@@ -40,6 +40,16 @@ async fn capture_provider(rig: &Rig) -> Value {
     call
 }
 
+/// Published before key rows had `key_url`, so the recorded reply keeps its bytes.
+async fn capture_describe(rig: &Rig) -> Value {
+    let mut call = capture(rig, "connect.describe", json!({"providers":[PROVIDER]})).await;
+    let row = call["reply"]["body"]["result"]["providers"][PROVIDER]
+        .as_object_mut()
+        .unwrap();
+    assert!(row.remove("key_url").is_some());
+    call
+}
+
 async fn key_session(
     rig: &Rig,
     credential_id: &str,
@@ -203,7 +213,7 @@ async fn record_desktop() -> Vec<Value> {
     let flow = approve_second(&rig);
     steps.extend(key_session(&rig, KEY_ID, None, DEFAULT_KEY).await);
 
-    let described = capture(&rig, "connect.describe", json!({"providers":[PROVIDER]})).await;
+    let described = capture_describe(&rig).await;
     assert_connected(&described);
     steps.push(described);
     let pending = status(&rig, &flow).await;

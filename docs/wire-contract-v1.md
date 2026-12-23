@@ -5365,7 +5365,7 @@ strings. Each must pass the MCP address rules in § 21, or the request yields
 `invalid_params`. The successful Result without `resources` has the form:
 
 ```json
-{"providers":{"openai":{"connected":false,"display_name":"OpenAI (API Key)","mode":"key"},"missing":{"unknown":true}}}
+{"providers":{"openai":{"connected":false,"display_name":"OpenAI (API Key)","key_url":"https://platform.openai.com/api-keys","mode":"key"},"missing":{"unknown":true}}}
 ```
 
 The display name and mode (`browser`, `device` or `key`) come from
@@ -5376,6 +5376,8 @@ The display name and mode (`browser`, `device` or `key`) come from
 needs the person's own OAuth app client ID and secret, and re-consent (signing in
 again on an existing id) omits them and reuses the saved client. The member is
 absent for every other provider; ignore values you do not know.
+`key_url` is copied from a chosen `key` row: the provider's `https` page where a person
+makes the key. It is absent where that row has none.
 `connected` counts active, local `api_key`, `token_key` or `oauth` records with
 that catalog key; remote copies, gateways, uncatalogued records and inactive
 records do not count. A non-token record at a reserved `tokenkey:` id does not
@@ -7173,9 +7175,8 @@ when `login.start` with that `provider` and `id` would start it, supplying `reso
 when required. The daemon
 does not serve the Cursor, Devin, Snowflake, and DigitalOcean
 sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
-`google`) is absent too: Google forbids that sign-in in other programs. An existing one
-keeps working and can be signed in to again, and `login.start` is unchanged. Antigravity (`antigravity:google`, provider
-`antigravity`) is a `browser` row, and `apikey:google` is a `key` row. App
+`google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
+`browser` rows, and `apikey:google` is a `key` row. App
 Store Connect is the exception to the `login.start` rule and uses
 [`key.create`](#keycreate).
 
@@ -7187,7 +7188,7 @@ Store Connect is the exception to the `login.start` rule and uses
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
-| `key_url?` | `key` rows, except the token-key row: the provider's `https` page where a person makes the key. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
+| `key_url?` | Single-field `key` rows: the provider's `https` page where a person makes the key. Absent when the vault knows only documentation or a page on a host that a person can't recognise. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
@@ -7199,7 +7200,7 @@ Before a **new** sign-in with a row that has `warning`, show `text` unchanged, a
 row whose `id` is `instead`, and “Sign in anyway”. Leave the first choice out when `instead`
 is absent. Signing in again to an existing id (`replace: true`) doesn't show it. The vault
 doesn't check that a person saw it: `login.start` is the same with or without the warning.
-`ck auth login` asks the same question, and without a terminal needs `--sign-in-anyway`.
+Showing it is off for now in `ck auth` and in every app, until the switch in each is turned on.
 Recorded replies: [login-warning-v1](../crates/credentials-module/tests/fixtures/login-warning-v1/).
 
 Recorded replies for both routes: [login-providers-own-client-v1](../crates/credentials-module/tests/fixtures/login-providers-own-client-v1/).
@@ -9491,7 +9492,7 @@ order; the first one that fails names the refusal:
 | `bot_switch_not_run` | | The bot permission switch has not run on this vault |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1` or `secret-use-statement-fleet/v1` (the first missing one is named) |
-| `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read, or does not report `fleet_records: true` for this computer or a paired one |
+| `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
 | `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
 

@@ -406,12 +406,6 @@ ck auth login --provider xai --replace
 ck auth login --provider anthropic --id oauth:anthropic:work   # a second, labeled account
 ```
 
-Anthropic and Google forbid using a Claude or an Antigravity plan in other companies' apps.
-Before a new sign-in with one, `ck auth login` shows the rule and asks whether you want to
-use an API key instead. Without a terminal it refuses, unless you add `--sign-in-anyway`.
-`ck auth import` shows the same rule. `--replace` doesn't ask again. A bare
-`--provider google` means the API key.
-
 Default ids include `oauth:anthropic`, `chatgpt:openai`, `oauth:xai` and `oauth:meta`. A
 bare `--provider openai` means the ChatGPT subscription login, not `apikey:openai`. Each
 labeled account has its own credential and handles. `--replace` swaps the
@@ -498,8 +492,7 @@ the callback does not need stdin as well. The vault seals the client and refresh
 Service Connections can use this login under its existing `connector` grant. A narrower
 grant can use `google-workspace-native` to cover only Workspace sign-ins. The vault
 lists the granted scopes, but only serves the short-lived access token, with the fixed
-Google MCP hosts. `oauth:google` is the Gemini CLI sign-in, which `ck auth login` no longer
-offers for a new login, because Google forbids it in other programs.
+Google MCP hosts. `oauth:google` remains the Gemini CLI sign-in.
 
 When a plugin needs another scope, sign in again to the **same** id with the added
 `--scope`. The vault requests consent for the whole union and keeps the original sign-in

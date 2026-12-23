@@ -130,9 +130,10 @@ fn injected_prompts_outrank_missing_tty_and_batch_commit_uses_final_ids() {
         combined(&output)
     );
     let text = combined(&output);
-    // The plan's rule stands before the confirmed batch, and only once.
+    // The plan's rule stands before the confirmed batch, and only once, when it is shown.
     let rule = "Anthropic doesn't allow using a Claude plan";
-    assert_eq!(text.matches(rule).count(), 1, "{text}");
+    let shown = usize::from(credentials_core::catalog::PLAN_RULES_SHOWN);
+    assert_eq!(text.matches(rule).count(), shown, "{text}");
     assert!(
         text.find(rule) < text.find("oauth:anthropic: stored"),
         "{text}"

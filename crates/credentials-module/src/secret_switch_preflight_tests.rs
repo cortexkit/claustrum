@@ -28,6 +28,7 @@ fn local(role: SecretHomeRole) -> SecretSwitchLocalState {
         role,
         bot_switch_run: Some(true),
         secrets_sync: true,
+        fleet_records_arrive: true,
     }
 }
 
@@ -76,8 +77,7 @@ fn passing(outgoing: &OutgoingObservations) -> Readiness<'_> {
             .collect()),
         devices: now(PairedComputers {
             self_member: SELF_MEMBER.into(),
-            self_fleet_records: true,
-            computers: BTreeMap::from([(PEER.to_owned(), true)]),
+            computers: BTreeSet::from([PEER.to_owned()]),
         }),
         sync: now(sync_status(vec![live_peer(PEER)])),
         outgoing,
@@ -134,6 +134,7 @@ fn a_switched_vault_reports_complete_with_its_catch_up_before_any_other_check() 
                 role: SecretHomeRole::StoreError,
                 bot_switch_run: Some(false),
                 secrets_sync: false,
+                fleet_records_arrive: false,
             }),
             approvals_capabilities: None,
             devices: None,
@@ -161,6 +162,7 @@ fn an_unusable_role_or_state_refuses_before_every_other_check() {
             role: SecretHomeRole::RemoteSetupIncomplete { self_member: None },
             bot_switch_run: Some(false),
             secrets_sync: false,
+            fleet_records_arrive: false,
         }),
         approvals_capabilities: None,
         devices: None,
@@ -270,29 +272,19 @@ fn each_missing_approvals_capability_is_named() {
 }
 
 #[test]
-fn fleet_delivery_needs_every_paired_computer_and_this_one() {
+fn fleet_delivery_needs_a_receipt_from_connected_devices_and_its_device_list() {
     let outgoing = OutgoingObservations::default();
     let mut readiness = passing(&outgoing);
     readiness.sync = None;
-    let devices = &mut readiness.devices.as_mut().unwrap().value;
-    devices.computers.insert(OTHER.into(), false);
-    assert_eq!(
-        refusal(&readiness),
-        Refusal::FleetDeliveryNotReady {
-            computer: Some(member(OTHER))
-        }
-    );
-    assert_eq!(refusal(&readiness).code(), "fleet_delivery_not_ready");
-    let devices = &mut readiness.devices.as_mut().unwrap().value;
-    devices.computers.insert(OTHER.into(), true);
-    devices.self_fleet_records = false;
+    readiness.local.as_mut().unwrap().fleet_records_arrive = false;
     assert_eq!(
         refusal(&readiness),
         Refusal::FleetDeliveryNotReady {
             computer: Some(SELF_MEMBER.into())
         }
     );
-    readiness.devices.as_mut().unwrap().value.self_fleet_records = true;
+    assert_eq!(refusal(&readiness).code(), "fleet_delivery_not_ready");
+    readiness.local.as_mut().unwrap().fleet_records_arrive = true;
     readiness.devices.as_mut().unwrap().observed_at_ms = NOW - MAX_SOURCE_AGE_MS - 1;
     assert_eq!(
         refusal(&readiness),
@@ -451,7 +443,7 @@ fn preflight_reports_each_other_vaults_mode_from_its_verified_key_entry() {
         .unwrap()
         .value
         .computers
-        .extend([(OTHER.to_owned(), true), (third.to_owned(), true)]);
+        .extend([OTHER.to_owned(), third.to_owned()]);
     // A vault sync status lists but Connected Devices does not is reported too.
     let fourth = "66666666666666666666666666666666";
     readiness.sync = now(sync_status(vec![
@@ -494,7 +486,7 @@ fn preflight_reports_each_other_vaults_mode_from_its_verified_key_entry() {
 }
 
 #[test]
-fn decoders_read_the_approvals_catalog_and_the_computers_fleet_delivery() {
+fn decoders_read_the_approvals_catalog_and_the_paired_computers() {
     let catalog = json!({"modules":[
         {"module_id":"claustrum","capabilities":{"provides":["grant-card-batch/v1"]}},
         {"module_id":"cingulate","capabilities":{"provides":["grant-card-batch/v1","x/v1"]}},
@@ -508,11 +500,11 @@ fn decoders_read_the_approvals_catalog_and_the_computers_fleet_delivery() {
     let key = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
     let mut body = json!({
         "devices":[
-            {"class":"computer","fingerprint":PEER,"pairing_id":"p:1","fleet_records":true},
+            {"class":"computer","fingerprint":PEER,"pairing_id":"p:1"},
             {"class":"computer","fingerprint":OTHER,"pairing_id":"p:2"},
             {"class":"phone","fingerprint":"66666666666666666666666666666666","pairing_id":"p:3"},
         ],
-        "self":{"static_public_key_hex":key,"fleet_records":true},
+        "self":{"static_public_key_hex":key},
         "tombstones":[],
     });
     let mut public = [0u8; 32];
@@ -523,12 +515,9 @@ fn decoders_read_the_approvals_catalog_and_the_computers_fleet_delivery() {
         decode_paired_computers(&body).unwrap(),
         PairedComputers {
             self_member: federation::member_id_for_static_key(&public),
-            self_fleet_records: true,
-            computers: BTreeMap::from([(PEER.to_owned(), true), (OTHER.to_owned(), false)]),
+            computers: BTreeSet::from([PEER.to_owned(), OTHER.to_owned()]),
         }
     );
-    body["self"]["fleet_records"] = json!("true");
-    assert!(!decode_paired_computers(&body).unwrap().self_fleet_records);
     body["devices"][1]["fingerprint"] = json!(PEER);
     assert_eq!(
         decode_paired_computers(&body),

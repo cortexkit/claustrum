@@ -1364,19 +1364,18 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
                 if (row.key, row.default_id) == (entry.key, entry.default_id) => {}
             _ => continue,
         }
-        rows.push(advertise_media_choice(
-            json!({
+        let mut row = json!({
                 "id": entry.default_id,
                 "provider": entry.key,
                 "display_name": entry.display_name,
                 "mode": "key",
                 "device_option": false,
                 "account_id": if required { "required" } else { "none" },
-                "key_url": entry.dashboard_url,
-            }),
-            entry.categories,
-            setting,
-        ));
+        });
+        if let Some(page) = entry.key_page() {
+            row["key_url"] = json!(page);
+        }
+        rows.push(advertise_media_choice(row, entry.categories, setting));
     }
     rows.extend(token_key_create::provider_rows(setting));
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));

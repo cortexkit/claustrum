@@ -146,7 +146,7 @@ pub(super) async fn record() -> Vec<Value> {
     let flow = approve_second(&rig);
     let mut steps = Vec::from(key_session(&rig, KEY_ID, None, DEFAULT_KEY).await);
     let phone = Phone::register(&rig).await;
-    let described = capture(&rig, "connect.describe", json!({"providers":[PROVIDER]})).await;
+    let described = capture_describe(&rig).await;
     assert_connected(&described);
     steps.push(described);
     let pending = status(&rig, &flow).await;

@@ -160,6 +160,20 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
+    /// Whether a caught-up receipt names the current fleet. Without a current fleet there
+    /// is nothing to receive, and the switch refuses with its own `no_current_fleet`.
+    pub(crate) fn caught_up_in_current_fleet(&self) -> rusqlite::Result<bool> {
+        let fleet = self.current_fleet()?;
+        if fleet.is_empty() {
+            return Ok(true);
+        }
+        self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fleet_records_caught_up_receipts WHERE fleet_id = ?1)",
+            [fleet],
+            |row| row.get(0),
+        )
+    }
+
     pub(crate) fn secret_catch_up_status(&self) -> rusqlite::Result<SecretCatchUpStatus> {
         if !self.permission_mode_is_fleet()? {
             return Ok(SecretCatchUpStatus::Forwarded);

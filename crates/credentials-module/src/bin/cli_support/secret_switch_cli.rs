@@ -206,10 +206,13 @@ fn explain(code: &str, detail: &Value) -> String {
             "Approvals does not declare {}. Update Approvals.",
             text(&detail["capability"])
         ),
-        "fleet_delivery_not_ready" => format!(
-            "Connected Devices does not report fleet records for {}.",
-            named("computer")
-        ),
+        "fleet_delivery_not_ready" if detail["computer"].is_string() => {
+            "Connected Devices hasn't delivered any approval to this vault yet, so the\nanswered card could not arrive. Update or restart Connected Devices, then run again."
+                .into()
+        }
+        "fleet_delivery_not_ready" => {
+            "Connected Devices can't be read. Wait until it runs, then run again.".into()
+        }
         "sync_not_live" => format!(
             "Sync with {} is not current. Wait for it, then run again.",
             named("computer")

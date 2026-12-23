@@ -319,12 +319,13 @@ fn gh_manifest_approval_commits_signature_audits_siblings_and_persistent_exact_r
         NOW + 11,
         SecretError::ApprovalInvalid,
     );
-    refuses(
-        &store,
-        &op,
-        NOW + 11 + SECRET_ISSUE_SKEW_LIMIT_MS,
-        SecretError::ApprovalInvalid,
-    );
+    // The approved row answers the exact resend after the issue window, until the proposal
+    // would have expired.
+    for now in [NOW + 11 + SECRET_ISSUE_SKEW_LIMIT_MS, p.expires_at_ms - 1] {
+        assert_eq!(run(&store, &op, now).unwrap(), expected);
+        assert_eq!(snapshot(&store), after);
+    }
+    refuses(&store, &op, p.expires_at_ms, SecretError::ApprovalInvalid);
 }
 
 #[test]

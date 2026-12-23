@@ -9,6 +9,9 @@ mod flow_tests;
 #[path = "store_secret_flow_tests.rs"]
 mod store_flow_tests;
 
+#[path = "store_secret_approval_resend_tests.rs"]
+mod resend_tests;
+
 const FP: &str = "11111111111111111111111111111111";
 const UNKNOWN: &str = "00000000000000000000000000";
 fn signer() -> SigningKey {
@@ -259,35 +262,6 @@ fn secret_home_can_move_with_only_expired_grants_and_inactive_requests() {
         .unwrap();
     assert!(change.changed);
     assert_eq!(change.stored.as_deref(), Some(other_member));
-}
-
-#[test]
-fn secret_approval_stored_reply_ends_with_the_skew_window() {
-    let (_root, store, r) = approval_setup("approve-resend-late");
-    let e = envelope(vec![item(&r)], "hour", NOW);
-    let bytes = serde_json::to_vec(&e).unwrap();
-    phone(&store, &signed_bytes(bytes.clone(), false), NOW).unwrap();
-    // Past the skew window the envelope could not be applied anyway, so the stored reply
-    // is gone and the resend reads the consumed request as refused.
-    let late = NOW + crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS;
-    assert_eq!(
-        phone(&store, &signed_bytes(bytes.clone(), false), late).unwrap(),
-        json!({"results":[refused(&r)]})
-    );
-    assert_eq!(
-        count(&store, "SELECT COUNT(*) FROM secret_approval_replies"),
-        1,
-        "the late resend stores its own reply"
-    );
-    // Just inside the window, the stored reply still answers.
-    let (_root2, store2, r2) = approval_setup("approve-resend-edge");
-    let e2 = envelope(vec![item(&r2)], "hour", NOW);
-    let bytes2 = serde_json::to_vec(&e2).unwrap();
-    phone(&store2, &signed_bytes(bytes2.clone(), false), NOW).unwrap();
-    assert_eq!(
-        phone(&store2, &signed_bytes(bytes2, false), late - 1).unwrap(),
-        json!({"results":[granted(&r2)]})
-    );
 }
 
 #[test]

@@ -16,7 +16,6 @@ fn access_envelope_parse_canonical_refuses_ulid_request_id() {
         BrokerActionEnvelope::parse_canonical(
             bytes.as_bytes(),
             FINGERPRINT,
-            NOW,
             ACCESS_TAG,
             is_lower_hex_32,
         )

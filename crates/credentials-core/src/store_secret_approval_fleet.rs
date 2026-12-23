@@ -195,6 +195,23 @@ fn device_check(
     Ok(Ok(()))
 }
 
+/// Whether the fleet key book knows the key `fingerprint` names but no longer counts it, as
+/// after its device was removed. A fingerprint the book has never held, such as the one in an
+/// envelope answered before the switch to fleet permissions, is not withdrawn.
+pub(super) fn signing_key_withdrawn(
+    conn: &Connection,
+    fingerprint: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM fleet_counted_device_keys
+                            WHERE fingerprint = ?1 AND state = 'counting')
+            AND (EXISTS(SELECT 1 FROM fleet_counted_device_keys WHERE fingerprint = ?1)
+              OR EXISTS(SELECT 1 FROM fleet_approver_key_removals WHERE fingerprint = ?1))",
+        [fingerprint],
+        |r| r.get(0),
+    )
+}
+
 /// Run the envelope-wide checks in order. `signed` carries the envelope bytes and the
 /// signature for a paired device's answer; the local trusted Desktop's unsigned commit
 /// passes `None` and skips the key book. `verified` is set when the signature verified

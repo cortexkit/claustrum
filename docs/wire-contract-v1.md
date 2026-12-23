@@ -5390,15 +5390,35 @@ items, wrong fingerprint, or a signature that does not verify in the format of t
 key registered under the current pairing) answers one `approval_invalid` result error
 instead of `results`.
 
-An exact resend is answered, not refused. The vault keeps each accepted envelope's reply,
-keyed by the SHA-256 of the envelope bytes and scoped to the paired approver that sent it, until
-`issued_at_ms + 120000` — the same skew limit the envelope is checked against. A
-byte-identical envelope sent again by that approver in that window, signed again or not,
-gets its first `results` back and grants nothing a second time. So an approver whose reply was
-lost learns the outcome by resending the exact bytes. This is not a licence to re-sign:
-a different envelope naming an already-consumed request is refused `approval_invalid`, and
-so is an exact resend after the window, when it is handled as the ordinary duplicate-item
-case. The signed delete commit follows the same rule.
+An exact resend is answered, not refused. The vault stores each accepted envelope's reply,
+keyed by the SHA-256 of the envelope bytes and scoped to the paired approver that sent it. An
+envelope is accepted when at least one of its items is `granted`. Its reply is kept until the
+latest `request_expires_at_ms` of the requests it names, and at least until
+`issued_at_ms + 120000`. A byte-identical envelope sent again by that approver in that time,
+signed again or not, gets its first `results` back and grants nothing a second time, even if
+the first grant was used or revoked since; a revoked grant stays revoked. So an approver whose
+reply was lost learns the outcome by resending the exact bytes. The kept reply survives a
+restart of the vault.
+
+The vault looks for a kept reply before it checks the issue time. The 120,000 ms limit on
+`issued_at_ms` applies only to an envelope with no kept reply, so a new envelope outside that
+window is still refused `approval_invalid`. The pairing, registered-key and signature checks
+come first, on a resend too: a withdrawn pairing gets `phone_not_registered`, and a signature
+made with a replaced key gets the whole-envelope `approval_invalid`. In fleet mode the kept
+reply is found before the consent key is checked, but once the 120,000 ms have passed a device
+whose consent key was removed gets the ordinary refusal instead.
+
+What `approval_invalid` means on a resend of the same bytes, with the pairing and key
+unchanged: while a request the envelope names is still live, a reply whose `results` are all
+`approval_invalid` means that the vault never accepted this envelope, so none of its items was
+granted. After the last of those requests has expired, the reply is no longer kept and
+`approval_invalid` doesn't say whether the envelope was accepted earlier. In a reply that also
+has `granted` items, `approval_invalid` applies only to the item that carries it. An envelope
+that granted nothing keeps its reply only until `issued_at_ms + 120000`; a later resend can
+therefore get `approval_invalid` instead of its first refusal code.
+
+This is not a licence to re-sign: a different envelope naming an already-consumed request is
+refused `approval_invalid`. The signed delete commit follows the same rules.
 
 #### `secret.list`
 
@@ -5572,8 +5592,8 @@ so it cannot delete a synced secret until it is updated.
 On the trusted desktop without confirmation, the [development form](#development-desktop-approvals) is:
 `{envelope_b64url}` with the same canonical delete envelope and the all-zero device
 fingerprint. The same statement, timing and replay checks apply, except for signature
-verification. An identical resend inside the phone's replay window gets the original
-reply. A signed commit or a commit with the development setting off gets the uniform
+verification. An identical resend gets the original reply for as long as the
+[phone's would](#secretapprove). A signed commit or a commit with the development setting off gets the uniform
 `not_found` on this path. Unstamped direct routes get the desktop carrier refusal.
 
 <!-- golden:delete.request.signed -->
@@ -6357,7 +6377,8 @@ before its expiry) and of the envelope's kind (approval or delete); `statement_s
 must equal its stored statement digest; `request_expires_at_ms` − pending lifetime ≤
 `issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is 86,400,000 ms
 for flow requests and 600,000 ms for Fonso and delete requests;
-|vault now − `issued_at_ms`| ≤ 120,000; the statement's `member_id` must equal the current
+|vault now − `issued_at_ms`| ≤ 120,000 (an [exact resend](#secretapprove) of an accepted
+envelope is answered before these checks); the statement's `member_id` must equal the current
 self member id; the duration must be
 offered and `grant_expires_at_ms` exact; a live record must have the statement's
 incarnation, and for approval the statement's `secret.kind` and `use` must equal the
@@ -7512,8 +7533,7 @@ these checks in order:
 1. Strictly parse the envelope (including its `v`); require canonical bytes equal
    to the received bytes, `device_fingerprint` equal to the route's fingerprint,
    and a valid signature over the received bytes using the current pairing's
-   registered `approval_pub`. Require `issued_at_ms` within 120,000 ms of now.
-   Any failure gives `approval_invalid`.
+   registered `approval_pub`. Any failure gives `approval_invalid`.
 2. Require a known `proposal_id`, the stored `statement_sha256`, and
    `issued_at_ms >= created_at_ms`. Re-derive the proposal commitments: the
    statement hash matches its bytes; its proposal id, Fonso id, app slug, repo,
@@ -7526,9 +7546,13 @@ these checks in order:
    and manifest must not authorize a second binding or any other change. Any
    failure gives `approval_invalid`, before superseded/expired checks.
 3. For an already-approved proposal, only the stored envelope SHA-256 and device
-   fingerprint pair is an exact resend. With `now <= issued_at_ms + 120,000`,
-   return the first reply, including after a restart. Any other
-   envelope, or a resend after the window, gives `approval_invalid`.
+   fingerprint pair is an exact resend. Until the proposal's `expires_at_ms`, and at
+   least while `now <= issued_at_ms + 120,000`, return the first reply, including
+   after a restart. Any other envelope, or a later resend, gives `approval_invalid`.
+   For any other proposal, require `issued_at_ms` within 120,000 ms of now; outside
+   that window the answer is `approval_invalid`. So on a resend of the same bytes
+   before the proposal expires, `approval_invalid` means that this envelope was never
+   accepted.
 4. A superseded proposal, or a base version that is no longer newest, gives
    `superseded`.
 5. An expired proposal, `now >= expires_at_ms`, or
@@ -8919,14 +8943,17 @@ The decoded envelope is exact RFC 8785 JSON, with only these members:
 is 64 lowercase hexadecimal digits, and `decision` is `allow`. The fingerprint
 must match the route. On a paired approver route the registered key must verify the
 [paired approval signature](#secretphone_keys_register) over the exact decoded envelope.
-The unsigned `issued_at_ms` must be a safe JSON integer within the same clock-skew
-window as `manifest.approve`.
+The unsigned `issued_at_ms` must be a safe JSON integer. For a first approval it must
+be within the same clock-skew window as `manifest.approve`.
 
 The request must exist, match the statement digest, and have been created no
 later than `issued_at_ms`. A first approval must be recorded before the request's
 expiry, and its `issued_at_ms` must also precede expiry. An already recorded
 approval returns the same reply only for an exact envelope hash and fingerprint
-match, after signature and time-window verification. It does not extend the
+match, after signature verification. It does so until the request expires, and at
+least while `issued_at_ms` is within the clock-skew window. Before that expiry,
+`approval_invalid` for a resend of the same bytes therefore means that this envelope
+was never accepted, unless the request was withdrawn. A resend does not extend the
 request or write another row. An app, or a phone whose row says
 `attested_by: "android_key"`, with a missing or nonmatching approval-key proof gets `approval_key_unproven`; other refusals on an admitted route with a
 well-formed body return `{"error":{"code":"approval_invalid","class":"permanent"}}`.
@@ -12731,8 +12758,10 @@ neither `kind` nor `operation`. The vault holds no SQLite transaction open while
 the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
 allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
-waiting gets the normal refusal, with no writes. An exact single-envelope resend within
-the 120 s issue-time window returns the stored reply without another prompt.
+waiting gets the normal refusal, with no writes. An exact single-envelope resend returns
+the stored reply without another prompt: for [`secret.approve`](#secretapprove), the
+`secret.delete` commit and `manifest.approve` as long as on the phone, and for
+`access.approve` within the 120 s issue-time window.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored

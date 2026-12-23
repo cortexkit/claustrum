@@ -185,7 +185,7 @@ impl EncryptedStore {
         let Some(credential_id) = gh_proposals::setup_root_credential_id(tx)? else {
             return Ok(Err(SecretError::ManifestSetupIncomplete));
         };
-        let envelope = match authority.manifest(bytes, fingerprint, now) {
+        let envelope = match authority.manifest(bytes, fingerprint) {
             Ok(envelope) => envelope,
             Err(error) => return Ok(Err(error)),
         };
@@ -208,16 +208,22 @@ impl EncryptedStore {
         };
         let envelope_hash = hex32(&payload_hash(bytes));
         if state == "approved" {
+            // The approved row remembers the deciding envelope, so an approver whose reply was
+            // lost learns the outcome for as long as the proposal would have lived.
             return Ok(
                 if approved_hash.as_deref() == Some(envelope_hash.as_str())
                     && approved_fingerprint.as_deref() == Some(fingerprint)
-                    && now <= issued.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS)
+                    && (now < p.expires_at_ms
+                        || now <= issued.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS))
                 {
                     Ok(DesktopPreview::Reply(reply(&p)))
                 } else {
                     Err(SecretError::ApprovalInvalid)
                 },
             );
+        }
+        if !envelope.within_issue_window(now) {
+            return Ok(Err(SecretError::ApprovalInvalid));
         }
         let newest: i64 = tx.query_row("SELECT MAX(version) FROM gh_manifests", [], |row| {
             row.get(0)

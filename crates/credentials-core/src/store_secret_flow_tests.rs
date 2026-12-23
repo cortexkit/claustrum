@@ -11,7 +11,7 @@ fn identity() -> FlowIdentity {
     }
 }
 
-fn install() -> SecretFlowApproval {
+pub(super) fn install() -> SecretFlowApproval {
     SecretFlowApproval {
         name: "key".into(),
         flow: identity(),
@@ -29,7 +29,7 @@ fn run() -> SecretFlowUse {
     }
 }
 
-fn request(store: &EncryptedStore, call: &SecretFlowApproval, now: i64) -> Value {
+pub(super) fn request(store: &EncryptedStore, call: &SecretFlowApproval, now: i64) -> Value {
     store
         .secret_request_flow_approval(call, || now)
         .map_or_else(|e| e.body(), |o| o.reply)

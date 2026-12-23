@@ -33,35 +33,12 @@ pub(crate) struct BrokerActionEnvelope {
 }
 
 impl BrokerActionEnvelope {
+    /// Does not check the issue time: an identical resend of an accepted envelope is
+    /// answered after the window. Before accepting a new approval, the caller must check
+    /// [`Self::within_issue_window`].
     pub(crate) fn parse_canonical(
         bytes: &[u8],
         fingerprint: &str,
-        now: i64,
-        expected_tag: impl AsRef<[u8]>,
-        valid_request_id: fn(&str) -> bool,
-    ) -> Result<Self, SecretError> {
-        Self::parse(
-            bytes,
-            fingerprint,
-            Some(now),
-            expected_tag,
-            valid_request_id,
-        )
-    }
-
-    pub(crate) fn parse_for_replay(
-        bytes: &[u8],
-        fingerprint: &str,
-        expected_tag: impl AsRef<[u8]>,
-        valid_request_id: fn(&str) -> bool,
-    ) -> Result<Self, SecretError> {
-        Self::parse(bytes, fingerprint, None, expected_tag, valid_request_id)
-    }
-
-    fn parse(
-        bytes: &[u8],
-        fingerprint: &str,
-        now: Option<i64>,
         expected_tag: impl AsRef<[u8]>,
         valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
@@ -73,7 +50,6 @@ impl BrokerActionEnvelope {
             || !valid_request_id(&envelope.request_id)
             || !is_lower_hex_sha256(&envelope.statement_sha256)
             || envelope.issued_at_ms > MAX_SAFE_INTEGER as u64
-            || now.is_some_and(|now| !envelope.within_issue_window(now))
         {
             return Err(invalid);
         }
@@ -90,30 +66,16 @@ impl BrokerActionEnvelope {
         now.abs_diff(self.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64
     }
 
+    /// Like [`Self::parse_canonical`], this leaves the issue time to the caller.
     pub(crate) fn verify(
         bytes: &[u8],
         signature: &[u8],
         public_key: &[u8],
         fingerprint: &str,
-        now: i64,
         expected_tag: impl AsRef<[u8]>,
         valid_request_id: fn(&str) -> bool,
     ) -> Result<Self, SecretError> {
-        let envelope =
-            Self::parse_canonical(bytes, fingerprint, now, expected_tag, valid_request_id)?;
-        verify_approval_signature(bytes, signature, public_key)?;
-        Ok(envelope)
-    }
-
-    pub(crate) fn verify_for_replay(
-        bytes: &[u8],
-        signature: &[u8],
-        public_key: &[u8],
-        fingerprint: &str,
-        expected_tag: impl AsRef<[u8]>,
-        valid_request_id: fn(&str) -> bool,
-    ) -> Result<Self, SecretError> {
-        let envelope = Self::parse_for_replay(bytes, fingerprint, expected_tag, valid_request_id)?;
+        let envelope = Self::parse_canonical(bytes, fingerprint, expected_tag, valid_request_id)?;
         verify_approval_signature(bytes, signature, public_key)?;
         Ok(envelope)
     }

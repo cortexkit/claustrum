@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
 pub(in crate::store) use answers::CardItem;
+#[path = "store_secret_card_cleanup.rs"]
+mod cleanup;
+pub(in crate::store) use cleanup::NEVER_CLEANED;
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
@@ -341,24 +344,32 @@ fn store_error(_: impl std::error::Error) -> SecretError {
 }
 
 impl EncryptedStore {
+    /// Close cards past their deadline, note a finished feed read and, when it is due, delete
+    /// one step of long closed cards.
     pub fn sweep_agent_card_filings(&self, now: i64, feed_read: bool) -> Result<(), SecretError> {
-        self.fenced_write(|tx| {
-            tx.execute(
-                "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
+        let clean = self.closed_card_step_due(now);
+        let finished = self
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
                     (COALESCE(answer_until_ms,expires_at_ms)<=?1 OR
                      fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))",
-                params![now, CURRENT_FLEET_SETTING],
-            )?;
-            answers::close_ended_answers(tx, now)?;
-            if feed_read {
-                tx.execute(
-                    "UPDATE secret_agent_cards SET retry_feed_owed=0 WHERE retry_feed_owed=1",
-                    [],
+                    params![now, CURRENT_FLEET_SETTING],
                 )?;
-            }
-            Ok(())
-        })
-        .map_err(store_error)
+                answers::close_ended_answers(tx, now)?;
+                if feed_read {
+                    tx.execute(
+                        "UPDATE secret_agent_cards SET retry_feed_owed=0 WHERE retry_feed_owed=1",
+                        [],
+                    )?;
+                }
+                Ok(clean && cleanup::step(tx, now)?)
+            })
+            .map_err(store_error)?;
+        if finished {
+            self.closed_card_step_done(now);
+        }
+        Ok(())
     }
 
     pub fn agent_card_filing_candidates(&self, now: i64) -> Result<Vec<String>, SecretError> {

@@ -5855,6 +5855,10 @@ declined a card for the same Fonso and secret (SSH and `sudo` included). After t
 seconds a new call files a new card with a new request id; the declined request stays
 declined. The refusal carries no time to wait.
 
+The vault deletes a closed card and its request 30 days after its deadline. It keeps the
+prepared record behind a permission that is still accepted or that a recovery has yet to
+receive again. An answer that arrives later grants nothing.
+
 A fleet call
 whose stamp names no Fonso is refused `not_found` with reason `no_fonso`.
 

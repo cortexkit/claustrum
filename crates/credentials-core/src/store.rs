@@ -1597,6 +1597,8 @@ pub struct EncryptedStore {
     local_fleet_revoke_ready: tokio::sync::Notify,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
     fleet_revoke_queued: AtomicBool,
+    /// When this process last finished deleting long closed approval cards.
+    closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64,
     grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
@@ -2345,6 +2347,9 @@ impl EncryptedStore {
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
             fleet_revoke_queued: AtomicBool::new(false),
+            closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(
+                store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,
+            ),
             grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]

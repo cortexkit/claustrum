@@ -2013,3 +2013,165 @@ fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
     );
     assert_eq!(open_cards(&store), 64);
 }
+
+/// A vault holding the agent secret `key`, whose card for a head offers two signed records.
+fn agent_vault(tag: &str) -> (TestTempDir, EncryptedStore) {
+    let (root, store) = setup(tag, SSH_MACHINE);
+    seed_secret(
+        &store,
+        ("key", AGENT_SECRET_INCARNATION),
+        (
+            "agent_api_key",
+            &json!({"host":"api.example.test"}),
+            Some("authorization_bearer"),
+        ),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+    );
+    (root, store)
+}
+
+/// File agent `agent-A`'s card at `now` and return its request id. A card that expired
+/// before `now` is closed first.
+fn file_agent_card_at(store: &EncryptedStore, now: i64) -> String {
+    let scope = asking();
+    let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some("agent-A"),
+    };
+    let call = agent_call(asking(), api_target("/v1/models"));
+    store
+        .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &call, || now)
+        .unwrap();
+    open_card(store).0
+}
+
+fn rows(store: &EncryptedStore, table: &str) -> i64 {
+    count(store, &format!("SELECT COUNT(*) FROM {table}"))
+}
+
+const CARD_TABLES: [&str; 3] = [
+    "secret_agent_cards",
+    "secret_filed_requests",
+    "secret_prepared_records",
+];
+const KEEP_MS: i64 = 30 * 86_400_000;
+const LIFETIME_MS: i64 = agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+
+#[test]
+fn a_closed_card_is_deleted_30_days_after_its_deadline_and_not_before() {
+    let (_root, store) = agent_vault("card-clean-up-age");
+    file_agent_card_at(&store, NOW);
+    let deadline = NOW + LIFETIME_MS;
+    // The signed records of the card have a deadline of their own, a day after the filing.
+    let records = NOW + 86_400_000;
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS - 1, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [1, 1, 2]);
+    // The next daily step comes a day later. A restart runs one at once.
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS, false)
+        .unwrap();
+    assert_eq!(rows(&store, "secret_agent_cards"), 1);
+    store.closed_card_step_done(NOW);
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 2]);
+    store
+        .sweep_agent_card_filings(records + KEEP_MS + 86_400_000, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 0]);
+    // The next card must not reuse the key of the deleted one.
+    assert_eq!(
+        count(
+            &store,
+            "SELECT generation FROM secret_agent_card_generations"
+        ),
+        1
+    );
+    file_agent_card_at(&store, NOW);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT generation FROM secret_agent_card_generations"
+        ),
+        2
+    );
+}
+
+#[test]
+fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
+    const REQUESTS: i64 = 1_000;
+    let (_root, store) = agent_vault("card-clean-up-thousand");
+    let mut ids = Vec::new();
+    for n in 0..REQUESTS {
+        ids.push(file_agent_card_at(&store, NOW + n * LIFETIME_MS));
+    }
+    let end = NOW + REQUESTS * LIFETIME_MS;
+    assert_eq!(rows(&store, "secret_agent_cards"), REQUESTS);
+    assert_eq!(rows(&store, "secret_prepared_records"), 2 * REQUESTS);
+    let record_of = |id: &str| -> (String, String) {
+        store
+            .store
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT record_id, record_digest FROM secret_prepared_records
+                      WHERE request_id = ?1 ORDER BY record_id LIMIT 1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+    };
+    let [accepted, recovered, waiting] = [&ids[0], &ids[1], &ids[2]].map(|id| record_of(id));
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers,
+                 issued_at_ms, deliver_until_ms, replaces, accepted_at_ms)
+               VALUES ('{}', '{}', 'claustrum', '{FLEET}', '[]', 1, 1, '[]', 1);
+             INSERT INTO settings (name, value, updated_at_ms)
+               VALUES ('fleet.recovered_grants', json_object('{}', '{}'), 0);
+             INSERT INTO fleet_held_records (record_id, record_digest, kind, fleet_id, phase, answer)
+               VALUES ('{}', '{}', '\"fleet-grant/v1\"', '{FLEET}', 'held',
+                       '{{\"state\":\"waiting\",\"reason\":\"signer_unknown\",\"superseded_by\":null}}');
+             INSERT INTO secret_decline_cooldowns
+                 (computer_id, agent_id, secret_name, incarnation, until_ms)
+               VALUES ('{SSH_MACHINE}', 'agent-A', 'key', '{AGENT_SECRET_INCARNATION}', {NOW});",
+            accepted.0, accepted.1, recovered.0, recovered.1, waiting.0, waiting.1
+        ),
+    );
+
+    let later = end + 86_400_000 + KEEP_MS;
+    let mut left = REQUESTS;
+    while left > 0 {
+        store.sweep_agent_card_filings(later, false).unwrap();
+        // No single write deletes more than 200 of them.
+        let now_left = rows(&store, "secret_agent_cards");
+        assert_eq!(now_left, (left - 200).max(0));
+        left = now_left;
+    }
+    // Two records for each request: five more steps, then one that finds nothing.
+    for _ in 0..6 {
+        store.sweep_agent_card_filings(later, false).unwrap();
+    }
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 3]);
+    assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
+    for (id, _) in [accepted, recovered, waiting] {
+        assert_eq!(
+            count(
+                &store,
+                &format!("SELECT COUNT(*) FROM secret_prepared_records WHERE record_id = '{id}'")
+            ),
+            1
+        );
+    }
+    // A late answer to a deleted card changes nothing.
+    feed(
+        &store,
+        json!({"state":"answered","kind":"grant","elicitation_id":"card-1",
+            "answered_choice_id":"decline"}),
+    );
+    assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
+}

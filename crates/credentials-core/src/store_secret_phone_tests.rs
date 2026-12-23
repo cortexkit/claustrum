@@ -1288,10 +1288,21 @@ fn local_program_deposit_off_and_identical_resend_write_nothing() {
         Err(SecretError::SecretLocalProgramsDisabled)
     );
     assert_eq!(snapshot(&store), before);
+    // Turning off a switch nobody has set stores the choice once; repeating it writes nothing.
+    assert!(store
+        .set_secret_local_programs_audited(false, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap());
+    let off = snapshot(&store);
+    assert_ne!(off, before);
     assert!(!store
         .set_secret_local_programs_audited(false, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
         .unwrap());
-    assert_eq!(snapshot(&store), before);
+    assert_eq!(snapshot(&store), off);
+    assert_eq!(
+        run(&store, Some("pair-A"), &PhoneOperation::Deposit(d.clone())),
+        Err(SecretError::SecretLocalProgramsDisabled)
+    );
+    assert_eq!(snapshot(&store), off);
     assert!(store
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
         .unwrap());
@@ -1540,27 +1551,15 @@ fn basic_auth_setting_defaults_off_and_audits_only_changes() {
         "off"
     );
     assert!(!root.join("absent.db").exists());
-    let initial = store.audit_tip().unwrap();
-    assert!(!store
-        .set_secret_basic_auth_audited(false, AuditCtx::admin(AuditOp::SecretBasicAuthSet))
-        .unwrap());
-    assert_eq!(store.audit_tip().unwrap(), initial);
-    store
-        .store
-        .with_conn(|conn| {
-            assert!(!conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE name='secret.basic_auth')",
-                [],
-                |r| r.get::<_, bool>(0)
-            )?);
-            Ok(())
-        })
-        .unwrap();
+    // The first "off" has no row to match, so it is stored: only a stored "false" keeps the
+    // switch off when the daemon turns on the switches nobody has set.
     for (enabled, changed, audit_count) in [
-        (true, true, 1),
-        (true, false, 1),
-        (false, true, 2),
-        (false, false, 2),
+        (false, true, 1),
+        (false, false, 1),
+        (true, true, 2),
+        (true, false, 2),
+        (false, true, 3),
+        (false, false, 3),
     ] {
         let op = crate::AdminOpBody::SecretBasicAuthSet {
             v: crate::ADMIN_OP_SCHEMA_V2,

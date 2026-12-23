@@ -1465,6 +1465,17 @@ async fn serve_one(
                     );
                     let _ = write_frame(&mut *writer.lock().await, &reply).await;
                 }
+                // A vault on the registration channel presents its claim before it opens
+                // a route.
+                Some("claim.present") => {
+                    let reply = response_on_channel(
+                        0,
+                        0,
+                        frame.header.corr,
+                        serde_json::to_value(subc_control::ClaimPresentReply::new()).unwrap(),
+                    );
+                    let _ = write_frame(&mut *writer.lock().await, &reply).await;
+                }
                 _ => {
                     let reply =
                         error_frame(frame.header.corr, "fed_bad_call", "unknown control op");

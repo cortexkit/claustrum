@@ -869,12 +869,13 @@ or transfer can reach. On a Fonso's behalf, AFT asks the vault to *use* an API k
 and Cerebellum asks to *use* a login. The vault hands back the key with the header,
 query or JSON-pointer location to put it in, or the username, password and time-based
 one-time code (TOTP) for a login. The vault releases material scoped to a Fonso only
-to those two senders, and only under a secret grant approved on a paired phone. Basal
-flows can also use secrets under a phone-approved grant tied to the flow's version,
-code and installation, rather than a Fonso's scope.
-Phone operations require both `ck auth federation mapping on` and
-`ck auth secret phone-gate on`; enable them only after the authenticated peer setup in
-[Federation setup and recovery](#federation-setup-and-recovery).
+to those two senders, and only under a secret grant approved on a paired phone or in the
+Alfonso app. Basal flows can also use secrets under an approved grant tied to the flow's
+version, code and installation, rather than a Fonso's scope.
+Phone operations need two switches, member mapping and the phone gate. Both are on unless
+you turned one off. `ck auth secret phone-gate status` prints both. To turn one back on, run
+`ck auth federation mapping on` or `ck auth secret phone-gate on`. See
+[Switches the vault turns on by itself](#switches-the-vault-turns-on-by-itself).
 
 Phone key registration, secret approvals (Fonso and flow), secret deletion and
 manifest approvals require a verified production build of the phone app. A simulator or
@@ -2172,7 +2173,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `member_grant_revoke` | Revoke a member grant. |
 | `remote_add` | Create a remote record with a new incarnation, without persisting its access token. |
 | `remote_remove` | Remove a remote record and its local metadata. |
-| `federation_gate_set` | Change the live federation member-mapping setting. |
+| `federation_gate_set` | Change the live federation member-mapping setting. The actor `vault` means that the vault turned on a switch nobody had set, [at a start](#switches-the-vault-turns-on-by-itself). The same holds for the rows of the five `secret_*_set` switches there. |
 | `federation_self_set` | Set the vault's own canonical member id. |
 | `fleet_key_create` | Vault bootstrap creates a missing record-signing, epoch-wrap, bus-seal encryption or ck-bus signing key; target is the credential id, with no payload. |
 | `fleet_epoch_mint` | Create one pending epoch and return its member wraps; no target or payload. |
@@ -2189,7 +2190,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
-| `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Missing means off; repeating the current setting writes no audit row. Keep it off until the phone can display Basic sign-in cards. |
+| `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Repeating the stored setting writes no audit row. |
 | `ssh_key_agent_allow` | Operator replaces the destinations where Fonsos can use a signing key for SSH; target is the credential id, payload is the keyed fingerprint of the resulting enrollment JSON. |
 | `ssh_key_agent_deny` | Operator clears SSH enrollment for Fonsos; target is the credential id, payload is the keyed fingerprint of JSON `null`. |
 | `secret_home_set` | Operator sets or clears `secrets.home_member`, the vault that holds Fonso secrets; no target, payload fields: the stored value (`self` or a member id), or empty when cleared. |
@@ -3109,8 +3110,8 @@ a re-seed.
 
 #### Pause syncing saved keys and secrets
 
-Saved keys and secrets sync is on by default when member mapping and login sharing
-are on. Set `secrets_sync` to `false` in the fleet settings to pause it across your
+Saved keys and secrets sync between your paired computers by default. Sync needs member
+mapping and login sharing, and both are on unless you turned one off. Set `secrets_sync` to `false` in the fleet settings to pause it across your
 computers, or in this computer's `<config home>/cortexkit/claustrum.jsonc` to pause
 it here only. A value in that file overrides the fleet value:
 
@@ -3178,24 +3179,41 @@ edit keeps the last applied value. A WARN names the path and redacted reason onc
 distinct invalid content, never the file's contents.
 
 Federation needs Callosum on every computer, for member ids, pairing and on-demand
-calls between vaults. Callosum is not in the public release index yet, so a public
-install cannot federate. Until it is, run one vault per computer and sign in on each one
-with `ck auth login`, so each computer holds its own refresh token. Never copy
+calls between vaults. Without it, a vault works alone: sign in on each computer with
+`ck auth login`, so each computer holds its own refresh token. Never copy
 `store.db`, the key file or a login's tokens to a second computer: providers that rotate
 refresh tokens revoke the whole login when two holders refresh it. A static API key does
 not rotate, so storing the same key on both computers with `ck auth put` is safe.
 
 Keep each rotating login on one home vault A. Each vault learns its own canonical member
-id (`fed-computer:<32 lowercase hex>`) from Callosum if it has none. Pair the computers
-and run `ck auth transfer init --self <own-member>`; Callosum announces that vault's
-transfer public key. To correct a mistaken self id, run `ck auth federation self <own-member>`;
+id (`fed-computer:<32 lowercase hex>`) from Callosum if it has none. Pair the computers in
+Connected Devices. When the first vault switch turns on, the vault prepares its transfer key
+by itself, and Callosum announces the public half. You don't need `ck auth transfer init`
+for this. To correct a mistaken self id, run `ck auth federation self <own-member>`;
 do not replace a healthy transfer key to change the self id.
 
-Deploy in producer-first order: release-1 harness recording, callosum's `callosum-self`,
-then release 2 with a pre-migration snapshot and mapping off. Only after the deployed
-supervisor guarantees the authenticated harness and callosum derives it from the computer
-peer should the operator run `ck auth federation mapping on`, then expose claustrum to
-computer peers. Gate changes take effect without restart. Gate-off rollback restores the
+#### Switches the vault turns on by itself
+
+Six switches decide whether your own phone, desktop app and paired computers can use a
+vault. They are on unless you turned one off:
+
+| Switch | What it allows | Turn it off |
+|---|---|---|
+| `federation.member_mapping` | Paired computers and phones use this vault | `ck auth federation mapping off` |
+| `secret.phone_mapping` | A paired phone approves requests and saves secrets; the Alfonso app on a paired computer approves requests | `ck auth secret phone-gate off` |
+| `secret.desktop_confirm` | The Alfonso app on this computer approves requests | `ck auth secret desktop-confirm off` |
+| `secret.multi_host` | New secrets with several hosts or sites, or a wildcard | `ck auth secret multi-host off` |
+| `secret.local_programs` | Secrets for programs on this computer, such as sudo | `ck auth secret local-programs off` |
+| `secret.basic_auth` | New secrets for HTTP Basic sign-in | `ck auth secret basic-auth off` |
+
+At each start, the vault turns on every one of the six that has never been set. The audit
+log shows the same operation as the command, with the actor `vault`, and the vault log says
+how many it turned on. A switch you turned off stays off, and the vault leaves a damaged value
+alone. If the vault can't store the switches, it starts without them, logs `could not turn on
+access for the person's own devices` with the reason, and tries again at its next start.
+Before the first start of a new vault, `status` reports off.
+
+A change takes effect without a restart. Turning member mapping off restores the
 bearer-secret boundary described under capability handles, not a safe way to share tokens.
 An older binary cannot open the migrated store; roll forward or restore the snapshot
 with the older binary, losing subsequent writes.
@@ -3245,9 +3263,8 @@ setting on any non-home vault.
 
 When the first vault switch turns on, a missing transfer key and its public-key read
 grant to `reserved:callosum` are prepared automatically, exactly as by transfer init.
-The daemon never enables member mapping or sets the self member id for the operator;
-the setup and identity checks above still apply. `ck auth federation status` shows
-those settings. This readiness step never replaces an existing transfer key.
+This step never changes member mapping or a self member id you set, and it never replaces
+an existing transfer key. `ck auth secret phone-gate status` shows member mapping.
 
 For a static credential, B manually grants A `transfer_deliver` without a selector;
 the sharing switch never creates that grant. Every key transfer remains manual. A runs
@@ -3322,10 +3339,13 @@ ck auth secret desktop-confirm on
 ck auth secret desktop-confirm off
 ```
 
-The persisted `secret.desktop_confirm` switch defaults to off. A change runs
+The persisted `secret.desktop_confirm` switch is on unless you turned it off
+([Switches the vault turns on by itself](#switches-the-vault-turns-on-by-itself)). Until the
+vault knows its own member id, which it learns from Callosum, `secret.home` reports the mode
+`off` and the app offers no confirmation. A change runs
 through the usual authenticated admin path and is audited as
 `secret_desktop_confirm_set`; `status` takes no writer lease and repeating the
-current state writes nothing. Turning the switch off stops new confirmations
+stored state writes nothing. Turning the switch off stops new confirmations
 and prevents an open prompt from committing while the switch is off. It does not
 revoke grants. If the development switch is also on, a new answer falls through
 to that route's existing behavior when desktop confirmation is off. Leave the

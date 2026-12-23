@@ -14,10 +14,10 @@ computer, or bring a restored vault back into sync. For the on-wire format, see
    listings with and without duplicates, and that resolution works in Alfonso
    Desktop.
 2. Set up [federation and hub access](operator-runbook.md#federation-setup-and-recovery).
-   Pair the computers in Connected Devices and enable member mapping on each
-   vault (`ck auth federation mapping on`). Each vault must have login sharing
-   on and list the other computer under its `vault` share; check both directions
-   if you expect two-way sync. A binding alone is not enough. For the local
+   Pair the computers in Connected Devices. Member mapping is on unless you
+   turned it off (`ck auth federation mapping on` turns it back on). Each vault
+   must have login sharing on and list the other computer under its `vault`
+   share; check both directions if you expect two-way sync. A binding alone is not enough. For the local
    `login_sharing` setting and an approved config gate, see
    [Keep this computer's vault separate](operator-runbook.md#keep-this-computers-vault-separate).
 3. Run `ck auth sync status` on each computer (`--json` for a script). Check

@@ -88,10 +88,13 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         ),
         "federation mapping" => (
             " <on|off>",
-            "Turn member mapping on or off. The change takes effect without a restart.",
+            "Let your paired computers and phone use this vault, or stop them.\nThis is on unless you turn it off. A change takes effect without a restart.",
         ),
-        "federation mapping on" => ("", "Turn on member mapping for this vault."),
-        "federation mapping off" => ("", "Turn off member mapping for this vault."),
+        "federation mapping on" => ("", "Let your paired computers and phone use this vault."),
+        "federation mapping off" => (
+            "",
+            "Stop your paired computers and phone from using this vault. It stays off until\nyou turn it on. Keys and secrets that were already copied stay where they are.",
+        ),
         "federation sharing" => (
             " <status>",
             "Inspect the login sharing setting. Edit claustrum.jsonc to change it.",
@@ -167,23 +170,34 @@ fn secret_switch_help(path: &str) -> Option<String> {
         .trim_end_matches(" on")
         .trim_end_matches(" off");
     let setting = match path_without_action {
-        "secret phone-gate" => "phone approvals and deposits for Fonso secrets",
-        "secret multi-host" => "creation of multi-host, wildcard, or multi-origin secrets",
-        "secret basic-auth" => "creation of secrets for HTTP Basic sign-in",
-        "secret local-programs" => "secrets for local programs",
+        "secret phone-gate" => "approvals and new secrets from your paired phone",
+        "secret multi-host" => "new secrets with several hosts or sites, or a wildcard",
+        "secret basic-auth" => "new secrets for HTTP Basic sign-in",
+        "secret local-programs" => "secrets for programs on this computer, such as sudo",
         "secret dev-desktop-approvals" => "unsigned approvals from trusted desktop builds",
-        "secret desktop-confirm" => "confirmed answers from trusted desktops",
+        "secret desktop-confirm" => "approvals in the Alfonso app on this computer",
         _ => return None,
     };
+    let default = if path_without_action == "secret dev-desktop-approvals" {
+        "This is off unless you turn it on."
+    } else {
+        "This is on unless you turn it off."
+    };
     let (usage, detail) = match path.strip_prefix(path_without_action)? {
-        "" => (" <on|off|status>", format!("Change or check {setting}.")),
-        " on" => ("", format!("Allow {setting}.")),
-        " off" => ("", format!("Block {setting}.")),
+        "" => (
+            " <on|off|status>",
+            format!("Allow, block or check {setting}.\n{default}"),
+        ),
+        " on" => ("", format!("Allow {setting}.\n{default}")),
+        " off" => (
+            "",
+            format!("Block {setting}.\nIt stays off until you turn it on."),
+        ),
         " status" if path_without_action == "secret phone-gate" => (
             "",
-            "Show whether phone access and member mapping are enabled.".into(),
+            "Show whether phone access and member mapping are on.\nBoth are on unless you turn one off.".into(),
         ),
-        " status" => ("", format!("Show the setting for {setting}.")),
+        " status" => ("", format!("Show the setting for {setting}.\n{default}")),
         _ => return None,
     };
     Some(format!("ck auth {path}{usage}\n\n{detail}"))

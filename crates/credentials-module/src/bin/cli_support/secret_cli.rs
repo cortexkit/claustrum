@@ -200,21 +200,31 @@ pub fn help_text() -> &'static str {
       VERBS\n\
       put creates a secret. list shows secrets, scopes and grants. grants shows one\n\
       row per live grant. delete removes a secret with its grants and pending\n\
-      requests. revoke removes one grant. phone-gate turns the phone channel on or\n\
-      off, or prints its state. multi-host on|off|status controls creation of\n\
-      multi-rule, wildcard and multi-origin secrets. home set <member-id>|self\n\
-      names the vault that holds Fonso secrets, home unset clears it, and home\n\
-      show prints it. local-programs on|off|status controls local secrets.\n\
-      basic-auth on|off|status controls authorization_basic:<user> creation.\n\
-      Keep basic-auth off until the phone can show Basic sign-in cards.\n\
-       dev-desktop-approvals on|off|status admits unsigned desktop approvals.\n\
-       Only for Alfonso desktop builds the daemon trusts. Default: off.\n\
-      desktop-confirm on|off|status admits trusted desktop answers on this vault\n\
-      after the daemon confirms with the person. Default: off.\n\
+      requests. revoke removes one grant. home set <member-id>|self names the\n\
+      vault that holds Fonso secrets, home unset clears it, and home show prints it.\n\
       switch dry-run|status|start moves this vault's secret permissions to\n\
       device-signed fleet records; see ck auth help secret switch.\n\
       this-computer-only keeps a secret on this computer only, or lets it sync\n\
       again.\n\
+      \n\
+      SWITCHES\n\
+      These five are on unless you turn them off. One you turn off stays off.\n\
+      \x20 phone-gate on|off|status       approve requests and save secrets from your\n\
+      \x20                                paired phone, or approve in the Alfonso app\n\
+      \x20                                on a paired computer; this also needs\n\
+      \x20                                ck auth federation mapping, on by default\n\
+      \x20 desktop-confirm on|off|status  approve requests in the Alfonso app on this\n\
+      \x20                                computer, after you verify it's you\n\
+      \x20 multi-host on|off|status       create secrets for several hosts or sites,\n\
+      \x20                                or with a wildcard\n\
+      \x20 local-programs on|off|status   use secrets in programs on this computer,\n\
+      \x20                                such as sudo\n\
+      \x20 basic-auth on|off|status       create secrets for HTTP Basic sign-in, with\n\
+      \x20                                --location authorization_basic:<user>\n\
+      This one is off unless you turn it on. It is only for developing Alfonso.\n\
+      \x20 dev-desktop-approvals on|off|status\n\
+      \x20                                accept unsigned approvals from Alfonso\n\
+      \x20                                desktop builds the daemon trusts\n\
       \n\
       NOTES\n\
       put --this-computer-only creates a secret that never syncs. On a synced\n\
@@ -239,9 +249,7 @@ pub fn help_text() -> &'static str {
       online or the offline lease; list, grants, phone-gate status, multi-host\n\
       status and home show read without either. home set <member-id> needs the\n\
       daemon, which checks the member against callosum's pairing; it is refused\n\
-      while this vault still holds secrets, grants or pending requests. Keep the\n\
-      phone setting off until callosum derives the forwarded harness from the\n\
-      authenticated phone peer on every call."
+      while this vault still holds secrets, grants or pending requests."
 }
 
 fn phone_gate(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {

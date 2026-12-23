@@ -15,7 +15,8 @@
 //! resolves fail-safe. A lease handover that fences step 3 (`StoreError::Fenced`)
 //! leaves the EXACT same durable state as that crash — a dangling intent + the old
 //! tokens — so a single reconciliation path covers both (the convergence property).
-//! A failed commit in a live engine leaves the same uncertainty. Reads that observe
+//! If the store refuses step 3, the engine tries again for a few seconds while it still
+//! holds the tokens. A commit that fails for good leaves the same uncertainty. Reads that observe
 //! an intent recheck it under the single-flight lock and refuse until reconciliation
 //! or an admin replacement resolves it, even if the access token has not expired.
 //!
@@ -86,6 +87,14 @@ pub const DEFAULT_EXPIRY_SKEW_MS: i64 = 60_000;
 /// before. The window is half-open: a version written exactly this long ago
 /// refreshes.
 pub const REPORT_REFRESH_COOLDOWN_MS: i64 = 60_000;
+
+/// How long the engine tries to save new tokens that the store refused.
+///
+/// The provider may already have withdrawn the old refresh token, and the new one
+/// exists only in memory until it is saved, so giving up costs the person a sign-in.
+/// The credential's readers wait meanwhile.
+pub const SAVE_RETRY_LIMIT: Duration = Duration::from_secs(10);
+const SAVE_RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 /// How a dangling intent was resolved by reconciliation. Returned so the caller
 /// (the module) can drive the audit log / alarms; the resolution itself is already
@@ -415,6 +424,15 @@ impl RefreshEngine {
     /// only the running renewal holds. Returns how many didn't finish.
     pub async fn finish_renewals(&self, limit: Duration) -> usize {
         self.renewals.finish(limit).await
+    }
+
+    /// Whether a renewal of this credential ended without a stored result. Reads refuse
+    /// such a credential with `needs_reauth`, although its record still says `active`
+    /// until the next start resolves it.
+    pub fn renewal_lost(&self, credential_id: &str) -> Result<bool, StoreOpError> {
+        self.renewals.has_ownerless_intent(credential_id, || {
+            self.store.has_refresh_intent(credential_id)
+        })
     }
 
     async fn blocking_store<T: Send + 'static>(
@@ -983,60 +1001,86 @@ impl RefreshEngine {
                     .flatten();
                 let new_record = apply_refreshed(record, oauth, tokens);
                 let is_anthropic = adapter_name == "anthropic";
-                let id = credential_id.to_owned();
-                let admitted = incarnation.to_owned();
-                let previous = record.clone();
-                #[cfg(feature = "kill9-test-seam")]
-                let pre_commit = Arc::clone(&self.pre_commit);
-                let (new_record, digest, recovered) = self
-                    .blocking_store(move |store| {
-                        let mut new_record = new_record;
-                        if is_anthropic {
-                            // Profiles survive a restart in a side table, but still ride the
-                            // next token commit: a separate sealed write would invalidate a
-                            // consumer's report_auth_failure version for the just-served token.
-                            match store.held_claude_profile(&id, &previous) {
-                                Ok(Some(held)) => {
-                                    // The stored binding is checked when reading the held
-                                    // profile; check the person again before changing identity.
-                                    if held.identity.is_none_or(|identity| {
-                                        identity.observe(&mut new_record.identity).is_ok()
-                                    }) {
-                                        new_record.detected_plan = Some(held.plan);
+                let first_try = tokio::time::Instant::now();
+                let (new_record, digest, recovered) = loop {
+                    let id = credential_id.to_owned();
+                    let admitted = incarnation.to_owned();
+                    let previous = record.clone();
+                    let new_record = new_record.clone();
+                    let github_app = github_app.clone();
+                    #[cfg(feature = "kill9-test-seam")]
+                    let pre_commit = Arc::clone(&self.pre_commit);
+                    let saved = self
+                        .blocking_store(move |store| {
+                            let mut new_record = new_record;
+                            if is_anthropic {
+                                // Profiles survive a restart in a side table, but still ride the
+                                // next token commit: a separate sealed write would invalidate a
+                                // consumer's report_auth_failure version for the just-served token.
+                                match store.held_claude_profile(&id, &previous) {
+                                    Ok(Some(held)) => {
+                                        // The stored binding is checked when reading the held
+                                        // profile; check the person again before changing identity.
+                                        if held.identity.is_none_or(|identity| {
+                                            identity.observe(&mut new_record.identity).is_ok()
+                                        }) {
+                                            new_record.detected_plan = Some(held.plan);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        eprintln!(
+                                    "credential vault: could not read held detected plan: {error}"
+                                );
                                     }
                                 }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    eprintln!(
-                                "credential vault: could not read held detected plan: {error}"
-                            );
+                            }
+
+                            // Test-only crash seam: the intent is durably committed and the new
+                            // tokens are staged, but the commit transaction has NOT run. The
+                            // kill-9 helper parks here so a parent test can SIGKILL it at exactly
+                            // this point. No-op (and absent entirely) in a release build.
+                            #[cfg(feature = "kill9-test-seam")]
+                            {
+                                let hook = pre_commit.lock().unwrap_or_else(|p| p.into_inner());
+                                if let Some(hook) = hook.as_ref() {
+                                    hook();
                                 }
                             }
-                        }
 
-                        // Test-only crash seam: the intent is durably committed and the new
-                        // tokens are staged, but the commit transaction has NOT run. The
-                        // kill-9 helper parks here so a parent test can SIGKILL it at exactly
-                        // this point. No-op (and absent entirely) in a release build.
-                        #[cfg(feature = "kill9-test-seam")]
+                            // A failed fence or version check discards the staged tokens and leaves the current row alone.
+                            store.commit_refresh_with_previous(
+                                &id,
+                                version,
+                                &admitted,
+                                Some(&previous),
+                                new_record,
+                                github_app.as_ref().filter(|_| is_github_app),
+                            )
+                        })
+                        .await;
+                    match saved {
+                        Err(StoreOpError::Store(_))
+                            if first_try.elapsed() + SAVE_RETRY_PAUSE < SAVE_RETRY_LIMIT =>
                         {
-                            let hook = pre_commit.lock().unwrap_or_else(|p| p.into_inner());
-                            if let Some(hook) = hook.as_ref() {
-                                hook();
-                            }
+                            tokio::time::sleep(SAVE_RETRY_PAUSE).await;
                         }
-
-                        // A failed fence or version check discards the staged tokens and leaves the current row alone.
-                        store.commit_refresh_with_previous(
-                            &id,
-                            version,
-                            &admitted,
-                            Some(&previous),
-                            new_record,
-                            github_app.as_ref().filter(|_| is_github_app),
-                        )
-                    })
-                    .await?;
+                        Err(error) => {
+                            if matches!(error, StoreOpError::Store(_)) {
+                                let credential_id: String =
+                                    credential_id.escape_debug().take(128).collect();
+                                tracing::error!(
+                                    target: "claustrum.refresh",
+                                    credential_id = %credential_id,
+                                    %error,
+                                    "renewed tokens could not be saved; the login needs a new sign-in"
+                                );
+                            }
+                            return Err(error.into());
+                        }
+                        Ok(saved) => break saved,
+                    }
+                };
                 if let Some(outage) = recovered {
                     let credential_id: String = credential_id.escape_debug().take(128).collect();
                     let duration_ms = (self.clock)().saturating_sub(outage.started_at_ms).max(0);

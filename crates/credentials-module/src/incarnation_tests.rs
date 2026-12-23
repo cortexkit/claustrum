@@ -37,6 +37,35 @@ fn handle_for(store: &EncryptedStore, id: &str) -> String {
     handle.raw
 }
 
+/// A store that couldn't save new tokens leaves the renewal's intent behind.
+#[tokio::test]
+async fn status_and_reads_agree_about_a_renewal_that_lost_its_token() {
+    let (surface, _admin, store, _db, _root) = scoped_rig_with_db(189);
+    seed_ttl_refreshable(&store, "oauth:lost", 3_600_000);
+    let params = json!({"handle": handle_for(&store, "oauth:lost")});
+    let caller = federation::ingress::ScopedCaller::hand_only(None);
+    let status = async || {
+        surface
+            .status(77, &caller, &serde_json::from_value(params.clone()).unwrap())
+            .await
+    };
+    assert!(status().await.ready);
+    store.open_intent("oauth:lost", 1, "intent-hash").unwrap();
+    let after = status().await;
+    assert!(!after.ready);
+    assert_eq!(
+        after.last_error_code,
+        Some(read_surface::ReadError::NeedsReauth)
+    );
+    let read_surface::GetOutcome::Err { error } = surface
+        .get(77, &serde_json::from_value(params).unwrap())
+        .await
+    else {
+        panic!("a read must refuse the credential")
+    };
+    assert_eq!(error.code, read_surface::ReadError::NeedsReauth);
+}
+
 fn assert_not_found(answer: read_surface::GetOutcome) {
     let read_surface::GetOutcome::Err { error } = answer else {
         panic!("a pending request served a recreated credential");

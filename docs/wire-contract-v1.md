@@ -96,6 +96,9 @@ An unresolved refresh intent prevents reads with
 `needs_reauth`/`auth_required`: a storage failure after rotation must not cause the old
 refresh token to be sent again, even if its access token is still fresh. Reconciliation
 or an operator replacement must resolve that intent before the credential is served.
+The vault first tries to save the new tokens for up to 10 seconds; reads of that
+credential wait. `credential.status` then agrees with reads: it answers `ready: false`
+with `needs_reauth`. While a renewal is still running, its intent doesn't change status.
 
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,

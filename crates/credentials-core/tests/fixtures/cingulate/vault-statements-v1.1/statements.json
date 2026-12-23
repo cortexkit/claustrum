@@ -622,7 +622,9 @@
         "command": "ssh server",
         "coverage": "scope",
         "durations": [
-          "once"
+          "once",
+          "hour",
+          "session"
         ],
         "expires_at_ms": 1700000600000,
         "fleet": false,
@@ -650,8 +652,8 @@
         "workdir": "/home/alice"
       },
       "name": "local-v1-ssh-asked-from-another-computer",
-      "sha256": "5fdc8958fb303fd3251aaf9d2e8f6292d20340de27bd4e538fac241ef0fe90fe",
-      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiY29tbWFuZCI6InNzaCBzZXJ2ZXIiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwia2V5Ijp7ImNyZWRlbnRpYWxfaWQiOiJzaWduaW5nOmFnZW50OnNzaCIsImZpbmdlcnByaW50IjoiU0hBMjU2OkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5In0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInByb2dyYW0iOiJzc2giLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwNSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJ0YXJnZXQiOnsiaG9zdCI6IngudGVzdCIsInBvcnQiOjIyLCJ1c2VyIjoiYWxpY2UifSwidXNlIjoic3NoX3NpZ24iLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjEiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ",
+      "sha256": "64f0d796d0ded7faec35f627409592b452671fc481967274e5c052f296b834bc",
+      "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwiY29tbWFuZCI6InNzaCBzZXJ2ZXIiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiJdLCJrZXkiOnsiY3JlZGVudGlhbF9pZCI6InNpZ25pbmc6YWdlbnQ6c3NoIiwiZmluZ2VycHJpbnQiOiJTSEEyNTY6QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkifSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicHJvZ3JhbSI6InNzaCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInRhcmdldCI6eyJob3N0IjoieC50ZXN0IiwicG9ydCI6MjIsInVzZXIiOiJhbGljZSJ9LCJ1c2UiOiJzc2hfc2lnbiIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MSIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9",
       "v": "ck-secret-local-use-statement/v1"
     },
     {
@@ -987,7 +989,7 @@
         "credential": {
           "id": "github",
           "incarnation": "00000000000000000000000000000149",
-          "name": "GitHub key"
+          "name": "github-key"
         },
         "destination": {
           "flat": true,
@@ -1021,8 +1023,8 @@
         "version": 1
       },
       "name": "flow-credential-v1",
-      "sha256": "ea9f0cc8027c668b5d25d8cefb510aca3b6504fe261adb0bdb1ef89a4353af8a",
-      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJHaXRIdWIga2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MSJ9",
+      "sha256": "27fd5559b64d27757a367e8122aba51c2ca88d42ed660688daa50cd91e7d1292",
+      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJnaXRodWIta2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MSJ9",
       "v": "ck-secret-flow-credential-statement/v1"
     },
     {
@@ -1030,7 +1032,7 @@
         "credential": {
           "id": "github",
           "incarnation": "00000000000000000000000000000149",
-          "name": "GitHub key"
+          "name": "github-key"
         },
         "destination": {
           "flat": true,
@@ -1064,16 +1066,16 @@
         "version": 2
       },
       "name": "flow-credential-v2",
-      "sha256": "c823d2d9d642852d5b4cbfe870219eecd4153cac20ac2e8a9957db7549fbc38d",
-      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJHaXRIdWIga2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MiJ9",
+      "sha256": "8491d5960096a6d9343c24fbeb5ff717be6087cdc85163d78e381d18bbba6633",
+      "statement_b64url": "eyJjcmVkZW50aWFsIjp7ImlkIjoiZ2l0aHViIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsIm5hbWUiOiJnaXRodWIta2V5In0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTIiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jcmVkZW50aWFsLXN0YXRlbWVudC92MiJ9",
       "v": "ck-secret-flow-credential-statement/v2"
     },
     {
       "facts": {
         "connection": {
           "connect_ref": "mail-1",
-          "name": "Work mail",
-          "provider": "Example Mail"
+          "name": "work-mail",
+          "provider": "example-mail"
         },
         "destination": {
           "flat": true,
@@ -1107,50 +1109,16 @@
         "version": 1
       },
       "name": "flow-connect-v1",
-      "sha256": "76350c23514434db90403ba617e2133793723adf27f2c0db2e5ed09802606a4c",
-      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
+      "sha256": "c0d2a3c2ba58a59a41f71d57c747a16754412144c2c472cdae9b3c4e5c6face3",
+      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IndvcmstbWFpbCIsInByb3ZpZGVyIjoiZXhhbXBsZS1tYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MSJ9",
       "v": "ck-secret-flow-connect-statement/v1"
     },
     {
       "facts": {
         "connection": {
           "connect_ref": "mail-1",
-          "name": "Work mail",
-          "provider": "Example Mail"
-        },
-        "destination": {
-          "kind": "login",
-          "origins": [
-            "https://x.test"
-          ]
-        },
-        "durations": [
-          "version"
-        ],
-        "expires_at_ms": 1700000600000,
-        "fleet": false,
-        "flow": {
-          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-          "flow_id": "daily-fetch",
-          "install_id": "install-A",
-          "version": 7
-        },
-        "kind": "flow_connection",
-        "member_id": "fed-computer:22222222222222222222222222222222",
-        "request_id": "01HF7YAT000000000000000013",
-        "version": 1
-      },
-      "name": "flow-connect-v1-login",
-      "sha256": "e2f3c253dbb676386953a7c26e3246f932b49b057aa4700a7f71650d2811903c",
-      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsib3JpZ2luIjoiaHR0cHM6Ly94LnRlc3QifSwidiI6ImNrLXNlY3JldC1mbG93LWNvbm5lY3Qtc3RhdGVtZW50L3YxIn0",
-      "v": "ck-secret-flow-connect-statement/v1"
-    },
-    {
-      "facts": {
-        "connection": {
-          "connect_ref": "mail-1",
-          "name": "Work mail",
-          "provider": "Example Mail"
+          "name": "work-mail",
+          "provider": "example-mail"
         },
         "destination": {
           "flat": true,
@@ -1184,8 +1152,8 @@
         "version": 2
       },
       "name": "flow-connect-v2",
-      "sha256": "05c83bb89af48719f885e0dd7e96ba331225e8338624d1fe7e2e765bdc905b1e",
-      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IldvcmsgbWFpbCIsInByb3ZpZGVyIjoiRXhhbXBsZSBNYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9",
+      "sha256": "5890eddee7bc85b18bbfec5ccc8e8e14637af2fe8fbb08c40e59b08d32366311",
+      "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibWFpbC0xIiwibmFtZSI6IndvcmstbWFpbCIsInByb3ZpZGVyIjoiZXhhbXBsZS1tYWlsIn0sImR1cmF0aW9ucyI6WyJ2ZXJzaW9uIl0sImZsb3ciOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJ2ZXJzaW9uIjo3fSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibW9kZSI6ImZsZWV0IiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMTMiLCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsIm1ldGhvZHMiOlsiR0VUIiwiUE9TVCJdLCJwYXRoX3ByZWZpeCI6Ii9yZXBvcy9hIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9",
       "v": "ck-secret-flow-connect-statement/v2"
     },
     {

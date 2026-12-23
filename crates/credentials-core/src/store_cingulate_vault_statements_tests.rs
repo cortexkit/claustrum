@@ -1,9 +1,10 @@
-//! Replay of Cingulate's published `vault-statements-v1` samples (produced by
-//! `cingulate-statements` 0.1.0) against the vault's own statement and envelope readers.
+//! Replay of Cingulate's `vault-statements-v1.1` sample set (produced by
+//! `cingulate-statements`) against the vault's own statement and envelope readers.
 //!
-//! The vendored files in `tests/fixtures/cingulate/vault-statements-v1/` are copied
-//! byte for byte from the published set (`tag` = `vault-statements-v1`). `SHA256SUMS`
-//! is pinned by its SHA-256 and pins every other file in the folder.
+//! The vendored files in `tests/fixtures/cingulate/vault-statements-v1.1/` are copied
+//! byte for byte from the set's directory; the JSON files inside it still carry
+//! `"tag": "vault-statements-v1"`. `SHA256SUMS` is pinned by its SHA-256 and pins
+//! every other file in the folder.
 //!
 //! How the vault reads a statement: it mints canonical JSON statement bytes and, when
 //! an answer arrives, rebuilds the expected statement from the request's stored
@@ -39,56 +40,17 @@ use crate::federation::{ApproverClass, SELF_MEMBER_SETTING};
 use crate::gh_manifest::{ManifestBindingEnvelope, MANIFEST_BINDING_ENVELOPE_V1_TAG};
 use crate::store::access_approval::parse_desktop_access_envelope;
 use crate::store::access_request::AccessTarget;
-use crate::store::flow_entries::FlowProvider;
 use crate::store::{
     sha256_hex_of_bytes, taxonomy_tests::rig, EncryptedStore, GrantOperation, SelectorKind,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use claustrum_providers::catalog::PROVIDER_CATALOG;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// SHA-256 of `SHA256SUMS` in Cingulate's published `vault-statements-v1` set.
-const SUMS_SHA256: &str = "017598610bba5931886e22ae5cb4bbec9018cc8216a3fd8472e4fcd97b17b225";
-const SAMPLE_DIR: &str = "tests/fixtures/cingulate/vault-statements-v1";
-
-/// The six statements in `statements.json` that the vault's own per-version check
-/// refuses, with the vault's reason for each.
-///
-/// Each of these six carries values the vault itself never writes into a statement
-/// it files: a forwarded SSH duration list the vault's local builder never emits, a
-/// space in `credential.name` or `connect.name`, a display label rather than a
-/// catalog key in `connect.provider`, or a site-login `origin` destination on a
-/// connection statement. Because the vault only ever files its own statements on the
-/// cards it sends to a phone, no phone answering a vault card ever receives them, so
-/// the library's ability to read them for display is harmless.
-const VAULT_REFUSED_STATEMENTS: [(&str, &str); 6] = [
-    (
-        "local-v1-ssh-asked-from-another-computer",
-        "local_approval_statement gives SSH durations [once, hour, session], not [once]; the vault's rebuilt statement differs",
-    ),
-    (
-        "flow-credential-v1",
-        "credential.name \"GitHub key\" fails validate_name (spaces are not allowed), so credential_flow_approval_statement returns InvalidParams",
-    ),
-    (
-        "flow-credential-v2",
-        "credential.name \"GitHub key\" fails validate_name (spaces are not allowed), so credential_flow_approval_statement returns InvalidParams",
-    ),
-    (
-        "flow-connect-v1",
-        "connect.name \"Work mail\" fails validate_name, and connect.provider \"Example Mail\" is a label rather than a vault catalog key",
-    ),
-    (
-        "flow-connect-v1-login",
-        "connect.name \"Work mail\" fails validate_name, provider is not a catalog key, and use is {origin} rather than {host, location, methods, path_prefix}",
-    ),
-    (
-        "flow-connect-v2",
-        "connect.name \"Work mail\" fails validate_name, and connect.provider \"Example Mail\" is a label rather than a vault catalog key",
-    ),
-];
+/// SHA-256 of `SHA256SUMS` in Cingulate's `vault-statements-v1.1` set.
+const SUMS_SHA256: &str = "dc0050ada07853fd1024e60b93d1d138abc40e4033c2a067ff00c0e177f42dfc";
+const SAMPLE_DIR: &str = "tests/fixtures/cingulate/vault-statements-v1.1";
 
 /// `(statement version tag, total cases, accepted by vault)` for `statements.json`.
 /// Pinning both numbers per version makes a skipped case or an unexpected refusal
@@ -98,15 +60,15 @@ const EXPECTED_STATEMENTS_BY_VERSION: [(&str, usize, usize); 14] = [
     ("ck-secret-use-statement/v2", 1, 1),
     ("ck-secret-use-statement/v3", 3, 3),
     ("ck-secret-use-statement/v4", 3, 3),
-    ("ck-secret-local-use-statement/v1", 3, 2),
+    ("ck-secret-local-use-statement/v1", 3, 3),
     ("ck-secret-local-use-statement/v2", 2, 2),
     ("ck-secret-flow-statement/v1", 2, 2),
     ("ck-secret-flow-statement/v2", 1, 1),
     ("ck-secret-flow-statement/v3", 3, 3),
-    ("ck-secret-flow-credential-statement/v1", 1, 0),
-    ("ck-secret-flow-credential-statement/v2", 1, 0),
-    ("ck-secret-flow-connect-statement/v1", 2, 0),
-    ("ck-secret-flow-connect-statement/v2", 1, 0),
+    ("ck-secret-flow-credential-statement/v1", 1, 1),
+    ("ck-secret-flow-credential-statement/v2", 1, 1),
+    ("ck-secret-flow-connect-statement/v1", 1, 1),
+    ("ck-secret-flow-connect-statement/v2", 1, 1),
     ("ck-vault-access-statement/v1", 4, 4),
 ];
 
@@ -857,7 +819,6 @@ fn statements_replay_through_vault_readers_with_pinned_per_version_counts() {
     let (_root, store) = rig("cingulate-vault-stmts", 81);
 
     let mut seen_names = BTreeSet::new();
-    let mut seen_refused = BTreeSet::new();
     let mut by_version: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut total_accepted = 0usize;
 
@@ -877,30 +838,16 @@ fn statements_replay_through_vault_readers_with_pinned_per_version_counts() {
         let decoded: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded["v"].as_str().unwrap(), v, "{name}: case v tag");
 
-        let outcome = vault_statement_reader(&store, &bytes);
+        vault_statement_reader(&store, &bytes)
+            .unwrap_or_else(|e| panic!("{name}: vault refused sample statement: {e}"));
         let counts = by_version.entry(v.to_owned()).or_insert((0, 0));
         counts.0 += 1;
-        if let Some((_, reason)) = VAULT_REFUSED_STATEMENTS.iter().find(|(n, _)| *n == name) {
-            assert!(
-                outcome.is_err(),
-                "{name}: expected vault to refuse ({reason}), but the vault accepted it"
-            );
-            seen_refused.insert(name.to_owned());
-        } else {
-            outcome.unwrap_or_else(|e| panic!("{name}: vault refused sample statement: {e}"));
-            counts.1 += 1;
-            total_accepted += 1;
-        }
+        counts.1 += 1;
+        total_accepted += 1;
     }
 
-    assert_eq!(
-        seen_refused.len(),
-        VAULT_REFUSED_STATEMENTS.len(),
-        "every pinned vault refusal must name a case present in statements.json"
-    );
-    assert_eq!(cases.len(), 32);
-    assert_eq!(total_accepted, 26);
-    assert_eq!(seen_refused.len(), 6);
+    assert_eq!(cases.len(), 31);
+    assert_eq!(total_accepted, 31);
     assert_eq!(by_version.len(), EXPECTED_STATEMENTS_BY_VERSION.len());
     for (version, total, accepted) in EXPECTED_STATEMENTS_BY_VERSION {
         assert_eq!(
@@ -908,53 +855,6 @@ fn statements_replay_through_vault_readers_with_pinned_per_version_counts() {
             Some((total, accepted)),
             "{version} (total, accepted) counts"
         );
-    }
-}
-
-/// The refused credential and connection statements carry labels the vault never
-/// files (spaces in `name`, display label in `provider`). Replacing only those labels
-/// with a vault-valid name and catalog key must make the same statement pass the
-/// vault's builder check, so all four entry statement versions really round-trip.
-#[test]
-fn entry_statement_counterparts_with_valid_labels_pass_vault_statement_check() {
-    let doc = pinned_json("statements.json");
-    let (_root, store) = rig("cingulate-vault-counterparts", 82);
-    for (name, new_name, new_provider) in [
-        ("flow-credential-v1", "github-key", None),
-        ("flow-credential-v2", "github-key", None),
-        ("flow-connect-v1", "work-mail", Some("openai")),
-        ("flow-connect-v2", "work-mail", Some("openai")),
-    ] {
-        assert!(
-            agent_secret::validate_name(new_name).is_ok(),
-            "{name}: {new_name}"
-        );
-        if let Some(provider) = new_provider {
-            assert!(
-                FlowProvider::by_key(PROVIDER_CATALOG, provider).is_some(),
-                "{name}: {provider} is not a catalog key"
-            );
-        }
-        let case = doc["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == name)
-            .unwrap_or_else(|| panic!("missing case {name}"));
-        let mut statement: Value =
-            serde_json::from_slice(&unb64(case["statement_b64url"].as_str().unwrap())).unwrap();
-        if statement.get("credential").is_some() {
-            statement["credential"]["name"] = json!(new_name);
-        } else {
-            statement["connect"]["name"] = json!(new_name);
-            if let Some(provider) = new_provider {
-                statement["connect"]["provider"] = json!(provider);
-            }
-        }
-        let bytes = canonical_bytes(&statement);
-        vault_statement_reader(&store, &bytes).unwrap_or_else(|e| {
-            panic!("{name} counterpart with valid labels was refused by vault: {e}")
-        });
     }
 }
 

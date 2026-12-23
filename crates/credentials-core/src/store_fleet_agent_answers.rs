@@ -398,25 +398,9 @@ fn device_verified(
     {
         return Ok(false);
     }
-    // A device re-paired after filing, or one with no generation recorded for this request,
-    // is `pairing_revoked` whatever the envelope's issue time says.
-    let recorded: Option<i64> = tx
-        .query_row(
-            "SELECT registration_generation FROM secret_filed_request_generations
-              WHERE request_id = ?1 AND fingerprint = ?2",
-            params![request_id, fingerprint],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let current: Option<i64> = tx
-        .query_row(
-            "SELECT registration_generation FROM fleet_counted_device_keys
-              WHERE fingerprint = ?1 AND state = 'counting'",
-            [fingerprint],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if recorded.is_none() || recorded != current {
+    // A device re-paired after filing is `pairing_revoked` whatever the envelope's issue
+    // time says.
+    if !super::super::approval::key_may_answer(tx, request_id, fingerprint)? {
         return Ok(false);
     }
     Ok(verify_approval_signature(bytes, signature, &device.public_key).is_ok())

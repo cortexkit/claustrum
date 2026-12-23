@@ -380,11 +380,7 @@ impl EncryptedStore {
             ).optional()?;
             let Some((bytes, retry)) = claimed else { return Ok(None); };
             if !retry {
-                tx.execute(
-                    "INSERT INTO secret_filed_request_generations (request_id,fingerprint,registration_generation)
-                       SELECT ?1,fingerprint,registration_generation FROM fleet_counted_device_keys WHERE state='counting'",
-                    [id],
-                )?;
+                super::approval::record_counting_keys(tx, id)?;
             }
             let body = serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("fleet card body corrupt"))?;
             Ok(Some(AgentCardAttempt { body, retry }))

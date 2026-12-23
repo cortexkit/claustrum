@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent_secret::{ApprovalItem, SecretPut, USE_ENVELOPE_TAG};
 use crate::secret::SecretString;
+use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot};
 use crate::store::{
     flow_entries::connect_binding, taxonomy_tests::rig, DesktopApproval, DesktopApprovalCheck,
     DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem, GrantOperation, PhoneOperation,
@@ -2439,6 +2440,99 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn a_first_time_key_answers_a_flow_entry_filed_before_it_and_a_returned_key_does_not() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    let (_root, store) = setup("fleet-connection-first-time");
+    store
+        .fenced_write(|tx| tx.execute("UPDATE secret_permission_state SET mode='fleet'", []))
+        .unwrap();
+    let key = SigningKey::from_slice(&[0x5b; 32]).unwrap();
+    let other = SigningKey::from_slice(&[0x5c; 32]).unwrap();
+    let public = key
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let fingerprint = cortexkit_fleet_records::fingerprint(&public);
+    // A Connected Devices read listing the device since `since`, or no device at all.
+    let observe = |since: Option<u64>, at: u64| {
+        let snapshot = DeviceSnapshot {
+            devices: since
+                .map(|fleet_since_ms| DeviceObservation {
+                    device_fingerprint: "device".into(),
+                    pairing_id: "pair".into(),
+                    approval_key_fingerprint: fingerprint.clone(),
+                    approval_public_key: Some(public.clone()),
+                    fleet_records: true,
+                    fleet_since_ms,
+                })
+                .into_iter()
+                .collect(),
+            self_app: None,
+        };
+        store.reconcile_fleet_devices(Some(&snapshot), at).unwrap();
+    };
+    let submit = |reply: &Value, signer: &SigningKey| {
+        let mut batch = envelope(vec![entry_item(reply)]);
+        batch.device_fingerprint = fingerprint.clone();
+        let bytes = batch.canonical_bytes().unwrap();
+        let signature: Signature = signer.sign(&bytes);
+        store.secret_phone_operation(
+            FP,
+            Some("pair-A"),
+            NOW,
+            &PhoneOperation::Approve {
+                envelope: bytes,
+                signature: signature.to_der().as_bytes().to_vec(),
+                card_ref: None,
+            },
+            || true,
+            || NOW,
+        )
+    };
+    let open = |reply: &Value| {
+        store
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT consumed=0 FROM flow_entry_requests WHERE request_id=?1",
+                    [reply["request_id"].as_str().unwrap()],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .unwrap()
+    };
+
+    let first = request(
+        &store,
+        &call("anthropic", "/v1"),
+        &provider("anthropic", Some("new-key")),
+    );
+    observe(Some(100), 110);
+    assert_eq!(submit(&first, &other), Err(SecretError::ApprovalInvalid));
+    assert!(open(&first));
+    assert_eq!(
+        submit(&first, &key).unwrap(),
+        json!({"results":[{"request_id":first["request_id"],"outcome":"granted"}]})
+    );
+
+    observe(None, 200);
+    let second = request(
+        &store,
+        &call("openai", "/apps"),
+        &provider("openai", Some("other-key")),
+    );
+    observe(Some(300), 310);
+    let revoked = json!({"results":[{"request_id":second["request_id"],"outcome":"refused",
+        "code":"pairing_revoked"}]});
+    assert_eq!(submit(&second, &other).unwrap(), revoked);
+    assert!(open(&second));
+    assert_eq!(submit(&second, &key).unwrap(), revoked);
+    assert!(!open(&second));
 }
 
 #[test]

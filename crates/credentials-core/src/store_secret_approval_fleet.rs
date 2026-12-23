@@ -12,9 +12,9 @@
 //!   not issued in `"fleet"`: the whole reply is today's `invalid_params`, because those items
 //!   are approved only as signed records in Automations' install card;
 //! - for a signed envelope, the fleet key book: a `device_fingerprint` it does not know is
-//!   `approval_key_unknown`; a removed or unreconciled key, or a registration generation
-//!   other than the one recorded when the request was filed (or none recorded), is
-//!   `pairing_revoked`; then a signature that does not verify is a whole-reply `approval_invalid`;
+//!   `approval_key_unknown`; a removed or unreconciled key, or one [`key_may_answer`] refuses
+//!   for a request, is `pairing_revoked`; then a signature that does not verify is a
+//!   whole-reply `approval_invalid`;
 //! - a duration or coverage that only a signed fleet record can grant: `mode_unsupported`.
 //!
 //! Delete envelopes take none of these checks; they stay on the per-vault registered key.
@@ -23,6 +23,8 @@ use crate::agent_secret::{
     use_statement_mode, verify_approval_signature, ApprovalEnvelope, SecretError, UseStatementMode,
     FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET,
 };
+use crate::audit::AuditOp;
+use crate::broker_action::valid_ulid;
 use crate::store::flow_entries::MODE_CHANGED;
 use crate::store::{fleet_records::secrets::permission_mode_is_fleet, sha256_hex_of_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -105,8 +107,8 @@ fn supported(statement: &Value, duration: &str) -> bool {
     }
 }
 
-/// End a request whose answering device's pairing is no longer the one it was filed under,
-/// so no later answer settles it.
+/// End a request answered by a device whose key may not answer it, so no later answer
+/// settles it.
 fn end_request(conn: &Connection, resolved: &Resolved<'_>) -> rusqlite::Result<()> {
     let query = match resolved.filed {
         Filed::Card => {
@@ -117,6 +119,112 @@ fn end_request(conn: &Connection, resolved: &Resolved<'_>) -> rusqlite::Result<(
         Filed::Retained => return Ok(()),
     };
     conn.execute(query, [resolved.request_id])?;
+    Ok(())
+}
+
+/// Whether the key `fingerprint` names may answer `request_id`. Every path that accepts a
+/// signed answer decides it here; the signature itself is the caller's check.
+///
+/// The key must count now. A key that counted when the request was filed must still be in the
+/// registration it had then. A key that did not count at the filing may answer only if it was
+/// never registered here before: a person who sets up approvals because of a card must be able
+/// to answer that card, while a device that was removed and came back must not answer a
+/// request made while it was gone.
+pub(in crate::store) fn key_may_answer(
+    conn: &Connection,
+    request_id: &str,
+    fingerprint: &str,
+) -> rusqlite::Result<bool> {
+    let current: Option<i64> = conn
+        .query_row(
+            "SELECT registration_generation FROM fleet_counted_device_keys
+              WHERE fingerprint = ?1 AND state = 'counting'",
+            [fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    let at_filing: Option<i64> = conn
+        .query_row(
+            "SELECT registration_generation FROM secret_filed_request_generations
+              WHERE request_id = ?1 AND fingerprint = ?2",
+            params![request_id, fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match at_filing {
+        Some(at_filing) => Ok(at_filing == current),
+        None => Ok(current == 0
+            && !removed_before(conn, fingerprint)?
+            && filing_recorded_keys(conn, request_id)?
+            && filed_after_last_recovery(conn, request_id)?),
+    }
+}
+
+/// Whether a removal of this key is on record. The generation alone does not show a removal
+/// recorded while the key had no counted row, because only counted rows carry one.
+fn removed_before(conn: &Connection, fingerprint: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_approver_key_removals WHERE fingerprint = ?1)",
+        [fingerprint],
+        |r| r.get(0),
+    )
+}
+
+/// Whether [`record_counting_keys`] ran for the request. Without it, a missing generation
+/// says nothing about whether the key counted: a request filed while forwarding recorded
+/// none, and a card records them only when it is first sent to Approvals.
+fn filing_recorded_keys(conn: &Connection, request_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secret_filed_requests WHERE request_id = ?1 AND mode = 'fleet')
+            AND NOT EXISTS(SELECT 1 FROM secret_agent_cards WHERE request_id = ?1 AND attempts = 0)",
+        [request_id],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the request was made after the vault was last recovered from a backup. A backup
+/// lacks the registrations and removals made after it was taken, so for a request it carries
+/// a returning key can look like a new one. The request id holds the time the request was
+/// made and the audit log the time of each recovery, both from this computer's clock; a tie
+/// or an id without a readable time counts as made before the recovery.
+fn filed_after_last_recovery(conn: &Connection, request_id: &str) -> rusqlite::Result<bool> {
+    let recovered_at_ms: Option<i64> = conn.query_row(
+        "SELECT MAX(ts_ms) FROM audit_log WHERE op = ?1",
+        [AuditOp::RecoveryUsed.as_str()],
+        |r| r.get(0),
+    )?;
+    Ok(recovered_at_ms.is_none_or(|recovered_at_ms| {
+        request_time_ms(request_id).is_some_and(|made_at_ms| made_at_ms > recovered_at_ms)
+    }))
+}
+
+/// The millisecond time in the first ten characters of a request id, which is a ULID.
+fn request_time_ms(request_id: &str) -> Option<i64> {
+    if !valid_ulid(request_id) {
+        return None;
+    }
+    request_id.bytes().take(10).try_fold(0, |time, c| {
+        let digit = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+            .iter()
+            .position(|known| *known == c)?;
+        Some((time << 5) | i64::try_from(digit).ok()?)
+    })
+}
+
+/// Record the registration generation of every key that counts now, as the request is filed.
+pub(in crate::store) fn record_counting_keys(
+    conn: &Connection,
+    request_id: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO secret_filed_request_generations (request_id, fingerprint, registration_generation)
+           SELECT ?1, fingerprint, registration_generation FROM fleet_counted_device_keys
+            WHERE state = 'counting'",
+        [request_id],
+    )?;
     Ok(())
 }
 
@@ -131,12 +239,12 @@ fn device_check(
     verified: &mut bool,
 ) -> rusqlite::Result<Result<(), Refusal>> {
     let fingerprint = envelope.device_fingerprint.as_str();
-    let counting: Option<(Vec<u8>, i64)> = conn
+    let counting: Option<Vec<u8>> = conn
         .query_row(
-            "SELECT public_key, registration_generation FROM fleet_counted_device_keys
+            "SELECT public_key FROM fleet_counted_device_keys
               WHERE fingerprint = ?1 AND state = 'counting'",
             [fingerprint],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?;
     let removed: Option<Vec<u8>> = conn
@@ -154,18 +262,10 @@ fn device_check(
         )
         .optional()?;
     let (key, ended): (Vec<u8>, Vec<&Resolved<'_>>) = match (counting, removed) {
-        (Some((key, generation)), _) => {
+        (Some(key), _) => {
             let mut stale = Vec::new();
             for item in resolved {
-                let recorded: Option<i64> = conn
-                    .query_row(
-                        "SELECT registration_generation FROM secret_filed_request_generations
-                          WHERE request_id = ?1 AND fingerprint = ?2",
-                        params![item.request_id, fingerprint],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if recorded != Some(generation) {
+                if !key_may_answer(conn, item.request_id, fingerprint)? {
                     stale.push(item);
                 }
             }
@@ -297,8 +397,8 @@ fn superseded_flow_statement(
 }
 
 /// Record a statement `secret.request_flow_approval` issues in `"fleet"` mode as filed, with
-/// the registration generation of every device that may answer it. Issuing the statement is
-/// its filing, so a device re-paired after this point cannot answer it.
+/// the registration generation of every key that counts now. Issuing the statement is its
+/// filing, so a device re-paired after this point cannot answer it.
 pub(in crate::store) fn record_entry_filing(
     conn: &Connection,
     request_id: &str,
@@ -314,13 +414,7 @@ pub(in crate::store) fn record_entry_filing(
          VALUES (?1, ?2, ?3, ?4, 'fleet', NULL)",
         params![request_id, statement, sha256_hex_of_bytes(statement), expires_at_ms],
     )?;
-    conn.execute(
-        "INSERT INTO secret_filed_request_generations (request_id, fingerprint, registration_generation)
-           SELECT ?1, fingerprint, registration_generation FROM fleet_counted_device_keys
-            WHERE state = 'counting'",
-        [request_id],
-    )?;
-    Ok(())
+    record_counting_keys(conn, request_id)
 }
 
 #[cfg(test)]

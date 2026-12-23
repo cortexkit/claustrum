@@ -5454,6 +5454,30 @@ therefore get `approval_invalid` instead of its first refusal code.
 This is not a licence to re-sign: a different envelope naming an already-consumed request is
 refused `approval_invalid`. The signed delete commit follows the same rules.
 
+**Which device keys may answer in fleet mode.** `device_fingerprint` names the device's
+Connected Devices consent key, and the vault decides per request whether that key may answer.
+The same rule covers a card, a flow entry statement, and an answer read from the Approvals feed:
+
+| The key | Answer to `secret.approve` |
+|---|---|
+| counted when the request was filed, and is still in the same registration | accepted |
+| is registered with this vault for the first time, after the request was filed | accepted, so a person can set up approvals because of a card and then answer that card |
+| was removed, or registered again, after the request was filed | `pairing_revoked` |
+| was removed earlier and counts again, but not yet when the request was filed | `pairing_revoked` |
+| is not confirmed by a Connected Devices read since the vault was recovered from a backup | `pairing_revoked`, and the request stays open |
+| is unknown to the vault | `approval_key_unknown`, and the request stays open |
+
+Any of these refusals covers every item of the envelope. A removed or returning key ends the
+requests it may not answer, but only with its own valid signature. An envelope that only names
+its fingerprint gets the same `pairing_revoked` and leaves them open. For a key that may answer,
+a signature that does not verify is the whole-envelope `approval_invalid`, which neither grants
+nor ends anything.
+
+A backup lacks the registrations and removals made after it was taken. So after
+`ck auth recover`, a first-time key may answer only requests made after the recovery. For a
+request made before it, or in the same millisecond, the vault refuses a key with no
+registration on file for that request, as it does a returning key.
+
 #### `secret.list`
 
 The trusted desktop route may call `secret.list` without pairing or registered phone

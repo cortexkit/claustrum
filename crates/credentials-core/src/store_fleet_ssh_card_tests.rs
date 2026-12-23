@@ -113,6 +113,11 @@ fn approver() -> SigningKey {
     SigningKey::from_bytes((&[7u8; 32]).into()).unwrap()
 }
 
+/// Another paired device, which only the tests about a changing key book list.
+fn second_device() -> SigningKey {
+    SigningKey::from_bytes((&[12u8; 32]).into()).unwrap()
+}
+
 fn approver_public() -> Vec<u8> {
     approver()
         .verifying_key()
@@ -208,21 +213,41 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
 }
 
 fn keys(store: &EncryptedStore, machine: &str) -> FleetKeyBook {
+    keys_with_second(store, machine, None, 20)
+}
+
+/// The key book after a read listing the approver, and [`second_device`] if it joined the
+/// fleet at `second_since`.
+fn keys_with_second(
+    store: &EncryptedStore,
+    machine: &str,
+    second_since: Option<u64>,
+    observed_at_ms: u64,
+) -> FleetKeyBook {
+    let device = |fingerprint: &str, key: &SigningKey, fleet_since_ms| {
+        let public = key.verifying_key().to_encoded_point(false);
+        DeviceObservation {
+            device_fingerprint: fingerprint.into(),
+            pairing_id: "fixture-pairing".into(),
+            approval_key_fingerprint: cortexkit_fleet_records::fingerprint(public.as_bytes()),
+            approval_public_key: Some(public.as_bytes().to_vec()),
+            fleet_records: true,
+            fleet_since_ms,
+        }
+    };
+    let mut devices = vec![device("00000000000000000000000000000009", &approver(), 1)];
+    devices.extend(
+        second_since
+            .map(|since| device("0000000000000000000000000000000b", &second_device(), since)),
+    );
     KeyBookSnapshot {
         devices: DeviceSnapshot {
-            devices: vec![DeviceObservation {
-                device_fingerprint: "00000000000000000000000000000009".into(),
-                pairing_id: "fixture-pairing".into(),
-                approval_key_fingerprint: approver_fingerprint(),
-                approval_public_key: Some(approver_public()),
-                fleet_records: true,
-                fleet_since_ms: 1,
-            }],
+            devices,
             self_app: None,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
-        observed_at_ms: 20,
+        observed_at_ms,
     }
     .reconcile(store, &FleetRecordGuard::new(machine.into()))
     .unwrap()
@@ -472,7 +497,11 @@ fn envelope(id: &str, statement: &[u8], duration: &str, fingerprint: &str) -> Ve
 
 /// A feed record answering a local-only card `allow` with a signed envelope.
 fn allow_record(card_id: &str, envelope: &[u8]) -> Value {
-    let signature: Signature = approver().sign(envelope);
+    allow_record_by(&approver(), card_id, envelope)
+}
+
+fn allow_record_by(key: &SigningKey, card_id: &str, envelope: &[u8]) -> Value {
+    let signature: Signature = key.sign(envelope);
     json!({"state":"answered","kind":"secret_use","elicitation_id":card_id,
         "answered_choice_id":"allow",
         "secret_use_envelope_b64url":URL_SAFE_NO_PAD.encode(envelope),
@@ -594,6 +623,38 @@ fn settle_open_card_once(store: &EncryptedStore, card_id: &str) {
     let answer = envelope(&id, &statement, "once", &approver_fingerprint());
     feed_and_settle(store, SSH_MACHINE, allow_record(card_id, &answer));
     assert_eq!(once_grants(store), 1);
+}
+
+/// File a card while only the approver counts, then settle the second device's signed `once`
+/// for it against a read in which that device joined the fleet at `joined`.
+fn settle_by_second_device(store: &EncryptedStore, joined: u64, observed_at_ms: u64) {
+    assert_eq!(sign(store), approval_required());
+    let (id, statement) = open_card(store);
+    file_with_approvals(store, &id, "card-1");
+    let book = keys_with_second(store, SSH_MACHINE, Some(joined), observed_at_ms);
+    let second = second_device();
+    let public = second.verifying_key().to_encoded_point(false);
+    let fingerprint = cortexkit_fleet_records::fingerprint(public.as_bytes());
+    let answer = envelope(&id, &statement, "once", &fingerprint);
+    feed(store, allow_record_by(&second, "card-1", &answer));
+    store.settle_fleet_card_answers(&book, NOW).unwrap();
+}
+
+#[test]
+fn an_answer_from_the_feed_by_a_first_time_key_settles_a_card_filed_before_it() {
+    let (_root, store) = setup("fleet-ssh-first-time", SSH_MACHINE);
+    settle_by_second_device(&store, 30, 40);
+    assert_eq!(once_grants(&store), 1);
+}
+
+#[test]
+fn an_answer_from_the_feed_by_a_returned_key_is_void_for_a_card_filed_while_it_was_gone() {
+    let (_root, store) = setup("fleet-ssh-returned", SSH_MACHINE);
+    keys_with_second(&store, SSH_MACHINE, Some(21), 22);
+    keys_with_second(&store, SSH_MACHINE, None, 23);
+    settle_by_second_device(&store, 30, 40);
+    assert_eq!(once_grants(&store), 0);
+    assert_eq!(open_cards(&store), 0);
 }
 
 fn once_grants(store: &EncryptedStore) -> i64 {

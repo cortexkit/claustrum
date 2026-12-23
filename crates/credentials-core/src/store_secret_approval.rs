@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 #[path = "store_secret_approval_fleet.rs"]
 mod fleet;
-pub(super) use fleet::record_entry_filing;
+pub(super) use fleet::{key_may_answer, record_counting_keys, record_entry_filing};
 
 /// The reply that refuses every item of an envelope with one code.
 fn refused_all(envelope: &ApprovalEnvelope, code: &str) -> Value {

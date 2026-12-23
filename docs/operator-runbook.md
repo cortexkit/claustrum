@@ -1067,6 +1067,11 @@ when it is next asked for. If the card is declined or expires, those
 permissions stay retired until asked for again. Run
 `ck auth secret switch status` to see the card's state and catch-up.
 
+After the switch, a device whose approval key this vault sees for the first time can answer
+requests that were already waiting. A device that was removed and paired again can't: signing
+such a request gets `pairing_revoked` and ends the request, so ask for the secret again and
+answer the new card.
+
 ### Operator-terminal signing keys
 
 For machine account authentication from the operator's own terminal, generate a
@@ -2673,8 +2678,10 @@ settings; concurrent refreshes can revoke the login on both copies.
 
 Restore the vault folder, including both `store.db` and `recovery/`, with the module
 stopped. If this computer still has the matching master key in its recorded OS store or
-operator key file, it can open the restored store directly. Otherwise use one of these
-recovery paths:
+operator key file, it can open the restored store directly. Opening it directly leaves no
+record of the restore, so a device that was paired and removed after the backup, then paired
+again, can answer a secret request still waiting in the backup as if it were new. Otherwise use
+one of these recovery paths:
 
 1. **With the 24 words:** run `ck auth recover --data-dir "$DATA_DIR"` and enter them
    at the hidden prompt.
@@ -2699,6 +2706,10 @@ take a fresh backup. Don't delete either slot to force recovery. If the destinat
 holds another vault's key, choose unused custody for the restored vault instead.
 Success prints `recovered <master key id>` or `already_recovered <master key id>`;
 these ids name the master key, not the recovery key.
+
+After `recover` on a vault that uses signed secret permissions, no device can answer a secret
+request until Connected Devices confirms its approval key, and a device this vault sees for the
+first time can answer only requests made after the recovery.
 
 ### Backup timing and recovery-key replacement
 

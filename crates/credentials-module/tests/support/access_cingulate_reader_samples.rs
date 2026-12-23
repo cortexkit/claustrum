@@ -338,6 +338,11 @@ async fn secret_approve_reader_samples_from_real_handlers() {
     assert_eq!(reply, refused(&[&forwarded], "mode_changed"));
     cases.push(approve_case("mode_changed", &[&forwarded], &params, &reply));
 
+    // A second device counts, then its removal is read before the next card is filed.
+    let second = device_key(79);
+    t.keys_with_second(&second, 1, 25);
+    t.keys_at(Some(1), 26);
+
     // Statements of both modes in one envelope.
     let forwarded = Filed::reply(&t.forwarded_use(fleet_agent_card_head("H7", 1)));
     let worker = worker_of("H", "W7");
@@ -370,9 +375,9 @@ async fn secret_approve_reader_samples_from_real_handlers() {
         &reply,
     ));
 
-    // A device first counted after the card was filed has no generation on file for it.
-    let second = device_key(79);
-    t.keys_with_second(&second, 1, 30);
+    // The removed device counts again after the card was filed, so no generation is on file
+    // for it. A device counted for the first time here would be accepted instead.
+    t.keys_with_second(&second, 27, 30);
     let params = approve_params(
         &[&filed],
         "once",

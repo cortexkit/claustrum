@@ -4,6 +4,8 @@
 
 use super::super::*;
 use crate::audit::{AuditCtx, AuditOp};
+use crate::recovery::RecoveryAudit;
+use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot};
 use crate::store::store_agent_secrets::{DesktopApprovalCheck, DesktopApprovalOp, PhoneOperation};
 use crate::store::{sha256_hex_of_bytes, taxonomy_tests::rig};
 use crate::test_support::TestTempDir;
@@ -17,6 +19,11 @@ const NOW: i64 = 1_700_000_000_000;
 
 fn consent() -> SigningKey {
     SigningKey::from_bytes((&[9u8; 32]).into()).unwrap()
+}
+
+/// Another paired device's consent key, unknown to the key book until a test observes it.
+fn second_device() -> SigningKey {
+    SigningKey::from_bytes((&[11u8; 32]).into()).unwrap()
 }
 
 fn phone_key() -> SigningKey {
@@ -148,8 +155,18 @@ fn file_card(
     head: Option<&str>,
     call: &agent_secret::SecretUse,
 ) -> Value {
-    let id = agent_secret::request_id(NOW).unwrap();
-    let expiry = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    file_card_at(store, NOW, issuer, head, call)
+}
+
+fn file_card_at(
+    store: &EncryptedStore,
+    now: i64,
+    issuer: &str,
+    head: Option<&str>,
+    call: &agent_secret::SecretUse,
+) -> Value {
+    let id = agent_secret::request_id(now).unwrap();
+    let expiry = now + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
     let statement = agent_secret::fleet_approval_statement(
         &id,
         &format!("fed-computer:{issuer}"),
@@ -177,12 +194,7 @@ fn file_card(
                 rusqlite::params![id, issuer, head, incarnation(), call.scope.owner, call.scope.kind,
                     call.scope.scope_ref, expiry, local],
             )?;
-            tx.execute(
-                "INSERT INTO secret_filed_request_generations (request_id,fingerprint,registration_generation)
-                 SELECT ?1,fingerprint,registration_generation FROM fleet_counted_device_keys WHERE state='counting'",
-                [&id],
-            )?;
-            Ok(())
+            fleet::record_counting_keys(tx, &id)
         })
         .unwrap();
     json!({"request_id": id, "statement_b64url": URL_SAFE_NO_PAD.encode(&bytes)})
@@ -241,13 +253,65 @@ fn submit_at(
 
 /// Answer with the consent key from the fleet key book.
 fn approve(store: &EncryptedStore, requests: &[&Value], duration: &str) -> Value {
+    approve_as(store, &consent(), requests, duration)
+}
+
+fn approve_as(
+    store: &EncryptedStore,
+    key: &SigningKey,
+    requests: &[&Value],
+    duration: &str,
+) -> Value {
     let items = requests.iter().map(|request| item(request)).collect();
-    submit(
+    submit(store, envelope(items, duration, &key_fp(key)), key).unwrap()
+}
+
+/// An answer that names `key`'s fingerprint but is signed by another key.
+fn forge_as(
+    store: &EncryptedStore,
+    key: &SigningKey,
+    request: &Value,
+) -> Result<Value, SecretError> {
+    let bytes = envelope(vec![item(request)], "once", &key_fp(key));
+    submit(store, bytes, &phone_key())
+}
+
+/// Reconcile a Connected Devices read listing exactly `devices`, each a consent key and the
+/// time it joined the fleet, as the vault does on every successful read.
+fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
+    let devices = devices
+        .iter()
+        .map(|(key, since)| DeviceObservation {
+            device_fingerprint: format!("device-{}", key_fp(key)),
+            pairing_id: "pair".into(),
+            approval_key_fingerprint: key_fp(key),
+            approval_public_key: Some(public(key)),
+            fleet_records: true,
+            fleet_since_ms: *since,
+        })
+        .collect();
+    let snapshot = DeviceSnapshot {
+        devices,
+        self_app: None,
+    };
+    store
+        .reconcile_fleet_devices(Some(&snapshot), at)
+        .unwrap()
+        .unwrap();
+}
+
+/// The writes `ck auth recover` commits to a restored vault, with the recovery dated `at`.
+fn recover(store: &EncryptedStore, at: i64) {
+    store
+        .with_recovery_transaction(|tx| {
+            tx.append_audit(RecoveryAudit::Used)?;
+            tx.reset_fleet_records(at)
+        })
+        .unwrap();
+    execute(
         store,
-        envelope(items, duration, &key_fp(&consent())),
-        &consent(),
-    )
-    .unwrap()
+        &format!("UPDATE audit_log SET ts_ms={at} WHERE op='recovery_used'"),
+    );
 }
 
 fn refused(requests: &[&Value], code: &str) -> Value {
@@ -504,27 +568,167 @@ fn a_removed_device_is_pairing_revoked_and_only_its_own_signature_ends_the_reque
 }
 
 #[test]
-fn a_device_repaired_after_filing_or_without_a_generation_is_pairing_revoked_for_good() {
-    let (_root, store) = fleet_setup("fleet-approve-repaired");
+fn a_first_time_key_answers_a_card_filed_before_its_registration() {
+    let (_root, store) = fleet_setup("fleet-approve-first-time");
     let card = file_card(&store, MACHINE, None, &call("worker"));
-    // A device first paired after filing has no generation on file for the request.
-    let late = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();
+    let second = second_device();
+    let consent = consent();
+    observe(&store, &[(&consent, 100), (&second, 150)], 160);
+    // Later reads of the same registration leave the key as new as it was.
+    observe(&store, &[(&consent, 100), (&second, 150)], 170);
+    assert_eq!(
+        approve_as(&store, &second, &[&card], "once"),
+        granted(&[&card])
+    );
+    assert_eq!(grants(&store), 1);
+}
+
+#[test]
+fn a_forged_signature_naming_a_first_time_key_neither_releases_nor_ends_the_request() {
+    let (_root, store) = fleet_setup("fleet-approve-first-time-forged");
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    let second = second_device();
+    observe(&store, &[(&consent(), 100), (&second, 150)], 160);
+    assert_eq!(
+        forge_as(&store, &second, &card),
+        Err(SecretError::ApprovalInvalid)
+    );
+    assert_eq!(grants(&store), 0);
+    assert!(card_active(&store, &card));
+    assert_eq!(
+        approve_as(&store, &second, &[&card], "once"),
+        granted(&[&card])
+    );
+}
+
+#[test]
+fn a_key_removed_and_registered_again_answers_only_requests_filed_after_its_return() {
+    let (_root, store) = fleet_setup("fleet-approve-returned");
+    let second = second_device();
+    let consent = consent();
+    observe(&store, &[(&consent, 100), (&second, 150)], 160);
+    let before = file_card(&store, MACHINE, None, &call("worker"));
+    observe(&store, &[(&consent, 100)], 200);
+    let between = file_card(&store, MACHINE, None, &call("worker"));
+    observe(&store, &[(&consent, 100), (&second, 300)], 310);
+    for card in [&before, &between] {
+        assert_eq!(
+            forge_as(&store, &second, card).unwrap(),
+            refused(&[card], "pairing_revoked")
+        );
+        assert!(card_active(&store, card));
+        assert_eq!(
+            approve_as(&store, &second, &[card], "once"),
+            refused(&[card], "pairing_revoked")
+        );
+        assert!(!card_active(&store, card));
+    }
+    assert_eq!(grants(&store), 0);
+    let after = file_card(&store, MACHINE, None, &call("worker"));
+    assert_eq!(
+        approve_as(&store, &second, &[&after], "once"),
+        granted(&[&after])
+    );
+}
+
+#[test]
+fn a_removal_on_record_outweighs_a_generation_of_zero() {
+    let (_root, store) = fleet_setup("fleet-approve-removal-on-record");
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    let second = second_device();
+    // The removal finds no counted row whose generation it could raise.
     store
         .fenced_write(|tx| {
             tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state)
-                 VALUES (?1,?2,150,0,'counting')",
-                rusqlite::params![key_fp(&late), public(&late)],
+                "INSERT INTO fleet_approver_key_removals (fingerprint,public_key,fleet_since_ms,removed_at_ms)
+                 VALUES (?1,?2,10,20)",
+                rusqlite::params![key_fp(&second), public(&second)],
             )
         })
         .unwrap();
-    let by_late = envelope(vec![item(&card)], "once", &key_fp(&late));
+    observe(&store, &[(&consent(), 100), (&second, 150)], 160);
     assert_eq!(
-        submit(&store, by_late, &late).unwrap(),
+        count(
+            &store,
+            "SELECT MAX(registration_generation) FROM fleet_counted_device_keys"
+        ),
+        0
+    );
+    assert_eq!(
+        approve_as(&store, &second, &[&card], "once"),
         refused(&[&card], "pairing_revoked")
     );
     assert!(!card_active(&store, &card));
+}
 
+#[test]
+fn a_card_never_sent_to_approvals_has_no_first_time_answer() {
+    let (_root, store) = fleet_setup("fleet-approve-unsent");
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    // Keys are recorded when a card is first sent, so an unsent card has none on file.
+    execute(
+        &store,
+        "UPDATE secret_agent_cards SET attempts=0; DELETE FROM secret_filed_request_generations;",
+    );
+    assert_eq!(
+        approve(&store, &[&card], "once"),
+        refused(&[&card], "pairing_revoked")
+    );
+    assert_eq!(grants(&store), 0);
+}
+
+#[test]
+fn after_a_recovery_a_key_connected_devices_has_not_confirmed_does_not_answer() {
+    let (_root, store) = fleet_setup("fleet-approve-unconfirmed");
+    recover(&store, NOW - 1);
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    assert_eq!(
+        approve(&store, &[&card], "once"),
+        refused(&[&card], "pairing_revoked")
+    );
+    // The refusal lasts only until the next read confirms the key.
+    assert!(card_active(&store, &card));
+    assert_eq!(grants(&store), 0);
+    observe(&store, &[(&consent(), 100)], 210);
+    assert_eq!(approve(&store, &[&card], "once"), granted(&[&card]));
+}
+
+#[test]
+fn a_first_time_key_answers_only_requests_filed_after_the_last_recovery() {
+    let (_root, store) = fleet_setup("fleet-approve-recovered");
+    let at_recovery = file_card_at(&store, NOW - 1, MACHINE, None, &call("worker"));
+    recover(&store, NOW - 1);
+    let after = file_card(&store, MACHINE, None, &call("worker"));
+    let second = second_device();
+    observe(&store, &[(&consent(), 100), (&second, 150)], 160);
+    assert_eq!(
+        forge_as(&store, &second, &at_recovery).unwrap(),
+        refused(&[&at_recovery], "pairing_revoked")
+    );
+    assert!(card_active(&store, &at_recovery));
+    assert_eq!(
+        approve_as(&store, &second, &[&at_recovery], "once"),
+        refused(&[&at_recovery], "pairing_revoked")
+    );
+    assert!(!card_active(&store, &at_recovery));
+    assert_eq!(
+        approve_as(&store, &second, &[&after], "once"),
+        granted(&[&after])
+    );
+}
+
+#[test]
+fn a_request_id_gives_back_the_time_it_was_made() {
+    for time in [0, 1, NOW, (1 << 48) - 1] {
+        let id = agent_secret::request_id(time).unwrap();
+        assert_eq!(fleet::request_time_ms(&id), Some(time));
+    }
+    assert_eq!(fleet::request_time_ms("request"), None);
+}
+
+#[test]
+fn a_device_repaired_after_filing_is_pairing_revoked_for_good() {
+    let (_root, store) = fleet_setup("fleet-approve-repaired");
     // A newer pairing period under the same fingerprint, whatever `issued_at_ms` says.
     let second = file_card(&store, MACHINE, None, &call("worker"));
     execute(

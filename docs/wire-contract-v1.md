@@ -12594,6 +12594,22 @@ protected-resource document exists, it uses root RFC 8414 metadata on the
 server's origin. A challenge `scope` takes precedence over space-joined protected-
 resource `scopes_supported`; when neither is available, no scope is sent.
 
+The vault only sends a code to the server that issued it (RFC 9207). If the callback
+carries `iss`, it must equal the issuer exactly. If the metadata says
+`authorization_response_iss_parameter_supported: true`, `iss` must be there. Otherwise
+the session ends as `callback_invalid`, and the code isn't sent to anyone. This applies
+to generic and hosted MCP sign-ins, to signing in again and to asking for more access.
+A server that doesn't announce `iss` is checked before the browser opens: its
+authorization and token endpoints must belong to the same site as its issuer. The same
+site is the same host, or two hosts under one name that a customer can register,
+according to the pinned [Public Suffix List](#public-suffix-list-and-crate-capabilities).
+The one exception is Dropbox: the issuer `https://www.dropbox.com` may use the token host
+`api.dropboxapi.com`. Another site is refused as `discovery_failed` (permanent), before
+a client is registered.
+
+These checks can't detect a hostile server that sends the browser on from its own
+sign-in page to another service, if that other service never sends `iss`.
+
 On each start, including a replacement, the vault uses
 `https://account.cortexkit.io/oauth/mcp-client-v1.json` as the public `client_id`
 without registration if the authorization server advertises
@@ -12608,7 +12624,7 @@ Both paths use an authorization code and PKCE S256. Dynamic registration uses
 `token_endpoint_auth_method: "none"` and the same loopback redirect as the token
 exchange. Authorize, token exchange and every refresh carry the exact `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
-and `mcp-native` groups. The sealed record keeps the resource, token endpoint and client id, plus
+and `mcp-native` groups. The sealed record keeps the resource, issuer, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
 secret. Refresh uses that recorded endpoint and resource without rediscovery;
 its `invalid_grant` latches `needs_reauth` and transport errors are transient. The
@@ -12621,7 +12637,7 @@ token's only receiving host is the server URL's host, not the authorization host
 | `mcp_client_document_changed` | permanent | The hosted client document did not match the pinned digest. |
 | `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. |
 | `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
-| `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server. |
+| `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server; or the sign-in page or token address belongs to another service than the server's issuer. The `message` tells the two apart. |
 | `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |
 | `id_in_use` | permanent | The id is already held by a different credential; give a different id. |
 
@@ -12710,7 +12726,7 @@ carry no diagnostic text or class:
 | `cancelled` | The session was cancelled. |
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
-| `callback_invalid` | The token endpoint rejected the accepted code. |
+| `callback_invalid` | The token endpoint rejected the accepted code, or an MCP callback came from another server than the one the sign-in was started with. In the second case the code was not sent. |
 | `key_rejected` | The API-key validator rejected the key. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |

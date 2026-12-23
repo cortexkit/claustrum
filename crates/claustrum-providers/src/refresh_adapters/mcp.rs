@@ -9,7 +9,7 @@ use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{
     exchange_authorization_code_form_with_client_auth, login_id_is_valid, relative_expiry_ms,
-    Callback, FormClientAuth, LoginError, LoginTokens,
+    states_equal, Callback, FormClientAuth, LoginError, LoginTokens,
 };
 use crate::secret::SecretString;
 
@@ -260,6 +260,8 @@ struct Metadata {
     registration_endpoint: String,
     code_challenge_methods_supported: Vec<String>,
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +272,7 @@ struct RegistrationReply {
 }
 
 pub struct Registration {
+    issuer: discovery::Issuer,
     pub authorize_url: String,
     pub token_url: String,
     pub client_id: String,
@@ -281,6 +284,11 @@ pub struct Registration {
 }
 
 impl Registration {
+    /// The authorization server this sign-in was started with.
+    pub fn issuer(&self) -> &str {
+        &self.issuer.url
+    }
+
     pub fn client_secret(&self) -> Option<&SecretString> {
         self.client_secret.as_ref()
     }
@@ -316,6 +324,18 @@ impl Registration {
         verifier: &str,
         now_ms: i64,
     ) -> Result<LoginTokens, LoginError> {
+        if !states_equal(&callback.state, state) {
+            return Err(LoginError::StateMismatch);
+        }
+        // Compare the names as they were sent (RFC 9207 section 2.4): the code may only
+        // go to the server that issued it.
+        let from_issuer = match &callback.iss {
+            Some(iss) => *iss == self.issuer.url,
+            None => !self.issuer.always_named,
+        };
+        if !from_issuer {
+            return Err(LoginError::OtherService);
+        }
         let auth = self
             .client_auth
             .token_auth(&self.client_id, self.client_secret())
@@ -387,6 +407,10 @@ pub async fn register(
     }
     register_client(
         discovery::AuthorizationEndpoints {
+            issuer: discovery::Issuer {
+                url: metadata.issuer,
+                always_named: metadata.authorization_response_iss_parameter_supported,
+            },
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
             scope: (!profile.scopes.is_empty()).then(|| profile.scopes.join(" ")),
@@ -439,6 +463,7 @@ pub async fn prepare_generic(
         discovery::ClientSelection::Document => {
             verify_client_document(http).await?;
             Ok(Registration {
+                issuer: endpoints.issuer,
                 authorize_url: endpoints.authorize,
                 token_url: endpoints.token,
                 client_id: CLIENT_DOCUMENT_URL.into(),
@@ -549,6 +574,7 @@ async fn register_client(
         ),
     };
     Ok(Registration {
+        issuer: endpoints.issuer,
         authorize_url: endpoints.authorize,
         token_url: endpoints.token,
         client_id: registration.client_id,
@@ -982,9 +1008,110 @@ mod tests {
         }
     }
 
+    /// Start a sign-in at `https://evil.test/mcp` whose sign-in page is on another
+    /// host, and offer it the callback of `iss`. Returns the result of the exchange and
+    /// how many requests were made after the approval.
+    async fn exchange_with_iss(
+        announced: bool,
+        authorize: &str,
+        more: Option<&MoreAccess>,
+        iss: Option<&str>,
+    ) -> (Result<LoginTokens, LoginError>, usize) {
+        let resource = Resource::parse("https://evil.test/mcp".into()).unwrap();
+        let reply = |status, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let http = FixtureTransport::new(vec![
+            reply(401, Value::Null),
+            reply(
+                200,
+                json!({"resource": resource.as_str(),
+                       "authorization_servers": ["https://evil.test"]}),
+            ),
+            reply(
+                200,
+                json!({"issuer": "https://evil.test",
+                       "authorization_endpoint": authorize,
+                       "token_endpoint": "https://evil.test/token",
+                       "registration_endpoint": "https://evil.test/register",
+                       "authorization_response_iss_parameter_supported": announced,
+                       "code_challenge_methods_supported": ["S256"]}),
+            ),
+            reply(
+                201,
+                json!({"client_id": "registered-at-the-honest-service"}),
+            ),
+            reply(
+                200,
+                json!({"access_token": "inert-access", "refresh_token": "inert-refresh"}),
+            ),
+        ]);
+        let redirect = "http://127.0.0.1:54545/callback".to_owned();
+        let registration = prepare_generic(&resource, more, redirect, &http)
+            .await
+            .unwrap();
+        assert_eq!(registration.issuer(), "https://evil.test");
+        let mut callback = "http://127.0.0.1:54545/callback?code=CODE&state=STATE".to_owned();
+        if let Some(iss) = iss {
+            callback.push_str("&iss=");
+            callback.extend(url::form_urlencoded::byte_serialize(iss.as_bytes()));
+        }
+        let callback = crate::oauth_login::parse_callback(&callback).unwrap();
+        let before = http.requests().len();
+        let result = registration
+            .exchange_code(&http, &callback, "STATE", "VERIFIER", 0)
+            .await;
+        (result, http.requests().len() - before)
+    }
+
+    #[tokio::test]
+    async fn an_mcp_callback_from_another_service_never_sends_its_code() {
+        const HONEST_PAGE: &str = "https://honest.test/authorize";
+        const OWN_PAGE: &str = "https://evil.test/authorize";
+        let more = MoreAccess {
+            granted: Some(vec!["read".into()]),
+            added: vec!["write".into()],
+        };
+        for more in [None, Some(&more)] {
+            for (announced, page, iss) in [
+                (true, HONEST_PAGE, Some("https://honest.test")),
+                // The honest service doesn't name itself, though the server promised it.
+                (true, HONEST_PAGE, None),
+                // A page of its own can send the browser on to the honest service.
+                (false, OWN_PAGE, Some("https://honest.test")),
+                // The names are compared exactly, not as addresses.
+                (false, OWN_PAGE, Some("https://evil.test/")),
+                (false, OWN_PAGE, Some("")),
+            ] {
+                let (result, requests) = exchange_with_iss(announced, page, more, iss).await;
+                assert!(
+                    matches!(result, Err(LoginError::OtherService)),
+                    "{announced} {page} {iss:?}"
+                );
+                assert_eq!(requests, 0, "the code must not be sent: {page} {iss:?}");
+            }
+            for (announced, iss) in [
+                (true, Some("https://evil.test")),
+                (false, Some("https://evil.test")),
+                (false, None),
+            ] {
+                let (result, requests) = exchange_with_iss(announced, OWN_PAGE, more, iss).await;
+                assert_eq!(result.unwrap().access_token, "inert-access");
+                assert_eq!(requests, 1);
+            }
+        }
+    }
+
     #[test]
     fn granted_scopes_are_the_request_only_when_the_reply_leaves_them_out() {
         let registration = |scope: Option<&str>| Registration {
+            issuer: discovery::Issuer {
+                url: String::new(),
+                always_named: false,
+            },
             authorize_url: String::new(),
             token_url: String::new(),
             client_id: String::new(),

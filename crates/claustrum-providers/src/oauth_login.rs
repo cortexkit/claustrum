@@ -139,6 +139,32 @@ pub fn build_authorize_url_google(
 pub struct Callback {
     pub code: String,
     pub state: String,
+    /// The server that sent this callback, as it names itself (RFC 9207). Only an MCP
+    /// sign-in checks it.
+    pub iss: Option<String>,
+}
+
+/// Collect the callback parameters from a decoded query string.
+fn callback_from_pairs<'a>(
+    pairs: impl Iterator<Item = (std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>)>,
+) -> Option<Callback> {
+    let (mut code, mut state, mut iss) = (None, None, None);
+    for (key, value) in pairs {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            // A repeated value names nobody. Keep it as an empty name, which no server
+            // has, so that the sign-in is refused.
+            "iss" if iss.is_some() => iss = Some(String::new()),
+            "iss" => iss = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    Some(Callback {
+        code: code?,
+        state: state?,
+        iss,
+    })
 }
 
 /// Parse whatever the operator pastes back. Accepts three shapes (mirroring the
@@ -151,17 +177,8 @@ pub fn parse_callback(input: &str) -> Option<Callback> {
 
     // 1. A full URL with query params.
     if let Ok(url) = url::Url::parse(trimmed) {
-        let mut code = None;
-        let mut state = None;
-        for (k, v) in url.query_pairs() {
-            match k.as_ref() {
-                "code" => code = Some(v.into_owned()),
-                "state" => state = Some(v.into_owned()),
-                _ => {}
-            }
-        }
-        if let (Some(code), Some(state)) = (code, state) {
-            return Some(Callback { code, state });
+        if let Some(callback) = callback_from_pairs(url.query_pairs()) {
+            return Some(callback);
         }
     }
 
@@ -171,6 +188,7 @@ pub fn parse_callback(input: &str) -> Option<Callback> {
             return Some(Callback {
                 code: code.to_string(),
                 state: state.to_string(),
+                iss: None,
             });
         }
     }
@@ -178,19 +196,7 @@ pub fn parse_callback(input: &str) -> Option<Callback> {
     // 3. A bare querystring `code=..&state=..`. Decode percent escapes here too:
     // the loopback listener forwards the raw HTTP request target rather than a
     // parsed URL object.
-    let mut code = None;
-    let mut state = None;
-    for (key, value) in url::form_urlencoded::parse(trimmed.as_bytes()) {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => state = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    match (code, state) {
-        (Some(code), Some(state)) => Some(Callback { code, state }),
-        _ => None,
-    }
+    callback_from_pairs(url::form_urlencoded::parse(trimmed.as_bytes()))
 }
 
 /// The tokens minted by a successful login. Same shape as a refresh result, so the
@@ -259,6 +265,10 @@ pub struct ExchangeOrganization {
     pub name: Option<String>,
 }
 
+/// What a person reads when the approval page isn't the entered server's own.
+pub(crate) const OTHER_SERVICE_MESSAGE: &str =
+    "The sign-in page belongs to another service than the server you entered. Nothing was sent.";
+
 /// A login failure.
 #[derive(Debug)]
 pub enum LoginError {
@@ -267,6 +277,10 @@ pub enum LoginError {
     /// The returned state did not match the state we generated — a forged or
     /// stale callback; the exchange is refused BEFORE any network call.
     StateMismatch,
+    /// The callback came from another server than the one this sign-in was started
+    /// with, or doesn't say which although that server always says it. The code is not
+    /// sent to anyone.
+    OtherService,
     /// A transport/HTTP error reaching the token endpoint.
     Transport(String),
     /// The token endpoint returned a non-success status and a safe diagnostic.
@@ -284,6 +298,7 @@ impl std::fmt::Display for LoginError {
             LoginError::StateMismatch => {
                 write!(f, "authorization state mismatch (forged or stale callback)")
             }
+            LoginError::OtherService => f.write_str(OTHER_SERVICE_MESSAGE),
             LoginError::Transport(m) => write!(f, "login transport error: {m}"),
             LoginError::Status(code, m) => {
                 write!(
@@ -823,6 +838,7 @@ mod tests {
         let callback = Callback {
             code: "synthetic-callback-value".into(),
             state: "state".into(),
+            iss: None,
         };
         let verifier = "synthetic-verifier-value";
         for use_form in [false, true] {
@@ -1007,6 +1023,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_callback_keeps_the_name_of_the_answering_server() {
+        for prefix in ["http://127.0.0.1:1455/callback?", ""] {
+            let iss = |extra: &str| {
+                parse_callback(&format!("{prefix}code=abc&state=STATE{extra}"))
+                    .unwrap()
+                    .iss
+            };
+            assert_eq!(iss(""), None);
+            assert_eq!(
+                iss("&iss=https%3A%2F%2Fhonest.test").as_deref(),
+                Some("https://honest.test")
+            );
+            assert_eq!(
+                iss("&iss=https%3A%2F%2Fhonest.test&iss=https%3A%2F%2Fevil.test").as_deref(),
+                Some(""),
+                "two names name nobody"
+            );
+        }
+        assert_eq!(parse_callback("abc#STATE").unwrap().iss, None);
+    }
+
+    #[test]
     fn parse_callback_rejects_garbage() {
         assert!(parse_callback("not-a-callback").is_none());
         assert!(parse_callback("").is_none());
@@ -1019,6 +1057,7 @@ mod tests {
         let cb = Callback {
             code: "code".into(),
             state: "FORGED".into(),
+            iss: None,
         };
         let err = exchange_authorization_code(
             &http,
@@ -1046,6 +1085,7 @@ mod tests {
         let cb = Callback {
             code: "the-code".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let exchange = exchange_authorization_code(
             &http,
@@ -1100,6 +1140,7 @@ mod tests {
         let cb = Callback {
             code: "c".into(),
             state: "STATE".into(),
+            iss: None,
         };
         for (seconds, exchange_ms, refresh, deadline) in [
             (25_919_999, 1_755_000_000_000, "ref", 1_780_919_999_000),
@@ -1145,6 +1186,7 @@ mod tests {
         let cb = Callback {
             code: "c".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code(
             &http,
@@ -1171,6 +1213,7 @@ mod tests {
         let cb = Callback {
             code: "code".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let err = exchange_authorization_code(
             &http,
@@ -1218,6 +1261,7 @@ mod tests {
         let cb = Callback {
             code: "the-code".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code_form(
             &http,
@@ -1282,6 +1326,7 @@ mod tests {
         let cb = Callback {
             code: "xai-code".into(),
             state: "XSTATE".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code_form(
             &http,
@@ -1339,6 +1384,7 @@ mod tests {
         let cb = Callback {
             code: "code".into(),
             state: "FORGED".into(),
+            iss: None,
         };
         let err = exchange_authorization_code_form(
             &http,
@@ -1571,6 +1617,7 @@ mod tests {
         let callback = Callback {
             code: "code/with+symbols".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code_google(
             &http,
@@ -1606,6 +1653,7 @@ mod tests {
         let callback = Callback {
             code: "code".into(),
             state: "STATE".into(),
+            iss: None,
         };
         let error = exchange_authorization_code_google(
             &http,
@@ -1631,6 +1679,7 @@ mod tests {
         let callback = Callback {
             code: "code".into(),
             state: "FORGED".into(),
+            iss: None,
         };
         let error = exchange_authorization_code_google(
             &http,
@@ -1654,6 +1703,7 @@ mod tests {
         let cb = Callback {
             code: "code".into(),
             state: "FORGED".into(),
+            iss: None,
         };
         let err = exchange_authorization_code_form(
             &http,
@@ -1730,6 +1780,7 @@ mod lifetime_rules {
         let callback = Callback {
             code: "code".into(),
             state: "state".into(),
+            iss: None,
         };
         for (seconds, expected) in [(i64::MAX, Some(i64::MAX)), (-1, None)] {
             let body = serde_json::to_vec(

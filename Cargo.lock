@@ -591,6 +591,7 @@ dependencies = [
 name = "claustrum-providers"
 version = "0.6.0"
 dependencies = [
+ "aft-secret-rules",
  "async-trait",
  "base64 0.22.1",
  "chrono",

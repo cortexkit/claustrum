@@ -1177,12 +1177,21 @@ refresh token, sign in again with `--replace`.
 picker, or run `ck auth login --provider mcp --resource <server-url>`. Use the
 full server URL, including its path. HTTPS is supported on public and private
 networks; plain HTTP is only for a server and endpoints on loopback. The server
-must advertise dynamic public client registration and PKCE S256. If another
-server on the same host already uses the default id, pass a different id such
-as `--id oauth:mcp:work`. To sign in again to the same server under the same id,
+must advertise PKCE S256. It must also let the vault present itself: either it accepts
+the address of CortexKit's public client file as the client id
+(`client_id_metadata_document_supported`), or it registers public clients on request
+(`registration_endpoint`). If another server on the same host already uses the default id, pass a
+different id such as `--id oauth:mcp:work`. To sign in again to the same server under the same id,
 pass `--replace` and the original URL. `ck auth list --json` shows the exact URL
 as `resource` for both generic and built-in MCP logins. Service Connections uses
 that value to match the server, not just its host.
+
+If you read "The sign-in page belongs to another service than the server you entered.
+Nothing was sent.", the server tried to use another service's sign-in page. A hostile
+server does this to get into your account at that service. The vault has sent it nothing.
+Check the server's address, and don't use the server if you don't know who runs it. If you
+do know them, tell them that their sign-in page must be on their own site, or that their
+server must name itself in the reply (`iss`, RFC 9207).
 
 When the server refuses a tool because a permission is missing, add it to the same
 sign-in. Repeat `--scope` for each permission the server named:

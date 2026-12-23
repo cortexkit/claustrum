@@ -423,3 +423,124 @@ async fn mcp_discovery_replays_recorded_public_challenges_and_metadata() {
     fixtures!("notion", "mcp.notion.com", "default");
     fixtures!("linear", "mcp.linear.app", "read write");
 }
+
+#[test]
+fn a_site_is_one_customers_name_not_a_shared_ending() {
+    let same = |a: &str, b: &str| {
+        let url = |host: &str| Url::parse(&format!("https://{host}/")).unwrap();
+        let result = same_site(&url(a), &url(b));
+        assert_eq!(same_site(&url(b), &url(a)), result, "{a} {b}");
+        result
+    };
+    for (a, b) in [
+        ("mcp.example.test", "mcp.example.test"),
+        ("mcp.example.test", "app.example.test"),
+        ("example.test", "a.b.example.test"),
+        ("mcp.shop.co.uk", "login.shop.co.uk"),
+        ("one.github.io", "api.one.github.io"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("localhost", "localhost"),
+    ] {
+        assert!(same(a, b), "{a} and {b} belong together");
+    }
+    for (a, b) in [
+        ("evil.test", "honest.test"),
+        // Two companies under a country's shared ending.
+        ("evil.co.uk", "honest.co.uk"),
+        // Two customers of one hosting service, which the list names like a country ending.
+        ("evil.github.io", "honest.github.io"),
+        ("evil.github.io", "github.io"),
+        ("evil-honest.test", "honest.test"),
+        ("127.0.0.1", "10.0.0.1"),
+        ("127.0.0.1", "localhost"),
+    ] {
+        assert!(!same(a, b), "{a} and {b} are different services");
+    }
+}
+
+#[tokio::test]
+async fn mcp_discovery_refuses_a_sign_in_page_or_token_address_of_another_service() {
+    for name in ["authorization_endpoint", "token_endpoint"] {
+        let mut doc = metadata(ISSUER);
+        doc[name] = json!("https://honest.test/oauth");
+        let refused = discover_metadata(doc.clone()).await.err().unwrap();
+        assert_eq!(refused, DiscoveryError::OtherService, "{name}");
+        assert_eq!(refused.code(), "discovery_failed");
+        assert_eq!(
+            refused.to_string(),
+            "The sign-in page belongs to another service than the server you entered. Nothing was sent."
+        );
+        doc["authorization_response_iss_parameter_supported"] = json!(false);
+        assert_eq!(
+            discover_metadata(doc.clone()).await.err(),
+            Some(DiscoveryError::OtherService)
+        );
+        // Such a server is checked at the callback instead.
+        doc["authorization_response_iss_parameter_supported"] = json!(true);
+        let (endpoints, _) = discover_metadata(doc).await.unwrap();
+        assert!(endpoints.issuer.always_named);
+        assert_eq!(endpoints.issuer.url, ISSUER);
+    }
+}
+
+/// Read the metadata that real servers published, and connect to each of them.
+#[tokio::test]
+async fn mcp_discovery_accepts_the_recorded_metadata_of_well_known_servers() {
+    macro_rules! recorded {
+        ($($name:literal),*) => {
+            [$(($name, include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/generic-mcp-discovery/", $name, "-issuer.json"
+            )).as_slice())),*]
+        };
+    }
+    async fn connect(metadata: &[u8]) -> Result<Discovery, DiscoveryError> {
+        let issuer = serde_json::from_slice::<Value>(metadata).unwrap()["issuer"].clone();
+        let url = Url::parse(issuer.as_str().unwrap()).unwrap();
+        let path = url.path().trim_end_matches('/');
+        let metadata_url = format!(
+            "{}{AUTHORIZATION_SERVER}{path}",
+            url.origin().ascii_serialization()
+        );
+        Replay::new(vec![
+            (MCP, true, Ok(reply(401, b""))),
+            (
+                PRM_PATH,
+                false,
+                Ok(json_reply(
+                    json!({"resource": MCP, "authorization_servers": [issuer]}),
+                )),
+            ),
+            (metadata_url.leak(), false, Ok(reply(200, metadata))),
+        ])
+        .run(MCP)
+        .await
+    }
+    for (name, metadata) in recorded![
+        "cloudflare",
+        "datadog",
+        "dropbox",
+        "incident-io",
+        "linear",
+        "notion",
+        "pagerduty",
+        "ramp",
+        "semrush",
+        "sentry"
+    ] {
+        let (endpoints, _) = connect(metadata)
+            .await
+            .unwrap_or_else(|error| panic!("{name} was refused: {error}"));
+        let recorded: Value = serde_json::from_slice(metadata).unwrap();
+        assert_eq!(recorded["token_endpoint"], endpoints.token, "{name}");
+    }
+
+    // The other host that Dropbox may use belongs to Dropbox's own address alone.
+    let mut imitation: Value = serde_json::from_slice(recorded!["dropbox"][0].1).unwrap();
+    imitation["issuer"] = json!("https://evil.test");
+    imitation["authorization_endpoint"] = json!("https://evil.test/authorize");
+    assert_eq!(
+        connect(imitation.to_string().as_bytes()).await.err(),
+        Some(DiscoveryError::OtherService)
+    );
+}

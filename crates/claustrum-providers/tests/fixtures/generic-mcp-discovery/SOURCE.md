@@ -10,3 +10,16 @@ Captured on 2026-12-13 (UTC date on the Linux build server). Values and bodies b
 | `linear-challenge.txt` | https://mcp.linear.app/mcp | `bfc0eff35718e57b3784d49892032a5b918e516464dab73ec2704b7df77f7ed5` |
 | `linear-resource.json` | https://mcp.linear.app/.well-known/oauth-protected-resource/mcp | `e3325bb8652b7855922bbe682f1ecc4a34f97dbc60895d078c188833d8e3c97a` |
 | `linear-issuer.json` | https://mcp.linear.app/.well-known/oauth-authorization-server | `b0697cab11526537eeb260afcf48ada801c15c0c2cd9c736edf03e5e25d0272b` |
+
+The authorization-server metadata below was read on 2026-12-23 (UTC) from the Linux build server, also unchanged. It shows on which hosts well-known servers keep their sign-in page and token address.
+
+| File | Request URL | SHA-256 |
+|---|---|---|
+| `cloudflare-issuer.json` | https://mcp.cloudflare.com/.well-known/oauth-authorization-server | `fd114fb3f158c6c9abad3cfa33a893cf575e77e13419b9559d514d733943ee58` |
+| `datadog-issuer.json` | https://mcp.datadoghq.com/.well-known/oauth-authorization-server/v1/mcp | `0b69fd0b67a343bc5c557e0dcdd930bb7e94573592c0c26daa9fab1fdb3e6a13` |
+| `dropbox-issuer.json` | https://www.dropbox.com/.well-known/oauth-authorization-server | `48a3eee9f604053a768a2741226a1bd349db64a254f4a80543bbee636d176782` |
+| `incident-io-issuer.json` | https://mcp.incident.io/.well-known/oauth-authorization-server/mcp | `d88a31d6d60586f4eadf9bce1bc29119e7dffafe736051203e66bd851179351c` |
+| `pagerduty-issuer.json` | https://app.pagerduty.com/.well-known/oauth-authorization-server/global/oauth/anonymous | `9bf1e7339a79a28063baa02739bc2a3994bae3f43862bcda99d518330838effc` |
+| `ramp-issuer.json` | https://mcp.ramp.com/.well-known/oauth-authorization-server | `cf18a1b27bacfd41b4a9fb41179d019643692418d67de5e68b999cdb4e8af1bf` |
+| `semrush-issuer.json` | https://oauth.semrush.com/.well-known/oauth-authorization-server | `1a8d2984573e2a008b3cbafe5943cc47c0df411d900b785b287d0128e6c155bc` |
+| `sentry-issuer.json` | https://mcp.sentry.dev/.well-known/oauth-authorization-server | `3ba2ee6aa5612bddc02365a11b825830585f092efa1a38dfab9d975fa7a52d68` |

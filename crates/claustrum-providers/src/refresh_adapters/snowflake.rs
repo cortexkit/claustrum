@@ -280,6 +280,7 @@ mod tests {
         let callback = Callback {
             code: "code/with space".into(),
             state: "state".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code(
             &http,
@@ -356,6 +357,7 @@ mod tests {
         let callback = Callback {
             code: "code".into(),
             state: "state".into(),
+            iss: None,
         };
         let result = exchange_authorization_code(
             &http,

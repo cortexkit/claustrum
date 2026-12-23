@@ -535,7 +535,8 @@ enum InputMode {
 }
 
 enum ClaimedInput {
-    Browser(Box<Browser>, SecretString),
+    /// The accepted code, and the server the callback says it came from.
+    Browser(Box<Browser>, SecretString, Option<String>),
     Key(&'static ApiKeyProvider, Option<String>, SecretString),
     Device(
         &'static LoginProvider,
@@ -874,7 +875,7 @@ impl Registry {
                         let Some(InputMode::Browser(browser)) = live.input.take() else {
                             return Err(Refusal::SessionClosed);
                         };
-                        ClaimedInput::Browser(browser, callback.code.into())
+                        ClaimedInput::Browser(browser, callback.code.into(), callback.iss)
                     }
                     CallbackInput::Denied => {
                         live.input = None;
@@ -2094,11 +2095,12 @@ async fn prepare_record(
     let key = matches!(&input, ClaimedInput::Key(..));
     let record = match input {
         ClaimedInput::Denied => return Err("provider_denied".into()),
-        ClaimedInput::Browser(browser, code) => {
+        ClaimedInput::Browser(browser, code, iss) => {
             let http = sessions.transport().map_err(|_| "provider_error")?;
             let callback = Callback {
                 code: code.expose().clone(),
                 state: browser.state.clone(),
+                iss,
             };
             if let Some(sign_in) = browser.own_client {
                 let record = sign_in
@@ -2161,7 +2163,9 @@ async fn prepare_record(
                 {
                     "callback_invalid"
                 }
-                LoginError::Unparseable | LoginError::StateMismatch => "callback_invalid",
+                LoginError::Unparseable | LoginError::StateMismatch | LoginError::OtherService => {
+                    "callback_invalid"
+                }
                 _ => "provider_error",
             })?;
             if aborted() {

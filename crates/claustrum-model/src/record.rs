@@ -424,6 +424,11 @@ pub struct VaultRecord {
     /// sealed record, never from the inventory projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
+    /// The authorization server that an MCP sign-in was made with. Refresh doesn't need
+    /// it, and every new sign-in discovers it again. `None` for every sign-in sealed
+    /// before this field existed; older decoders drop it when they reseal the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
     /// The scopes an MCP server granted, sorted and without duplicates. `None` when
     /// they are unknown, as for every sign-in sealed before this field existed.
     /// `oauth.scopes` of such a sign-in is only what was requested. Older decoders
@@ -619,6 +624,7 @@ impl VaultRecord {
             refresh_adapter: Some(refresh_adapter),
             oauth: Some(oauth),
             resource: None,
+            issuer: None,
             granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
@@ -680,6 +686,7 @@ impl VaultRecord {
             refresh_adapter: None,
             oauth: None,
             resource: None,
+            issuer: None,
             granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),

@@ -147,6 +147,7 @@ mod tests {
         let callback = Callback {
             code: "code-value".into(),
             state: "state-value".into(),
+            iss: None,
         };
         let tokens = exchange_authorization_code(&http, &callback, "state-value", "verifier", 1000)
             .await
@@ -169,6 +170,7 @@ mod tests {
         let callback = Callback {
             code: "code".into(),
             state: "wrong".into(),
+            iss: None,
         };
         assert!(matches!(
             exchange_authorization_code(&http, &callback, "expected", "verifier", 0).await,
@@ -193,6 +195,7 @@ mod tests {
         let callback = Callback {
             code: "code".into(),
             state: "state".into(),
+            iss: None,
         };
         assert!(matches!(
             exchange_authorization_code(&http, &callback, "state", "verifier", 0).await,

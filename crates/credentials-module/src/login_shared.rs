@@ -1220,6 +1220,7 @@ fn wire_oauth_record(
     if matches!(wire.exchange, ExchangeWire::GenericMcp) {
         record.resource = registration.map(|reg| reg.resource().to_owned());
     }
+    record.issuer = registration.map(|reg| reg.issuer().to_owned());
     record.granted_scopes = granted_scopes;
     record
 }

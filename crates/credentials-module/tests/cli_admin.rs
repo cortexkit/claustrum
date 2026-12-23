@@ -61,6 +61,9 @@ mod secret_desktop_cli;
 #[path = "support/gateway_put_cli.rs"]
 mod gateway_put_cli;
 
+#[path = "support/charge_basis_note_cli.rs"]
+mod charge_basis_note_cli;
+
 #[path = "support/generate_hex_put_cli.rs"]
 mod generate_hex_put_cli;
 

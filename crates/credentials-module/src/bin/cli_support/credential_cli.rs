@@ -6,10 +6,10 @@ use super::{
     check_deposit_provider_flags, commit_admin, created_id_is_already_reachable, decode_hash,
     default_refresh_adapter, deposit_provider_ids, finish_provider_deposit, github_apps, has_flag,
     hex_lower, import_picker, no_covering_grant_note, optional, parse_credential_id,
-    provider_id_flags, provider_id_values, put_prompt, required, store_op, AdminAuditOp,
-    AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs, ParsedOptions, RecordIdentity,
-    SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
-    ADMIN_OP_SCHEMA_V3,
+    print_unknown_charge_basis_note, provider_id_flags, provider_id_values, put_prompt, required,
+    store_op, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs,
+    ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
+    ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::gateway::{
     gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
@@ -485,6 +485,7 @@ pub(super) fn cmd_put(
         if let Some(note) = gateway_no_models_note(vendor, &reply) {
             eprintln!("{note}");
         }
+        print_unknown_charge_basis_note(global, &id);
         return Ok(());
     }
     // CREATE-ONLY by default. An overwrite is either an explicit --expected-hash CAS
@@ -573,6 +574,9 @@ pub(super) fn cmd_put(
         }
     }
     finish_provider_deposit(global, &id, &ids)?;
+    if kind == CredentialKind::ApiKey {
+        print_unknown_charge_basis_note(global, &id);
+    }
     Ok(())
 }
 

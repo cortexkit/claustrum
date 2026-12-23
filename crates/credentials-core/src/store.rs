@@ -2059,6 +2059,8 @@ mod engine_federation_tests;
 #[path = "transfer_key_fence_tests.rs"]
 mod transfer_key_fence_tests;
 
+#[path = "store_access_switches.rs"]
+mod access_switches;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

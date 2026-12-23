@@ -2,15 +2,21 @@ use super::*;
 
 #[test]
 fn dev_desktop_approvals_cli_setting_is_persisted_and_audited() {
-    check_setting("dev-desktop-approvals", "secret_dev_desktop_approvals_set");
+    // Nothing turns this switch on by itself, so "off" on a new vault changes nothing.
+    check_setting(
+        "dev-desktop-approvals",
+        "secret_dev_desktop_approvals_set",
+        2,
+    );
 }
 
 #[test]
 fn desktop_confirm_cli_setting_is_persisted_and_audited() {
-    check_setting("desktop-confirm", "secret_desktop_confirm_set");
+    // The first "off" on a new vault is stored, or the next daemon start would turn it on.
+    check_setting("desktop-confirm", "secret_desktop_confirm_set", 3);
 }
 
-fn check_setting(verb: &str, audit_op: &str) {
+fn check_setting(verb: &str, audit_op: &str, expected_changes: i64) {
     let vault = GrantCliVault::new(verb);
     let ok = |args: &[&str]| {
         let out = vault.run(args);
@@ -44,7 +50,7 @@ fn check_setting(verb: &str, audit_op: &str) {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(changes, 2);
+    assert_eq!(changes, expected_changes);
     if std::env::var_os(CLI_BIN_ENV).is_none() {
         let peer = ProviderRoutePeer::start(&vault);
         let out = cli()

@@ -28,6 +28,7 @@ mod access_admission_tests;
 mod access_approval_samples_tests;
 mod access_cingulate;
 mod access_request;
+mod access_switches;
 mod account_token_mint;
 mod admin_surface;
 #[cfg(test)]
@@ -1584,6 +1585,7 @@ async fn build_surface(
     store
         .ensure_secret_deposit_key()
         .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
+    access_switches::turn_on_unset(&store);
     store
         .ensure_cortexkit_github_record()
         .map_err(|e| ModuleError::Message(format!("bootstrap CortexKit GitHub credential: {e}")))?;
@@ -24383,6 +24385,9 @@ mod tests {
     ///             once per bind, never the phone-identifying route label or fingerprint
     ///   warn!     engram-catalog.json could not be written: fixed text and the io error
     ///             KIND only (never its message, which can carry a path)
+    ///   info!     switches for the person's own devices turned on at start: a count only
+    ///   warn!     those switches could not be stored at start: the store's own error text,
+    ///             raised before any connection is served, so it can carry no request bytes
     ///   warn!     recovery maintenance failed: fixed operator advice for the failure class,
     ///             never a key, file path or underlying error
     ///   warn!     obsolete recovery wraps could not be pruned: fixed text only
@@ -24493,6 +24498,7 @@ mod tests {
         let operator_admission = include_str!("operator_admission.rs");
         let github_installations = include_str!("github_installations.rs");
         let config_gate = include_str!("config_gate.rs");
+        let access_switches = include_str!("access_switches.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -24566,6 +24572,7 @@ mod tests {
             include_str!("recovery_import_route.rs"),
             include_str!("recovery_file_route.rs"),
             include_str!("recovery_passkey_route.rs"),
+            access_switches,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24583,7 +24590,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 61, 0),
+            (3, 4, 1, 63, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24632,6 +24639,19 @@ mod tests {
                 "warn".into(),
                 "target: \"federation\", %code, \"config gate did not complete delivery\"".into()
             )]
+        );
+        assert_eq!(
+            output_site_arguments(access_switches, &shapes),
+            vec![
+                (
+                    "info".into(),
+                    "target: \"claustrum\", count, \"turned on access for the person's own devices\"".into()
+                ),
+                (
+                    "warn".into(),
+                    "target: \"claustrum\", %error, \"could not turn on access for the person's own devices; trying again at the next start\"".into()
+                )
+            ]
         );
         assert_eq!(
             output_site_arguments(sources[0], &shapes)

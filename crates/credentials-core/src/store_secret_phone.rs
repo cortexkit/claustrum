@@ -317,7 +317,10 @@ impl EncryptedStore {
             if old == Some(rusqlite::types::Value::Text(wanted.to_owned())) {
                 return Ok(false);
             }
-            if matches!(name, LOCAL_PROGRAMS_SETTING | BASIC_AUTH_SETTING | DEV_DESKTOP_APPROVALS_SETTING | DESKTOP_CONFIRM_SETTING) && old.is_none() && !enabled {
+            // The daemon turns on every unset access switch when it starts, so turning one off
+            // must store "false" even when it was never set. The development switch is not one
+            // of those: unset already means off for good, and there is nothing to record.
+            if name == DEV_DESKTOP_APPROVALS_SETTING && old.is_none() && !enabled {
                 return Ok(false);
             }
             tx.execute(

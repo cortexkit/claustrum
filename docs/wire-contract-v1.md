@@ -3188,10 +3188,9 @@ The canonical member id is `fed-computer:<fp>`, where `<fp>` is 32 lowercase hex
 (the first 16 bytes of SHA-256 of the member's Noise static public key). The matching route
 is `fed:<fp>:claustrum`. The vault's outbound client opens it as `reserved:claustrum`.
 Callosum must derive the forwarded harness from the authenticated computer peer, not request
-params. Both modules must be reserved in the supervisor configuration. Member mapping must
-remain off until the deployed supervisor guarantees that the forwarded harness comes
-unchanged from the authenticated opener, and callosum derives it from the authenticated
-computer peer rather than request params.
+params. Both modules must be reserved in the supervisor configuration, and the supervisor must
+pass the forwarded harness on unchanged from the authenticated opener. Member mapping relies on
+all of this, and it is on unless somebody turned it off ([Switch defaults](#switch-defaults)).
 
 On inbound `reserved:callosum` channels the live `federation.member_mapping` setting controls
 this mapping:
@@ -3235,8 +3234,9 @@ With the gate off, release-1 bearer-scoped reads remain possible even on a refus
 principal; that rollback boundary does not apply the access-token projection. Do not send
 handles or enrollment tokens to another vault.
 
-The phone setting defaults off and must stay off until Callosum derives `fed-phone:`
-or `fed-app:` from the authenticated peer on **every call**, never from request params.
+The phone setting relies on Callosum deriving `fed-phone:` or `fed-app:` from the
+authenticated peer on **every call**, never from request params. It is on unless somebody
+turned it off ([Switch defaults](#switch-defaults)).
 An unreadable member gate never enables approver mapping, even when the phone setting is on.
 
 ### Auth-mode HPKE and exact aad bytes
@@ -4302,8 +4302,26 @@ Examples show the unwrapped result; transport responses wrap it in `{"result": �
 `ck auth secret phone-gate on|off` sends `admin.secret_phone_gate_set {"v":2,"enabled":true|false}`
 through the admin-MAC route online or the leased offline applier. `status` reads the same
 persisted settings without changing them and prints `member mapping on|off|unreadable` and
-`phone setting on|off|unreadable`. An absent phone setting means off. A Direct caller without
-the MAC cannot change it. The phone setting never changes the member gate.
+`phone setting on|off|unreadable`. A Direct caller without the MAC cannot change it. The
+phone setting never changes the member gate.
+
+#### Switch defaults
+
+Six settings decide whether a person's own phone, desktop app and paired computers can use
+the vault: `federation.member_mapping`, `secret.phone_mapping`, `secret.desktop_confirm`,
+`secret.multi_host`, `secret.local_programs` and `secret.basic_auth`. Each one is on unless
+somebody turned it off.
+
+Every reader treats a missing row as off. At each start, before it serves a route, the daemon
+writes `"true"` for each of the six that has no row. It writes them all in one transaction,
+with one audit row for each: the op and payload hash of the operator's own change, and the
+actor `vault`. It never changes a row that exists, whether that says `"true"`, `"false"` or
+something unreadable. If the write fails, the vault still starts, those switches stay off, and
+the next start tries again. A tool that reads a store before its first start therefore reports
+off, and that is true at that moment.
+
+Turning one of the six off stores `"false"` and writes an audit row, even when the row was
+missing, so it stays off at every later start.
 
 Cells use these answers. Each refusal is exact: the frame type and the body never vary
 with the caller, the gates or the stored state.
@@ -5227,7 +5245,7 @@ API key: `{deposit_id, member_id, name, kind: "agent_api_key", host, path_prefix
 location, enc_b64url, ciphertext_b64url}`. `location` is mandatory:
 `authorization_bearer`, `authorization_basic:<user>`, `header:<name>`, `query:<name>`
 or `json_pointer:<pointer>`. Basic sign-in creation requires `secret.basic_auth`
-to be on; its grammar and reader-first gate are specified below.
+to be on; its grammar and creation gate are specified below.
 `path_prefix` is omitted for "every path".
 
 <!-- golden:deposit.request.api_key -->
@@ -6464,10 +6482,10 @@ material or its digest. Vault-global rows have no target.
 
 | Op | Actor | Target | Payload fields |
 |---|---|---|---|
-| `secret_phone_gate_set` | offline-cli or route-admin | none | enabled (`true`/`false`) |
-| `secret_multi_host_set` | offline-cli or route-admin | none | enabled (`true`/`false`) |
-| `secret_basic_auth_set` | offline-cli or route-admin | none | enabled (`true`/`false`) |
-| `secret_local_programs_set` | offline-cli or route-admin | none | enabled (`true`/`false`) |
+| `secret_phone_gate_set` | offline-cli, route-admin, or `vault` ([at start](#switch-defaults)) | none | enabled (`true`/`false`) |
+| `secret_multi_host_set` | offline-cli, route-admin, or `vault` ([at start](#switch-defaults)) | none | enabled (`true`/`false`) |
+| `secret_basic_auth_set` | offline-cli, route-admin, or `vault` ([at start](#switch-defaults)) | none | enabled (`true`/`false`) |
+| `secret_local_programs_set` | offline-cli, route-admin, or `vault` ([at start](#switch-defaults)) | none | enabled (`true`/`false`) |
 | `ssh_key_agent_allow` | offline-cli or route-admin | signing credential id | keyed fingerprint of the resulting enrollment JSON |
 | `ssh_key_agent_deny` | offline-cli or route-admin | signing credential id | keyed fingerprint of JSON `null` |
 | `secret_phone_register` | `fed-phone:<fp>` or `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, raw deposit_pub, raw approval_pub |
@@ -6683,8 +6701,8 @@ rotation re-seals opened body bytes unchanged without reading scope columns.
 #### Creation setting, precedence and persistence
 
 The `settings` key `secret.multi_host` stores `"true"` or `"false"`. A missing row
-means off; any other value or failed read is unreadable. Legacy creation never
-reads it. Off or unreadable refuses creation of an extended scope on deposit and
+reads as off until the daemon's next start writes one ([Switch defaults](#switch-defaults));
+any other value or failed read is unreadable. Legacy creation never reads it. Off or unreadable refuses creation of an extended scope on deposit and
 put with `secret_multi_host_disabled`: class **permanent**, form **result error**,
 body `{"error":{"code":"secret_multi_host_disabled","class":"permanent"}}`.
 It means creating a multi-host scope while `secret.multi_host` is off or
@@ -6788,10 +6806,10 @@ and the existing scope matcher. The vault stores and releases the token bytes
 unchanged. It never constructs an Authorization header: AFT constructs
 `Basic base64(user:token)` from the location and released key bytes.
 
-#### Reader-first creation gate
+#### Creation gate
 
-`secret.basic_auth` is off when missing. Only the exact stored text `true` is on;
-malformed values are unreadable and fail closed. While off or unreadable,
+`secret.basic_auth` is on unless somebody turned it off ([Switch defaults](#switch-defaults)).
+Only the exact stored text `true` is on; malformed values are unreadable and fail closed. While off or unreadable,
 `secret.deposit` and `ck auth secret put` refuse a new Basic sign-in secret with
 `secret_basic_auth_disabled`, class `permanent`, as a result error. The setting
 check and insert share one write transaction: refusal leaves no secret, tombstone
@@ -6802,10 +6820,10 @@ Basic sign-in secrets remain usable after the setting is turned off.
 `admin.secret_basic_auth_set {v: 2, enabled: boolean}` returns
 `{"basic_auth":boolean,"changed":boolean}`. A real setting change writes one
 `secret_basic_auth_set` audit row, no target, with payload `push_field("true")`
-or `push_field("false")`; repeated values, including missing-to-off, write none.
+or `push_field("false")`; repeating the stored value writes none.
 Status is read-only and prints `basic-auth setting on|off|unreadable`. The operator
-refusal names `ck auth secret basic-auth on` as the remedy. Keep this setting off
-until the user's phone can show the location as “Sign in as {user} with this token”.
+refusal names `ck auth secret basic-auth on` as the remedy. The phone shows this
+location as “Sign in as {user} with this token”.
 
 <!-- golden:basic_auth.disabled -->
 ```json
@@ -6862,7 +6880,8 @@ be available to the phone reader before the creation setting is enabled.
 
 ### Local programs and SSH userauth
 
-The local-program feature switch is off by default. Only AFT may use the local
+The switch `secret.local_programs` must be on, and it is unless somebody turned it off
+([Switch defaults](#switch-defaults)). Only AFT may use the local
 `secret.use` target or call the mutating `secret.ssh_sign` operation. Local targets
 are closed objects; sudo requires a nonempty `purpose`, both `expects` and
 `undoable`, and offers only `once`. The password is UTF-8, not base64:
@@ -12722,7 +12741,8 @@ Regenerate them through the real routes with `CK_EMIT_SECRET_VECTORS=1` and the
 
 ## Desktop-confirmed answers
 
-`secret.desktop_confirm` defaults to off. Change it with
+`secret.desktop_confirm` is on unless somebody turned it off
+([Switch defaults](#switch-defaults)). Change it with
 `ck auth secret desktop-confirm on|off|status`. A write is
 `admin.secret_desktop_confirm_set` with `{v:2, enabled:true|false}` on the existing
 authenticated admin path, audited as `secret_desktop_confirm_set`. Repeating the

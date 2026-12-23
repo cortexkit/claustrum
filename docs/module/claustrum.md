@@ -1,6 +1,6 @@
 # Credential Vault
 
-The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks your permission before a Fonso (your long-lived AI partner) can use a secret.
+The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks your permission before a Fonso (your long-lived AI partner) can use a secret. You answer in the Alfonso app on this computer or on a paired phone.
 
 ## What it does
 
@@ -8,7 +8,7 @@ The Credential Vault (module id `claustrum`) keeps your logins, API keys, browse
 - **Keeps logins working.** Only the vault refreshes OAuth tokens, and refresh tokens never leave it, so two tools can't race each other into a provider revoking the login.
 - **Gives each module only what you allow.** A module or plugin can use a credential only if a grant covers it, and each grant allows one action, such as reading a token or signing.
 - **Lets Fonsos use secrets without seeing them.** After you approve, the vault puts the password or API key into the Fonso's request.
-- **Shares logins with your paired computers**, without the refresh token leaving the vault that holds the login.
+- **Shares with your paired computers.** Logins are shared without the refresh token leaving the vault that holds the login. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
 
 Modules that use it:
 
@@ -42,6 +42,14 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; signing in again brings it back. `ck auth remove --id <id>` deletes it for good.
 
+**Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
+
+- `ck auth secret phone-gate off`: your phone can't approve requests or save secrets, and the Alfonso app on your other computers can't approve requests.
+- `ck auth secret desktop-confirm off`: the Alfonso app on this computer can't approve requests.
+- `ck auth federation mapping off`: your paired computers and your phone can't use this vault. Saved keys and secrets that were already copied stay where they are.
+
+What you turn off stays off, also after an update. Run the same command with `on` to turn it back on.
+
 ## Features
 
 - **Built-in sign-in** for Anthropic, OpenAI, xAI, Google, GitHub Copilot and more, plus many API-key and web-search providers, checking keys where the provider allows.
@@ -62,17 +70,22 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 
 **Who gets what.** Modules and plugins get only what a grant allows, and no grant implies another. Signing and encryption keys never leave the vault; modules ask it to sign or open instead. A refusal looks the same whether a credential doesn't exist or isn't granted, so it never reveals what you store. Changes need the master key, which `ck auth` uses for you, or your approval.
 
-**Approvals.** Fonso secrets are released only after you approve on your approving device; today that is a paired phone running the production app. New plugins and added access for a module or plugin also need your approval, at the terminal or on your approving device.
+**Approvals.** Fonso secrets are released only after you approve, in the Alfonso app on this computer or on a paired phone. Both ask you to verify it's you. New plugins and added access for a module or plugin also need your approval, at the terminal, in the Alfonso app or on your phone.
 
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
 
-**Shared logins.** A paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. API keys move only when you send one and the other computer accepts it.
+**What your paired computers get.** For a shared login, a paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:
+
+- For everything on this computer: set [`login_sharing`](#login_sharing) to `false`.
+- For saved keys and secrets only: set [`secrets_sync`](#secrets_sync) to `false`. Copies that already exist stay.
+- For one key or secret: mark it "this computer only", with `ck auth this-computer-only --id <id>`, or `ck auth secret this-computer-only --name <name>` for a Fonso secret. This deletes it from your other computers.
+- For one computer: turn off sharing the vault with it in Connected Devices.
 
 **Known limits:**
 
 - Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. The vault makes this detectable and revocable, not impossible.
 - Deleting the newest audit entries leaves a shorter log that still verifies.
-- Claude subscription logins are ended by Anthropic roughly every four weeks and must be signed in again.
+- Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
 - Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
 
@@ -136,5 +149,5 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
 - *The master key can't be found (exit code 4).* Unlock your keychain, keyring or Credential Manager, or check the key file's path and permissions. Never create a new master key: the store can't be read without the original.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
-- *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Check `ck auth remote list` there.
+- *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.
 - *The audit check fails.* A message about no key slot means the wrong key or vault, not tampering.

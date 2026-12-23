@@ -1901,8 +1901,9 @@ fn help_verb(verb: &str) -> String {
              \n\
              NOTES\n\
              self changes this vault's member id. The running daemon checks that the id\n\
-             belongs to this computer. mapping lets you turn member mapping on or off;\n\
-             it takes effect at once, without a restart.\n\
+             belongs to this computer. mapping lets your paired computers and phone use\n\
+             this vault. It is on unless you turn it off, and a change takes effect\n\
+             without a restart.\n\
              sharing status reads claustrum.jsonc without a daemon; edit that file to\n\
              change login_sharing. Run ck auth help federation sharing status for details."
         }

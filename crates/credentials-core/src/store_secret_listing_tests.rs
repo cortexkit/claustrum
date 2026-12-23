@@ -117,7 +117,7 @@ fn seed(store: &EncryptedStore, name: &str, scope: &SecretScope, material: &Secr
 fn use_reply(store: &EncryptedStore, call: &SecretUse, now: i64) -> Value {
     store
         .secret_use(call, || now)
-        .map_or_else(|e| e.body(), |o| o.reply)
+        .map_or_else(|e| e.error.body(), |o| o.reply)
 }
 
 fn seed_secret(store: &EncryptedStore, name: &str, incarnation: &str, login: bool) {

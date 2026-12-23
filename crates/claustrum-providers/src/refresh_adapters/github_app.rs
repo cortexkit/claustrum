@@ -169,6 +169,7 @@ pub struct GithubInstallationRepositories {
 struct GithubInstallationRepository {
     full_name: String,
     private: bool,
+    archived: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -800,7 +801,7 @@ fn present_repository_selection<'de, D: serde::Deserializer<'de>>(
     RepositorySelection::deserialize(deserializer).map(Some)
 }
 
-/// List repository names and visibility with a metadata-only token. The result
+/// List repository names, visibility and archive state with a metadata-only token. The result
 /// cannot carry an installation token or other token-exchange fields.
 pub async fn list_installation_repositories(
     record_id: &str,

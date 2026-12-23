@@ -786,7 +786,7 @@ async fn secret_flow_stamps_preserve_the_agent_closed_key_set_and_goldens() {
         let pending = sf_pending(&flow);
         assert_eq!(
             flow.use_secret(sender, &stamped),
-            json!({"error":{"code":"not_found", "class":"permanent"}})
+            json!({"error":{"code":"not_found", "class":"permanent", "reason":"no_fonso"}})
         );
         stamped["method"] = json!("GET");
         assert_eq!(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_secret::{
-    self, AskingScope, SecretError, SecretFlowUse, SecretMaterial, SecretScope, SecretSender,
-    SecretUseByTarget, UseTarget,
+    self, AskingScope, NotFoundReason, SecretError, SecretFlowUse, SecretMaterial, SecretScope,
+    SecretSender, SecretUseByTarget, SecretUseRefusal, UseTarget,
 };
 use crate::catalog::{AuthDescriptor, AuthScheme, ProviderCatalog, PROVIDER_CATALOG};
 use crate::secret::SecretBytes;
@@ -133,7 +133,10 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
             &by_target.with_name("absent".into()),
             || 3
         ),
-        Err(SecretError::NotFound)
+        Err(SecretUseRefusal {
+            error: SecretError::NotFound,
+            reason: Some(NotFoundReason::UnknownName)
+        })
     ));
     assert_eq!(row_state(&store, &old), (false, None));
     assert!(
@@ -163,7 +166,10 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
     *path = "/outside".into();
     assert!(matches!(
         store.fleet_agent_use(Some(MACHINE), stamp, &invalid, || 5),
-        Err(SecretError::NotFound)
+        Err(SecretUseRefusal {
+            error: SecretError::NotFound,
+            reason: Some(NotFoundReason::OtherDestination)
+        })
     ));
     assert_eq!(row_state(&store, &old), (false, Some(3)));
     assert_miss(run(&store, MACHINE, 5));

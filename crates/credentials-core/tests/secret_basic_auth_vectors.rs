@@ -178,7 +178,7 @@ impl Rig {
         } else {
             self.store.secret_use_by_target(&call(), || NOW)
         };
-        outcome.map_or_else(|e| e.body(), |o| o.reply)
+        outcome.map_or_else(|e| e.error.body(), |o| o.reply)
     }
     fn pin_incarnation(&self) {
         let (incarnation, blob): (String, Vec<u8>) = self

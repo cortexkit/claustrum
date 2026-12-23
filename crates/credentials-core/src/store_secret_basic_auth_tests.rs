@@ -23,7 +23,7 @@ fn basic_scope() -> SecretScope {
 fn selected_reply(store: &EncryptedStore, call: &SecretUseByTarget) -> Value {
     store
         .secret_use_by_target(call, || NOW)
-        .map_or_else(|e| e.body(), |o| o.reply)
+        .map_or_else(|e| e.error.body(), |o| o.reply)
 }
 
 #[test]

@@ -141,6 +141,59 @@ impl SecretError {
     }
 }
 
+/// Why an agent's `secret.use` was `not_found`, in words its sender may repeat to a
+/// person. Only the two agent senders are told, because they already know the name and
+/// target they asked for; every other caller keeps the bare `not_found`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotFoundReason {
+    /// The sender can use no saved secret with that name. A secret of a kind the sender
+    /// never receives and an unreadable record answer the same, so the sender does not
+    /// learn that either exists.
+    UnknownName,
+    /// The sender may receive the secret, but its approved destination does not cover
+    /// the target.
+    OtherDestination,
+    /// The stamp maps to no asking scope, or names no agent where the vault needs one.
+    NoFonso,
+}
+
+impl NotFoundReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownName => "unknown_name",
+            Self::OtherDestination => "other_destination",
+            Self::NoFonso => "no_fonso",
+        }
+    }
+}
+
+/// A refused agent `secret.use`. `reason` stays outside [`SecretError`] so that a caller
+/// must choose to send it: `error.body()` alone is the reply every other path gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecretUseRefusal {
+    pub error: SecretError,
+    /// Present only when `error` is [`SecretError::NotFound`].
+    pub reason: Option<NotFoundReason>,
+}
+
+impl SecretUseRefusal {
+    pub const fn not_found(reason: NotFoundReason) -> Self {
+        Self {
+            error: SecretError::NotFound,
+            reason: Some(reason),
+        }
+    }
+}
+
+impl From<SecretError> for SecretUseRefusal {
+    fn from(error: SecretError) -> Self {
+        Self {
+            error,
+            reason: None,
+        }
+    }
+}
+
 impl From<ValidationError> for SecretError {
     fn from(value: ValidationError) -> Self {
         match value {

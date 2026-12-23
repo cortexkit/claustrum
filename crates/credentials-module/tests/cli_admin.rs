@@ -10655,7 +10655,7 @@ fn a_put_secret_releases_to_an_agent_and_operator_revoke_removes_the_grant() {
     let store = open_leased_store(&vault.data_dir, &vault.key_path);
     let request = store
         .secret_use(&call, || 1)
-        .map_or_else(|e| e.body(), |o| o.reply);
+        .map_or_else(|e| e.error.body(), |o| o.reply);
     assert_eq!(request["status"], "approval_required", "{request}");
     drop(store);
     grant_permanently(&vault.data_dir, &vault.key_path, "ops-key");

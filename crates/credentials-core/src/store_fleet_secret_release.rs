@@ -26,7 +26,7 @@ impl EncryptedStore {
         stamp: VerifiedAgentStamp<'_>,
         call: &SecretUse,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_inner(
             machine,
             stamp,
@@ -44,7 +44,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUse,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_inner(
             Some(machine),
             stamp,
@@ -61,7 +61,7 @@ impl EncryptedStore {
         stamp: VerifiedAgentStamp<'_>,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_by_target_inner(machine, stamp, None, false, call, clock)
     }
 
@@ -72,7 +72,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_by_target_inner(
             Some(machine),
             stamp,
@@ -90,7 +90,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUse,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_inner(
             Some(machine),
             stamp,
@@ -108,7 +108,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         self.fleet_agent_use_by_target_inner(
             Some(machine),
             stamp,
@@ -127,7 +127,7 @@ impl EncryptedStore {
         fresh_card: bool,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         let mut unknown = false;
         let result = self.fleet_agent_use_inner(
             machine,
@@ -143,6 +143,7 @@ impl EncryptedStore {
         );
         if unknown {
             self.record_secret_use_refusal(call.sender, None, "unknown_name");
+            return result.map_err(|refusal| selection_refused(refusal.error));
         }
         result
     }
@@ -158,7 +159,7 @@ impl EncryptedStore {
             &Transaction<'_>,
         ) -> rusqlite::Result<Result<ResolvedAgentUse<'a>, SecretError>>,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretError> {
+    ) -> Result<FleetAgentUse, SecretUseRefusal> {
         if !self.secret_release_mode_is_fleet()? {
             return Ok(FleetAgentUse::ForwardedMode);
         }
@@ -168,7 +169,7 @@ impl EncryptedStore {
                 let records = FleetRecordTransaction::for_read(raw, self);
                 let resolved = match resolve(self, raw)? {
                     Ok(call) => call,
-                    Err(error) => return Ok(Err(error)),
+                    Err(error) => return Ok(Err(error.into())),
                 };
                 let call = resolved.call();
                 let now = clock();
@@ -178,10 +179,10 @@ impl EncryptedStore {
                         phone::local_programs_enabled(raw),
                         now,
                     ) {
-                        return Ok(Err(error));
+                        return Ok(Err(error.into()));
                     }
                     if local.is_ssh() {
-                        return Ok(Err(SecretError::InvalidParams));
+                        return Ok(Err(SecretError::InvalidParams.into()));
                     }
                 }
                 if call.sender == SecretSender::Basal {
@@ -192,13 +193,13 @@ impl EncryptedStore {
                             addressed: false,
                         },
                     ));
-                    return Ok(Err(SecretError::NotFound));
+                    return Ok(Err(SecretError::NotFound.into()));
                 }
                 let record = match self.check_secret_use(raw, call)? {
                     Ok(record) => record,
                     Err(refusal) => {
                         refused = Some((resolved, refusal));
-                        return Ok(Err(SecretError::NotFound));
+                        return Ok(Err(SecretError::NotFound.into()));
                     }
                 };
                 if let Some(machine) = machine {
@@ -262,11 +263,11 @@ impl EncryptedStore {
                                 }
                                 return Ok(Ok(FleetAgentUse::Released(outcome)));
                             }
-                            Err(error) => return Ok(Err(error)),
+                            Err(error) => return Ok(Err(error.into())),
                             Ok(None) => {}
                         }
                         if gated {
-                            return Ok(Err(SecretError::GrantRevocationsPending));
+                            return Ok(Err(SecretError::GrantRevocationsPending.into()));
                         }
                         for state in mismatched {
                             state.hold(&records)?;
@@ -281,11 +282,17 @@ impl EncryptedStore {
                             CardSubject::Secret(&record),
                             now,
                         )? {
-                            return Ok(Err(error));
+                            // The card producer finds nothing only when the call names no
+                            // agent to ask for.
+                            return Ok(Err(if error == SecretError::NotFound {
+                                SecretUseRefusal::not_found(NotFoundReason::NoFonso)
+                            } else {
+                                error.into()
+                            }));
                         }
                     } else {
                         if gated {
-                            return Ok(Err(SecretError::GrantRevocationsPending));
+                            return Ok(Err(SecretError::GrantRevocationsPending.into()));
                         }
                         for state in mismatched {
                             state.hold(&records)?;
@@ -299,8 +306,7 @@ impl EncryptedStore {
             })
             .map_err(|_| SecretError::StoreError)?;
         if let Some((resolved, refusal)) = refused {
-            let call = resolved.call();
-            return Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal));
+            return Err(self.explain_refusal(resolved.call(), refusal));
         }
         answer
     }

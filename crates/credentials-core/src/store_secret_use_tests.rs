@@ -79,7 +79,7 @@ fn grant(store: &EncryptedStore, id: &str, duration: &str, expiry: i64, created:
 fn use_reply(store: &EncryptedStore, call: &SecretUse, now: i64) -> Value {
     store
         .secret_use(call, || now)
-        .map_or_else(|e| e.body(), |o| o.reply)
+        .map_or_else(|e| e.error.body(), |o| o.reply)
 }
 
 #[test]

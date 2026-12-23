@@ -2209,7 +2209,10 @@ console.log('2 Node Ed25519 verification checks passed');
             assert_eq!(submit(&store, bytes, sig), reply);
             assert!(matches!(
                 store.secret_use(&sudo("apt upgrade"), || V2_NOW),
-                Err(SecretError::SecretLocalProgramsDisabled)
+                Err(agent_secret::SecretUseRefusal {
+                    error: SecretError::SecretLocalProgramsDisabled,
+                    reason: None
+                })
             ));
         }
 
@@ -2352,13 +2355,19 @@ console.log('2 Node Ed25519 verification checks passed');
             local.name = "key".into();
             assert!(matches!(
                 store.secret_use(&local, || V2_NOW),
-                Err(SecretError::NotFound)
+                Err(agent_secret::SecretUseRefusal {
+                    error: SecretError::NotFound,
+                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                })
             ));
             let mut https = v2_call();
             https.name = "sudo-pw".into();
             assert!(matches!(
                 store.secret_use(&https, || V2_NOW),
-                Err(SecretError::NotFound)
+                Err(agent_secret::SecretUseRefusal {
+                    error: SecretError::NotFound,
+                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                })
             ));
             assert!(agent_secret::validate_flow_methods(&sudo("apt").target, None).is_err());
             let approval = agent_secret::SecretFlowApproval {
@@ -3177,7 +3186,9 @@ console.log('2 Node Ed25519 verification checks passed');
             let result = if flow {
                 v2_flow_request_from(store, &flow_call(login), asker)
             } else {
-                store.secret_use_from(&call(login), asker, || V2_NOW)
+                store
+                    .secret_use_from(&call(login), asker, || V2_NOW)
+                    .map_err(|refusal| refusal.error)
             };
             let request = result.unwrap().reply;
             assert_eq!(request["status"], "approval_required");
@@ -3275,7 +3286,9 @@ console.log('2 Node Ed25519 verification checks passed');
                                 || V2_NOW,
                             )
                         } else {
-                            store.secret_use_from(&call(login), asker, || V2_NOW)
+                            store
+                                .secret_use_from(&call(login), asker, || V2_NOW)
+                                .map_err(|refusal| refusal.error)
                         }
                         .unwrap()
                         .reply;

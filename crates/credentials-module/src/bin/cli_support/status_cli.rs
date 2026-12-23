@@ -1149,9 +1149,9 @@ fn inventory_charge_provider_id(
 
 fn unknown_charge_basis_note_text(id: &str) -> String {
     format!(
-        "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet. \
-         If you pay per use: ck auth set-charge-basis --id {id} --basis metered_api. \
-         If a plan covers it: ck auth set-charge-basis --id {id} --basis subscription_included."
+        "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet.\n\
+         If you pay per use: ck auth set-charge-basis --id {id} --basis metered_api\n\
+         If a plan covers it: ck auth set-charge-basis --id {id} --basis subscription_included"
     )
 }
 
@@ -1948,9 +1948,9 @@ mod tests {
         assert_eq!(
             note_for(&status, "apikey:tavily:unknown").unwrap(),
             concat!(
-                "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet. ",
-                "If you pay per use: ck auth set-charge-basis --id apikey:tavily:unknown --basis metered_api. ",
-                "If a plan covers it: ck auth set-charge-basis --id apikey:tavily:unknown --basis subscription_included."
+                "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet.\n",
+                "If you pay per use: ck auth set-charge-basis --id apikey:tavily:unknown --basis metered_api\n",
+                "If a plan covers it: ck auth set-charge-basis --id apikey:tavily:unknown --basis subscription_included"
             )
         );
 

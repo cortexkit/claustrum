@@ -347,7 +347,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
         let refresh_supported = record.is_refreshable()
             && !record.is_long_lived()
             && registry.iter().any(|adapter| {
-                record.refresh_adapter.as_deref() == Some(adapter.name()) && adapter.can_refresh()
+                record.refresh_adapter.as_deref() == Some(adapter.name())
+                    && oauth.is_some_and(|oauth| adapter.can_refresh_credential(oauth))
             });
         let unsupported_configuration = !refresh_supported
             && oauth.is_some_and(|oauth| {

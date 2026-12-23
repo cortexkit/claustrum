@@ -97,7 +97,8 @@ struct RefreshResponseBody {
     #[serde(default)]
     refresh_token: Option<String>,
     /// Access-token lifetime in seconds from now.
-    expires_in: i64,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
 }
 
 /// The Anthropic refresh adapter.
@@ -175,8 +176,7 @@ impl RefreshAdapter for AnthropicAdapter {
 
         // Anthropic returns a relative expires_in (seconds); convert to an absolute
         // Unix-ms expiry so the stored credential carries a wall-clock deadline.
-        let expires_at_ms =
-            crate::oauth_login::relative_expiry_ms(now_ms(), Some(parsed.expires_in));
+        let expires_at_ms = crate::oauth_login::relative_expiry_ms(now_ms(), parsed.expires_in);
         // Reuse the existing refresh token if the provider did not rotate it (the
         // field is optional on the wire).
         let refresh_token = parsed

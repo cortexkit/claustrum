@@ -237,6 +237,7 @@ async fn chatgpt_login_detects_the_access_token_not_the_id_token() {
         &crate::oauth_login::Callback {
             code: "code".into(),
             state: "state".into(),
+            iss: None,
         },
         "state",
         "verifier",
@@ -274,6 +275,7 @@ async fn anthropic_login_detects_profile_with_the_minted_bearer() {
         &crate::oauth_login::Callback {
             code: "code".into(),
             state: "state".into(),
+            iss: None,
         },
         "state",
         "verifier",

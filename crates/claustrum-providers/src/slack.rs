@@ -144,6 +144,7 @@ struct Token {
     error: Option<String>,
     access_token: Option<String>,
     refresh_token: Option<String>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
     scope: Option<String>,
     user_id: Option<String>,

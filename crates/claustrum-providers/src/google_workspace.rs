@@ -112,9 +112,13 @@ pub(crate) async fn exchange(
     if !missing.is_empty() {
         return Err(Error::ScopeNotGranted(missing));
     }
-    if token.access_token.trim().is_empty() || granted.iter().any(|scope| !scope_allowed(scope)) {
+    if token.access_token.trim().is_empty() {
         return Err(Error::Provider);
     }
+    // `include_granted_scopes` makes Google add everything that the person's app was ever
+    // granted, also for uses that have nothing to do with the vault. Leave out the scopes
+    // that a sign-in may not request, because the next one requests what is stored here.
+    granted.retain(|scope| scope_allowed(scope));
     let authorization = format!("Bearer {}", token.access_token);
     let response = http
         .get(userinfo_endpoint, &[("Authorization", &authorization)])
@@ -154,6 +158,7 @@ pub(crate) async fn exchange(
 struct Token {
     access_token: String,
     refresh_token: Option<String>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
     scope: Option<String>,
 }
@@ -187,6 +192,73 @@ mod tests {
         let actual = crate::catalog::login_hosts(DEFAULT_ID, PROVIDER).unwrap();
         assert_eq!(actual.len(), 9);
         assert_eq!(actual.iter().copied().collect::<BTreeSet<_>>(), expected,);
+    }
+
+    /// The person's app was granted full mail access for something else, long ago.
+    #[tokio::test]
+    async fn workspace_sign_in_ignores_scopes_that_it_did_not_ask_for() {
+        use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
+
+        let calendar = format!("{GOOGLE_SCOPE_PREFIX}calendar.events");
+        let drive = format!("{GOOGLE_SCOPE_PREFIX}drive.readonly");
+        let reply = |body: serde_json::Value| {
+            Ok(HttpResponse {
+                status: 200,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let http = FixtureTransport::new(vec![
+            reply(serde_json::json!({
+                "access_token": "inert-access",
+                "refresh_token": "inert-refresh",
+                "expires_in": 3599,
+                "scope": format!(
+                    "openid {GOOGLE_EMAIL_SCOPE} https://mail.google.com/ {drive} {calendar}"
+                ),
+            })),
+            reply(serde_json::json!({
+                "sub": "1", "email": "person@example.test", "email_verified": true,
+            })),
+        ]);
+        let client = Some(("client".to_owned(), "secret".to_owned().into()));
+        let sign_in = SignIn::new(
+            Provider::Workspace,
+            client,
+            std::slice::from_ref(&calendar),
+            None,
+            None,
+        )
+        .unwrap();
+        let callback = Callback {
+            code: "code".into(),
+            state: "state".into(),
+            iss: None,
+        };
+        let record = sign_in
+            .exchange(
+                &http,
+                TOKEN_URL,
+                USERINFO_URL,
+                REDIRECT_URI,
+                &callback,
+                "state",
+                "verifier",
+                0,
+            )
+            .await
+            .unwrap();
+        let stored = record.oauth.unwrap().scopes;
+        assert_eq!(
+            stored,
+            [
+                calendar.as_str(),
+                drive.as_str(),
+                GOOGLE_EMAIL_SCOPE,
+                "openid"
+            ]
+        );
+        // Signing in again asks for the stored scopes, so all of them must be allowed.
+        assert!(Provider::Workspace.requested_scopes(&[], &stored).is_ok());
     }
 
     #[test]

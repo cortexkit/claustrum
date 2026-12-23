@@ -1248,6 +1248,7 @@ crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_039 mcp.supabase.c
 crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_040 api.supabase.com
 crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_041 api.supabase.com
 crates/claustrum-providers/src/refresh_adapters/mcp.rs INLINE_042 api.supabase.com
+crates/claustrum-providers/src/refresh_adapters/mcp/discovery.rs INLINE_001 www.dropbox.com
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs AS_ORIGIN server.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs AS_PATH identity.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs AS_ROOT identity.example.test
@@ -1266,6 +1267,9 @@ crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_01
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_013 identity.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_014 identity.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_015 server.example.test
+crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_016 honest.test
+crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_017 evil.test
+crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs INLINE_018 evil.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs ISSUER identity.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs MCP server.example.test
 crates/claustrum-providers/src/refresh_adapters/mcp/discovery_tests.rs PRM_PATH server.example.test
@@ -1284,6 +1288,8 @@ crates/claustrum-providers/src/refresh_adapters/meta/tests.rs INLINE_004 auth.me
 crates/claustrum-providers/src/refresh_adapters/openai.rs AUTHORIZE_URL auth.openai.com
 crates/claustrum-providers/src/refresh_adapters/openai.rs TOKEN_URL auth.openai.com
 crates/claustrum-providers/src/refresh_adapters/snowflake.rs TOKEN_URL_BASE {account}.snowflakecomputing.com
+crates/claustrum-providers/src/refresh_adapters/token_reply_tests.rs INLINE_001 mcp.notion.com
+crates/claustrum-providers/src/refresh_adapters/token_reply_tests.rs INLINE_002 mcp.notion.com
 crates/claustrum-providers/src/refresh_adapters/xai.rs AUTHORIZE_URL auth.x.ai
 crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_CODE_URL auth.x.ai
 crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_TOKEN_URL auth.x.ai

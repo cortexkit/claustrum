@@ -32,7 +32,8 @@
 //!   alongside `handles` and `refresh_intent`), and if you are reading this detail on
 //!   a store that was just restored, the answer is the epoch rather than a rival.
 //! - `Degraded` — the store serves, but ≥1 credential needs operator action because
-//!   it is `needs_reauth`, `corrupt`, has a token ending soon, or has an overdue refresh intent.
+//!   it is `needs_reauth`, `corrupt`, has a token ending soon, has an overdue refresh intent,
+//!   or couldn't be renewed for more than a day.
 //!   `retired` is intentionally excluded: it records
 //!   an operator decision, not an alarm. An expired token is a degraded DETAIL, never
 //!   `failing`: we must not let one credential needing re-auth trigger a daemon restart
@@ -138,6 +139,12 @@ pub struct VaultHealth {
     /// Intents that outlived the refresh budget and may need operator attention.
     pub overdue_intents: usize,
     pub overdue_intent_ids: Vec<String>,
+    /// Active logins whose renewal has failed for more than a day. The vault still tries,
+    /// so they aren't in `needs_reauth`.
+    pub failing_renewals: usize,
+    pub failing_renewal_ids: Vec<String>,
+    /// When the longest of these failures began.
+    pub renewals_failing_since_ms: Option<i64>,
     /// The sequence number of the newest audit entry, when the chain is non-empty.
     /// This is informational and never contributes to the health status.
     pub audit_seq: Option<i64>,
@@ -171,6 +178,9 @@ impl VaultHealth {
             open_intents: 0,
             overdue_intents: 0,
             overdue_intent_ids: Vec::new(),
+            failing_renewals: 0,
+            failing_renewal_ids: Vec::new(),
+            renewals_failing_since_ms: None,
             audit_seq: None,
             audit_tip_mac: None,
         }
@@ -209,11 +219,18 @@ impl VaultHealth {
         let cutoff = token_end_cutoff(now_ms);
         let mut ending_soon = Vec::new();
         for (id, meta) in metas {
-            accumulator.add_record(Some(id), meta.state);
-            if let Some(end) = meta
+            // An MCP login that can't be renewed needs a new sign-in once it has ended.
+            // Its server decides how long it lasts, so there is no warning in advance.
+            let end = meta
                 .token_ends_at_ms
-                .filter(|&end| meta.state == RecordState::Active && end <= cutoff)
-            {
+                .filter(|_| meta.state == RecordState::Active);
+            let mcp = meta.resource.is_some();
+            if mcp && end.is_some_and(|end| end <= now_ms) {
+                accumulator.add_record(Some(id), RecordState::NeedsReauth);
+                continue;
+            }
+            accumulator.add_record(Some(id), meta.state);
+            if let Some(end) = end.filter(|&end| !mcp && end <= cutoff) {
                 ending_soon.push((end, id));
             }
         }
@@ -272,6 +289,19 @@ impl HealthAccumulator {
         );
     }
 
+    /// `failing` starts with the renewal that has failed for the longest time.
+    pub(crate) fn add_failing_renewals(&mut self, failing: &[(String, i64)]) {
+        self.health.failing_renewals = failing.len();
+        self.health.renewals_failing_since_ms = failing.first().map(|(_, since)| *since);
+        for (id, _) in failing {
+            Self::sample(
+                &mut self.remaining_id_bytes,
+                &mut self.health.failing_renewal_ids,
+                id,
+            );
+        }
+    }
+
     /// Called in deadline order, after the existing id buckets have had their budget.
     pub(crate) fn add_token_end(&mut self, id: Option<&str>, ends_at_ms: i64, now_ms: i64) {
         self.health
@@ -322,6 +352,7 @@ impl HealthAccumulator {
             || health.corrupt > 0
             || health.overdue_intents > 0
             || health.token_ends_soon > 0
+            || health.failing_renewals > 0
         {
             VaultHealthStatus::Degraded
         } else {
@@ -395,6 +426,22 @@ mod tests {
         // And it NAMES which credential, so the alert is actionable in one read.
         assert_eq!(h.needs_reauth_ids, vec!["oauth:google".to_string()]);
         assert!(h.corrupt_ids.is_empty());
+    }
+
+    #[test]
+    fn an_mcp_login_without_renewal_needs_a_sign_in_when_it_has_ended_and_not_before() {
+        const END: i64 = 1_924_992_000_000;
+        let (id, mut row) = meta_id("oauth:mcp:mcp.example.test", RecordState::Active);
+        row.token_ends_at_ms = Some(END);
+        row.resource = Some("https://mcp.example.test/mcp".into());
+        let metas = [(id.clone(), row)];
+        let before = VaultHealth::summarize_at(&metas, 0, false, END - 1);
+        assert_eq!(before.status, VaultHealthStatus::Ok);
+        assert_eq!((before.active, before.token_ends_soon), (1, 0));
+        let ended = VaultHealth::summarize_at(&metas, 0, false, END);
+        assert_eq!(ended.status, VaultHealthStatus::Degraded);
+        assert_eq!((ended.active, ended.token_ends_soon), (0, 0));
+        assert_eq!(ended.needs_reauth_ids, [id]);
     }
 
     #[test]

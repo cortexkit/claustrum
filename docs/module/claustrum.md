@@ -89,6 +89,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 - Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. The vault makes this detectable and revocable, not impossible.
 - Deleting the newest audit entries leaves a shorter log that still verifies.
 - Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
+- Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
 - Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
 
@@ -142,7 +143,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 **Health.** `ck auth status` and the vault's health line show one of:
 
 - `ok`: the store is readable and every credential is working or signed out on purpose.
-- `degraded`: still serving, but a credential needs signing in again or can't be read, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
+- `degraded`: still serving, but a credential needs signing in again or can't be read, or a login couldn't be renewed for more than a day, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
 - `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.

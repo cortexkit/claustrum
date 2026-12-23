@@ -13,6 +13,11 @@ mod tests;
 const MAX_DISCOVERY_REDIRECTS: usize = 10;
 const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
 const AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
+/// Issuers that redeem codes on another site of their own, as `(issuer, token host)`.
+/// Only the server at an issuer's own address can publish metadata naming that issuer,
+/// so another server can't use one of these rows.
+const TOKEN_HOSTS_ON_ANOTHER_SITE: &[(&str, &str)] =
+    &[("https://www.dropbox.com", "api.dropboxapi.com")];
 
 /// Discovery failures carry only fixed messages, not request URLs or provider replies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +26,8 @@ pub enum DiscoveryError {
     RegistrationUnsupported,
     PkceUnsupported,
     InvalidMetadata,
+    /// The sign-in page or the token address belongs to another service than the issuer.
+    OtherService,
     Unavailable,
 }
 
@@ -30,7 +37,7 @@ impl DiscoveryError {
             Self::AddressRefused => "address_refused",
             Self::RegistrationUnsupported => "registration_unsupported",
             Self::PkceUnsupported => "pkce_unsupported",
-            Self::InvalidMetadata | Self::Unavailable => "discovery_failed",
+            Self::InvalidMetadata | Self::OtherService | Self::Unavailable => "discovery_failed",
         }
     }
 }
@@ -44,6 +51,7 @@ impl std::fmt::Display for DiscoveryError {
             }
             Self::PkceUnsupported => "MCP authorization server does not advertise PKCE S256",
             Self::InvalidMetadata => "MCP discovery returned invalid or mismatched metadata",
+            Self::OtherService => crate::oauth_login::OTHER_SERVICE_MESSAGE,
             Self::Unavailable => "MCP discovery request failed; try again",
         })
     }
@@ -141,12 +149,25 @@ struct AuthorizationServer {
     #[serde(default)]
     client_id_metadata_document_supported: bool,
     code_challenge_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 pub(super) struct AuthorizationEndpoints {
+    pub issuer: Issuer,
     pub authorize: String,
     pub token: String,
     pub scope: Option<String>,
+}
+
+/// Who a sign-in was started with. The callback is checked against it before the code
+/// is sent anywhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Issuer {
+    pub url: String,
+    /// The server says it names itself as `iss` in every callback (RFC 9207), so a
+    /// callback without it came from another server.
+    pub always_named: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,9 +249,23 @@ pub(super) async fn discover(
         (false, None) => return Err(DiscoveryError::RegistrationUnsupported),
     };
     let authorize_url = resource.endpoint(&metadata.authorization_endpoint)?;
-    resource.endpoint(&metadata.token_endpoint)?;
+    let token_url = resource.endpoint(&metadata.token_endpoint)?;
     if let ClientSelection::Dynamic(register) = &client {
         resource.endpoint(register)?;
+    }
+    // A hostile server can name another service's sign-in page and its own token address.
+    // The person then approves at the service they trust, and the code goes to the
+    // hostile server. A server that announces `iss` is caught at the callback; for any
+    // other, both addresses must belong to the issuer.
+    let iss_announced = metadata.authorization_response_iss_parameter_supported;
+    if !iss_announced
+        && !(same_site(&issuer_url, &authorize_url)
+            && (same_site(&issuer_url, &token_url)
+                || TOKEN_HOSTS_ON_ANOTHER_SITE
+                    .iter()
+                    .any(|&(owner, host)| owner == issuer && token_url.host_str() == Some(host))))
+    {
+        return Err(DiscoveryError::OtherService);
     }
     // The authorize URL may supply routing parameters, but must not supply a
     // second value for a parameter that binds this particular sign-in.
@@ -257,12 +292,52 @@ pub(super) async fn discover(
     }
     Ok((
         AuthorizationEndpoints {
+            issuer: Issuer {
+                url: issuer,
+                always_named: iss_announced,
+            },
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
             scope,
         },
         client,
     ))
+}
+
+/// Whether two addresses belong to the same service: the same host, or two hosts under
+/// one registrable name, such as `mcp.example.com` and `app.example.com`.
+fn same_site(a: &Url, b: &Url) -> bool {
+    match (a.host(), b.host()) {
+        (Some(Host::Domain(a)), Some(Host::Domain(b))) => {
+            a == b || registrable_name(a).is_some_and(|name| registrable_name(b) == Some(name))
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// The shortest ending of `host` that one customer can register: `example.co.uk` for
+/// `mcp.example.co.uk`. `None` when the whole host is such a shared ending itself.
+fn registrable_name(host: &str) -> Option<&str> {
+    let mut starts: Vec<_> = host.match_indices('.').map(|(dot, _)| dot + 1).collect();
+    starts.insert(0, 0);
+    starts
+        .into_iter()
+        .rev()
+        .map(|start| &host[start..])
+        .find(|name| !is_public_suffix(name))
+}
+
+/// Whether unrelated customers can register names directly under `name`, as under
+/// `co.uk` or `github.io`.
+///
+/// The vault carries one copy of the public suffix list, inside `aft-secret-rules`. That
+/// crate has no function for this question, but its scope parser refuses the host
+/// `*.<name>` exactly when `<name>` is on the list. Ask the parser instead of adding a
+/// second list that could disagree. The parser also refuses a name that isn't a valid
+/// host; that counts as shared, so such hosts only match themselves.
+fn is_public_suffix(name: &str) -> bool {
+    let rules = serde_json::json!({ "rules": [{ "host": format!("*.{name}") }] });
+    secret_rules::scope::SecretScope::parse_input("agent_api_key", &rules).is_err()
 }
 
 async fn well_known<T: DeserializeOwned>(

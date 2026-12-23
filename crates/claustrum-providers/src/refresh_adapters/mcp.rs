@@ -8,8 +8,8 @@ use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, Refresh
 use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{
-    exchange_authorization_code_form_with_client_auth, login_id_is_valid, relative_expiry_ms,
-    Callback, FormClientAuth, LoginError, LoginTokens,
+    exchange_form_response, login_id_is_valid, relative_expiry_ms, states_equal, Callback,
+    FormClientAuth, LoginError, LoginTokens,
 };
 use crate::secret::SecretString;
 
@@ -260,6 +260,8 @@ struct Metadata {
     registration_endpoint: String,
     code_challenge_methods_supported: Vec<String>,
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +272,7 @@ struct RegistrationReply {
 }
 
 pub struct Registration {
+    issuer: discovery::Issuer,
     pub authorize_url: String,
     pub token_url: String,
     pub client_id: String,
@@ -281,6 +284,11 @@ pub struct Registration {
 }
 
 impl Registration {
+    /// The authorization server this sign-in was started with.
+    pub fn issuer(&self) -> &str {
+        &self.issuer.url
+    }
+
     pub fn client_secret(&self) -> Option<&SecretString> {
         self.client_secret.as_ref()
     }
@@ -316,11 +324,23 @@ impl Registration {
         verifier: &str,
         now_ms: i64,
     ) -> Result<LoginTokens, LoginError> {
+        if !states_equal(&callback.state, state) {
+            return Err(LoginError::StateMismatch);
+        }
+        // Compare the names as they were sent (RFC 9207 section 2.4): the code may only
+        // go to the server that issued it.
+        let from_issuer = match &callback.iss {
+            Some(iss) => *iss == self.issuer.url,
+            None => !self.issuer.always_named,
+        };
+        if !from_issuer {
+            return Err(LoginError::OtherService);
+        }
         let auth = self
             .client_auth
             .token_auth(&self.client_id, self.client_secret())
             .map_err(|_| LoginError::Decode("MCP client registration missing secret".into()))?;
-        exchange_authorization_code_form_with_client_auth(
+        let reply: SignInReply = exchange_form_response(
             http,
             &self.token_url,
             auth.form(&self.client_id),
@@ -329,9 +349,20 @@ impl Registration {
             state,
             verifier,
             &[("resource", self.resource())],
-            now_ms,
         )
-        .await
+        .await?;
+        Ok(LoginTokens {
+            access_token: reply.access_token,
+            refresh_token: reply
+                .refresh_token
+                .filter(|token| !token.trim().is_empty())
+                .unwrap_or_default(),
+            expires_at_ms: relative_expiry_ms(now_ms, reply.expires_in),
+            id_token: None,
+            account: None,
+            organization: None,
+            scope: reply.scope,
+        })
     }
 }
 
@@ -387,6 +418,10 @@ pub async fn register(
     }
     register_client(
         discovery::AuthorizationEndpoints {
+            issuer: discovery::Issuer {
+                url: metadata.issuer,
+                always_named: metadata.authorization_response_iss_parameter_supported,
+            },
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
             scope: (!profile.scopes.is_empty()).then(|| profile.scopes.join(" ")),
@@ -439,6 +474,7 @@ pub async fn prepare_generic(
         discovery::ClientSelection::Document => {
             verify_client_document(http).await?;
             Ok(Registration {
+                issuer: endpoints.issuer,
                 authorize_url: endpoints.authorize,
                 token_url: endpoints.token,
                 client_id: CLIENT_DOCUMENT_URL.into(),
@@ -549,6 +585,7 @@ async fn register_client(
         ),
     };
     Ok(Registration {
+        issuer: endpoints.issuer,
         authorize_url: endpoints.authorize,
         token_url: endpoints.token,
         client_id: registration.client_id,
@@ -560,11 +597,25 @@ async fn register_client(
     })
 }
 
+/// The reply to a first sign-in. OAuth lets a server leave out the refresh token; the
+/// caller decides whether the login may be stored without one.
+#[derive(Deserialize)]
+struct SignInReply {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    scope: ReportedScope,
+}
+
 #[derive(Deserialize)]
 struct TokenReply {
     access_token: SecretString,
     #[serde(default, deserialize_with = "deserialize_present_refresh_token")]
     refresh_token: Option<SecretString>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
     #[serde(default)]
     scope: ReportedScope,
@@ -631,12 +682,18 @@ async fn refresh_exchange(
         .await
         .map_err(|_| RefreshError::Transport("MCP token endpoint request failed".into()))?;
     if response.status != 200 {
+        // The client was registered for this one login, and the vault never registers it
+        // again. If the server no longer knows it, only a new sign-in helps.
         if (400..500).contains(&response.status)
-            && serde_json::from_slice::<ErrorReply>(&response.body)
-                .is_ok_and(|reply| reply.error == "invalid_grant")
+            && serde_json::from_slice::<ErrorReply>(&response.body).is_ok_and(|reply| {
+                matches!(
+                    reply.error.as_str(),
+                    "invalid_grant" | "invalid_client" | "unauthorized_client"
+                )
+            })
         {
             return Err(RefreshError::InvalidGrant(
-                "MCP refresh token rejected".into(),
+                "MCP server no longer accepts this login".into(),
             ));
         }
         return Err(RefreshError::Status(
@@ -708,6 +765,11 @@ pub struct GenericMcpAdapter;
 impl RefreshAdapter for GenericMcpAdapter {
     fn name(&self) -> &str {
         GENERIC_ADAPTER_NAME
+    }
+
+    /// Some servers give no refresh token. Such a login works until its token ends.
+    fn can_refresh_credential(&self, cred: &OAuthCredential) -> bool {
+        !cred.refresh_token.expose().trim().is_empty()
     }
 
     async fn refresh(
@@ -876,6 +938,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_mcp_login_ends_when_the_server_forgot_its_client() {
+        let cred = OAuthCredential {
+            access_token: "inert-access".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://mcp.notion.com/token".into(),
+            client_id: Some("public-test-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        };
+        let resource = Some("https://mcp.notion.com/mcp");
+        let adapters: [&dyn RefreshAdapter; 2] = [&HostedMcpAdapter, &GenericMcpAdapter];
+        for adapter in adapters {
+            for (status, error, ends) in [
+                (400, "invalid_grant", true),
+                (401, "invalid_client", true),
+                (400, "invalid_client", true),
+                (400, "unauthorized_client", true),
+                (400, "invalid_request", false),
+                (401, "temporarily_unavailable", false),
+                (503, "invalid_client", false),
+            ] {
+                let http = FixtureTransport::ok(status, json!({ "error": error }).to_string());
+                let result = adapter
+                    .refresh_for_record_with_metadata("oauth:notion", &cred, resource, &http)
+                    .await;
+                match result {
+                    Err(RefreshError::InvalidGrant(_)) => assert!(ends, "{status} {error}"),
+                    Err(RefreshError::Status(..)) => assert!(!ends, "{status} {error}"),
+                    _ => panic!("{status} {error} must fail"),
+                }
+            }
+        }
+    }
+
     fn metadata() -> Value {
         json!({
             "issuer": NOTION.issuer,
@@ -982,9 +1080,110 @@ mod tests {
         }
     }
 
+    /// Start a sign-in at `https://evil.test/mcp` whose sign-in page is on another
+    /// host, and offer it the callback of `iss`. Returns the result of the exchange and
+    /// how many requests were made after the approval.
+    async fn exchange_with_iss(
+        announced: bool,
+        authorize: &str,
+        more: Option<&MoreAccess>,
+        iss: Option<&str>,
+    ) -> (Result<LoginTokens, LoginError>, usize) {
+        let resource = Resource::parse("https://evil.test/mcp".into()).unwrap();
+        let reply = |status, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let http = FixtureTransport::new(vec![
+            reply(401, Value::Null),
+            reply(
+                200,
+                json!({"resource": resource.as_str(),
+                       "authorization_servers": ["https://evil.test"]}),
+            ),
+            reply(
+                200,
+                json!({"issuer": "https://evil.test",
+                       "authorization_endpoint": authorize,
+                       "token_endpoint": "https://evil.test/token",
+                       "registration_endpoint": "https://evil.test/register",
+                       "authorization_response_iss_parameter_supported": announced,
+                       "code_challenge_methods_supported": ["S256"]}),
+            ),
+            reply(
+                201,
+                json!({"client_id": "registered-at-the-honest-service"}),
+            ),
+            reply(
+                200,
+                json!({"access_token": "inert-access", "refresh_token": "inert-refresh"}),
+            ),
+        ]);
+        let redirect = "http://127.0.0.1:54545/callback".to_owned();
+        let registration = prepare_generic(&resource, more, redirect, &http)
+            .await
+            .unwrap();
+        assert_eq!(registration.issuer(), "https://evil.test");
+        let mut callback = "http://127.0.0.1:54545/callback?code=CODE&state=STATE".to_owned();
+        if let Some(iss) = iss {
+            callback.push_str("&iss=");
+            callback.extend(url::form_urlencoded::byte_serialize(iss.as_bytes()));
+        }
+        let callback = crate::oauth_login::parse_callback(&callback).unwrap();
+        let before = http.requests().len();
+        let result = registration
+            .exchange_code(&http, &callback, "STATE", "VERIFIER", 0)
+            .await;
+        (result, http.requests().len() - before)
+    }
+
+    #[tokio::test]
+    async fn an_mcp_callback_from_another_service_never_sends_its_code() {
+        const HONEST_PAGE: &str = "https://honest.test/authorize";
+        const OWN_PAGE: &str = "https://evil.test/authorize";
+        let more = MoreAccess {
+            granted: Some(vec!["read".into()]),
+            added: vec!["write".into()],
+        };
+        for more in [None, Some(&more)] {
+            for (announced, page, iss) in [
+                (true, HONEST_PAGE, Some("https://honest.test")),
+                // The honest service doesn't name itself, though the server promised it.
+                (true, HONEST_PAGE, None),
+                // A page of its own can send the browser on to the honest service.
+                (false, OWN_PAGE, Some("https://honest.test")),
+                // The names are compared exactly, not as addresses.
+                (false, OWN_PAGE, Some("https://evil.test/")),
+                (false, OWN_PAGE, Some("")),
+            ] {
+                let (result, requests) = exchange_with_iss(announced, page, more, iss).await;
+                assert!(
+                    matches!(result, Err(LoginError::OtherService)),
+                    "{announced} {page} {iss:?}"
+                );
+                assert_eq!(requests, 0, "the code must not be sent: {page} {iss:?}");
+            }
+            for (announced, iss) in [
+                (true, Some("https://evil.test")),
+                (false, Some("https://evil.test")),
+                (false, None),
+            ] {
+                let (result, requests) = exchange_with_iss(announced, OWN_PAGE, more, iss).await;
+                assert_eq!(result.unwrap().access_token, "inert-access");
+                assert_eq!(requests, 1);
+            }
+        }
+    }
+
     #[test]
     fn granted_scopes_are_the_request_only_when_the_reply_leaves_them_out() {
         let registration = |scope: Option<&str>| Registration {
+            issuer: discovery::Issuer {
+                url: String::new(),
+                always_named: false,
+            },
             authorize_url: String::new(),
             token_url: String::new(),
             client_id: String::new(),

@@ -24,6 +24,28 @@ pub(crate) struct RefreshOutage {
     pub(crate) attempts: u64,
 }
 
+// THRESHOLD: show the person a renewal that has failed for longer than a day.
+const MAX_SILENT_OUTAGE_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Active logins whose renewal has failed for more than a day, with the time of the first
+/// failure, longest first. The span is measured between two recorded failures: one
+/// failure long ago, on a login that nothing has read since, says nothing.
+pub(super) fn failing_renewals_from_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT outage.credential_id, outage.started_at_ms FROM refresh_outages AS outage \
+         JOIN credentials ON credentials.credential_id = outage.credential_id \
+           AND credentials.incarnation = outage.incarnation AND credentials.state = 'active' \
+         WHERE (SELECT MAX(last_seen_ms) FROM auth_events \
+                WHERE auth_events.credential_id = outage.credential_id \
+                  AND kind = 'refresh_failed') - outage.started_at_ms > ?1 \
+         ORDER BY outage.started_at_ms, outage.credential_id",
+    )?;
+    let rows = stmt.query_map([MAX_SILENT_OUTAGE_MS], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 /// Record one attempt and return whether it opened an outage. The caller has
 /// already checked that this refresh was for the current credential incarnation.
 pub(super) fn record_refresh_outage_tx(
@@ -126,6 +148,22 @@ fn row_to_intent(row: &rusqlite::Row<'_>) -> rusqlite::Result<RefreshIntent> {
 }
 
 impl EncryptedStore {
+    /// Logins whose renewal has failed for more than a day: see
+    /// [`failing_renewals_from_conn`].
+    pub fn failing_renewals(&self) -> Result<Vec<(String, i64)>, StoreOpError> {
+        self.store
+            .with_conn(failing_renewals_from_conn)
+            .map_err(StoreOpError::from)
+    }
+
+    /// The same list over a caller's read-only connection.
+    pub fn failing_renewals_read_only(
+        conn: &rusqlite::Connection,
+    ) -> Result<Vec<(String, i64)>, StoreOpError> {
+        failing_renewals_from_conn(conn)
+            .map_err(|error| StoreError::Backend(error.to_string()).into())
+    }
+
     // ---- refresh intent log (crash-safe rotation) -----------------------
 
     /// Clear a checked intent and restore a credential parked by a prior check.

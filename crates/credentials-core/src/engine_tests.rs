@@ -1463,6 +1463,76 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
 }
 
 #[tokio::test]
+async fn a_renewal_failing_for_more_than_a_day_is_shown_until_it_succeeds() {
+    use crate::health::VaultHealthStatus;
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 2);
+    let id = "oauth:stub";
+    store.create(id, &stale_oauth_record()).unwrap();
+    let mut adapter = StubAdapter::new("stub");
+    adapter.fail = Some("transport");
+    let (failing, _) = engine(store, adapter);
+    assert_transport_failure(failing.get(id, None, false).await);
+    let started: i64 = failing
+        .store()
+        .with_raw_conn(|conn| {
+            conn.query_row("SELECT started_at_ms FROM refresh_outages", [], |row| {
+                row.get(0)
+            })
+        })
+        .unwrap();
+    // The span ends at the newest failure, not now: nothing may have read the login since.
+    let last_failure = |at: i64| {
+        failing
+            .store()
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE auth_events SET last_seen_ms = ?1 WHERE kind = 'refresh_failed'",
+                    [at],
+                )
+            })
+            .unwrap();
+    };
+    last_failure(started + DAY_MS);
+    assert!(failing.store().failing_renewals().unwrap().is_empty());
+    assert_eq!(
+        failing.store().health_snapshot().status,
+        VaultHealthStatus::Ok
+    );
+
+    last_failure(started + DAY_MS + 1);
+    assert_eq!(
+        failing.store().failing_renewals().unwrap(),
+        [(id.to_owned(), started)]
+    );
+    let health = failing.store().health_snapshot();
+    assert_eq!(health.status, VaultHealthStatus::Degraded);
+    assert_eq!((health.active, health.needs_reauth), (1, 0));
+    assert_eq!(health.failing_renewal_ids, [id]);
+    assert_eq!(health.renewals_failing_since_ms, Some(started));
+    let status = |store: &EncryptedStore| {
+        let op = crate::admin_ops::AdminOpBody::Status {
+            v: crate::admin_ops::ADMIN_OP_SCHEMA_V1,
+        };
+        let exempt = crate::admin_approval::ApprovalContext::Exempt;
+        crate::admin_ops::apply(store, op, "test", exempt).unwrap()["status"].clone()
+    };
+    assert_eq!(status(failing.store()), "degraded");
+    drop(failing);
+
+    let (recovered, _) = engine(open_store(&descriptor, 2), StubAdapter::new("stub"));
+    recovered.get(id, None, true).await.unwrap();
+    assert!(recovered.store().failing_renewals().unwrap().is_empty());
+    assert_eq!(
+        recovered.store().health_snapshot().status,
+        VaultHealthStatus::Ok
+    );
+    assert_eq!(status(recovered.store()), "ok");
+}
+
+#[tokio::test]
 async fn queued_gets_share_one_failed_refresh_but_a_later_get_retries() {
     let (_root, descriptor) = tmp_descriptor();
     let store = open_store(&descriptor, 2);
@@ -2649,6 +2719,118 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
         assert!(!served.refreshed_for_min_ttl);
         assert!(served.refresh_deferred_until_ms.is_none());
     }
+}
+
+#[tokio::test]
+async fn an_mcp_login_without_a_refresh_token_ends_with_its_token_or_at_a_401() {
+    use crate::store::RecordState;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 75);
+    let record = |expires_at_ms: Option<i64>| {
+        let mut record = stale_oauth_record();
+        record.refresh_adapter = Some("mcp".into());
+        record.resource = Some("https://mcp.example.test/mcp".into());
+        record.expires_at_ms = expires_at_ms;
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.expires_at_ms = expires_at_ms;
+        oauth.refresh_token = String::new().into();
+        record
+    };
+    let (fresh, ended, open) = ("oauth:mcp:fresh", "oauth:mcp:ended", "oauth:mcp:open");
+    store
+        .create(fresh, &record(Some(now_ms() + 3_600_000)))
+        .unwrap();
+    store.create(ended, &record(Some(now_ms()))).unwrap();
+    store.create(open, &record(None)).unwrap();
+    // The login that has ended needs a new sign-in before anything has read it.
+    let health = store.health_snapshot();
+    assert_eq!((health.active, health.needs_reauth), (2, 1));
+    assert_eq!(health.needs_reauth_ids, [ended]);
+    assert_eq!(health.token_ends_soon, 0);
+
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        crate::refresh_adapters::registered_refresh_adapters(Default::default()),
+        Arc::new(NoHttp),
+    )
+    .with_clock(clock_past_report_cooldown());
+    let needs_reauth = |result: Result<VaultRecord, EngineError>| {
+        matches!(result, Err(EngineError::Store(StoreOpError::NeedsReauth)))
+    };
+    assert!(eng.get(fresh, None, true).await.is_ok());
+    assert!(needs_reauth(eng.get(ended, None, false).await));
+    // Without a known end, only the server's refusal ends it.
+    assert!(eng.get(open, Some(i64::MAX), true).await.is_ok());
+    report_stale(eng.store(), open, 1);
+    assert!(needs_reauth(eng.get(open, None, false).await));
+    for (id, state) in [
+        (fresh, RecordState::Active),
+        (ended, RecordState::NeedsReauth),
+        (open, RecordState::NeedsReauth),
+    ] {
+        assert_eq!(eng.store().meta(id).unwrap().state, state, "{id}");
+    }
+}
+
+/// A program may ask for a fresh token at any time. That must not end a login which the
+/// provider still accepts, only because the vault can't renew it.
+#[tokio::test]
+async fn a_forced_read_never_ends_a_valid_login_that_cannot_be_renewed() {
+    use crate::store::RecordState;
+
+    let adapters = crate::refresh_adapters::registered_refresh_adapters(Default::default());
+    let names: Vec<_> = adapters
+        .iter()
+        .filter(|adapter| !adapter.can_refresh())
+        .map(|adapter| adapter.name().to_owned())
+        .collect();
+    assert_eq!(names, ["devin", "digitalocean"]);
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 74);
+    let record = |adapter: &str, expires_at_ms: i64| {
+        let mut record = stale_oauth_record();
+        record.refresh_adapter = Some(adapter.into());
+        record.expires_at_ms = Some(expires_at_ms);
+        record.oauth.as_mut().unwrap().expires_at_ms = Some(expires_at_ms);
+        record
+    };
+    let in_300_days = now_ms() + 300 * 24 * 3_600_000;
+    for name in &names {
+        store.create(name, &record(name, in_300_days)).unwrap();
+        store
+            .create(&format!("{name}:ended"), &record(name, now_ms()))
+            .unwrap();
+    }
+    let eng = RefreshEngine::new(Arc::new(store), adapters, Arc::new(NoHttp));
+    for name in &names {
+        for (min_ttl_ms, force_refresh) in [(None, true), (Some(i64::MAX), false)] {
+            let served = eng.get(name, min_ttl_ms, force_refresh).await.unwrap();
+            assert_eq!(served, record(name, in_300_days), "{name}");
+        }
+        let state = |id: &str| eng.store().meta(id).unwrap().state;
+        assert_eq!(state(name), RecordState::Active, "{name}");
+
+        // Once the token has ended, every program is told to sign in again.
+        let ended = format!("{name}:ended");
+        assert!(matches!(
+            eng.get(&ended, None, false).await,
+            Err(EngineError::Store(StoreOpError::NeedsReauth))
+        ));
+        assert_eq!(state(&ended), RecordState::NeedsReauth, "{name}");
+    }
+    let details: Vec<_> = eng
+        .store()
+        .recent_auth_events(10)
+        .unwrap()
+        .into_iter()
+        .map(|event| (event.kind, event.detail))
+        .collect();
+    let latched = (
+        "stale_nonrefreshable_latch".to_owned(),
+        Some("token_ended".to_owned()),
+    );
+    assert_eq!(details, [latched.clone(), latched]);
 }
 
 #[tokio::test]

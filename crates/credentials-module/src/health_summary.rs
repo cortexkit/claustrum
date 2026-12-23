@@ -16,7 +16,7 @@ pub(crate) fn command_id(id: &str) -> Option<&str> {
 /// `arg` must already be a shell-safe spelling of `id` for the caller's surface.
 pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
     use credentials_core::catalog::{API_KEY_PROVIDERS, LOGIN_PROVIDERS};
-    use credentials_core::refresh_adapters::snowflake;
+    use credentials_core::refresh_adapters::{mcp, snowflake};
 
     let provider = if id.starts_with("apikey:") {
         API_KEY_PROVIDERS
@@ -39,8 +39,14 @@ pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
             })?
             .key
     };
+    // The terminal needs the server's address too, and this line doesn't know it.
+    let resource = if provider == mcp::GENERIC_ADAPTER_NAME {
+        " --resource <server-url>"
+    } else {
+        ""
+    };
     Some(format!(
-        "ck auth login --provider {provider} --id {arg} --replace"
+        "ck auth login --provider {provider}{resource} --id {arg} --replace"
     ))
 }
 
@@ -166,6 +172,67 @@ fn health_action_count(n: usize, compact_counts: bool) -> String {
 }
 
 pub(crate) fn needs_action_summary(health: &VaultHealth) -> String {
+    let base = if health.needs_reauth > 0 || health.corrupt > 0 || health.token_ends_soon > 0 {
+        sign_in_summary(health)
+    } else {
+        String::new()
+    };
+    with_failing_renewals(base, health)
+}
+
+/// Name the logins whose renewal has failed for more than a day. Advice that is already
+/// there keeps its place at the end, with the one command that a reader can run.
+fn with_failing_renewals(base: String, health: &VaultHealth) -> String {
+    let Some(since) = health.renewals_failing_since_ms else {
+        return base;
+    };
+    let since = token_end_date_utc(since);
+    let (sentence, short, them) = match health.failing_renewals {
+        1 => (
+            format!("Renewals of 1 login have failed since {since}"),
+            "1 login can't be renewed.".to_owned(),
+            "it",
+        ),
+        count => (
+            format!("Renewals of {count} logins have failed, the first since {since}"),
+            format!("{count} logins can't be renewed."),
+            "one",
+        ),
+    };
+    let ids = &health.failing_renewal_ids;
+    let next = if base.is_empty() {
+        let command = ids.first().and_then(|id| health_login_command(id));
+        format!(
+            " If {them} stops working, sign in again: run `{}`",
+            command.as_deref().unwrap_or(HEALTH_LOGIN_TEMPLATE)
+        )
+    } else {
+        format!(" {base}")
+    };
+    for shown in (0..=ids.len().min(MAX_DOCTOR_HEALTH_IDS)).rev() {
+        let mut summary = sentence.clone();
+        append_health_ids(
+            &mut summary,
+            ids,
+            shown,
+            health.failing_renewals,
+            summary_id,
+        );
+        summary.push('.');
+        summary.push_str(&next);
+        if fits(&summary) {
+            return summary;
+        }
+    }
+    let summary = format!("{short}{next}");
+    match (fits(&summary), base.is_empty()) {
+        (true, _) => summary,
+        (false, true) => format!("{sentence}."),
+        (false, false) => base,
+    }
+}
+
+fn sign_in_summary(health: &VaultHealth) -> String {
     let render = |login_ids, corrupt_ids, command: &str, command_count, compact_counts| {
         let mut summary = String::new();
         if health.corrupt > 0 {
@@ -290,6 +357,40 @@ mod tests {
             }),
             ..VaultHealth::summarize(&[], 0, false)
         }
+    }
+
+    #[test]
+    fn a_renewal_failing_for_more_than_a_day_is_named_before_other_advice() {
+        let mut health = VaultHealth {
+            status: VaultHealthStatus::Degraded,
+            failing_renewals: 1,
+            failing_renewal_ids: vec!["oauth:xai:work".into()],
+            renewals_failing_since_ms: Some(1_924_992_000_000),
+            ..VaultHealth::summarize(&[], 0, false)
+        };
+        let command = "ck auth login --provider xai --id oauth:xai:work --replace";
+        assert_summary(
+            &health,
+            &format!("Renewals of 1 login have failed since 2031-01-01: oauth:xai:work. If it stops working, sign in again: run `{command}`"),
+            Some(command),
+        );
+
+        health.failing_renewals = 2;
+        health.failing_renewal_ids.push("oauth:notion".into());
+        health.needs_reauth = 1;
+        health.needs_reauth_ids = vec!["apikey:exa".into()];
+        let command = "ck auth login --provider exa --id apikey:exa --replace";
+        assert_summary(
+            &health,
+            &format!("2 logins can't be renewed. 1 login needs signing in again: apikey:exa. Signing in again usually fixes it: run `{command}`"),
+            Some(command),
+        );
+
+        // With too little room, the sign-in that is needed now stays.
+        health.needs_reauth_ids = vec![format!("apikey:exa:{}", "a".repeat(40))];
+        let advice = needs_action_summary(&health);
+        assert!(fits(&advice));
+        assert!(advice.contains("needs signing in again"), "{advice}");
     }
 
     fn assert_summary(health: &VaultHealth, expected: &str, span: Option<&str>) {

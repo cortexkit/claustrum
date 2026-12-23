@@ -81,10 +81,22 @@ fn run_pasted_browser(command: Command, authorize_url: &str, code: &str) -> std:
 }
 
 fn run_pasted_browser_mode(
-    mut command: Command,
+    command: Command,
     authorize_url: &str,
     code: &str,
     json: bool,
+) -> std::process::Output {
+    run_pasted_callback(command, authorize_url, json, |state| {
+        format!("{code}#{state}")
+    })
+}
+
+/// Paste whatever `callback` makes of the login's state.
+fn run_pasted_callback(
+    mut command: Command,
+    authorize_url: &str,
+    json: bool,
+    callback: impl FnOnce(&str) -> String,
 ) -> std::process::Output {
     let heading = format!("{authorize_url}?");
     let mut child = command
@@ -135,7 +147,7 @@ fn run_pasted_browser_mode(
     };
     // Login state uses the unescaped base64url alphabet. Keep the generated state so
     // the subprocess exercises the real callback check rather than a test bypass.
-    writeln!(child.stdin.take().unwrap(), "{code}#{state}").unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", callback(&state)).unwrap();
     let mut output = child.wait_with_output().unwrap();
     if json {
         output.stderr = reader.join().unwrap();
@@ -649,10 +661,13 @@ fn cli_hosted_mcp_sign_in_saves_public_and_confidential_profiles_without_printin
             ],
         };
         let vault = Vault::new(&case.name, &inputs);
-        let output = run_pasted_browser(
+        let output = run_pasted_callback(
             vault.login_command(&case, inputs.wall_ms),
             authorize_url,
-            "cli-inert-mcp-code-marker",
+            false,
+            |state| {
+                format!("http://127.0.0.1:54545/callback?code=cli-inert-mcp-code-marker&state={state}&iss={issuer}")
+            },
         );
         assert!(output.status.success(), "{provider}: ck-auth login failed");
         let stdout = String::from_utf8_lossy(&output.stdout);

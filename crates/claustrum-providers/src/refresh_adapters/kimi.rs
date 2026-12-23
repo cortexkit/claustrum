@@ -102,7 +102,7 @@ struct TokenResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
 }
 
@@ -223,6 +223,7 @@ impl RefreshAdapter for KimiAdapter {
             access_token: parsed.access_token.into(),
             refresh_token: parsed
                 .refresh_token
+                .filter(|token| !token.is_empty())
                 .map(Into::into)
                 .unwrap_or_else(|| cred.refresh_token.clone()),
             expires_at_ms,

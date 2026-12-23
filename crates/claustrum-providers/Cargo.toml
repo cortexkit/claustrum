@@ -12,6 +12,7 @@ test-support = []
 
 [dependencies]
 claustrum-model = { path = "../claustrum-model" }
+aft-secret-rules = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }

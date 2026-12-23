@@ -486,6 +486,13 @@ subscription also latches `needs_reauth`, but its `subscription_required` event 
 **repair the subscription first**; re-login alone cannot fix payment. A 429 or server
 outage is transient.
 
+**GitHub Copilot and Cursor.** A 401 to a renewal means that the login has ended: sign in
+again. GitHub also answers 403 when it slows an account down, so a 403 alone doesn't end a
+login; the vault tries again at the next read. If GitHub's 403 says that the account has no
+Copilot subscription, the login latches `needs_reauth` with a `subscription_required`
+event: repair the subscription, then sign in again. If an older version of the vault latched
+one of these logins because of a 403, `ck auth reactivate --id <id>` brings it back.
+
 **Google Workspace MCP.** In Google's Workspace MCP setup instructions, choose
 **Personal** mode and create **your own Desktop app** OAuth client. This is
 separate from the public Gemini and Antigravity clients. Sign in once per Google
@@ -1177,12 +1184,21 @@ refresh token, sign in again with `--replace`.
 picker, or run `ck auth login --provider mcp --resource <server-url>`. Use the
 full server URL, including its path. HTTPS is supported on public and private
 networks; plain HTTP is only for a server and endpoints on loopback. The server
-must advertise dynamic public client registration and PKCE S256. If another
-server on the same host already uses the default id, pass a different id such
-as `--id oauth:mcp:work`. To sign in again to the same server under the same id,
+must advertise PKCE S256. It must also let the vault present itself: either it accepts
+the address of CortexKit's public client file as the client id
+(`client_id_metadata_document_supported`), or it registers public clients on request
+(`registration_endpoint`). If another server on the same host already uses the default id, pass a
+different id such as `--id oauth:mcp:work`. To sign in again to the same server under the same id,
 pass `--replace` and the original URL. `ck auth list --json` shows the exact URL
 as `resource` for both generic and built-in MCP logins. Service Connections uses
 that value to match the server, not just its host.
+
+If you read "The sign-in page belongs to another service than the server you entered.
+Nothing was sent.", the server tried to use another service's sign-in page. A hostile
+server does this to get into your account at that service. The vault has sent it nothing.
+Check the server's address, and don't use the server if you don't know who runs it. If you
+do know them, tell them that their sign-in page must be on their own site, or that their
+server must name itself in the reply (`iss`, RFC 9207).
 
 When the server refuses a tool because a permission is missing, add it to the same
 sign-in. Repeat `--scope` for each permission the server named:
@@ -1199,6 +1215,13 @@ permission that the old one had, `ck auth` prints which ones, exits with
 missing, the sign-in is saved. Without `--scope`, a repeated sign-in may end with fewer
 permissions. This works while the CortexKit service is running. `--scope` isn't
 available for the built-in connectors above, which request fixed permissions.
+
+Some servers give no way to renew a login. It then works until its token ends, which may
+be after an hour or a day; `ck auth list` shows the date when the server names one.
+After that, sign in again with `--replace`.
+
+If a server no longer knows the client that it registered for your login, for example
+because it was set up anew, the login can't be renewed any more and needs a new sign-in.
 
 ---
 
@@ -1989,8 +2012,14 @@ from a key kept locally, or if the verified peers disagree.
 | status | meaning | what to do |
 |--------|---------|------------|
 | `ok` | store readable, lease held, no credential needs action | — |
-| `degraded` | serving, but a credential needs re-authentication, is corrupt, or has a token ending soon | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
+| `degraded` | serving, but a credential needs re-authentication, is corrupt, has a token ending soon, or couldn't be renewed for more than a day | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
 | `failing` | the store is unreadable, **or** this daemon lost write authority to a newer instance, **or** its background health refresher stalled | check disk and lease; a stalled refresher means restart the module |
+
+If a login couldn't be renewed for more than a day, `ck auth status` names it after
+`renewals failing for more than a day:`, with the time of the first failure. The vault
+keeps trying, and the line goes away when a renewal succeeds. The service may be down, or
+this computer may be offline. If the service works and programs still can't use the login,
+sign in again with `--replace`; `ck auth events` shows the errors.
 
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.
@@ -2395,7 +2424,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | Value | Meaning |
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
-| `stale_nonrefreshable_latch` | A stale report on a non-refreshable credential was latched as `needs_reauth`. |
+| `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report, or, with the detail `token_ended`, because its token reached its known end. |
 | `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. |
 | `consumer_report_latch` | A consumer report immediately latched a non-refreshable credential. |
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |

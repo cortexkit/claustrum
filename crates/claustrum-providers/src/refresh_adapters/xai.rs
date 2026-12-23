@@ -86,7 +86,7 @@ struct RefreshResponseBody {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
 }
 
@@ -157,6 +157,7 @@ impl RefreshAdapter for XaiAdapter {
                     });
                 let refresh_token = parsed
                     .refresh_token
+                    .filter(|token| !token.is_empty())
                     .unwrap_or_else(|| cred.refresh_token.expose().to_string());
                 Ok(RefreshedTokens {
                     access_token: parsed.access_token.into(),

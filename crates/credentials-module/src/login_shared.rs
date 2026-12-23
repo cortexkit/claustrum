@@ -919,7 +919,11 @@ pub(crate) async fn exchange_code_with_pkce(
             let tokens = registration
                 .exchange_code(http, callback, state, verifier, now_ms)
                 .await?;
-            if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
+            // The built-in connectors all give a refresh token. Any other server may leave
+            // it out, and then the login lasts until its access token ends.
+            let refresh_token_missing = tokens.refresh_token.is_empty()
+                && !matches!(wire.exchange, ExchangeWire::GenericMcp);
+            if tokens.access_token.trim().is_empty() || refresh_token_missing {
                 return Err(LoginError::Decode(
                     "MCP sign-in did not return usable tokens".into(),
                 ));
@@ -1220,6 +1224,7 @@ fn wire_oauth_record(
     if matches!(wire.exchange, ExchangeWire::GenericMcp) {
         record.resource = registration.map(|reg| reg.resource().to_owned());
     }
+    record.issuer = registration.map(|reg| reg.issuer().to_owned());
     record.granted_scopes = granted_scopes;
     record
 }

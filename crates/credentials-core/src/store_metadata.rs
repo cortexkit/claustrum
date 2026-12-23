@@ -28,20 +28,31 @@ impl EncryptedStore {
                     let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
                 }
             }
+            // Optional too: an older store has no table of failing renewals.
+            if let Ok(failing) = super::refresh::failing_renewals_from_conn(&tx) {
+                summary.add_failing_renewals(&failing);
+            }
             let schema = read_schema_version(&tx)?;
             let install_pending = super::github_app_store::install_pending_column(schema);
+            // An MCP login that can't be renewed and has ended needs a new sign-in, even if
+            // no program has read it since.
+            let (resource, token_end) = (mcp_resource_column(schema), token_ends_at_column(schema));
             let mut stmt = tx.prepare(&format!(
                 "SELECT CASE WHEN state <> 'active' AND length(CAST(credential_id AS BLOB)) <= ?1 \
-                  THEN credential_id END, state FROM credentials WHERE {install_pending} = 0 ORDER BY credential_id",
+                  THEN credential_id END, state FROM (SELECT credential_id, \
+                    CASE WHEN state = 'active' AND {resource} IS NOT NULL AND {token_end} <= ?2 \
+                    THEN 'needs_reauth' ELSE state END AS state \
+                  FROM credentials WHERE {install_pending} = 0) ORDER BY credential_id",
             ))?;
-            let mut rows = stmt.query([super::sql_i64(MAX_LISTED_ID_BYTES)?])?;
+            let mut rows =
+                stmt.query(rusqlite::params![super::sql_i64(MAX_LISTED_ID_BYTES)?, now])?;
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
                 let state: String = row.get(1)?;
                 summary.add_record(id.as_deref(), RecordState::from_str(&state));
             }
             if schema >= TOKEN_END_SCHEMA_VERSION {
-                collect_ending_tokens(&tx, now, &mut summary)?;
+                collect_ending_tokens(&tx, schema, now, &mut summary)?;
             }
             Ok(summary.finish(self.is_fenced_out()))
         });
@@ -58,17 +69,22 @@ impl EncryptedStore {
     }
 }
 
+/// Collect the Claude tokens that end soon. An MCP server decides how long its tokens
+/// last, often only hours, so a warning in advance would always be on.
 fn collect_ending_tokens(
     conn: &rusqlite::Connection,
+    schema: u32,
     now_ms: i64,
     summary: &mut crate::health::HealthAccumulator,
 ) -> rusqlite::Result<()> {
     use crate::health::{token_end_cutoff, MAX_LISTED_ID_BYTES};
 
-    let token_end = token_ends_at_column(TOKEN_END_SCHEMA_VERSION);
+    let token_end = token_ends_at_column(schema);
+    let resource = mcp_resource_column(schema);
     let mut stmt = conn.prepare(&format!(
         "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= ?2 THEN credential_id END, ends_at_ms \
-         FROM (SELECT credential_id, {token_end} AS ends_at_ms FROM credentials WHERE state = 'active') \
+         FROM (SELECT credential_id, {token_end} AS ends_at_ms FROM credentials \
+               WHERE state = 'active' AND {resource} IS NULL) \
          WHERE ends_at_ms <= ?1 ORDER BY ends_at_ms, credential_id"
     ))?;
     let mut rows = stmt.query(rusqlite::params![
@@ -281,7 +297,10 @@ pub(super) fn write_token_end_tx(
     id: &str,
     sealed: &VaultRecord,
 ) -> rusqlite::Result<()> {
-    if let Some(ends_at_ms) = sealed.expires_at_ms.filter(|_| sealed.is_long_lived()) {
+    if let Some(ends_at_ms) = sealed
+        .expires_at_ms
+        .filter(|_| sealed.ends_without_renewal())
+    {
         if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
             tx.execute(
                 "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \

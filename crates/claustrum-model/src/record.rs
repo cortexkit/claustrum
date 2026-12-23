@@ -424,6 +424,11 @@ pub struct VaultRecord {
     /// sealed record, never from the inventory projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
+    /// The authorization server that an MCP sign-in was made with. Refresh doesn't need
+    /// it, and every new sign-in discovers it again. `None` for every sign-in sealed
+    /// before this field existed; older decoders drop it when they reseal the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
     /// The scopes an MCP server granted, sorted and without duplicates. `None` when
     /// they are unknown, as for every sign-in sealed before this field existed.
     /// `oauth.scopes` of such a sign-in is only what was requested. Older decoders
@@ -619,6 +624,7 @@ impl VaultRecord {
             refresh_adapter: Some(refresh_adapter),
             oauth: Some(oauth),
             resource: None,
+            issuer: None,
             granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
@@ -680,6 +686,7 @@ impl VaultRecord {
             refresh_adapter: None,
             oauth: None,
             resource: None,
+            issuer: None,
             granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
@@ -716,6 +723,20 @@ impl VaultRecord {
                 .oauth
                 .as_ref()
                 .is_some_and(|oauth| oauth.refresh_token.expose().is_empty())
+    }
+
+    /// A login that the vault can't renew and whose end is known: a 1-year Claude token,
+    /// or an MCP login whose server gave no refresh token. The person has to sign in
+    /// again when it ends.
+    pub fn ends_without_renewal(&self) -> bool {
+        self.is_long_lived()
+            || (self.kind == CredentialKind::Oauth
+                && self.refresh_adapter.as_deref() == Some("mcp")
+                && self.expires_at_ms.is_some()
+                && self
+                    .oauth
+                    .as_ref()
+                    .is_some_and(|oauth| oauth.refresh_token.expose().trim().is_empty()))
     }
 
     /// Serialize the record body to the bytes that get encrypted. JSON is used for
@@ -922,6 +943,7 @@ mod tests {
             VaultRecord::new_oauth("opencode", "anthropic", oauth, b"payload".to_vec());
         assert!(long_lived.is_long_lived());
         assert!(long_lived.is_refreshable(), "still eligible for federation");
+        assert!(long_lived.ends_without_renewal());
 
         let other_records = [
             VaultRecord {
@@ -947,6 +969,25 @@ mod tests {
         ];
         for record in other_records {
             assert!(!record.is_long_lived(), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn an_mcp_login_ends_without_renewal_only_without_a_refresh_token_and_with_an_end() {
+        for (adapter, refresh_token, end, expected) in [
+            ("mcp", "", Some(123), true),
+            ("mcp", "", None, false),
+            ("mcp", "r", Some(123), false),
+            ("openai", "", Some(123), false),
+        ] {
+            let oauth = OAuthCredential {
+                refresh_token: refresh_token.to_owned().into(),
+                expires_at_ms: end,
+                ..oauth_cred()
+            };
+            let record = VaultRecord::new_oauth("login", adapter, oauth, b"payload".to_vec());
+            assert_eq!(record.ends_without_renewal(), expected, "{adapter} {end:?}");
+            assert!(!record.is_long_lived());
         }
     }
 

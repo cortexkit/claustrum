@@ -76,6 +76,8 @@ pub fn registered_refresh_adapters(
 pub mod fixture;
 #[cfg(test)]
 mod oauth_import_tests;
+#[cfg(test)]
+mod token_reply_tests;
 
 /// The result of a successful token refresh: the new tokens to commit. The
 /// provider may or may not rotate the refresh token (RFC 9700 providers do); the
@@ -447,7 +449,7 @@ pub trait RefreshAdapter: Send + Sync {
     /// Whether this credential supports an exchange with this adapter.
     /// Some providers issue both rotating and non-rotating access tokens.
     fn can_refresh_credential(&self, _credential: &OAuthCredential) -> bool {
-        true
+        self.can_refresh()
     }
 
     /// Exchange the credential's refresh token for new tokens. ROTATES — never

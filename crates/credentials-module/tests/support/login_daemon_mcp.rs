@@ -208,15 +208,26 @@ async fn sign_in(rig: &Rig, start_params: Value, credential_id: &str) -> reqwest
 }
 
 async fn finish_sign_in(rig: &Rig, start: Value, credential_id: &str) -> reqwest::Url {
+    finish_sign_in_from(rig, start, credential_id, None).await
+}
+
+/// Finish with a callback that carries the authorization server's own address as `iss`.
+async fn finish_sign_in_from(
+    rig: &Rig,
+    start: Value,
+    credential_id: &str,
+    iss: Option<&str>,
+) -> reqwest::Url {
     assert_eq!(start["mode"], "loopback");
     let authorize = reqwest::Url::parse(start["url"].as_str().unwrap()).unwrap();
     let session = id(&start);
     let port = browser_port(rig, session);
     let mut watch = watch_waiting(rig, session, 41).await;
+    let iss = iss.map_or_else(String::new, |iss| format!("&iss={iss}"));
     let reply = browser_callback(
         port,
         "/callback",
-        &format!("code=mcp-test-code&state={}", browser_state(&start)),
+        &format!("code=mcp-test-code&state={}{iss}", browser_state(&start)),
     )
     .await;
     assert!(reply.starts_with("HTTP/1.1 200"));
@@ -288,6 +299,7 @@ async fn generic_mcp_document_start_and_refresh_use_the_public_document_client()
     finish_sign_in(&rig, start, credential_id).await;
     let record = rig.store.get(credential_id).unwrap();
     assert_eq!(record.resource.as_deref(), Some(DOCUMENT_RESOURCE));
+    assert_eq!(record.issuer.as_deref(), Some(DOCUMENT_ISSUER));
     let oauth = record.oauth.unwrap();
     assert_eq!(oauth.client_id.as_deref(), Some(CLIENT_DOCUMENT_URL));
     assert!(oauth.client_secret.is_none());
@@ -332,6 +344,168 @@ async fn generic_mcp_document_start_and_refresh_use_the_public_document_client()
     let refresh = params(&requests[5].body);
     assert_eq!(refresh["grant_type"], "refresh_token");
     assert_eq!(refresh["refresh_token"], refresh_token);
+}
+
+/// OAuth lets a server leave out the refresh token. The login then works until its token
+/// ends, and asking for a fresh one doesn't end it earlier.
+#[tokio::test]
+async fn generic_mcp_sign_in_without_a_refresh_token_lasts_until_its_token_ends() {
+    let credential_id = "oauth:mcp:mcp.example.test";
+    for (refresh_token, expires_in) in [
+        (None, Some(json!(3600))),
+        (Some(""), Some(json!("3600"))),
+        (None, None),
+    ] {
+        let mut reply = json!({"access_token": "fixture-access"});
+        if let Some(refresh_token) = refresh_token {
+            reply["refresh_token"] = json!(refresh_token);
+        }
+        if let Some(expires_in) = &expires_in {
+            reply["expires_in"] = expires_in.clone();
+        }
+        let http =
+            document_transport([Ok(client_document_reply()), Ok(provider_reply(200, reply))]);
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        sign_in(
+            &rig,
+            json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+            credential_id,
+        )
+        .await;
+        let engine = RefreshEngine::new(
+            rig.store.clone(),
+            registered_refresh_adapters(Default::default()),
+            http.clone(),
+        );
+        let served = engine.get(credential_id, None, true).await.unwrap();
+        assert_eq!(served.payload.expose(), b"fixture-access");
+        let oauth = served.oauth.unwrap();
+        assert!(oauth.refresh_token.expose().is_empty());
+        assert_eq!(oauth.expires_at_ms.is_some(), expires_in.is_some());
+        let meta = rig.store.meta(credential_id).unwrap();
+        assert_eq!(meta.state, credentials_core::store::RecordState::Active);
+        assert_eq!(meta.token_ends_at_ms, oauth.expires_at_ms);
+        assert_eq!(
+            http.requests().len(),
+            5,
+            "nothing was asked for a new token"
+        );
+    }
+}
+
+/// The built-in connectors promise a login that renews itself.
+#[tokio::test]
+async fn hosted_mcp_sign_in_still_needs_a_refresh_token() {
+    let [metadata, registration, _] = sign_in_replies("https://mcp.notion.com", "client", "");
+    let token = provider_reply(200, json!({"access_token": "inert", "expires_in": 3600}));
+    let http = Arc::new(FixtureTransport::new(
+        [metadata, registration, token].map(Ok).into(),
+    ));
+    let rig = rig(TestHooks {
+        transport: Some(http),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"notion", "replace":false}),
+    )
+    .await;
+    let session = id(&start);
+    let mut watch = watch_waiting(&rig, session, 43).await;
+    browser_callback(
+        browser_port(&rig, session),
+        "/callback",
+        &format!("code=mcp-test-code&state={}", browser_state(&start)),
+    )
+    .await;
+    watch_event(
+        &mut watch,
+        43,
+        json!({"event": "failed", "reason": "provider_error"}),
+    )
+    .await;
+    assert!(rig.store.get("oauth:notion").is_err());
+}
+
+/// The page the person approved on belongs to another service. The vault must neither
+/// send that service's code to the server nor store anything.
+#[tokio::test]
+async fn generic_mcp_callback_naming_another_service_ends_the_session_without_an_exchange() {
+    let http = document_transport([Ok(client_document_reply())]);
+    let rig = rig(TestHooks {
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+    )
+    .await;
+    let session = id(&start);
+    let mut watch = watch_waiting(&rig, session, 42).await;
+    browser_callback(
+        browser_port(&rig, session),
+        "/callback",
+        &format!(
+            "code=mcp-test-code&state={}&iss=https%3A%2F%2Fhonest.test",
+            browser_state(&start)
+        ),
+    )
+    .await;
+    watch_event(
+        &mut watch,
+        42,
+        json!({"event": "failed", "reason": "callback_invalid"}),
+    )
+    .await;
+    watch_end(&mut watch, 42).await;
+    assert_eq!(http.requests().len(), 4, "only discovery and the document");
+    assert!(rig.store.get("oauth:mcp:mcp.example.test").is_err());
+}
+
+#[tokio::test]
+async fn generic_mcp_start_refuses_a_sign_in_page_of_another_service() {
+    let [probe, resource, _] = document_discovery_replies(DOCUMENT_RESOURCE, DOCUMENT_ISSUER, true);
+    let metadata = json!({
+        "issuer": DOCUMENT_ISSUER,
+        "authorization_endpoint": "https://honest.test/authorize",
+        "token_endpoint": format!("{DOCUMENT_ISSUER}/token"),
+        "registration_endpoint": format!("{DOCUMENT_ISSUER}/register"),
+        "code_challenge_methods_supported": ["S256"],
+    });
+    let http = Arc::new(FixtureTransport::new(vec![
+        Ok(probe),
+        Ok(resource),
+        Ok(provider_reply(200, metadata)),
+    ]));
+    let rig = rig(TestHooks {
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let refused = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+    )
+    .await;
+    assert_eq!(
+        refused["error"],
+        json!({
+            "code": "discovery_failed",
+            "class": "permanent",
+            "message": "The sign-in page belongs to another service than the server you entered. Nothing was sent.",
+        })
+    );
+    assert_eq!(http.requests().len(), 3, "no client was registered");
 }
 
 #[tokio::test]
@@ -941,12 +1115,16 @@ async fn hosted_mcp_new_profiles_use_recorded_metadata_for_sign_in_and_refresh()
             ..Default::default()
         });
         bind_desktop(&rig).await;
-        let authorize = sign_in(
+        let start = call(
             &rig,
+            "login.start",
             json!({"provider":fixture.key, "id":id, "replace":false}),
-            &id,
         )
         .await;
+        // The recorded metadata says which of these servers name themselves.
+        let iss = (metadata["authorization_response_iss_parameter_supported"] == true)
+            .then_some(fixture.profile.issuer);
+        let authorize = finish_sign_in_from(&rig, start, &id, iss).await;
         let record = rig.store.get(&id).unwrap();
         let oauth = record.oauth.as_ref().unwrap();
         let secret = (fixture.method != "none").then_some(RECORDED_CLIENT_SECRET);

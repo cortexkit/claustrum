@@ -944,8 +944,12 @@ someone withdrew it, never that the credential behind it was fixed.
 For other credentials, the following optional levers control refresh. For token keys,
 see below.
 
-- `force_refresh: true` — exchange before serving if the record has a refresh adapter.
-  A record with no refresh adapter still serves its stored secret.
+- `force_refresh: true` — exchange before serving if the login can be renewed.
+  A record with no refresh adapter still serves its stored secret, and so does a login
+  that can't be renewed (Devin, DigitalOcean, a 1-year Claude token, or an MCP login
+  without a refresh token). Asking for a fresh token never ends such a login. Once its
+  known end has passed, a read answers `needs_reauth`; only a 1-year Claude token is
+  served until a consumer reports a refusal.
 - `min_ttl_ms: <n>` — exchange if the token has less than `n` remaining.
 
 `min_ttl_ms` is evaluated **only when you supply it**. There is no implicit floor, and
@@ -1208,9 +1212,9 @@ or whose trust can't be checked, are treated as absent, so both fields are omitt
 unless there is an override. Watches fire when this changes. `credential.get_scoped`
 is unchanged.
 
-`token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
-a signed integer in Unix milliseconds. It appears only when the vault has an end-date
-row matching the credential's incarnation and record version and the caller may `read`
+`token_ends_at_ms` is the optional end date of a local long-lived Claude token, or of a
+local generic MCP login whose server gave no refresh token, as a signed integer in Unix
+milliseconds. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
 and refreshing logins omit the field rather than returning `null`. Migration 59 adds the
 end-date table without a backfill, so pre-existing long-lived records may omit the field
@@ -2466,9 +2470,20 @@ In this state `detail` holds only the operator suffixes -- the overdue-intent te
 hub text, joined with `"; "` -- and never a backticked command. The metric counts and ID
 samples do not change.
 
+An active login whose renewal has failed for more than 24 hours raises `ok` to
+`degraded` and never lowers `failing`. The time runs from the first failure to the newest
+one, and a successful renewal ends it. The login stays `active`, and the vault keeps
+trying. The summary names up to three of these logins and the date of the first failure,
+before any other advice; without other advice it ends with the sign-in command. To fit
+the summary bound, the vault may give only their number or leave them out. There is no
+metric for them. `admin.status` reports the same `status`, without naming the logins.
+
 An active local row with a current token end date counts as ending soon when the end is
 within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
-sign-in-again group. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+sign-in-again group. A generic MCP login without a refresh token never counts as ending
+soon, because its token may last only hours; when its end has passed, it counts as
+`needs_reauth` in the health report and in `admin.status`, even if its row still says
+`active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.
@@ -11918,7 +11933,7 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-long-lived token with a current end-date row. The same result carries `token_ends_soon`
+long-lived token, or an MCP login without a refresh token, with a current end-date row. The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the
@@ -12609,6 +12624,12 @@ at most 64 distinct scopes. Each is `openid`, `email`, `profile`, or
 A bad scope or too many scopes gives `scope_not_allowed` (permanent) before
 browser authorization. Workspace starts in the usual `loopback` mode.
 
+Because of `include_granted_scopes`, Google's reply also names every scope that the
+person's OAuth client was granted earlier. The vault only checks that the requested
+scopes are there. It keeps the additional ones that a sign-in may request and leaves out
+the others, such as `https://mail.google.com/`: listings don't show them, and the next
+sign-in doesn't request them.
+
 These completion refusals use the usual `login.watch` terminal `failed` event;
 they do not store a credential or change the prior one on replacement:
 
@@ -12777,6 +12798,22 @@ protected-resource document exists, it uses root RFC 8414 metadata on the
 server's origin. A challenge `scope` takes precedence over space-joined protected-
 resource `scopes_supported`; when neither is available, no scope is sent.
 
+The vault only sends a code to the server that issued it (RFC 9207). If the callback
+carries `iss`, it must equal the issuer exactly. If the metadata says
+`authorization_response_iss_parameter_supported: true`, `iss` must be there. Otherwise
+the session ends as `callback_invalid`, and the code isn't sent to anyone. This applies
+to generic and hosted MCP sign-ins, to signing in again and to asking for more access.
+A server that doesn't announce `iss` is checked before the browser opens: its
+authorization and token endpoints must belong to the same site as its issuer. The same
+site is the same host, or two hosts under one name that a customer can register,
+according to the pinned [Public Suffix List](#public-suffix-list-and-crate-capabilities).
+The one exception is Dropbox: the issuer `https://www.dropbox.com` may use the token host
+`api.dropboxapi.com`. Another site is refused as `discovery_failed` (permanent), before
+a client is registered.
+
+These checks can't detect a hostile server that sends the browser on from its own
+sign-in page to another service, if that other service never sends `iss`.
+
 On each start, including a replacement, the vault uses
 `https://account.cortexkit.io/oauth/mcp-client-v1.json` as the public `client_id`
 without registration if the authorization server advertises
@@ -12791,11 +12828,21 @@ Both paths use an authorization code and PKCE S256. Dynamic registration uses
 `token_endpoint_auth_method: "none"` and the same loopback redirect as the token
 exchange. Authorize, token exchange and every refresh carry the exact `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
-and `mcp-native` groups. The sealed record keeps the resource, token endpoint and client id, plus
+and `mcp-native` groups. The sealed record keeps the resource, issuer, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
-secret. Refresh uses that recorded endpoint and resource without rediscovery;
-its `invalid_grant` latches `needs_reauth` and transport errors are transient. The
-token's only receiving host is the server URL's host, not the authorization host.
+secret. Refresh uses that recorded endpoint and resource without rediscovery.
+`invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
+client was registered for this login alone, so a server that has forgotten it won't
+accept it again. The same applies to the hosted MCP providers. Other refusals and
+transport errors are transient.
+
+A generic MCP server may leave out the refresh token. The login is stored without one
+and isn't renewed. With `expires_in` it has a known end (`token_ends_at_ms`), after which
+it needs a new sign-in. Without `expires_in` it has no known end and works until a
+consumer reports that the server refused the token. A hosted MCP provider that leaves
+out the refresh token ends the sign-in as `provider_error`.
+
+The token's only receiving host is the server URL's host, not the authorization host.
 
 | Generic MCP start refusal | Class | Meaning |
 |---|---|---|
@@ -12804,7 +12851,7 @@ token's only receiving host is the server URL's host, not the authorization host
 | `mcp_client_document_changed` | permanent | The hosted client document did not match the pinned digest. |
 | `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. |
 | `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
-| `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server. |
+| `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server; or the sign-in page or token address belongs to another service than the server's issuer. The `message` tells the two apart. |
 | `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |
 | `id_in_use` | permanent | The id is already held by a different credential; give a different id. |
 
@@ -12893,7 +12940,7 @@ carry no diagnostic text or class:
 | `cancelled` | The session was cancelled. |
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
-| `callback_invalid` | The token endpoint rejected the accepted code. |
+| `callback_invalid` | The token endpoint rejected the accepted code, or an MCP callback came from another server than the one the sign-in was started with. In the second case the code was not sent. |
 | `key_rejected` | The API-key validator rejected the key. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |

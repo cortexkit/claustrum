@@ -1309,8 +1309,7 @@ mod on_a_computer_that_is_set_up {
         String::from_utf8_lossy(bytes).replace('\r', "")
     }
 
-    fn command(fixture: &Fixture, program: &str) -> Command {
-        let mut command = Command::new(program);
+    fn on_this_computer(fixture: &Fixture, mut command: Command) -> Command {
         isolated_cli::isolate_in(&mut command, &fixture.home);
         command.env(
             isolated_cli::SYSTEMD_CREDS,
@@ -1320,10 +1319,13 @@ mod on_a_computer_that_is_set_up {
     }
 
     fn ck(fixture: &Fixture, args: &[&str]) -> Output {
-        command(fixture, env!("CARGO_BIN_EXE_ck-auth"))
-            .args(args)
-            .output()
-            .unwrap()
+        on_this_computer(
+            fixture,
+            dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth"))),
+        )
+        .args(args)
+        .output()
+        .unwrap()
     }
 
     fn key_status(fixture: &Fixture, vault: &Path) -> String {
@@ -1368,8 +1370,9 @@ mod on_a_computer_that_is_set_up {
     ) -> Output {
         let words = answers.contains(&Answer::Words);
         let run = |connection: &Path| {
-            let mut shell = command(fixture, "/bin/sh");
-            let line = line.replace("ck auth", concat!("'", env!("CARGO_BIN_EXE_ck-auth"), "'"));
+            let mut shell = on_this_computer(fixture, Command::new("/bin/sh"));
+            let ck_auth = ckdev_binary(env!("CARGO_BIN_EXE_ck-auth"));
+            let line = line.replace("ck auth", &quoted(&ck_auth));
             shell.arg("-c").arg(line);
             shell.env("SUBC_CONNECTION_FILE", connection);
             fixture.run_with_input(shell, answers)

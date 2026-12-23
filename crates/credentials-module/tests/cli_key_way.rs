@@ -8,13 +8,14 @@
 #[allow(dead_code)] // Every command here has a home of its own instead of the shared one.
 mod isolated_cli;
 
+use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::test_support::TestTempDir;
 use serde_json::{json, Value};
 use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
 
 const STAND_IN: &str = concat!(
@@ -44,7 +45,7 @@ impl Computer {
 
     /// Without `--data-dir`, as a person runs it.
     fn ck(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-auth"));
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
         isolated_cli::isolate_in(&mut command, &self.root.join("home"));
         command
             .env(

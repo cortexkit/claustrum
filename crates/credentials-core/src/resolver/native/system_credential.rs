@@ -20,9 +20,9 @@ use zeroize::Zeroizing;
 /// By absolute path: a name looked up on `PATH` could hand the key to any program that a
 /// caller's environment puts first.
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
-const LIMIT: Duration = Duration::from_secs(10);
+const CALL_LIMIT: Duration = Duration::from_secs(10);
 /// Far above what systemd writes for one key, with or without a TPM.
-const MAX_OUTPUT: u64 = 64 * 1024;
+const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
 const BACKEND: &str = "system-credential";
 
 pub struct SystemCredential {
@@ -36,11 +36,11 @@ impl Default for SystemCredential {
         // build has neither this code nor the variable's name in it.
         #[cfg(all(debug_assertions, feature = "test-support"))]
         if let Some(program) = std::env::var_os("CK_TEST_SYSTEMD_CREDS") {
-            return Self::with_program(program, LIMIT);
+            return Self::with_program(program, CALL_LIMIT);
         }
         Self {
             program: SYSTEMD_CREDS.into(),
-            limit: LIMIT,
+            limit: CALL_LIMIT,
         }
     }
 }
@@ -121,7 +121,10 @@ impl SystemCredential {
                 std::io::ErrorKind::NotFound => refused("this system has no systemd-creds"),
                 _ => refused(format!("systemd-creds could not be started: {e}")),
             })?;
-        let deadline = Instant::now() + self.limit;
+        let deadline = Deadline {
+            started: Instant::now(),
+            limit: self.limit,
+        };
         let mut stdin = child.stdin.take().expect("stdin was piped");
         std::thread::spawn(move || {
             // A child that stops reading shows in its exit status or in the limit.
@@ -131,9 +134,9 @@ impl SystemCredential {
         let errors = collect(child.stderr.take().expect("stderr was piped"));
 
         let result = (|| {
-            let output = receive(&output, deadline)?;
-            let errors = receive(&errors, deadline)?;
-            Some((output, errors, wait(&mut child, deadline)?))
+            let output = receive(&output, &deadline)?;
+            let errors = receive(&errors, &deadline)?;
+            Some((output, errors, wait(&mut child, &deadline)?))
         })();
         let Some((output, errors, status)) = result else {
             end(&mut child);
@@ -148,7 +151,7 @@ impl SystemCredential {
                 None => format!("systemd-creds refused to {verb} ({status})"),
             }));
         }
-        if output.len() as u64 > MAX_OUTPUT {
+        if output.len() as u64 > MAX_CREDENTIAL_BYTES {
             return Err(refused("systemd-creds answered with too much"));
         }
         Ok(output)
@@ -161,8 +164,8 @@ fn collect(pipe: impl Read + Send + 'static) -> Collected {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         // Reserve the most that is read: growing would leave copies of the key behind.
-        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_OUTPUT as usize + 1));
-        let mut pipe = pipe.take(MAX_OUTPUT + 1);
+        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_CREDENTIAL_BYTES as usize + 1));
+        let mut pipe = pipe.take(MAX_CREDENTIAL_BYTES + 1);
         if pipe.read_to_end(&mut bytes).is_ok() {
             let _ = send.send(bytes);
         }
@@ -170,17 +173,30 @@ fn collect(pipe: impl Read + Send + 'static) -> Collected {
     receive
 }
 
-fn receive(from: &Collected, deadline: Instant) -> Option<Zeroizing<Vec<u8>>> {
-    from.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
+struct Deadline {
+    started: Instant,
+    limit: Duration,
+}
+
+impl Deadline {
+    /// The time that is left, or `None` from the limit on.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        self.limit
+            .checked_sub(now.saturating_duration_since(self.started))
+            .filter(|left| !left.is_zero())
+    }
+}
+
+fn receive(from: &Collected, deadline: &Deadline) -> Option<Zeroizing<Vec<u8>>> {
+    from.recv_timeout(deadline.left(Instant::now())?).ok()
 }
 
 /// Its output has ended, so the child is about to exit.
-fn wait(child: &mut Child, deadline: Instant) -> Option<std::process::ExitStatus> {
+fn wait(child: &mut Child, deadline: &Deadline) -> Option<std::process::ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if deadline.left(Instant::now()).is_some() => {
                 std::thread::sleep(Duration::from_millis(2));
             }
             _ => return None,
@@ -219,7 +235,9 @@ fn told(errors: &[u8]) -> Option<String> {
 impl MasterKeyStore for SystemCredential {
     fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
         let name = credential_name(dir, slot)?;
-        let Some(sealed) = KeyFolder::for_vault(dir)?.read(&file_name(slot), MAX_OUTPUT)? else {
+        let Some(sealed) =
+            KeyFolder::for_vault(dir)?.read(&file_name(slot), MAX_CREDENTIAL_BYTES)?
+        else {
             return Ok(None);
         };
         self.decrypt(&name, sealed).map(Some)

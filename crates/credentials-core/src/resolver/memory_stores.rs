@@ -24,10 +24,13 @@ pub(super) enum Fails {
     Clear,
 }
 
+/// The source, the vault's folder, and whether it is the Next slot.
+type Place = (&'static str, PathBuf, bool);
+
 /// Key stores in memory, one map for each source, as on one computer.
 #[derive(Clone)]
 pub(super) struct Stores {
-    pub(super) keys: Rc<RefCell<HashMap<(&'static str, PathBuf, bool), [u8; 32]>>>,
+    pub(super) keys: Rc<RefCell<HashMap<Place, [u8; 32]>>>,
     pub(super) fails: HashMap<&'static str, Fails>,
     /// Every folder a store was asked about.
     pub(super) asked: Rc<RefCell<Vec<PathBuf>>>,
@@ -47,7 +50,7 @@ fn no() -> MasterKeyError {
 }
 
 impl Memory {
-    fn key(&self, dir: &Path, slot: KeySlot) -> (&'static str, PathBuf, bool) {
+    fn key(&self, dir: &Path, slot: KeySlot) -> Place {
         self.stores.asked.borrow_mut().push(dir.into());
         (self.source, dir.into(), slot == KeySlot::Next)
     }

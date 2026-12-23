@@ -65,16 +65,15 @@ pub(super) fn set_vault_aside_with(
     let recorded = source_record::read_key_source(data_dir)?.filter(|_| !never_held_anything);
     let aside = aside_folder(data_dir, date);
     let copied = copy_keys(data_dir, &aside, recorded.as_ref(), platform, backends)?;
-    let moved = (|| {
-        // Windows doesn't rename a folder that has an open file, and doesn't rename over
-        // another folder.
-        #[cfg(windows)]
-        {
-            drop(lease);
-            std::fs::remove_dir(&aside)?;
-        }
-        std::fs::rename(data_dir, &aside)
-    })();
+    // Windows doesn't rename a folder that has an open file, and doesn't rename over
+    // another folder.
+    #[cfg(windows)]
+    let moved = {
+        drop(lease);
+        std::fs::remove_dir(&aside).and_then(|()| std::fs::rename(data_dir, &aside))
+    };
+    #[cfg(not(windows))]
+    let moved = std::fs::rename(data_dir, &aside);
     if let Err(error) = moved {
         give_up(&aside, &copied, backends);
         return Err(MasterKeyError::Io(error));

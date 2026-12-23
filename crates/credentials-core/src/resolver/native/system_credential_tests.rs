@@ -25,7 +25,7 @@ struct Place {
 
 impl Place {
     fn new(tag: &str) -> Self {
-        Self::with_limit(tag, LIMIT)
+        Self::with_limit(tag, CALL_LIMIT)
     }
 
     fn with_limit(tag: &str, limit: Duration) -> Self {
@@ -163,11 +163,27 @@ fn system_credential_ends_a_program_that_hangs_or_asks() {
         assert!(refusal.contains("did not answer within"), "{refusal}");
         assert!(!place.root.join("vault-key").exists());
     }
-    assert_eq!(SystemCredential::default().limit, Duration::from_secs(10));
+    assert_eq!(SystemCredential::default().limit, CALL_LIMIT);
     assert_eq!(
         SystemCredential::default().program,
         Path::new("/usr/bin/systemd-creds")
     );
+}
+
+#[test]
+fn system_credential_call_may_take_just_under_ten_seconds_but_not_ten() {
+    let started = Instant::now();
+    let deadline = Deadline {
+        started,
+        limit: CALL_LIMIT,
+    };
+    let last = Duration::from_millis(9_999);
+    assert_eq!(
+        deadline.left(started + last),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(deadline.left(started + Duration::from_secs(10)), None);
+    assert_eq!(deadline.left(started + Duration::from_secs(11)), None);
 }
 
 #[test]
@@ -201,7 +217,7 @@ fn system_credential_refuses_bad_answers_and_keeps_the_key_it_has() {
             Err(MasterKeyError::NativeStoreUnavailable { .. })
         ));
     }
-    let missing = SystemCredential::with_program(place.root.join("not-there"), LIMIT);
+    let missing = SystemCredential::with_program(place.root.join("not-there"), CALL_LIMIT);
     let refusal = message(missing.load_slot(&place.vault(), KeySlot::Current));
     assert!(refusal.contains("has no systemd-creds"), "{refusal}");
 }

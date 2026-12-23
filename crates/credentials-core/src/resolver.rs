@@ -229,9 +229,8 @@ impl std::fmt::Display for MasterKeyError {
                  for a new vault, but cannot redirect a recorded keychain vault",
             ),
             MasterKeyError::NotBootstrapped => f.write_str(
-                "no master key has been provisioned; run `ck auth bootstrap` for a new vault, \
-                 optionally selecting --key-path / CK_MASTER_KEY_PATH; for a recorded vault, \
-                 restore the missing key in its recorded backend instead of bootstrapping",
+                "no master key has been provisioned; run `ck auth bootstrap` for a new vault; \
+                 for a recorded vault, restore the missing key in its recorded backend instead of bootstrapping",
             ),
             MasterKeyError::SetupIncomplete { keychain } => {
                 let source = if *keychain { "the login keychain" } else { "its recorded key store" };
@@ -326,9 +325,10 @@ impl std::fmt::Display for MasterKeyError {
             }
             MasterKeyError::KeychainExec(m) => write!(f, "keychain command failed: {m}"),
             MasterKeyError::KeychainUnavailable => f.write_str(
-                "this platform has no macOS keychain (the `security` command is not \
-                 present); pass --key-path <file> or CK_MASTER_KEY_PATH=<file> for a new vault; \
-                 a recorded keychain vault must be opened on macOS",
+                "this vault keeps its key in a macOS keychain, and this computer has none (the \
+                 `security` command is not present); bring the vault back here with its \
+                 recovery key: `ck auth recover`; if its key is in a file instead, name that \
+                 file with --key-path <file> or CK_MASTER_KEY_PATH=<file>",
             ),
             MasterKeyError::NativeStoreUnavailable {
                 backend: "secret-service",

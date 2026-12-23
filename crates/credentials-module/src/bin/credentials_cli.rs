@@ -543,8 +543,8 @@ impl std::fmt::Display for CliError {
             CliError::VaultRestarting(m) => f.write_str(m),
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
-                "master key: no master key has been provisioned; run `ck auth bootstrap`, or \
-                 verify --key-path points to an existing operator key file"
+                "master key: no master key has been provisioned; run `ck auth bootstrap` for a \
+                 new vault, or `ck auth key status` to see where the key of this one should be"
             ),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
             CliError::PasswordNeeded => f.write_str(

@@ -86,8 +86,8 @@ impl StartupFrames<'_> {
     }
 }
 
-/// How often a locked vault looks for the key that `ck auth unlock` leaves in the kernel's
-/// key memory.
+/// How often a locked vault looks for the key that `ck auth unlock` leaves behind. The key
+/// is in memory that the Linux kernel keeps for this account, outside any process.
 const UNLOCK_POLL: Duration = Duration::from_secs(1);
 
 /// Whether this vault only waits for its password. It reads the key source, the sealed key

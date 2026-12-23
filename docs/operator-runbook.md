@@ -318,7 +318,7 @@ ck auth key password                                # change the password
   1 GiB of free memory when the password is set uses 64 MiB, for longer.
 
 **A locked vault stays up.** It answers every request with "locked, try again later", and
-`ck health` shows `Locked. Enter the vault's password with` `ck auth unlock`. It
+`ck health` shows "Locked. Enter the vault's password with `ck auth unlock`." It
 opens no file of the store, so `ck auth unlock` works beside it. Within a second after the
 password, the running vault starts to serve. You don't need to restart it.
 

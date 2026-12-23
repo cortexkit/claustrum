@@ -35,8 +35,8 @@ const SLOTS: [KeySlot; 2] = [KeySlot::Current, KeySlot::Next];
 
 type WrappingKey = Secret<[u8; WRAPPING_KEY_BYTES]>;
 
-/// A password as a person entered it, in one Unicode form (NFC), so that the same
-/// characters typed on another keyboard derive the same key.
+/// A password as a person entered it, in the composed Unicode form (Normalization Form C),
+/// so that the same characters typed on another keyboard derive the same key.
 #[derive(Clone, Debug)]
 pub struct VaultPassword(Secret<String>);
 
@@ -44,7 +44,7 @@ impl VaultPassword {
     /// A password that was set earlier. It has no length rule: a short one is just wrong.
     pub fn entered(password: &Secret<String>) -> Self {
         let text = password.expose();
-        // NFC makes UTF-8 text at most three times as long. Reserving that much means
+        // The composed form makes UTF-8 text at most three times as long. Reserving that much means
         // that the buffer never moves and leaves an unscrubbed copy behind.
         let mut normal = Zeroizing::new(String::with_capacity(text.len() * 3));
         icu_normalizer::ComposingNormalizerBorrowed::new_nfc()

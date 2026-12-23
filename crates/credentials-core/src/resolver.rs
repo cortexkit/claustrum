@@ -55,7 +55,7 @@ use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
 mod choice;
 #[cfg(unix)]
-// Only Linux has every store that keeps files there.
+// Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod key_folder;
 mod native;

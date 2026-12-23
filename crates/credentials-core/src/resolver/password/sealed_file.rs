@@ -366,7 +366,7 @@ mod tests {
             ),
         ] {
             let kdf = Kdf::with_salt(cost, SALT);
-            // The accent is a separate character here, and one character after NFC.
+            // The accent is a separate character here, and one with its letter after normalization.
             let wrapping = kdf.derive(&password("Cafe\u{301} au lait 12")).unwrap();
             let hex: String = wrapping
                 .expose()

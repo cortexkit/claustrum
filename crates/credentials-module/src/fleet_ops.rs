@@ -17,6 +17,7 @@ use subc_protocol::Principal;
 
 use crate::federation::ingress::callosum_lookup;
 use crate::federation::outbound::{OutboundClient, ADMIN_OP_BUDGET};
+use crate::federation::sharing::learn_self_member;
 
 pub const OPS: [&str; 14] = [
     "fleet.epoch_seal",
@@ -336,6 +337,27 @@ pub fn decode_peers(body: &Value) -> Result<Vec<FleetPeer>, FleetError> {
     Ok(peers)
 }
 
+/// The roster worker learns this computer's own id, but after a failed read it waits up
+/// to a minute. On a new computer that would refuse the first epoch although Callosum
+/// answers by now, so ask once here. Any failure here
+/// ends in the store's own refusal, because the id is still unknown.
+async fn learn_self_if_unset(store: &Arc<EncryptedStore>, client: Option<&OutboundClient>) {
+    let read = Arc::clone(store);
+    let unset = tokio::task::spawn_blocking(move || read.federation_self_member()).await;
+    if !matches!(unset, Ok(Ok(None))) {
+        return;
+    }
+    if let Ok(snapshot) = callosum_lookup(
+        client,
+        "callosum.paired_devices_read",
+        tokio::time::Instant::now() + ADMIN_OP_BUDGET,
+    )
+    .await
+    {
+        let _ = learn_self_member(store, &snapshot, &mut false).await;
+    }
+}
+
 async fn peers(client: Option<&OutboundClient>) -> Result<Vec<FleetPeer>, FleetError> {
     let snapshot = callosum_lookup(
         client,
@@ -482,6 +504,7 @@ pub async fn serve(
             &command,
             Command::Mint(_) | Command::Import(..) | Command::WrapFor(_)
         ) {
+            learn_self_if_unset(&store, client).await;
             peers(client).await?
         } else {
             Vec::new()

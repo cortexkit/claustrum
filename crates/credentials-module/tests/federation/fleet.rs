@@ -170,6 +170,11 @@ async fn fleet_entorhinal_mints_and_commits_after_learning_self_from_callosum() 
         "callosum.peer_keys_read",
         Reply::Ok(json!({"peers": []})),
     );
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_read",
+        Reply::RouteRefusal("fed_not_ready".into()),
+    );
     assert_eq!(vault.store.federation_self_member().unwrap(), None);
     assert_eq!(
         vault
@@ -200,6 +205,32 @@ async fn fleet_entorhinal_mints_and_commits_after_learning_self_from_callosum() 
     vault.commit(&mint).await;
     worker.abort();
     assert!(wait_for_signal(worker).await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn fleet_first_mint_learns_self_without_waiting_for_the_roster_worker() {
+    let root = temp_root("fleet-mint-learns-self");
+    let callosum = SharedCallosumStandIn::start(&root).await;
+    let vault = Vault::new_without_self(&root, 1, &callosum);
+    let own = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.peer_keys_read",
+        Reply::Ok(json!({"peers": []})),
+    );
+    callosum.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_read",
+        Reply::Ok(json!({"devices": [], "self": {"static_public_key_hex": "01".repeat(32)}})),
+    );
+    let mint = vault
+        .ok("fleet.epoch_mint", json!({"members": [own]}))
+        .await;
+    vault.commit(&mint).await;
+    assert_eq!(
+        vault.store.federation_self_member().unwrap().as_deref(),
+        Some(own)
+    );
 }
 
 #[tokio::test]

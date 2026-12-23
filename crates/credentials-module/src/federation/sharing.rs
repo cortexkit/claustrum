@@ -179,7 +179,7 @@ fn request(method: &str) -> RouteCall {
     }
 }
 
-async fn learn_self_member(
+pub(crate) async fn learn_self_member(
     store: &Arc<EncryptedStore>,
     body: &Value,
     warned_mismatch: &mut bool,

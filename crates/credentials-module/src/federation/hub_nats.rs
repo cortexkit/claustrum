@@ -129,6 +129,9 @@ pub(crate) async fn connect_with_retry<F>(
 where
     F: Future<Output = Result<NatsHub, Error>>,
 {
+    // A new computer gets its hub a minute or two after the vault starts. The usual
+    // pause of up to ten minutes would keep the vault from it long after setup is done.
+    const MAX_PAUSE_SECONDS: u64 = 30;
     let mut backoff = Backoff::default();
     let mut reported_unavailable = false;
     loop {
@@ -152,7 +155,7 @@ where
                     reported_unavailable = true;
                     tracing::info!(target: "federation", "hub unavailable; retrying in the background");
                 }
-                tokio::time::sleep(backoff.next_delay()).await;
+                tokio::time::sleep(backoff.next_delay_capped(MAX_PAUSE_SECONDS)).await;
             }
         }
     }
@@ -480,6 +483,26 @@ mod tests {
         }
         retry.abort();
         assert!(matches!(wait_for_signal(retry).await, Err(error) if error.is_cancelled()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_hub_is_asked_for_at_least_every_30_seconds() {
+        let (attempted, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let _retry = crate::AbortOnDrop(tokio::spawn(async move {
+            connect_with_retry(Arc::new(HubHealth::default()), move || {
+                attempted.send(Instant::now()).unwrap();
+                std::future::ready(Err(Error::HubUnavailable(HubUnavailableReason::NotSetUp)))
+            })
+            .await;
+        }));
+        let mut last = attempts.recv().await.unwrap();
+        let mut longest = Duration::ZERO;
+        for _ in 0..12 {
+            let next = attempts.recv().await.unwrap();
+            longest = longest.max(next - last);
+            last = next;
+        }
+        assert_eq!(longest, Duration::from_secs(30));
     }
 
     #[tokio::test(start_paused = true)]

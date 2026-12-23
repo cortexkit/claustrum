@@ -309,9 +309,13 @@ struct Login {
 }
 
 impl Login {
-    fn start(mut command: Command) -> Self {
+    fn start(command: Command) -> Self {
+        Self::start_on(command, Stdio::piped())
+    }
+
+    fn start_on(mut command: Command, stdin: Stdio) -> Self {
         let mut child = command
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -526,6 +530,70 @@ fn browser_callback_wins_without_waiting_for_stdin_to_close() {
     assert!(login.stdin.is_some());
     login.finish(true);
     assert_eq!(server.join().unwrap()["code"], "from-browser");
+}
+
+/// After the browser has answered, the operating system can ask for the person's
+/// password in the same terminal. The sign-in must not still be reading there.
+#[test]
+fn a_browser_sign_in_lets_go_of_the_terminal() {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let fixture = Fixture::new();
+    let (mut master_fd, mut slave_fd) = (-1, -1);
+    // SAFETY: both output pointers are valid; optional arguments request defaults.
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    // SAFETY: openpty returned two distinct owned descriptors.
+    let (mut master, mut terminal) =
+        unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) };
+    // It stays an ordinary input, not the child's controlling terminal, whose input
+    // would be thrown away when the child exits.
+    let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
+    let mut login = Login::start_on(command, Stdio::from(terminal.try_clone().unwrap()));
+    let url = login.authorize_url();
+    login.until("then Enter:");
+    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+    write!(
+        browser,
+        "GET /callback?code=from-browser&state={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        param(&url, "state")
+    )
+    .unwrap();
+
+    let readable = |fd| {
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll points to one initialized descriptor.
+        unsafe { libc::poll(&mut poll, 1, HANG_GUARD.as_millis() as i32) == 1 }
+    };
+    // The CLI connects here only after it has taken the browser's answer.
+    assert!(readable(fixture.token_server.as_raw_fd()));
+    master.write_all(b"the next question's answer\n").unwrap();
+    fixture.exchange(true).join().unwrap();
+    login.finish(true);
+
+    // SAFETY: terminal is a live descriptor; this only stops a failing test's read.
+    assert_ne!(
+        unsafe { libc::fcntl(terminal.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        -1
+    );
+    let mut line = [0; 64];
+    let read = terminal.read(&mut line).unwrap();
+    assert_eq!(&line[..read], b"the next question's answer\n");
 }
 
 #[test]

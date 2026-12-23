@@ -285,14 +285,54 @@ pub fn copy_link(url: &str) -> std::io::Result<()> {
     }
 }
 
-/// Read stdin outside Tokio's blocking pool: an idle terminal must not hold up
-/// runtime shutdown after the browser wins. Closing the receiver stops further
-/// reads; an already blocked OS read is left to end with this CLI process.
-pub(super) fn pasted_lines() -> tokio::sync::mpsc::Receiver<std::io::Result<String>> {
-    let (tx, rx) = tokio::sync::mpsc::channel(1);
-    std::thread::spawn(move || loop {
+type PastedLine = std::io::Result<String>;
+
+/// Lines read from stdin on a thread outside Tokio's blocking pool, so that an idle
+/// terminal does not hold up runtime shutdown after the browser wins.
+///
+/// Dropping it stops the reader. On a Unix terminal the drop also waits until the
+/// reader has let go: the next one to read there can be the operating system asking for
+/// the person's password, and a reader left behind would take it. Elsewhere a blocked
+/// read cannot be interrupted; it ends with this process.
+pub(super) struct PastedLines {
+    lines: tokio::sync::mpsc::Receiver<PastedLine>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PastedLines {
+    pub(super) async fn recv(&mut self) -> Option<PastedLine> {
+        self.lines.recv().await
+    }
+}
+
+#[cfg(test)]
+impl From<tokio::sync::mpsc::Receiver<PastedLine>> for PastedLines {
+    fn from(lines: tokio::sync::mpsc::Receiver<PastedLine>) -> Self {
+        Self {
+            lines,
+            reader: None,
+        }
+    }
+}
+
+impl Drop for PastedLines {
+    fn drop(&mut self) {
+        self.lines.close();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+pub(super) fn pasted_lines() -> PastedLines {
+    let (tx, lines) = tokio::sync::mpsc::channel(1);
+    let interruptible = stdin_can_be_polled();
+    let reader = std::thread::spawn(move || loop {
         if tx.is_closed() {
             break;
+        }
+        if interruptible && !stdin_has_input(STDIN_POLL_MS) {
+            continue;
         }
         let line = match read_pasted_line() {
             Ok(Some(line)) => Ok(line),
@@ -304,11 +344,59 @@ pub(super) fn pasted_lines() -> tokio::sync::mpsc::Receiver<std::io::Result<Stri
             break;
         }
     });
-    rx
+    PastedLines {
+        lines,
+        reader: interruptible.then_some(reader),
+    }
+}
+
+/// How long the reader takes at most to notice that nobody wants its lines any more.
+const STDIN_POLL_MS: i64 = 50;
+
+/// Only a terminal hands over single lines, so that none is left in the buffer of
+/// `stdin()`, where polling would miss it. macOS cannot poll `/dev/tty` itself.
+#[cfg(unix)]
+fn stdin_can_be_polled() -> bool {
+    use rustix::event::PollFlags;
+    std::io::stdin().is_terminal()
+        && poll_stdin(0).is_ok_and(|events| !events.contains(PollFlags::NVAL))
+}
+
+/// True when a read returns at once, also at the end of the input or after an error.
+#[cfg(unix)]
+fn stdin_has_input(timeout_ms: i64) -> bool {
+    match poll_stdin(timeout_ms) {
+        Ok(events) => !events.is_empty(),
+        Err(rustix::io::Errno::INTR) => false,
+        Err(_) => true,
+    }
+}
+
+#[cfg(unix)]
+fn poll_stdin(timeout_ms: i64) -> rustix::io::Result<rustix::event::PollFlags> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    let stdin = std::io::stdin();
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: (timeout_ms * 1_000_000) as _,
+    };
+    poll(&mut fds, Some(&timeout))?;
+    Ok(fds[0].revents())
+}
+
+#[cfg(not(unix))]
+fn stdin_can_be_polled() -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+fn stdin_has_input(_timeout_ms: i64) -> bool {
+    true
 }
 
 /// Keep echo disabled until the browser or the paste wins. The guard lives on
-/// the caller, not the reader thread, because an idle read cannot be cancelled.
+/// the caller, not the reader thread, because an idle read cannot always be cancelled.
 pub(super) struct HiddenPaste {
     #[cfg(unix)]
     original: Option<rustix::termios::Termios>,

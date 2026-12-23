@@ -338,7 +338,7 @@ fn run_create(
     mut commit: impl FnMut(AdminOpBody) -> RouteCommit,
     display_name: impl FnOnce(&str) -> Result<String, CliError>,
     mut poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
-    pasted: impl FnOnce() -> tokio::sync::mpsc::Receiver<std::io::Result<String>>,
+    pasted: impl FnOnce() -> browser_login::PastedLines,
     mut present: impl FnMut(BrowserAction, &str),
     mut emit: impl FnMut(&str),
 ) -> Result<(), CliError> {
@@ -730,8 +730,8 @@ mod tests {
         CODE,
     ];
 
-    fn no_paste() -> tokio::sync::mpsc::Receiver<std::io::Result<String>> {
-        tokio::sync::mpsc::channel(1).1
+    fn no_paste() -> browser_login::PastedLines {
+        tokio::sync::mpsc::channel(1).1.into()
     }
 
     fn strings(args: &[&str]) -> Vec<String> {
@@ -1267,7 +1267,7 @@ mod tests {
                 .unwrap();
             let result = ManifestListener::bind()
                 .unwrap()
-                .wait("", &json!({}), "expected", receiver)
+                .wait("", &json!({}), "expected", receiver.into())
                 .await;
             if matches {
                 assert!(result.unwrap() == CODE);

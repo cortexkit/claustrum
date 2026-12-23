@@ -181,7 +181,7 @@ impl ManifestListener {
         action: &str,
         manifest: &serde_json::Value,
         expected_state: &str,
-        mut pasted: tokio::sync::mpsc::Receiver<std::io::Result<String>>,
+        mut pasted: super::browser_login::PastedLines,
     ) -> Result<String, &'static str> {
         let listener = self
             .0
@@ -645,7 +645,7 @@ mod tests {
             let (_paster, pasted) = tokio::sync::mpsc::channel(1);
             let manifest = serde_json::Value::Null;
             let (result, response) = tokio::join!(
-                manifest_listener.wait("unused", &manifest, "current-state", pasted),
+                manifest_listener.wait("unused", &manifest, "current-state", pasted.into()),
                 async {
                     let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
                     browser.write_all(format!("GET {MANIFEST_CALLBACK_PATH}?code=inert-code&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();

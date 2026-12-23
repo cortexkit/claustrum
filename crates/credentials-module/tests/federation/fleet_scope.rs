@@ -330,6 +330,12 @@ async fn self_unset_does_not_mask_scope_guards_or_no_ops() {
     commit_epoch(&p.a, &p.callosum, &[]).await;
     let record = p.a.seal().await;
     let wrap = p.wrap(&p.a, &p.b).await;
+    // Otherwise the next import would learn the id again.
+    p.callosum.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_read",
+        Reply::RouteRefusal("fed_not_ready".into()),
+    );
     let no_self = || {
         assert_eq!(
             conn(&p.b)

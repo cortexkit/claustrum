@@ -1184,6 +1184,22 @@ pass `--replace` and the original URL. `ck auth list --json` shows the exact URL
 as `resource` for both generic and built-in MCP logins. Service Connections uses
 that value to match the server, not just its host.
 
+When the server refuses a tool because a permission is missing, add it to the same
+sign-in. Repeat `--scope` for each permission the server named:
+
+```sh
+ck auth login --provider mcp --resource https://mcp.example.com/mcp --replace \
+  --scope workers:write
+```
+
+The vault asks for what the sign-in has already, together with the new permissions.
+On the server's page, check that the new ones are ticked. If the new sign-in lacks a
+permission that the old one had, `ck auth` prints which ones, exits with
+`scope_not_granted`, and the old sign-in goes on working. If only a new permission is
+missing, the sign-in is saved. Without `--scope`, a repeated sign-in may end with fewer
+permissions. This works while the CortexKit service is running. `--scope` isn't
+available for the built-in connectors above, which request fixed permissions.
+
 ---
 
 ## 4. Categories and routing metadata
@@ -2204,7 +2220,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | --- | --- |
 | `put` | Create a new credential without replacing an existing row. With `--category`, the same write also appends a `set_category` row. |
 | `import` | Import a credential from an external source format. |
-| `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`. |
+| `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`, and with `--replace --scope <scope>` to add permissions. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
 | `sync_resolve` | Keep a live candidate with `ck auth sync resolve` or the desktop app. The target is the selector and the actor includes the kept item id, never its value. |
 | `sync_clear_condition` | Acknowledge an unreadable hand-over with `ck auth sync clear --peer <fingerprint> --reason handover_unavailable`. The retained list could not be read, so its items did not move. |

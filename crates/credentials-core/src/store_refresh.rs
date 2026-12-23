@@ -1,5 +1,6 @@
 //! Refresh intents, held plans, and permission observations.
 
+use super::credentials::write_mcp_granted_scopes;
 use super::*;
 use crate::plan_detection::DetectedPlan;
 use crate::record::ClaudeOrgIdentity;
@@ -319,6 +320,9 @@ impl EncryptedStore {
             // chain (a vault-owned RefreshCommit).
             let recovered = if n > 0 {
                 write_token_end_tx(tx, credential_id, &new_record)?;
+                if previous.is_none_or(|old| old.granted_scopes != new_record.granted_scopes) {
+                    write_mcp_granted_scopes(tx, credential_id, &new_record)?;
+                }
                 clear_intent_tx(tx, credential_id)?;
                 if let Some(sync) = sync {
                     self.sync_local_finish_tx(tx, sync)?;

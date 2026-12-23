@@ -1285,15 +1285,36 @@ id, and stores Google's `sub` as `account_id`.
 `email` is set only when verified by Google. Slack login uses the operator's
 internal Slack app, the `slack` refresh adapter and the `connector` category.
 `credential.list_scoped` and local `connectors.list` include `scopes` for these
-own-client sign-ins: a sorted array of the
-granted OAuth scopes from the token response. `list_scoped` includes them only
+own-client sign-ins and for MCP sign-ins, generic and hosted: a sorted array
+without duplicates of the granted OAuth scopes from the token response.
+`list_scoped` includes them only
 with `read` or `list` coverage; other records omit the field. `get_scoped` serves
 only the access token, with the login descriptor in § 5. Neither the
 refresh token nor the sealed client is served. A local digest of the client id
 lets the CLI detect a different client before opening a browser; no read reply
 includes the digest.
-The list view appends byte 11, a u32 scope count, and each length-framed scope in
+The list view appends byte 13, a u32 scope count, and each length-framed scope in
 order only when `scopes` is present.
+
+For an MCP sign-in, `scopes` is what the server granted, never merely what the vault
+requested. A token reply names the grant in `scope`, separated by spaces. A reply
+without `scope` grants what was requested (RFC 6749 section 5.1). The member is
+absent when the vault doesn't know the grant: nothing was requested or named, the
+reply's `scope` was no valid scope string or was longer than 1024 names or 32 KiB,
+or the sign-in is older than this member. An empty string at sign-in is a grant of
+nothing, `[]`. A token refresh keeps the grant, except when its reply names at
+least one scope: then that is the grant, also for an older sign-in. A shared copy of a
+sign-in on another computer has no `scopes`.
+
+Both listings include `signed_in_at_ms` on local OAuth sign-ins, under the same
+coverage rule: when a person's sign-in was saved here, the first one or a
+replacement, in Unix milliseconds by the vault's clock. It covers every OAuth
+provider, from the desktop and the terminal. A token refresh, a metadata edit, a
+failed sign-in and `ck auth reactivate` keep it, although some of them raise
+`record_version`. So a changed value means that the person signed in again, even if
+the scopes are the same. The member is absent on sign-ins older than itself, on
+copies, on keys, and after `ck auth import` or an accepted transfer stored the
+tokens, also when that replaced a sign-in.
 
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the
@@ -1320,7 +1341,8 @@ length-prefixed `person_id` only when present. Then append byte 10 and a length-
 and byte 12 and a length-prefixed `charge_basis_source` only when present. Scoped
 rows with `scopes` append byte 13, a u32 count and each length-prefixed scope in
 served order. Only rows with `charge_allowance` append byte 14, followed by its
-length-prefixed `amount` and `unit` strings, in that order. A committed override,
+length-prefixed `amount` and `unit` strings, in that order. Only rows with
+`signed_in_at_ms` append byte 15 and its length-prefixed decimal string. A committed override,
 allowance change or catalog copy wakes `auth.watch_scoped` when a covered row's
 digest changes.
 The watch also recomputes when a winning claim on a covered row reaches its `until_ms`.
@@ -7105,7 +7127,8 @@ and the vault's health counts.
 | `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login. A copy of a generic MCP login carries the URL its home sent. Omitted when unavailable, including on a copy whose URL is [not known](#hub-login-lists). |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
 | `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
-| `scopes?` | Sorted granted OAuth scopes on a local Google Workspace or Slack sign-in. |
+| `scopes?` | Sorted granted OAuth scopes on a local Google Workspace, Slack or MCP sign-in, as in `credential.list_scoped`. Omitted when unknown. |
+| `signed_in_at_ms?` | When a person's OAuth sign-in was last saved on this computer, in Unix milliseconds, as in `credential.list_scoped`. Omitted when unknown and on all copies. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
 | `gateway?` | Local company AI gateway keys only: `{name, vendor, base_url, auth: {header, scheme}, header_names: [...]}`. `name` is the gateway slug, `vendor` is an id from `login.providers` `gateway.vendors`, and `header_names` lists the sorted fixed-header names only, never their values. |
 | `status` | `{state, reason?}` as below. |
@@ -7161,7 +7184,7 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. Changes to `resource`, `token_ends_at_ms`, `charge_basis`,
+changes the version. Changes to `resource`, `scopes`, `signed_in_at_ms`, `token_ends_at_ms`, `charge_basis`,
 `charge_basis_source` or `charge_allowance`, including appearance or omission,
 also change the version.
 A charge basis claim can expire and change the version without a vault write.
@@ -12393,8 +12416,9 @@ second Antigravity account under a labelled id, and the refusals.
 **Google Workspace sign-in.** For `provider: "google-workspace"`, provide
 `client_id` and `client_secret` as nonempty strings for your own Google Desktop
 OAuth client. On replacement (`replace: true`), omit both to reuse the sealed
-client. `scopes` is an optional array of additional scope strings. These three
-fields are valid only for Google Workspace and Slack, on the trusted desktop route described
+client. `scopes` is an optional array of additional scope strings. The client
+fields are valid only for Google Workspace and Slack, and `scopes` also for
+[generic MCP](#asking-an-mcp-server-for-more-access), on the trusted desktop route described
 above. A different caller receives the existing `operator_carrier_required`
 route error. A partial client pair, wrong types, or these fields on another
 provider are `invalid_params` (permanent). A replacement without client fields
@@ -12525,6 +12549,40 @@ choose another id. The same resource replaces only with `replace: true`. If a
 different credential acquired the id during sign-in, `login.watch` ends with
 `{"event":"failed","reason":"id_in_use"}` instead of replacing it.
 
+<a id="asking-an-mcp-server-for-more-access"></a>
+**Asking an MCP server for more access.** `login.start {provider:"mcp", id?,
+resource, replace:true, scopes:[…]}` signs in again to add permissions, for example
+the ones an MCP server names when it refuses a tool with `insufficient_scope`.
+`scopes` holds 1 to 512 different names, at most 16 KiB together, each a valid
+OAuth `scope-token` (RFC 6749: printable ASCII without space, `"` and `\`).
+Anything else is `invalid_params`, as is `scopes` without `replace: true` or for a
+hosted MCP provider. An id with no record is the uniform `not_found`, as when
+signing in again by id. All of these are refused before any request to the server.
+
+The vault requests the recorded grant together with `scopes`, in the authorization
+URL and in a dynamic registration. If the grant isn't recorded, it requests the
+scope of an ordinary sign-in together with `scopes`. When the sign-in is saved, the
+vault compares the new grant with the stored one:
+
+- If a stored scope is missing, `login.watch` ends with
+  `{"event":"failed","reason":"scope_not_granted","missing_scopes":[…]}`, with the
+  lost scopes sorted. The old sign-in stays as it was: tokens, version, grant and
+  time. The vault revokes nothing. A new grant that is unknown counts as missing
+  everything.
+- Otherwise the sign-in is saved, also if a scope from `scopes` wasn't granted. The
+  caller finds out by comparing the row's `scopes`.
+
+A repeated sign-in without `scopes` requests the ordinary scope and may end with
+fewer permissions than before. `ck auth login --provider mcp --resource <url>
+--replace --scope <scope>` does the same as `scopes`. Its replacement
+`admin.store_with_identity_policy` carries the optional `keep_granted_scopes: true`,
+which makes the vault do this comparison and refuse with `scope_not_granted`
+(permanent). The error text doesn't name scopes.
+
+The [samples for more MCP access](../crates/credentials-module/tests/fixtures/mcp-more-access-v1/README.md)
+show both listings before and after each outcome, a token refresh with and
+without `scope`, a sign-in without a recorded grant, and the refusals.
+
 The [desktop MCP sign-in samples](../crates/credentials-module/tests/vectors/desktop-mcp-signin-v1/README.md)
 record the vault's browser-start replies with dynamic registration and with the
 client document, along with refusals for missing, malformed, or inapplicable
@@ -12625,7 +12683,8 @@ A retained ended session sends only the terminal event. Data frames are
 
 - `{"event":"waiting"}`
 - `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`
-- `{"event":"failed","reason":<code>}`
+- `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
+  `"missing_scopes":[…]`, sorted
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the
 same session ends the first with `StreamEnd`. A transport `CANCEL` ends a live

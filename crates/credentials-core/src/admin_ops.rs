@@ -430,6 +430,15 @@ pub enum AdminOpBody {
         record: Box<VaultRecord>,
         audit_op: AdminAuditOp,
         clear_identity: bool,
+        /// Sent as `true` by an MCP sign-in that asked for more access: refuse the
+        /// replacement if it lacks a scope that the stored sign-in was granted. A vault
+        /// that doesn't know this member has recorded no grant that could be lost.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        keep_granted_scopes: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1166,6 +1175,7 @@ impl std::fmt::Debug for AdminOpBody {
                 record,
                 audit_op,
                 clear_identity,
+                keep_granted_scopes,
                 ..
             } => f
                 .debug_struct("StoreWithIdentityPolicy")
@@ -1174,6 +1184,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("record", record)
                 .field("audit_op", audit_op)
                 .field("clear_identity", clear_identity)
+                .field("keep_granted_scopes", keep_granted_scopes)
                 .finish(),
             AdminOpBody::GatewayCreate {
                 v,
@@ -2827,6 +2838,7 @@ fn apply_store(
                 approval,
                 review,
                 &[],
+                false,
             )?;
             *deposit_identity = Some(identity);
             pins.report(&mut reply);
@@ -3282,6 +3294,7 @@ fn apply_inner(
             audit_op,
             clear_identity,
             items,
+            keep_granted_scopes,
             ..
         } => {
             crate::store::refuse_token_key_deposit(&id, record.kind)?;
@@ -3294,6 +3307,7 @@ fn apply_inner(
                 approval,
                 crate::store::SyncChangeReview::Person(items.as_deref()),
                 &[],
+                keep_granted_scopes == Some(true),
             )?;
             *deposit_identity = Some(identity);
             let mut reply = serde_json::json!({"stored": true});
@@ -4352,6 +4366,7 @@ mod tests {
     fn inventory_meta() -> RecordMeta {
         RecordMeta {
             own_client: None,
+            mcp_granted_scopes: None,
             resource: None,
             incarnation: Some("fixture-incarnation".into()),
             plan_tier_observed_at_ms: None,
@@ -4379,6 +4394,7 @@ mod tests {
                 id.to_owned(),
                 RecordMeta {
                     own_client: None,
+                    mcp_granted_scopes: None,
                     resource: None,
                     state,
                     token_ends_at_ms: Some(end),
@@ -4673,6 +4689,30 @@ mod tests {
         // bytes and then decode them.
         assert_eq!(back.to_bytes().unwrap(), bytes);
         assert_eq!(back.schema_version(), ADMIN_OP_SCHEMA_V1);
+    }
+
+    #[test]
+    fn replacement_bytes_without_the_grant_check_stay_what_older_clients_send() {
+        let legacy = br#"{"op":"admin.store_with_identity_policy","v":1,"id":"apikey:x","record":{"schema_version":1,"kind":"api_key","source":"t","record_version":1,"expires_at_ms":null,"refresh_adapter":null,"oauth":null,"payload":[107]},"audit_op":"login","clear_identity":false}"#;
+        let mut op: AdminOpBody = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(op.to_bytes().unwrap(), legacy);
+        let AdminOpBody::StoreWithIdentityPolicy {
+            keep_granted_scopes,
+            ..
+        } = &mut op
+        else {
+            panic!("decoded as another op");
+        };
+        assert_eq!(*keep_granted_scopes, None);
+        *keep_granted_scopes = Some(true);
+        let mut asked: serde_json::Value = serde_json::from_slice(&op.to_bytes().unwrap()).unwrap();
+        let member = asked.as_object_mut().unwrap().remove("keep_granted_scopes");
+        assert_eq!(member, Some(serde_json::json!(true)));
+        assert_eq!(
+            asked,
+            serde_json::from_slice::<serde_json::Value>(legacy).unwrap()
+        );
+        assert!(op.has_valid_schema_version());
     }
 
     #[test]
@@ -5083,6 +5123,7 @@ mod admin_schema_v2_tests {
                     record: record(),
                     audit_op: AdminAuditOp::Put,
                     clear_identity: false,
+                    keep_granted_scopes: None,
                 },
                 v1,
                 Some("id"),

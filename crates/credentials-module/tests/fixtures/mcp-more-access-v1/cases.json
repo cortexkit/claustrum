@@ -1,0 +1,1969 @@
+{
+  "cases": {
+    "first_sign_in_scope_left_out": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000000000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "12dd5b25fe01d3f0e8f896dd7ce2a8480e4409a77845ee1c7dbbb2a6f78b273c",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000000000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "/aZmY/coet0FaEbLQ8oTu6uX/Sx+kVf/6uKtJYcekz8="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "provider": "mcp",
+          "replace": false,
+          "resource": "https://mcp.example.test/team/mcp"
+        }
+      },
+      "requested_scope": "read",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": null
+    },
+    "first_sign_in_scope_named": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000000000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "d5c7e66ba8c5e7a8d0ccb710cbb5f36ab81bb0b6bf856b3f1e65bda3efe52342",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000000000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "1r1c6xrA7PzqDDJDwgPuF68WpcwdWNTbnzKd8i2zbFM="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "provider": "mcp",
+          "replace": false,
+          "resource": "https://mcp.example.test/team/mcp"
+        }
+      },
+      "requested_scope": "read",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": "user:read account:read user:read"
+    },
+    "first_sign_in_scope_unknown": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000000000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "190b02c024fa0cad90e60068142472b10d8c4b0d345b70a7ed76948a25e95eca",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "serves": [],
+              "signed_in_at_ms": 1755000000000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "2ONLzupcSCnerIViiP6g0kocijRgeFSa+dfEll5HTww="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "provider": "mcp",
+          "replace": false,
+          "resource": "https://mcp.example.test/team/mcp"
+        }
+      },
+      "requested_scope": null,
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": null
+    },
+    "more_access_added": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000060000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "7b480cf398c78fd93a41dead1a6ddd5bb0d055806a60cf6d85990108fb623d11",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 2,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000060000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "VxYO99nJ/1Go6eVnDyN7Jt3JWaNEphwbWIxbO+O9R14="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000000000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "d5c7e66ba8c5e7a8d0ccb710cbb5f36ab81bb0b6bf856b3f1e65bda3efe52342",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000000000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "1r1c6xrA7PzqDDJDwgPuF68WpcwdWNTbnzKd8i2zbFM="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=account%3Aread+user%3Aread+workers%3Awrite&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers:write",
+            "user:read"
+          ]
+        }
+      },
+      "requested_scope": "account:read user:read workers:write",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": "workers:write user:read account:read"
+    },
+    "more_access_lost_an_old_scope": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 3,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 3,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=account%3Aread+user%3Aread+workers%3Awrite+zones%3Aread&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "zones:read"
+          ]
+        }
+      },
+      "requested_scope": "account:read user:read workers:write zones:read",
+      "terminal": {
+        "event": "failed",
+        "missing_scopes": [
+          "account:read"
+        ],
+        "reason": "scope_not_granted"
+      },
+      "token_reply_scope": "user:read workers:write zones:read"
+    },
+    "more_access_on_an_old_record": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000000000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "736244a126cd6649e8980059c890fb41658e05647f973357d56d6c0f3cab8b19",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 2,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000000000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "U8BAHyS3L+XW6zGdFp1mpcY2VpHnPJlmN+N6cIVmTTU="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "d7981f3c64510dfba2f1ac202eab8558845a0280c9cd51f266ae970ce709ee8d",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "serves": [],
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "VO/I7Fn0LOLjw6zS5XtCBzSMjJN4wXJh7ORR3JVe8Lg="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read+workers%3Awrite&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers:write"
+          ]
+        }
+      },
+      "requested_scope": "read workers:write",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": "read workers:write"
+    },
+    "more_access_saved_without_the_new_scope": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 3,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000060000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "7b480cf398c78fd93a41dead1a6ddd5bb0d055806a60cf6d85990108fb623d11",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 2,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000060000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "VxYO99nJ/1Go6eVnDyN7Jt3JWaNEphwbWIxbO+O9R14="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=account%3Aread+user%3Aread+workers%3Awrite+zones%3Aread&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "zones:read"
+          ]
+        }
+      },
+      "requested_scope": "account:read user:read workers:write zones:read",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": "account:read user:read workers:write"
+    },
+    "old_record": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "d7981f3c64510dfba2f1ac202eab8558845a0280c9cd51f266ae970ce709ee8d",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "serves": [],
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "VO/I7Fn0LOLjw6zS5XtCBzSMjJN4wXJh7ORR3JVe8Lg="
+        }
+      }
+    },
+    "refresh_naming_scope": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "fcf585c88b967cd1f0c0309762e8f30a65abeb1bc770e974fd92825636aab013",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 5,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "LxtjWMs2jJzeIhPx0NpZS6pHrT3Ea4pMVhGRXS6I/zM="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 4,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      },
+      "token_reply_scope": "user:read account:read"
+    },
+    "refresh_without_scope": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 4,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "a9a5bfcce70a02bfa524fede3320b8e16364507a18c9c2783fc6668b8c649fab",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 3,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read",
+                "workers:write"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "sEUWVyf2GFL+6aTm+FDjSwAj8194yyFtiob8Rv5TxBA="
+        }
+      }
+    },
+    "refuse_empty_name": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            ""
+          ]
+        }
+      }
+    },
+    "refuse_hosted_profile": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "provider": "notion",
+          "replace": true,
+          "scopes": [
+            "workers:write"
+          ]
+        }
+      }
+    },
+    "refuse_no_names": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": []
+        }
+      }
+    },
+    "refuse_no_such_sign_in": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:removed",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers:write"
+          ]
+        }
+      }
+    },
+    "refuse_null": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": null
+        }
+      }
+    },
+    "refuse_other_server": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "id_in_use",
+              "message": "This id belongs to a different credential. Give a different id."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/personal/mcp",
+          "scopes": [
+            "workers:write"
+          ]
+        }
+      }
+    },
+    "refuse_quote_in_a_name": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers\"write"
+          ]
+        }
+      }
+    },
+    "refuse_same_name_twice": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers:write",
+            "workers:write"
+          ]
+        }
+      }
+    },
+    "refuse_two_names_in_one": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "user:read workers:write"
+          ]
+        }
+      }
+    },
+    "refuse_without_replace": {
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": false,
+          "resource": "https://mcp.example.test/team/mcp",
+          "scopes": [
+            "workers:write"
+          ]
+        }
+      }
+    },
+    "repeated_sign_in_with_fewer_scopes": {
+      "listings_after": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "user:read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000180000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "007a08f512aca860d06d498ddc03662d807591fb362d9c4bee19c5c59566f1bd",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 6,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "user:read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000180000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "TZlHA2KPJXj8JBka7ERZdsZlM3clTsfsGKphikDZaxc="
+        }
+      },
+      "listings_before": {
+        "connectors.list": {
+          "rows": [
+            {
+              "added_at_ms": 1755000000000,
+              "category": "connector",
+              "groups": [
+                "connector",
+                "mcp-native"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "kind": "account",
+              "label": "mcp.example.test",
+              "name": "MCP server",
+              "permissions": [
+                "cg_d243d090d9ca828ce8ae6de966082848ed3a0e8d20109e429c76816d778138ca"
+              ],
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "sign_in",
+                  "where": "computer"
+                }
+              ],
+              "signed_in_at_ms": 1755000120000,
+              "status": {
+                "state": "ok"
+              }
+            }
+          ],
+          "version": "fcf585c88b967cd1f0c0309762e8f30a65abeb1bc770e974fd92825636aab013",
+          "watch": true
+        },
+        "credential.list_scoped": {
+          "credentials": [
+            {
+              "auth_method": "oauth",
+              "categories": [
+                "connector",
+                "mcp-native"
+              ],
+              "hosts": [
+                "mcp.example.test"
+              ],
+              "id": "oauth:mcp:mcp.example.test",
+              "incarnation": "00000000000000000000000000000000",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "mcp",
+              "provider_ids": [],
+              "record_version": 5,
+              "refresh_adapter": "mcp",
+              "resource": "https://mcp.example.test/team/mcp",
+              "scopes": [
+                "account:read",
+                "user:read"
+              ],
+              "serves": [],
+              "signed_in_at_ms": 1755000120000,
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "connector",
+              "selector_kind": "category"
+            }
+          ],
+          "grants": 1,
+          "view": "LxtjWMs2jJzeIhPx0NpZS6pHrT3Ea4pMVhGRXS6I/zM="
+        }
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "<session>",
+            "url": "https://issuer.example.test/discovered-authorization?resource=https%3A%2F%2Fmcp.example.test%2Fteam%2Fmcp&client_id=https%3A%2F%2Faccount.cortexkit.io%2Foauth%2Fmcp-client-v1.json&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=read&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "login.start",
+        "params": {
+          "id": "oauth:mcp:mcp.example.test",
+          "provider": "mcp",
+          "replace": true,
+          "resource": "https://mcp.example.test/team/mcp"
+        }
+      },
+      "requested_scope": "read",
+      "terminal": {
+        "event": "done",
+        "id": "oauth:mcp:mcp.example.test",
+        "identity": {},
+        "notes": []
+      },
+      "token_reply_scope": "user:read"
+    }
+  },
+  "v": "ck-mcp-more-access-samples/v1"
+}

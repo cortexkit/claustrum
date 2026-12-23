@@ -3,6 +3,7 @@
 use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::github_app_store::managed_github_app_companion;
 use super::*;
+use crate::granted_scopes;
 use crate::own_client::{self, Provider as OwnClientProvider};
 use crate::settings::MediaKeysForNewKeys;
 
@@ -133,6 +134,51 @@ fn write_own_client_metadata(
     Ok(())
 }
 
+/// Copy the sealed grant of an MCP sign-in to its plaintext column, where a terminal
+/// without the master key can read what to ask for again.
+pub(super) fn write_mcp_granted_scopes(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    record: &VaultRecord,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? < SIGN_IN_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let scopes = granted_scopes::for_mcp_record(record)
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    tx.execute(
+        "UPDATE credentials SET mcp_granted_scopes = ?2 \
+         WHERE credential_id = ?1 AND mcp_granted_scopes IS NOT ?2",
+        rusqlite::params![id, scopes],
+    )?;
+    Ok(())
+}
+
+/// Record when a person's OAuth sign-in was saved. Call this wherever a whole record
+/// is created or replaced, and nowhere else: a refresh and an edit keep the time.
+/// `op` tells a sign-in from an import, a transfer or a pasted secret. Those clear the
+/// time, since it would describe a sign-in whose tokens are no longer stored.
+pub(super) fn write_signed_in_at(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    record: &VaultRecord,
+    op: AuditOp,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? < SIGN_IN_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let signed_in_at_ms =
+        (op == AuditOp::Login && record.kind == CredentialKind::Oauth).then_some(now_ms);
+    tx.execute(
+        "UPDATE credentials SET signed_in_at_ms = ?2 WHERE credential_id = ?1",
+        rusqlite::params![id, signed_in_at_ms],
+    )?;
+    Ok(())
+}
+
 fn merge_own_client_login(
     incoming: &mut VaultRecord,
     previous: Option<&VaultRecord>,
@@ -234,6 +280,24 @@ fn validate_overwrite_identity(
     }
     validate_record_identity(&incoming)?;
     Ok(incoming)
+}
+
+/// Refuse a sign-in that asked for more access and came back with less than the stored
+/// one has. Compare with the record read in the same transaction, since a refresh or
+/// another sign-in may have changed the grant while the browser was open. An unknown
+/// stored grant has nothing to compare; an unknown new one can't prove it kept any.
+fn refuse_lost_scopes(previous: &VaultRecord, next: &VaultRecord) -> Result<(), StoreOpError> {
+    let granted = granted_scopes::for_mcp_record(previous).unwrap_or_default();
+    let missing = granted_scopes::missing(
+        granted,
+        granted_scopes::for_mcp_record(next).unwrap_or_default(),
+        |scope| scope,
+    );
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(StoreOpError::McpScopeNotGranted(missing))
+    }
 }
 
 /// Use plaintext row identity, not the old envelope: replacing a damaged key must
@@ -831,6 +895,7 @@ impl EncryptedStore {
                 }
                 Err(error) => return Ok(Err(error)),
             };
+        write_signed_in_at(tx, credential_id, record, ctx.op, now)?;
         let payload_hash = hex32(&audit::payload_fingerprint(
             &self.audit_key,
             record.payload.expose(),
@@ -939,6 +1004,7 @@ impl EncryptedStore {
                 write_token_end_tx(tx, credential_id, record)?;
                 write_mcp_resource(tx, credential_id, record)?;
                 write_own_client_metadata(tx, credential_id, record)?;
+                write_mcp_granted_scopes(tx, credential_id, record)?;
                 let defaults;
                 let categories = match categories {
                     Some(categories) => categories,
@@ -1197,6 +1263,8 @@ impl EncryptedStore {
                 write_token_end_tx(tx, credential_id, &record)?;
                 write_mcp_resource(tx, credential_id, &record)?;
                 write_own_client_metadata(tx, credential_id, &record)?;
+                write_mcp_granted_scopes(tx, credential_id, &record)?;
+                write_signed_in_at(tx, credential_id, &record, ctx.op, now)?;
                 self.sync_local_finish_tx(tx, sync)?;
                 if kept {
                     self.discard_kept_peer_items_tx(tx, credential_id)?;
@@ -1272,6 +1340,7 @@ impl EncryptedStore {
             super::admin_approval::ApprovalGuard::EXEMPT,
             SyncChangeReview::Internal,
             &[],
+            false,
         )
         .map(|_| ())
     }
@@ -1286,6 +1355,7 @@ impl EncryptedStore {
         approval: super::admin_approval::ApprovalGuard<'_>,
         review: SyncChangeReview<'_>,
         default_provider_ids: &[String],
+        keep_granted_scopes: bool,
     ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
@@ -1363,6 +1433,13 @@ impl EncryptedStore {
                     return Ok(Err(error));
                 }
             }
+            if keep_granted_scopes {
+                if let Some(previous) = existing_record.as_ref() {
+                    if let Err(error) = refuse_lost_scopes(previous, &sealed) {
+                        return Ok(Err(error));
+                    }
+                }
+            }
             if preserve_existing_identity && sealed.identity.is_empty() {
                 if let Some(identity) = existing_identity.clone() {
                     if let (Some(retained_account_id), Some(incoming_account_id)) =
@@ -1430,6 +1507,8 @@ impl EncryptedStore {
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
                 write_own_client_metadata(tx, credential_id, &sealed)?;
+                write_mcp_granted_scopes(tx, credential_id, &sealed)?;
+                write_signed_in_at(tx, credential_id, &sealed, ctx.op, now)?;
                 if !default_provider_ids.is_empty() && provider_ids_from_conn(tx, credential_id, read_schema_version(tx)?)?.is_empty() {
                     let provider_ctx = AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor);
                     if let Err(error) = self.set_providers_in_tx(tx, credential_id, SetProvidersMode::Set, default_provider_ids, provider_ctx)? {
@@ -1490,6 +1569,7 @@ impl EncryptedStore {
             crate::admin_approval::ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins),
             SyncChangeReview::Person(items),
             default_provider_ids,
+            false,
         )
     }
 

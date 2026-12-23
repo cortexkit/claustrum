@@ -179,6 +179,7 @@ fn gateway_readers_below_migration_keep_existing_output_and_never_change_schema(
         ID.into(),
         RecordMeta {
             own_client: None,
+            mcp_granted_scopes: None,
             resource: None,
             incarnation: Some(store.credential_incarnation(ID).unwrap()),
             plan_tier_observed_at_ms: None,

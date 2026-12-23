@@ -50,6 +50,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 record: Box::new(api_record()),
                 audit_op: AdminAuditOp::Put,
                 clear_identity: false,
+                keep_granted_scopes: None,
             },
         ];
         for operation in operations {
@@ -276,6 +277,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
             record: Box::new(api_record()),
             audit_op: AdminAuditOp::Put,
             clear_identity: false,
+            keep_granted_scopes: None,
         },
     ] {
         assert!(matches!(

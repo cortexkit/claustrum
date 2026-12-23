@@ -161,6 +161,7 @@ pub async fn run_cursor_login<T: CursorPollTransport + ?Sized>(
         id_token: None,
         account: None,
         organization: None,
+        scope: Default::default(),
     })
 }
 
@@ -308,6 +309,7 @@ impl RefreshAdapter for CursorAdapter {
                         .unwrap_or_else(|| cred.refresh_token.clone()),
                     access_token: parsed.access_token.into(),
                     github_app_permissions: None,
+                    scope: Default::default(),
                 })
             }
             401 | 403 => Err(RefreshError::InvalidGrant(

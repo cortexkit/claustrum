@@ -93,6 +93,9 @@ pub struct RefreshedTokens {
     /// The GitHub App installation grant returned alongside a minted token. Only the
     /// GitHub App adapter sets this; every other provider leaves it absent.
     pub github_app_permissions: Option<BTreeMap<String, String>>,
+    /// What the reply said about the granted scopes. Only the MCP adapters read it;
+    /// every other provider leaves it omitted, which keeps the recorded grant.
+    pub scope: crate::granted_scopes::ReportedScope,
 }
 
 /// The outcome of a non-mutating validity check (the recovery probe).

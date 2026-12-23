@@ -1915,6 +1915,7 @@ fn import_refuses_an_id_held_by_a_remote_record() {
             record: Box::new(oauth_record()),
             audit_op: AdminAuditOp::Import,
             clear_identity: false,
+            keep_granted_scopes: None,
         },
         ACTOR,
         crate::admin_approval::ApprovalContext::Exempt,
@@ -4206,7 +4207,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 83);
+    assert_eq!(newest_migration_version(), 84);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

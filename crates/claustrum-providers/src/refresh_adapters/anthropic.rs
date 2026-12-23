@@ -188,6 +188,7 @@ impl RefreshAdapter for AnthropicAdapter {
             refresh_token: refresh_token.into(),
             expires_at_ms,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

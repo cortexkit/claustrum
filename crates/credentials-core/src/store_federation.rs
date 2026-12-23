@@ -2778,6 +2778,8 @@ impl EncryptedStore {
                 )?;
             }
             write_token_end_tx(tx, id, &record)?;
+            credentials::write_mcp_granted_scopes(tx, id, &record)?;
+            credentials::write_signed_in_at(tx, id, &record, AuditOp::TransferIn, now)?;
             clear_intent_tx(tx, id)?;
 
             // 2. The body's categories, replacing the catalog defaults.

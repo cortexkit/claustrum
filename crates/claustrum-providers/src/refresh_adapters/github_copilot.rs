@@ -67,6 +67,7 @@ impl RefreshAdapter for GithubCopilotAdapter {
                     refresh_token: cred.refresh_token.clone(),
                     expires_at_ms: Some(parsed.expires_at.saturating_mul(1000)),
                     github_app_permissions: None,
+                    scope: Default::default(),
                 })
             }
             401 | 403 => Err(RefreshError::InvalidGrant(

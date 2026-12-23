@@ -354,7 +354,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         E::McpIdInUse | E::OwnClientIdInUse => ("id_in_use", "permanent"),
         E::OwnClientClientMismatch => ("client_mismatch", "permanent"),
         E::OwnClientAccountChanged => ("account_changed", "permanent"),
-        E::OwnClientScopeNotGranted(_) => ("scope_not_granted", "permanent"),
+        E::OwnClientScopeNotGranted(_) | E::McpScopeNotGranted(_) => {
+            ("scope_not_granted", "permanent")
+        }
         E::OwnClientRefreshTokenMissing => ("refresh_token_missing", "permanent"),
         E::OwnClientIdentityMissing => ("identity_missing", "permanent"),
         E::CasMismatch => ("conflict", "transient"),

@@ -6,6 +6,7 @@
 use credentials_core::google_login::{GoogleLoginProvider, AUTHORIZE_URL, TOKEN_URL};
 use credentials_core::oauth_login::{generate_pkce, generate_state};
 use credentials_core::own_client::{self, Error as OwnClientError, Provider as OwnClientProvider};
+use credentials_core::refresh_adapters::mcp;
 
 use super::{
     commit_login_admin, has_flag, login_id_is_valid, login_shared, optional, preflight_login,
@@ -25,17 +26,32 @@ pub fn default_id(provider: &str) -> Option<&'static str> {
 
 /// Keep custom clients and scope requests off other providers' login paths.
 pub fn validate_client_flags(args: &[String], provider: &str) -> Result<(), CliError> {
-    if OwnClientProvider::parse(provider).is_none()
-        && ["--client-id", "--client-secret-file", "--scope"]
-            .iter()
-            .any(|flag| has_flag(args, flag))
+    if OwnClientProvider::parse(provider).is_some() {
+        return Ok(());
+    }
+    if ["--client-id", "--client-secret-file"]
+        .iter()
+        .any(|flag| has_flag(args, flag))
     {
         return Err(CliError::Usage(
-            "--client-id, --client-secret-file and --scope require --provider google-workspace or slack"
+            "--client-id and --client-secret-file require --provider google-workspace or slack"
                 .into(),
         ));
     }
+    if provider != mcp::GENERIC_ADAPTER_NAME && has_flag(args, "--scope") {
+        return Err(CliError::Usage(
+            "--scope requires --provider google-workspace, slack or mcp".into(),
+        ));
+    }
     Ok(())
+}
+
+/// Every `--scope` value, in the order given.
+pub fn scope_flags(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| pair[0] == "--scope")
+        .map(|pair| pair[1].clone())
+        .collect()
 }
 
 /// Drive a Google authorization-code login, commit the resulting record and return its id.
@@ -240,11 +256,7 @@ fn own_client_login(
             wire.default_id,
         )));
     }
-    let scopes: Vec<_> = args
-        .windows(2)
-        .filter(|pair| pair[0] == "--scope")
-        .map(|pair| pair[1].clone())
-        .collect();
+    let scopes = scope_flags(args);
     provider
         .requested_scopes(&scopes, &[])
         .map_err(CliError::OwnClient)?;

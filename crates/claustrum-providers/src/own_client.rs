@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::granted_scopes;
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{Callback, LoginError};
 use crate::record::VaultRecord;
@@ -70,14 +71,7 @@ impl Provider {
     }
 
     pub fn missing_scopes(self, required: &[String], granted: &[String]) -> Vec<String> {
-        let granted: BTreeSet<_> = granted.iter().map(|s| self.equivalent_scope(s)).collect();
-        required
-            .iter()
-            .filter(|s| !granted.contains(self.equivalent_scope(s)))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        granted_scopes::missing(required, granted, |scope| self.equivalent_scope(scope))
     }
 
     fn equivalent_scope(self, scope: &str) -> &str {

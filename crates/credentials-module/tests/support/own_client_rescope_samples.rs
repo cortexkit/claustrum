@@ -257,6 +257,7 @@ fn recording(params: &Value, reply: Value) -> Value {
 }
 
 async fn connector_row(rig: &Rig, id: &str) -> Value {
+    rig.forget_sign_in_times();
     call(rig, "connectors.list", json!({})).await["rows"]
         .as_array()
         .unwrap()

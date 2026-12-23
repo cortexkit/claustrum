@@ -160,6 +160,15 @@ impl Rig {
         rusqlite::Connection::open(&self.db_path).unwrap()
     }
 
+    /// Make the listings leave out `signed_in_at_ms`, as they do for sign-ins saved
+    /// before vaults recorded that time. Published sample sets from then keep their
+    /// bytes this way, including the digests over whole rows.
+    pub(super) fn forget_sign_in_times(&self) {
+        self.db()
+            .execute("UPDATE credentials SET signed_in_at_ms = NULL", [])
+            .unwrap();
+    }
+
     pub(super) fn enroll(&self, name: &str) -> String {
         let secret = "ac".repeat(32);
         let request = self
@@ -1923,6 +1932,7 @@ impl RefreshAdapter for HeldRefresh {
             refresh_token: credential.refresh_token.clone(),
             expires_at_ms: None,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

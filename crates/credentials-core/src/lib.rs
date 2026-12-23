@@ -47,6 +47,7 @@ pub mod gateway;
 pub mod gh_manifest;
 pub use claustrum_providers::google_login;
 pub use claustrum_providers::google_workspace;
+pub use claustrum_providers::granted_scopes;
 pub mod health;
 pub mod hub_counters;
 pub use claustrum_providers::http;
@@ -140,6 +141,7 @@ pub struct ConnectorRecordMetadata {
     pub auth_method: Option<ListAuthMethod>,
     pub resource: Option<String>,
     pub scopes: Option<Vec<String>>,
+    pub signed_in_at_ms: Option<i64>,
     pub identity: record::RecordIdentity,
     pub detected_plan: Option<plan_detection::DetectedPlan>,
     pub plan_tier: Option<String>,

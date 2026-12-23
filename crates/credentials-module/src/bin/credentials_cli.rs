@@ -1631,7 +1631,9 @@ fn help_verb(verb: &str) -> String {
              \x20 --client-id <id>       your Google Workspace or Slack OAuth client id\n\
              \x20 --client-secret-file <path|->  read that client secret from file or stdin (-)\n\
              \x20 --scope <scope>        Google Workspace or Slack: request an OAuth scope\n\
-             \x20                        (repeatable); re-sign-in keeps existing scopes\n\
+             \x20                        (repeatable); re-sign-in keeps existing scopes.\n\
+             \x20                        mcp, only with --replace: add this scope to the\n\
+             \x20                        sign-in; it stays as it was if one gets lost\n\
              \x20 --json                 Google Workspace or Slack: JSON outcome on stdout\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
              \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\

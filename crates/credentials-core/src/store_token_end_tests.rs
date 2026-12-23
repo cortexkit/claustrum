@@ -327,6 +327,7 @@ fn put_and_import_project_only_the_current_long_lived_envelope() {
                     record: Box::new(record.clone()),
                     audit_op: AdminAuditOp::Import,
                     clear_identity: false,
+                    keep_granted_scopes: None,
                 },
                 "operator",
                 crate::admin_approval::ApprovalContext::Exempt,

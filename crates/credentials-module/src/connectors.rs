@@ -651,6 +651,9 @@ pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<L
         if let Some(scopes) = record.scopes {
             value["scopes"] = json!(scopes);
         }
+        if let Some(signed_in_at_ms) = record.signed_in_at_ms {
+            value["signed_in_at_ms"] = json!(signed_in_at_ms);
+        }
         labels(
             &mut value,
             &record.identity,

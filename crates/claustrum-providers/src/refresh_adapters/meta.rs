@@ -317,6 +317,7 @@ impl RefreshAdapter for MetaAdapter {
             refresh_token: cred.refresh_token.clone(),
             expires_at_ms: Some(minted.expires_at_ms),
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

@@ -549,6 +549,7 @@ impl RefreshAdapter for GithubAppAdapter {
                     refresh_token: cred.refresh_token.clone(),
                     expires_at_ms: Some(token.expires_at_ms),
                     github_app_permissions: token.token_permissions,
+                    scope: Default::default(),
                 },
                 token.installation.app_identity(),
             )),

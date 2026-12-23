@@ -2088,6 +2088,7 @@ impl credentials_core::refresh_adapters::RefreshAdapter for FakeProvider {
             refresh_token: format!("refresh-rotated-{call}").into(),
             expires_at_ms: Some(wall_ms() + 3_600_000),
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

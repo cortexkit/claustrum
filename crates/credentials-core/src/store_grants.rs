@@ -86,6 +86,7 @@ fn scoped_remote_rows(
         rows.push(ScopedListRow {
             github_app: None,
             scopes: None,
+            signed_in_at_ms: None,
             resource: record
                 .mcp_resource()
                 .filter(|_| disclose)
@@ -1250,7 +1251,7 @@ impl EncryptedStore {
                     "SELECT credential_id, record_version, state, envelope, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                           SELECT category FROM credential_categories WHERE credential_id = credentials.credential_id ORDER BY category\
-                         )), ''), {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1 AND {} = 0",
+                         )), ''), {}, {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1 AND {} = 0",
                     provider_ids_column(schema_version), plan_tier_column(schema_version),
                     if schema_version >= 33 { "incarnation" } else { "''" },
                     plan_tier_observed_column(schema_version), plan_tier_since_column(schema_version),
@@ -1263,6 +1264,7 @@ impl EncryptedStore {
                     },
                     if schema_version >= CREDENTIAL_ORG_SCHEMA_VERSION { orgs::ORG_ID_COLUMN } else { "NULL" },
                       metadata::token_ends_at_column(schema_version),
+                     metadata::signed_in_at_column(schema_version),
                      github_app_store::install_pending_column(schema_version),
                 ))?;
 
@@ -1287,6 +1289,7 @@ impl EncryptedStore {
                              row.get::<_, Option<String>>(13)?,
                              row.get::<_, Option<String>>(14)?,
                              row.get::<_, Option<i64>>(15)?,
+                             row.get::<_, Option<i64>>(16)?,
                         ))
                     }).optional()?;
                     let Some((
@@ -1305,6 +1308,7 @@ impl EncryptedStore {
                          github_app_agent,
                          org_id,
                          token_ends_at_ms,
+                         signed_in_at_ms,
                     )) = candidate else {
                         // An exact selector can name a row that is not stored locally.
                         continue;
@@ -1381,7 +1385,7 @@ impl EncryptedStore {
                             keys.push((id.clone(), record_version));
                         }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
-                        let scopes = crate::own_client::granted_scopes(&record);
+                        let scopes = crate::granted_scopes::for_record(&record);
                         // ChatGPT identity is read from the current access token, just as
                         // get/get_scoped do, so a refresh or replacement cannot leave a
                         // listing showing the previous seat. Other providers retain their
@@ -1409,6 +1413,7 @@ impl EncryptedStore {
                          github_app,
                          resource,
                          scopes,
+                         signed_in_at_ms: if disclose_identity && state != RecordState::Corrupt { signed_in_at_ms } else { None },
                         token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),

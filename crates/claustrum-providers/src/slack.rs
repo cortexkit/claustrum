@@ -236,6 +236,7 @@ impl RefreshAdapter for SlackAdapter {
                 token.expires_in,
             ),
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

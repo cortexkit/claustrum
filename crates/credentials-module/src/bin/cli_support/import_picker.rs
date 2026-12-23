@@ -210,6 +210,7 @@ impl CommitSeam for RealCommit<'_> {
                 record: Box::new(record),
                 audit_op: AdminAuditOp::Import,
                 clear_identity: false,
+                keep_granted_scopes: None,
             },
         };
         commit_admin(self.global, op)

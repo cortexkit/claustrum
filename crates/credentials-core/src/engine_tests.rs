@@ -98,6 +98,7 @@ impl RefreshAdapter for StubAdapter {
             refresh_token: "rotated-refresh".to_string().into(),
             expires_at_ms: Some(now_ms() + 3_600_000),
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 
@@ -309,6 +310,7 @@ impl RefreshAdapter for GithubPermissionsAdapter {
             refresh_token: cred.refresh_token.clone(),
             expires_at_ms: Some(now_ms() + 3_600_000),
             github_app_permissions: Some(grant),
+            scope: Default::default(),
         })
     }
 }

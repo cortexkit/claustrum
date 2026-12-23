@@ -31,6 +31,9 @@ mod token_key_tests;
 #[path = "login_daemon_mcp.rs"]
 mod mcp_tests;
 
+#[path = "mcp_more_access.rs"]
+mod mcp_more_access;
+
 #[path = "google_workspace_samples.rs"]
 mod workspace_samples;
 

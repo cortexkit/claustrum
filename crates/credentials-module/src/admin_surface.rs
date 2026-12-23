@@ -3946,6 +3946,7 @@ mod tests {
             record: Box::new(openai_record("acct-incoming", b"new-token")),
             audit_op: credentials_core::admin_ops::AdminAuditOp::Import,
             clear_identity: false,
+            keep_granted_scopes: None,
         };
         let body = String::from_utf8(op.to_bytes().expect("encode op")).expect("UTF-8 JSON");
         let (tag, _) = challenge_and_sign(&r, 5, &body);

@@ -12426,6 +12426,12 @@ at most 64 distinct scopes. Each is `openid`, `email`, `profile`, or
 A bad scope or too many scopes gives `scope_not_allowed` (permanent) before
 browser authorization. Workspace starts in the usual `loopback` mode.
 
+Because of `include_granted_scopes`, Google's reply also names every scope that the
+person's OAuth client was granted earlier. The vault only checks that the requested
+scopes are there. It keeps the additional ones that a sign-in may request and leaves out
+the others, such as `https://mail.google.com/`: listings don't show them, and the next
+sign-in doesn't request them.
+
 These completion refusals use the usual `login.watch` terminal `failed` event;
 they do not store a credential or change the prior one on replacement:
 

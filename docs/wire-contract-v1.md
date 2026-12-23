@@ -7494,7 +7494,8 @@ The recorded bot holder must be non-null and equal `agent_id`, else
 `fleet_unnamed`/`transient`, with nothing written: a grant belongs to one fleet, and
 a retry works once Agents and Projects has named it. If the holder's pause-independent inventory
 covers every pair in Read, Change and Send for this repository, even across
-multiple grants, the success result is `{status:"already_bound"}`. Another
+multiple grants, the success result is `{status:"already_bound"}`. A repository that
+permission cards can't name yet gives `repository_unsupported`/`permanent`. Another
 holder's winning inventory (including paused rows) gives
 `bound_to_other_agent`/`permanent`. A `pending` or `filed` proposal of another
 holder that asks for this repository gives
@@ -7570,6 +7571,7 @@ Each repository gets the first status that fits:
 | `declined` | The person said no to it, and it has been in every list since. | no |
 | `refused`, `code: "not_installed"` | The App does not see it. | no |
 | `refused`, `code: "archived"` | It is archived at GitHub. | no |
+| `refused`, `code: "repository_unsupported"` | Permission cards can't name this repository yet. | no |
 | `refused`, `code: "bound_to_other_agent"` | Another Fonso has it. | no |
 | `refused`, `code: "repository_pending_other_agent"` | The open card of another Fonso's bot asks for it. | no |
 | `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered. | yes |
@@ -7832,7 +7834,7 @@ In addition, callers outside each operation's admitted principal receive uniform
 
 | Operation | Class | Codes and conditions |
 |---|---|---|
-| `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete` (`policy` mode only); `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` (`policy` mode only); `holder_not_bound` and `repository_pending_other_agent` (`grants` mode only) |
+| `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete` (`policy` mode only); `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` (`policy` mode only); `holder_not_bound`, `repository_unsupported` and `repository_pending_other_agent` (`grants` mode only) |
 | `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
 | `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
 | `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |

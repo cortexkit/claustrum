@@ -32,9 +32,10 @@ The first eight entries are one bot's calls in order.
 | `answered-card-and-an-empty-list` | An empty list doesn't take back an answered card. |
 | `record-arrived-and-the-rest-is-asked` | The approved repositories are `already_bound`, and a new card asks for the rest. |
 | `empty-list-takes-the-card-back` | The open card is withdrawn. |
-| `every-repository-status` | `pending`, `already_bound`, `declined`, and `refused` with each code: `not_installed`, `archived`, `bound_to_other_agent`, `repository_pending_other_agent`. The other open card belongs to another Fonso's bot. |
+| `every-repository-status` | `pending`, `already_bound`, `declined`, and `refused` with four codes: `not_installed`, `archived`, `bound_to_other_agent`, `repository_pending_other_agent`. The other open card belongs to another Fonso's bot. |
 | `nothing-left-to-ask` | The same list without the pending repository: `none`, and the card is withdrawn. |
 | `approvals-has-not-taken-the-card` | `card_id` is `null` until the vault knows the card's id. |
+| `repository-that-cards-cannot-name` | `refused` with `repository_unsupported`. The other repositories are on the card. No GitHub account has a dot in its name; the real cases are accounts with an underscore, and later versions may accept those. |
 | `refused-*` | Refusals of the whole call. An open card stays as it is. |
 
 ## Verify or regenerate

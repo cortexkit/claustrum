@@ -799,6 +799,45 @@ async fn one_unusable_repository_does_not_stop_the_others() {
     );
 }
 
+/// No GitHub account has a dot in its name, so these refusals don't depend on which real
+/// names the grant library accepts.
+#[tokio::test]
+async fn a_repository_that_cards_cannot_name_does_not_stop_the_others() {
+    let rig = Rig::new().await;
+    rig.github.change(ONE, |app| {
+        app.repos.push(("Example.Org/Tools".into(), false));
+        app.repos.push(("example.org/old".into(), true));
+    });
+    let list = [
+        ALPHA,
+        "Example.Org/Tools",
+        "example.org/old",
+        "example.org/unknown",
+        BETA,
+    ];
+    let reply = rig.look(ONE, &list).await;
+    assert_eq!(
+        statuses(&reply),
+        [
+            "pending",
+            "repository_unsupported",
+            "archived",
+            "not_installed",
+            "pending"
+        ]
+    );
+    assert_eq!(
+        reply["repos"][1],
+        json!({"repo":"Example.Org/Tools", "status":"refused", "code":"repository_unsupported", "class":"permanent"})
+    );
+    assert_eq!(rig.open_cards(), [card("card-1", &[ALPHA, BETA])]);
+
+    let alone = rig.look(ONE, &["Example.Org/Tools"]).await;
+    assert_eq!(alone["status"], "none");
+    assert_eq!(statuses(&alone), ["repository_unsupported"]);
+    assert_eq!(rig.open_cards(), []);
+}
+
 #[tokio::test]
 async fn a_card_approved_while_its_replacement_is_filed_still_counts() {
     let rig = Rig::new().await;

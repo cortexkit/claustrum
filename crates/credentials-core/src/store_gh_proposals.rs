@@ -69,6 +69,7 @@ pub enum GhManifestProposalError {
     HolderNotBound,
     FleetUnnamed,
     RepositoryPendingOtherAgent,
+    RepositoryUnsupported,
     GrantsMode,
     StaleBase,
     NotReproducible,

@@ -3,7 +3,8 @@
 `login-providers.json` records full `login.providers` replies on the trusted desktop and
 paired phone routes. `oauth:anthropic` and `antigravity:google` have the `warning` member:
 the text to show before a new sign-in, a link to the provider's own rules, and in `instead`
-the id of the API-key entry of the same list. No other entry has the member.
+the id of the API-key entry of the same list. No other entry has the member. Entries with
+`"mode": "key"` have `key_url`, the provider's page where a person makes the key.
 
 From the repository root, regenerate the sample and checksums with:
 

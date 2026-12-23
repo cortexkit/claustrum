@@ -1372,6 +1372,7 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
                 "mode": "key",
                 "device_option": false,
                 "account_id": if required { "required" } else { "none" },
+                "key_url": entry.dashboard_url,
             }),
             entry.categories,
             setting,
@@ -1386,13 +1387,14 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
 }
 
 /// The sample sets published before plan warnings keep their bytes: this takes the
-/// `warning` member out of a live list and puts the withdrawn Gemini CLI row back as it was
-/// published. The live list has its own tests and the newer `login-warning-v1` sample.
+/// `warning` and `key_url` members out of a live list and puts the withdrawn Gemini CLI row
+/// back as it was published. The live list has its own tests and the newer `login-warning-v1` sample.
 #[cfg(test)]
 pub(crate) fn as_published_before_plan_warnings(rows: &mut Vec<Value>) {
     let mut warned = 0;
     for row in rows.iter_mut() {
         warned += usize::from(row.as_object_mut().unwrap().remove("warning").is_some());
+        row.as_object_mut().unwrap().remove("key_url");
     }
     assert!(warned > 0, "a live list carries plan warnings");
     assert!(rows.iter().all(|row| row["id"] != "oauth:google"));

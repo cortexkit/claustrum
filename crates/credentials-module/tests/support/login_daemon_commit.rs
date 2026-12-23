@@ -1269,6 +1269,145 @@ async fn pagerduty_login_trims_keys_and_refuses_empty_input_without_network() {
 }
 
 #[tokio::test]
+async fn github_login_keeps_labelled_keys_unless_github_answers_401_and_never_echoes_them() {
+    let done =
+        |id: &str, notes: &[&str]| json!({"event":"done", "id":id, "identity":{}, "notes":notes});
+    let reply = |status| {
+        Ok(HttpResponse {
+            status,
+            body: KEY.as_bytes().to_vec(),
+        })
+    };
+    for (id, answer, finished, stored) in [
+        (
+            "apikey:github",
+            reply(200),
+            done("apikey:github", &[]),
+            true,
+        ),
+        (
+            "apikey:github:work",
+            reply(200),
+            done("apikey:github:work", &[]),
+            true,
+        ),
+        (
+            "apikey:github:refused",
+            reply(401),
+            failure("key_rejected"),
+            false,
+        ),
+        (
+            "apikey:github:limited",
+            reply(403),
+            done("apikey:github:limited", &["key_check_incomplete"]),
+            true,
+        ),
+        (
+            "apikey:github:broken",
+            reply(500),
+            done("apikey:github:broken", &["key_check_incomplete"]),
+            true,
+        ),
+        (
+            "apikey:github:timeout",
+            Err(RefreshError::Transport("operation timed out".into())),
+            done("apikey:github:timeout", &["key_check_incomplete"]),
+            true,
+        ),
+    ] {
+        let transport = Arc::new(FixtureTransport::new(vec![answer]));
+        let rig = rig(TestHooks {
+            transport: Some(transport.clone()),
+            ..TestHooks::default()
+        });
+        bind_desktop(&rig).await;
+        let started = call(
+            &rig,
+            "login.start",
+            json!({"provider":"github", "id":id, "replace":false}),
+        )
+        .await;
+        assert_eq!(started["mode"], "key", "login.start reply: {started}");
+        let session = started["session"].as_str().unwrap();
+        let mut watch = watch_waiting(&rig, session, 53).await;
+        assert_eq!(complete_key(&rig, &started).await, json!({}));
+        // The whole event is compared, so an event that repeated the key would fail here.
+        watch_event(&mut watch, 53, finished).await;
+        watch_end(&mut watch, 53).await;
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        assert_eq!(requests[0].url, "https://api.github.com/user");
+        if stored {
+            assert!(rig.store.get(id).unwrap().payload.expose() == KEY.as_bytes());
+            assert_eq!(rig.store.categories(id).unwrap(), ["connector"], "{id}");
+        } else {
+            assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
+        }
+        assert!(!format!("{:?}", rig.store.read_audit(None).unwrap()).contains(KEY));
+    }
+}
+
+#[tokio::test]
+async fn a_github_key_stored_without_a_category_stays_as_it_is_and_can_be_replaced() {
+    let id = "apikey:github";
+    let transport = Arc::new(FixtureTransport::ok(200, "{}"));
+    let rig = rig(TestHooks {
+        transport: Some(transport.clone()),
+        ..TestHooks::default()
+    });
+    bind_desktop(&rig).await;
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"old".to_vec(), None);
+    rig.store
+        .create_audited(id, &record, AuditCtx::route_admin(AuditOp::Put, "fixture"))
+        .unwrap();
+    // Clearing the category leaves the record as it was stored before the vault knew GitHub.
+    rig.store
+        .set_categories_audited(
+            id,
+            credentials_core::store::SetCategoryMode::Set,
+            &[],
+            AuditCtx::route_admin(AuditOp::SetCategory, "fixture"),
+        )
+        .unwrap();
+    let before = rig.store.meta(id).unwrap();
+
+    let refused = call(
+        &rig,
+        "login.start",
+        json!({"provider":"github", "replace":false}),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], "exists", "{refused}");
+    assert_eq!(rig.store.meta(id).unwrap(), before);
+    assert!(rig.store.categories(id).unwrap().is_empty());
+    assert!(rig.store.get(id).unwrap().payload.expose() == b"old");
+    assert!(transport.requests().is_empty());
+
+    let started = call(
+        &rig,
+        "login.start",
+        json!({"provider":"github", "replace":true}),
+    )
+    .await;
+    let mut watch = watch_waiting(&rig, started["session"].as_str().unwrap(), 54).await;
+    assert_eq!(complete_key(&rig, &started).await, json!({}));
+    watch_event(
+        &mut watch,
+        54,
+        json!({"event":"done", "id":id, "identity":{}, "notes":[]}),
+    )
+    .await;
+    watch_end(&mut watch, 54).await;
+    assert!(rig.store.get(id).unwrap().payload.expose() == KEY.as_bytes());
+    assert!(
+        rig.store.categories(id).unwrap().is_empty(),
+        "replacing the key must not widen who can read it"
+    );
+}
+
+#[tokio::test]
 async fn an_empty_key_is_refused_before_the_provider_probe() {
     for key in ["", "   "] {
         let rig = rig(TestHooks {

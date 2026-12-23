@@ -1375,6 +1375,72 @@ mod connectors_contract {
         assert_eq!(scoped.len(), 19);
     }
 
+    /// Connected Devices once bound its record route as `callosum-fleet`. Every call was
+    /// answered `not_found` and neither side logged why, so an approved grant never arrived.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_callosum_route_refused_by_its_name_is_logged_and_callosum_self_delivers() {
+        const CHILD: &str = "CK_REFUSED_ROUTE_LOG_CAPTURE_CHILD";
+        const TEST: &str = "tests::connectors_contract::a_callosum_route_refused_by_its_name_is_logged_and_callosum_self_delivers";
+        if std::env::var(CHILD).as_deref() != Ok("1") {
+            // A child process gives the process-wide warning cache and tracing callsite a clean start.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
+            return;
+        }
+        const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef";
+        let (surface, admin, store, routes) = granted_scoped_rig(239, "callosum");
+        set_member_mapping(&store, true);
+        let logs = Logs(Arc::default());
+        let _subscriber = tracing::subscriber::set_default(logs.clone());
+        let unknown_device = format!("fed-toaster:{FINGERPRINT}");
+        let member = format!("fed-computer:{FINGERPRINT}");
+        for (channel, harness) in [
+            (60, "callosum-fleet"),
+            (61, "callosum-fleet"),
+            (62, unknown_device.as_str()),
+            (63, FINGERPRINT),
+            (64, member.as_str()),
+            (65, "callosum-self"),
+        ] {
+            bind_reserved_route(&surface, &admin, &routes, channel, 1, "callosum", harness).await;
+        }
+        // The container is unreadable on purpose: an admitted call takes it in and answers
+        // `{}`, a refused one never decodes it.
+        let params = json!({"container_b64url": "AA"});
+        for channel in [60, 62, 63] {
+            assert_eq!(
+                routed_json(&surface, &admin, channel, "fleet.record_deliver", params.clone()).await,
+                uniform_not_found()
+            );
+        }
+        let admitted = routed_json(&surface, &admin, 65, "fleet.record_deliver", params).await;
+        assert_ne!(admitted, uniform_not_found());
+
+        let logs = logs.0.lock().unwrap();
+        let refused: Vec<_> = logs
+            .iter()
+            .filter(|line| line.contains("Callosum route refused by its harness name"))
+            .collect();
+        assert_eq!(refused.len(), 3, "{logs:?}");
+        for (line, name) in refused
+            .iter()
+            .zip(["callosum-fleet", "fed-(other)", "(other)"])
+        {
+            assert!(line.contains(name), "{line}");
+        }
+        assert!(logs.iter().all(|line| !line.contains(FINGERPRINT)));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn declared_bind_warns_once_per_digest_with_safe_indices_and_operation_reasons() {
         const CHILD: &str = "CK_DECLARATION_LOG_CAPTURE_CHILD";

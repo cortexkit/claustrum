@@ -7187,6 +7187,7 @@ Store Connect is the exception to the `login.start` rule and uses
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
+| `key_url?` | `key` rows, except the token-key row: the provider's `https` page where a person makes the key. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
@@ -10264,7 +10265,9 @@ credential issuance or use. In `policy` mode, `credential.policy_token` still
 authorizes from signed policy, not the guard's effective set.
 
 Only the local Connected Devices module (`reserved:callosum`) can call the
-guard methods below. Other callers, including federated members and epoch
+guard methods below, on a route it binds with harness `callosum-self`. With member mapping
+on, any other name of its own is a refused channel and every call on it answers
+`not_found`; the vault logs `Callosum route refused by its harness name`. Other callers, including federated members and epoch
 sealers, get `not_found` before parameter decoding. For admitted callers, each
 method requires a parameter object. Missing required fields, unknown fields or
 fields with the wrong type return `invalid_params`.

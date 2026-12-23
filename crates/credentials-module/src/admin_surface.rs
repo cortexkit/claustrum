@@ -520,6 +520,38 @@ fn bind_attestation_info_on_change(
     }
 }
 
+/// Every call on a refused Callosum route answers `not_found`, which Callosum cannot tell
+/// from a missing record. This line names the cause. The harness is the caller's own text,
+/// so it is logged only when it is a short plain name, and never for the `fed-` prefix,
+/// whose value names a device.
+fn refused_callosum_route_warn_once(harness: &str) {
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let name = if harness.is_empty() {
+        "(empty)"
+    } else if harness.starts_with("fed-") {
+        "fed-(other)"
+    } else if harness.len() <= 32
+        && harness
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+    {
+        harness
+    } else {
+        "(other)"
+    };
+    let mut warned = WARNED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // Bounded, although only the local Callosum module can add a name.
+    if warned.len() < 32 && warned.insert(name.to_owned()) {
+        tracing::warn!(
+            harness = name,
+            "Callosum route refused by its harness name; Callosum's own calls need callosum-self"
+        );
+    }
+}
+
 fn settings_refs_warn_once(module: &str, generation: u64) {
     type WarningKeys = Mutex<HashSet<(String, u64)>>;
     static WARNED: OnceLock<WarningKeys> = OnceLock::new();
@@ -894,6 +926,12 @@ impl AdminSurface {
             self.admit_declaration(&principal, harness, caller)
                 .with_settings_refs(self.admit_settings_refs(&principal, harness, scope, caller)),
         );
+        if matches!(
+            self.map_caller(&principal, harness),
+            crate::federation::RouteCaller::Refused
+        ) {
+            refused_callosum_route_warn_once(harness);
+        }
         let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(prev) = binds.get(&channel) {
             // Draining the replaced bind's nonce keeps the global counter honest.

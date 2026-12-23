@@ -278,7 +278,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
     rig.bind_callosum("fed-remote").await;
     poll_revoke_sender(run.as_mut()).await;
     assert!(rig.calls.try_recv().is_err());
-    rig.bind_callosum("local-carrier").await;
+    rig.bind_callosum("callosum-self").await;
     completed_revoke_pass(run.as_mut(), &rig.surface).await;
     let exact = serde_json::to_vec(&first.request).unwrap();
     assert_eq!(
@@ -312,7 +312,7 @@ async fn this_computer_revoke_replays_served_fixture_and_retries_identically() {
             json!({"grants":[]})
         );
     }
-    rig.bind_callosum("local-carrier").await;
+    rig.bind_callosum("callosum-self").await;
     completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert!(rig.calls.try_recv().is_err());
 }
@@ -348,7 +348,7 @@ async fn this_computer_revoke_startup_marks_bad_request_refused_without_restorin
         lifecycle::REVOKE_SIGN
     );
     assert_eq!(rig.intent().0, "refused");
-    rig.bind_callosum("local-carrier").await;
+    rig.bind_callosum("callosum-self").await;
     completed_revoke_pass(run.as_mut(), &rig.surface).await;
     assert!(rig.calls.try_recv().is_err());
     assert_eq!(

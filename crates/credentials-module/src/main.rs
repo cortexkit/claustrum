@@ -24435,6 +24435,8 @@ mod tests {
     ///             id, the attested claim, first-party flag and origin, whether a
     ///             declaration was present and whether it was admitted; never the
     ///             declaration body, its digest or any token
+    ///   warn!     refused Callosum route: its harness only when that is a short plain name,
+    ///             otherwise a fixed word; never a device fingerprint
     ///   warn!     invalid settings references: module id, approved generation and
     ///             fixed text only; never reference values
     ///   warn!     settings reference persistence failure: module id and approved
@@ -24605,7 +24607,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 63, 0),
+            (3, 4, 1, 64, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

@@ -34,6 +34,9 @@ async fn capture_provider(rig: &Rig) -> Value {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["provider"], PROVIDER);
     assert_eq!(rows[0]["mode"], "key");
+    // This sample was published before key rows had `key_url`, so it keeps its bytes.
+    let row = rows[0].as_object_mut().unwrap();
+    assert!(row.remove("key_url").is_some());
     call
 }
 

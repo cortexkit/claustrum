@@ -307,6 +307,14 @@ pub(super) const DECEMBER_SERVICES: &[ApiKeyProvider] = &[ApiKeyProvider {
     account_id_prompt: None,
 }];
 
+/// GitHub's form for a new fine-grained token, with the name, description and permissions
+/// already filled in. This is the only list of requested permissions in the vault. GitHub
+/// adds read access to metadata by itself. Without `expires_in`, GitHub ends the token after
+/// 30 days, and issue and pull request notices would stop without a visible reason.
+/// Keep the address on one line: `scripts/endpoint-hosts.py` skips addresses with line breaks.
+/// Parameter names: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+const GITHUB_NEW_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new?name=CortexKit&description=Read-only+access+for+CortexKit&issues=read&pull_requests=read&contents=read&actions=read&expires_in=365";
+
 // The MCP endpoints are regional too: https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server
 // The Token token= authorization prefix is supplied by the connector, not the vault.
 pub(super) const CONNECTORS: &[ApiKeyProvider] = &[ApiKeyProvider {
@@ -324,6 +332,26 @@ pub(super) const CONNECTORS: &[ApiKeyProvider] = &[ApiKeyProvider {
     entry: KeyEntry::AsPasted,
     validation: KeyValidation::Unvalidated {
         reason: "PagerDuty keys belong to US or EU regions, so a single-region check can reject a valid key",
+    },
+    categories: &[CredentialCategory::Connector],
+    serves: &[],
+    org_id_header: None,
+    account_id_prompt: None,
+}, ApiKeyProvider {
+    key: "github",
+    fusiform_provider_id: None,
+    auth: Some(BEARER_AUTH),
+    hosts: &["api.github.com"],
+    hosts_doc: "https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api",
+    invalid_key: None,
+    default_provider_ids: &[],
+    display_name: "GitHub",
+    default_id: "apikey:github",
+    dashboard_url: GITHUB_NEW_TOKEN_URL,
+    placeholder: "Choose the repositories, then click Generate token",
+    entry: KeyEntry::AsPasted,
+    validation: KeyValidation::GithubUser {
+        url: "https://api.github.com/user",
     },
     categories: &[CredentialCategory::Connector],
     serves: &[],

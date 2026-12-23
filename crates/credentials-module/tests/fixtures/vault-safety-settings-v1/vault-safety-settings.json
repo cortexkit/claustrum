@@ -1100,6 +1100,14 @@
               {
                 "account_id": "none",
                 "device_option": false,
+                "display_name": "GitHub",
+                "id": "apikey:github",
+                "mode": "key",
+                "provider": "github"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
                 "display_name": "Gladia",
                 "id": "apikey:gladia",
                 "media_choice": true,
@@ -4318,6 +4326,14 @@
                 "id": "apikey:gisoo",
                 "mode": "key",
                 "provider": "gisoo"
+              },
+              {
+                "account_id": "none",
+                "device_option": false,
+                "display_name": "GitHub",
+                "id": "apikey:github",
+                "mode": "key",
+                "provider": "github"
               },
               {
                 "account_id": "none",

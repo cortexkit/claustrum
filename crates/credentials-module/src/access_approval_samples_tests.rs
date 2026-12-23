@@ -1678,7 +1678,7 @@ async fn login_cases(s: &mut Samples) -> Value {
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
     // Both published catalog samples predate hosted Model Context Protocol (MCP)
     // sign-in, the App Store Connect token key, Voyage AI, and later provider catalog
-    // additions including PagerDuty. Live catalog and login tests pin newer rows.
+    // additions including PagerDuty and GitHub. Live catalog and login tests pin newer rows.
     historical["providers"]
         .as_array_mut()
         .unwrap()
@@ -1688,6 +1688,7 @@ async fn login_cases(s: &mut Samples) -> Value {
                 Some(
                     "apikey:voyage"
                         | "apikey:pagerduty"
+                        | "apikey:github"
                         | "apikey:abliteratedllm"
                         | "apikey:adaption"
                         | "apikey:adzuki"

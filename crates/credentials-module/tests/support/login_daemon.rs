@@ -1676,6 +1676,14 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
     assert_eq!(pagerduty["display_name"], "PagerDuty");
     assert!(pagerduty.get("fields").is_none());
     assert_eq!(
+        row("apikey:github"),
+        json!({
+            "id": "apikey:github", "provider": "github", "display_name": "GitHub",
+            "mode": "key", "device_option": false, "account_id": "none",
+            "key_url": api_key_provider("github").unwrap().dashboard_url,
+        })
+    );
+    assert_eq!(
         row("apikey:openai")["display_name"],
         api_key_provider("openai").unwrap().display_name
     );
@@ -1748,6 +1756,11 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             "mode",
             "provider",
         ];
+        if row["mode"] == "key" {
+            assert!(row["key_url"].as_str().unwrap().starts_with("https://"));
+            expected.push("key_url");
+            expected.sort_unstable();
+        }
         if row["provider"] == "mcp" {
             expected.push("resource_required");
             assert_eq!(row["resource_required"], true);

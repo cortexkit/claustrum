@@ -2457,7 +2457,7 @@ fn commit_admin(
         )),
         _ => None,
     };
-    commit_admin_with_key(global, op, None)
+    commit_admin_over(global, op, None, admin_client::commit)
         .map_err(|error| enrollment_admin_error(error, not_found))
         .inspect(print_flow_pin_replacement)
 }
@@ -2620,15 +2620,6 @@ fn commit_login_deposit(
     id: &str,
     ids: &[String],
 ) -> Result<serde_json::Value, CliError> {
-    if ids.is_empty() {
-        let mut key = Some(key);
-        return login_shared::commit_deposit(op, id, ids, |op| {
-            commit_admin_with_key(global, op, key.take())
-        })
-        .map_err(|error| match error {
-            DepositError::Store(error) | DepositError::SetProviders(error) => error,
-        });
-    }
     let mut warned = false;
     if let Some(conn) = &global.subc_conn {
         use admin_client::RouteCommit;
@@ -2651,7 +2642,7 @@ fn commit_login_deposit(
                 }
             })
             .map_err(RouteDepositFailure::Other)?;
-            match admin_client::commit(
+            match admin_client::commit_sign_in(
                 &global.data_dir,
                 &resolver_config(global),
                 conn,
@@ -2816,10 +2807,18 @@ fn provider_id_values(args: &[String]) -> Result<Vec<String>, CliError> {
     Ok(ids)
 }
 
-fn commit_admin_with_key(
+/// `route` sends one op to the running vault: at once, or patiently for a sign-in.
+fn commit_admin_over(
     global: &GlobalArgs,
     mut op: credentials_core::admin_ops::AdminOpBody,
     mut preflighted_key: Option<MasterKey>,
+    route: fn(
+        &std::path::Path,
+        &credentials_core::resolver::ResolverConfig,
+        &std::path::Path,
+        &AdminOpBody,
+        Option<&MasterKey>,
+    ) -> admin_client::RouteCommit,
 ) -> Result<serde_json::Value, CliError> {
     if let AdminOpBody::Reclassify { force, .. } = &op {
         let db = store_path(global);
@@ -2858,7 +2857,7 @@ fn commit_admin_with_key(
         }
     })?;
     if let Some(conn_path) = &global.subc_conn {
-        match admin_client::commit(
+        match route(
             &global.data_dir,
             &resolver_config(global),
             conn_path,

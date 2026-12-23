@@ -154,7 +154,8 @@ operate on the store as a whole:
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable. If the vault is restarting or
 starting, the CLI refuses with a try-again message instead of taking the offline path,
-which the draining vault still holds.
+which the draining vault still holds. `ck auth login` waits instead, for up to a minute, so a
+finished sign-in isn't lost.
 
 General exit codes (recovery-specific codes are in [section 10](#recovery-exit-statuses)):
 

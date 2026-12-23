@@ -21,7 +21,7 @@ struct DoorData {
     read_requests: Vec<Value>,
     read_overrides: BTreeMap<String, Result<Value, OutboundError>>,
     import_pending: bool,
-    fail_cover_once: bool,
+    lose_admit_reply_once: bool,
 }
 
 fn digest(text: &str) -> String {
@@ -88,15 +88,10 @@ impl Door for OfflineDoor {
                 let bytes = params["bytes"].as_str().unwrap().to_owned();
                 let end = bytes.len() / 2;
                 data.admitted.insert(session.into(), bytes);
-                Ok(json!({"durableOffset":end,"cloudOffset":0}))
-            }
-            "session.cover" => {
-                if std::mem::take(&mut data.fail_cover_once) {
+                if std::mem::take(&mut data.lose_admit_reply_once) {
                     return Err(door::unavailable());
                 }
-                Ok(
-                    json!({"durableOffset":data.admitted.get(session).map_or(0, |bytes| bytes.len()/2),"cloudOffset":0,"cloudBackup":false}),
-                )
+                Ok(json!({"durableOffset":end,"cloudOffset":0,"cloudBackup":false}))
             }
             "session.read" => {
                 assert_eq!(params["fromOffset"], 0);
@@ -463,14 +458,14 @@ async fn agent_move_route_rejects_the_published_bad_requests() {
 }
 
 #[tokio::test]
-async fn agent_move_prepare_resumes_the_same_ciphertext_after_lost_coverage_reply() {
+async fn agent_move_prepare_resumes_the_same_ciphertext_after_a_lost_admit_reply() {
     let (_surface, store, _db, _root) = crate::tests::tmp_surface_with_store(154);
     store
         .seed_agent_move_epoch_for_tests(fixtures::BOX)
         .unwrap();
     fixtures::provision(&store);
     let door = OfflineDoor::default();
-    door.0.lock().unwrap().fail_cover_once = true;
+    door.0.lock().unwrap().lose_admit_reply_once = true;
     let mut samples = Vec::new();
     let failed = record(
         &mut samples,

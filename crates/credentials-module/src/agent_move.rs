@@ -297,8 +297,7 @@ async fn execute(
                 }
             }
         }
-        Request::Export(r) => {
-            let id = r.cut_id.as_str();
+        Request::Export(_) => {
             match with_store(
                 store,
                 request.clone(),
@@ -307,10 +306,7 @@ async fn execute(
             .await?
             {
                 SourceWork::Reply(reply) => Ok(reply),
-                SourceWork::Items(items) => {
-                    for item in &items {
-                        door::cover(door, id, item).await?;
-                    }
+                SourceWork::Items(_) => {
                     with_store(store, request, EncryptedStore::agent_move_finish_source).await
                 }
             }

@@ -110,6 +110,9 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Admit the item's bytes to its stream. Durable on this computer is enough: sealing the cut
+/// checks the bytes again and only then hands them on, so a wait for another copy, in the
+/// cloud for instance, could never end on a computer without one.
 pub(super) async fn upload(door: &dyn Door, cut: &str, item: &ItemBytes) -> Result<(), ErrorBody> {
     let session = session_ref(&item.agent, cut);
     let len = item.bytes.len();
@@ -152,27 +155,6 @@ pub(super) async fn upload(door: &dyn Door, cut: &str, item: &ItemBytes) -> Resu
             }
         }
         _ => return Err(unavailable()),
-    }
-    cover(door, cut, item).await
-}
-
-pub(super) async fn cover(door: &dyn Door, cut: &str, item: &ItemBytes) -> Result<(), ErrorBody> {
-    let reply = door
-        .call(
-            "session.cover",
-            json!({"sessionRef":session_ref(&item.agent, cut)}),
-        )
-        .await
-        .map_err(|_| unavailable())?;
-    let end = item.bytes.len() as u64;
-    if reply["durableOffset"].as_u64() != Some(end)
-        || match reply["cloudBackup"].as_bool() {
-            Some(false) => false,
-            Some(true) => reply["cloudOffset"].as_u64().unwrap_or(0) < end,
-            None => true,
-        }
-    {
-        return Err(unavailable());
     }
     Ok(())
 }

@@ -3410,3 +3410,45 @@ async fn incarnation_stale_static_read_does_not_latch_a_recreated_id() {
         crate::store::RecordState::Active
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn finishing_renewals_waits_for_the_limit_and_refuses_new_ones() {
+    for (answer_ms, left) in [(999, 0), (1_001, 1)] {
+        let (_root, descriptor) = tmp_descriptor();
+        let gate = ProviderGate::default();
+        let mut adapter = StubAdapter::new("stub");
+        adapter.paused = Some(gate.clone());
+        let (engine, calls) = engine(open_store(&descriptor, 61), adapter);
+        engine
+            .store()
+            .create("oauth:x", &stale_oauth_record())
+            .unwrap();
+        engine
+            .store()
+            .create("oauth:y", &stale_oauth_record())
+            .unwrap();
+        let reader = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.get("oauth:x", None, false).await }
+        });
+        gate.entered.notified().await;
+        let service = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(answer_ms)).await;
+            gate.release.notify_one();
+        });
+        assert_eq!(
+            engine
+                .finish_renewals(std::time::Duration::from_secs(1))
+                .await,
+            left,
+            "{answer_ms}"
+        );
+        assert!(matches!(
+            engine.get("oauth:y", None, false).await,
+            Err(EngineError::RefreshFailed(RefreshError::Transport(_)))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        service.await.unwrap();
+        reader.await.unwrap().unwrap();
+    }
+}

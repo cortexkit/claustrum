@@ -42,6 +42,7 @@
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
 use crate::granted_scopes::ReportedScope;
@@ -52,6 +53,10 @@ use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
     StoreOpError,
 };
+
+#[path = "engine_renewals.rs"]
+mod renewals;
+use renewals::Renewals;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileAfterRefresh {
@@ -243,6 +248,7 @@ pub struct RefreshEngine {
     // tokio mutex is the one held across the refresh await. Weak entries let unused
     // ids be reclaimed without evicting locks still owned by holders or waiters.
     inflight: Arc<Mutex<HashMap<String, InflightEntry>>>,
+    renewals: Arc<Renewals>,
     // Test-only crash seam: fired AFTER the intent is durably committed and the new
     // tokens are staged, but BEFORE the commit transaction. The kill-9 conformance
     // helper sets this to a closure that signals readiness and parks forever, so a
@@ -339,6 +345,7 @@ impl RefreshEngine {
             skew_ms: DEFAULT_EXPIRY_SKEW_MS,
             clock: Arc::new(now_ms),
             inflight: Arc::default(),
+            renewals: Arc::default(),
             #[cfg(feature = "kill9-test-seam")]
             pre_commit: Arc::default(),
             #[cfg(test)]
@@ -401,6 +408,13 @@ impl RefreshEngine {
     /// The underlying store (for the module's read/admin surfaces).
     pub fn store(&self) -> &Arc<EncryptedStore> {
         &self.store
+    }
+
+    /// Refuse new renewals and wait for the running ones, `limit` at most. Call it before
+    /// the process ends: a provider may already have replaced a token whose new value
+    /// only the running renewal holds. Returns how many didn't finish.
+    pub async fn finish_renewals(&self, limit: Duration) -> usize {
+        self.renewals.finish(limit).await
     }
 
     async fn blocking_store<T: Send + 'static>(
@@ -925,6 +939,13 @@ impl RefreshEngine {
             .adapters
             .get(adapter_name)
             .ok_or_else(|| EngineError::UnknownAdapter(adapter_name.to_string()))?;
+
+        // Counted before the intent exists, until the result is saved or given up.
+        let Some(_renewal) = self.renewals.begin(credential_id) else {
+            return Err(EngineError::RefreshFailed(RefreshError::Transport(
+                "the vault is stopping".into(),
+            )));
+        };
 
         // txn1: durably record the intent BEFORE any network call.
         let old_hash = refresh_token_hash(oauth.refresh_token.expose());

@@ -1,4 +1,5 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
+RENEWAL_WAIT_LIMIT crates/credentials-module/src/frame_loop.rs the_wait_for_renewals_ends_before_the_service_ends_the_vault
 MAX_BOT_GRANT_REPOSITORIES crates/credentials-core/src/store_bot_grant_proposals.rs bot_grant_list_accepts_64_repositories_and_refuses_65
 MAX_SUBJECT_NAME_SCALARS crates/credentials-core/src/store_bot_names.rs bot_name_accepts_64_scalars_and_refuses_65
 MAX_GRANT_AUDIT_SKEW_MS crates/credentials-core/src/store_grant_revocation_migration.rs grant_revocation_migration_marks_only_grants_whose_newest_audit_row_proves_an_operator

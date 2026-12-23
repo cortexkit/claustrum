@@ -3093,6 +3093,10 @@ impl<'a> From<PublicKeyAuthorization<'a>> for KeyAddress<'a> {
 }
 
 impl ReadSurface {
+    pub(crate) fn engine(&self) -> &RefreshEngine {
+        &self.engine
+    }
+
     pub(crate) fn store(&self) -> &Arc<credentials_core::store::EncryptedStore> {
         self.engine.store()
     }

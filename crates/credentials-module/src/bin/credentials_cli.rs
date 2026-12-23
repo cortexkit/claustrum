@@ -388,6 +388,21 @@ fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
 
 #[cfg(test)]
 #[test]
+fn cli_approval_unavailable_says_how_to_set_the_check_up() {
+    let shown = |reason: &str| {
+        CliError::route_refused(format!("approval_unavailable/transient: reason={reason}"))
+            .to_string()
+    };
+    assert_eq!(
+        shown("operator_prompt_setup_required"),
+        "refused: approval_unavailable (operator_prompt_setup_required)\n\
+         Verify it's you isn't set up on this computer; run `ck setup operator-prompt`."
+    );
+    assert_eq!(shown("timeout"), "refused: approval_unavailable (timeout)");
+}
+
+#[cfg(test)]
+#[test]
 fn vault_restarting_refuses_with_the_try_again_message_and_the_stopped_daemon_exit() {
     let error =
         CliError::VaultRestarting("the vault is restarting; try again in a few seconds".into());
@@ -571,7 +586,11 @@ impl std::fmt::Display for CliError {
             CliError::NothingRevoked(m) => write!(f, "{m}"),
             CliError::Approval(ApprovalRefusal::Declined) => f.write_str("refused: approval_declined"),
             CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
-                write!(f, "refused: approval_unavailable ({reason})")
+                write!(f, "refused: approval_unavailable ({reason})")?;
+                match verify_refusal_sentence(reason) {
+                    Some(sentence) => write!(f, "\n{sentence}"),
+                    None => Ok(()),
+                }
             }
             CliError::Approval(ApprovalRefusal::Stale) => f.write_str("refused: approval_stale"),
             CliError::Approval(ApprovalRefusal::RequiresVault) => f.write_str(
@@ -580,6 +599,15 @@ impl std::fmt::Display for CliError {
             ),
         }
     }
+}
+
+/// What to do when nobody could be asked "Verify it's you", as a whole sentence. `None` for a
+/// reason that says nothing about how this computer is set up.
+fn verify_refusal_sentence(reason: &str) -> Option<String> {
+    let sentence = subc_control::operator_prompt::refusal_sentence(reason)?;
+    let mut rest = sentence.chars();
+    let first = rest.next()?;
+    Some(format!("{}{}.", first.to_uppercase(), rest.as_str()))
 }
 
 impl std::error::Error for CliError {}

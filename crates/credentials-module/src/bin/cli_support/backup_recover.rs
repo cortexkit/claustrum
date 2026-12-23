@@ -40,7 +40,7 @@ pub(crate) mod flow {
         engram_catalog::ENGRAM_CATALOG_JSON,
         recovery_cli, resolve_data_dir,
         route_client::{self, BoxedRouteStream, ManagementCallError, ManagementRoute},
-        ApprovalRefusal,
+        verify_refusal_sentence, ApprovalRefusal,
     };
 
     const ENGRAM_MODULE_ID: &str = "engram";
@@ -299,7 +299,7 @@ pub(crate) mod flow {
             )
             .await;
         let reply = result.map_err(|error| match error {
-            ManagementCallError::Refused { code }
+            ManagementCallError::Refused { code, .. }
                 if code.contains(account.jwt.expose()) || code.contains(encoded.expose()) =>
             {
                 RecoveryRefusal::BackupRestoreFailed
@@ -321,7 +321,7 @@ pub(crate) mod flow {
             }
             ManagementCallError::Indeterminate => RecoveryRefusal::BackupOutcomeUnknown
                 .with_detail("Engram may have completed the request; rerun the same command"),
-            ManagementCallError::Refused { code } => match code.as_str() {
+            ManagementCallError::Refused { code, reason } => match code.as_str() {
                 "recovery_key_wrong" | "recovery_input_mismatch" => {
                     RecoveryRefusal::RecoveryInputInvalid.into()
                 }
@@ -330,29 +330,43 @@ pub(crate) mod flow {
                         "mint a fresh 15-minute token with ck account human-token --output <file>",
                     )
                 }
-                _ => approval_detail(&code)
+                _ => approval_detail(&code, reason.as_deref())
                     .map(|detail| RecoveryRefusal::BackupDeclined.with_detail(detail))
                     .unwrap_or_else(|| backup_refused(&code)),
             },
         }
     }
 
-    fn approval_detail(code: &str) -> Option<&'static str> {
-        let message = match code {
-            "approval_declined" => "approval_declined/permanent",
-            "approval_stale" => "approval_stale/transient",
-            "approval_unavailable" => "approval_unavailable/transient",
-            message => message,
+    /// The ending of a request that somebody had to confirm, or `None` for any other refusal.
+    /// Engram asks the CortexKit service itself and passes that answer on (`operator_*`); a
+    /// refusal of the vault that Engram talks to has the `approval_*` codes.
+    fn approval_detail(code: &str, reason: Option<&str>) -> Option<String> {
+        let (declined, reason) = match code {
+            "operator_declined" => (matches!(reason, None | Some("person" | "backoff")), reason),
+            "operator_presence_unavailable" | "operator_confirm_failed" => (false, reason),
+            code => {
+                let message = match code {
+                    "approval_declined" => "approval_declined/permanent",
+                    "approval_stale" => "approval_stale/transient",
+                    "approval_unavailable" => "approval_unavailable/transient",
+                    message => message,
+                };
+                match CliError::route_approval_refusal(message)? {
+                    CliError::Approval(ApprovalRefusal::Declined) => (true, None),
+                    CliError::Approval(
+                        ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_),
+                    ) => (false, reason),
+                    _ => return None,
+                }
+            }
         };
-        match CliError::route_approval_refusal(message) {
-            Some(CliError::Approval(ApprovalRefusal::Declined)) => {
-                Some("Not recovered. You declined Verify it's you.")
-            }
-            Some(CliError::Approval(ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_))) => {
-                Some("Not recovered. Verifying it's you didn't complete.")
-            }
-            _ => None,
-        }
+        Some(if declined {
+            "Not recovered. You declined Verify it's you.".into()
+        } else if let Some(sentence) = reason.and_then(verify_refusal_sentence) {
+            format!("Not recovered. {sentence}")
+        } else {
+            "Not recovered. Verifying it's you didn't complete.".into()
+        })
     }
 
     fn backup_refused(code: &str) -> CliError {
@@ -386,7 +400,7 @@ pub(crate) mod flow {
             .call(method, params, BACKUP_READ_MAX_WAIT)
             .await
             .map_err(|error| match error {
-                ManagementCallError::Refused { code } => backup_refused(&code),
+                ManagementCallError::Refused { code, .. } => backup_refused(&code),
                 ManagementCallError::Unavailable | ManagementCallError::Indeterminate => {
                     engram_unavailable("could not read a backup reply from Engram")
                 }
@@ -1282,6 +1296,46 @@ pub(crate) mod flow {
                         json!({"code":"approval_declined/permanent"}),
                     )),
                     Some((35, "You declined Verify it's you")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_declined","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"operator_declined","reason":"person"}}),
+                    )),
+                    Some((35, "You declined Verify it's you")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_declined","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"operator_declined","reason":"route_closed"}}),
+                    )),
+                    Some((35, "Verifying it's you didn't complete")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_presence_unavailable","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"operator_presence_unavailable","reason":"operator_prompt_setup_required"}}),
+                    )),
+                    Some((35, "Not recovered. Verify it's you isn't set up on this computer; run `ck setup operator-prompt`.")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_presence_unavailable","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"unsupported"}}),
+                    )),
+                    Some((35, "Verifying it's you didn't complete")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_confirm_failed","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"operator_summary_invalid"}}),
+                    )),
+                    Some((35, "Verifying it's you didn't complete")),
                 ),
                 (
                     Some((FrameType::Error, json!({"code":"recover:refused/explicit"}))),

@@ -62,6 +62,8 @@ pub async fn poll_once<F: std::future::Future>(future: F) -> Option<F::Output> {
 /// another runtime and uses real sockets: letting this runtime go idle can advance
 /// virtual time past a deadline before the socket reader gets a scheduler turn.
 /// Wall time only bounds a broken wait; a ready signal always ends it immediately.
+/// The bound is generous because some signals follow synced database writes, which take
+/// seconds when a build server runs many test programs at once.
 pub async fn poll_until_ready<F: std::future::Future>(future: F) -> Option<F::Output> {
     let mut future = std::pin::pin!(future);
     let started = std::time::Instant::now();
@@ -69,7 +71,7 @@ pub async fn poll_until_ready<F: std::future::Future>(future: F) -> Option<F::Ou
         if let Some(result) = poll_once(future.as_mut()).await {
             return Some(result);
         }
-        if started.elapsed() >= Duration::from_secs(5) {
+        if started.elapsed() >= Duration::from_secs(60) {
             return None;
         }
         tokio::task::yield_now().await;

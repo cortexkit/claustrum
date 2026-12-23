@@ -2808,7 +2808,7 @@ stopped-vault fallback.
 | 32 | `backup_vault_exists` | The destination already exists. If it holds `store.db`, use plain `ck auth recover --data-dir <dir>`; otherwise move it aside. A destination without a parent or file name is also refused. |
 | 33 | `backup_engram_unavailable` | The CortexKit daemon cannot be reached, Engram is not running, or a catalog check or backup query did not yield a usable reply. |
 | 34 | `backup_account_file_invalid` | The account token file is invalid or Engram rejected the token. Use `ck account human-token --output <file>` to mint a fresh 15-minute token. |
-| 35 | `backup_declined` | Verify it's you was declined or did not complete. The detail line reads `Not recovered. You declined Verify it's you.` or `Not recovered. Verifying it's you didn't complete.` |
+| 35 | `backup_declined` | Verify it's you was declined or did not complete. The detail line reads `Not recovered. You declined Verify it's you.` or `Not recovered. Verifying it's you didn't complete.` When this computer can't ask, the line says why and what to do, for example to run `ck setup operator-prompt`. |
 | 36 | `backup_outcome_unknown` | Engram did not return a usable reply after a rekey or real restore request was sent. It is safe to rerun the same command. |
 | 37 | `backup_computer_ambiguous` | More than one computer has a recoverable vault. Choose one of the listed computer IDs with `--computer`. |
 | 38 | `backup_vault_not_found` | No eligible computer has a restorable backup containing both the vault store and recovery entries. |

@@ -275,7 +275,11 @@ pub async fn open_route<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub enum ManagementCallError {
     /// The request reached the daemon or module, which explicitly refused it.
-    Refused { code: String },
+    Refused {
+        code: String,
+        /// `detail.reason`, when the refusal names one.
+        reason: Option<String>,
+    },
     /// The request may have reached the module, but no decodable reply confirmed its outcome.
     Indeterminate,
     /// The module could not have received this request: no complete request was sent.
@@ -350,17 +354,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ManagementRoute<S> {
             }
         };
         if response.header.ty == FrameType::Error {
-            let code = serde_json::from_slice::<Value>(&response.body)
-                .ok()
-                .and_then(|body| body.get("code")?.as_str().map(str::to_owned))
-                .unwrap_or_else(|| {
+            let body = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
+            let code = body["code"].as_str().map_or_else(
+                || {
                     let mut reason = error_reason(&response.body);
                     if let Some(end) = reason.find(['/', ':']) {
                         reason.truncate(end);
                     }
                     reason
-                });
-            return Err(ManagementCallError::Refused { code });
+                },
+                str::to_owned,
+            );
+            let reason = body["detail"]["reason"].as_str().map(str::to_owned);
+            return Err(ManagementCallError::Refused { code, reason });
         }
         serde_json::from_slice(&response.body).map_err(|_| ManagementCallError::Indeterminate)
     }
@@ -738,7 +744,10 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 result,
-                Err(ManagementCallError::Refused { code: code.into() })
+                Err(ManagementCallError::Refused {
+                    code: code.into(),
+                    reason: None,
+                })
             );
         }
     }
@@ -779,7 +788,10 @@ pub(crate) mod tests {
                 assert_eq!(
                     result,
                     Err(ManagementCallError::Refused {
-                        code: expected_code.into()
+                        code: expected_code.into(),
+                        reason: sample["reply"]["detail"]["reason"]
+                            .as_str()
+                            .map(str::to_owned),
                     }),
                     "{file}: {name}"
                 );

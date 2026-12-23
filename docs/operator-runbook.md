@@ -2194,7 +2194,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `ssh_key_agent_deny` | Operator clears SSH enrollment for Fonsos; target is the credential id, payload is the keyed fingerprint of JSON `null`. |
 | `secret_home_set` | Operator sets or clears `secrets.home_member`, the vault that holds Fonso secrets; no target, payload fields: the stored value (`self` or a member id), or empty when cleared. |
 | `secret_phone_register` | Phone registers create-only keys for the current pairing; target `secret-phone\|<fp>`, payload fields: pairing id, deposit public key, approval public key. |
-| `secret_phone_replace` | A paired desktop replaces keys after proof moves to a new approval key; target `secret-phone\|<fp>`, payload fields: pairing id, old approval public key, new deposit public key, new approval public key. |
+| `secret_phone_replace` | A paired desktop, or a phone whose Connected Devices row says `attested_by: "android_key"`, replaces keys after proof moves to a new approval key; target `secret-phone\|<fp>`, payload fields: pairing id, old approval public key, new deposit public key, new approval public key. |
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
 | `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. |

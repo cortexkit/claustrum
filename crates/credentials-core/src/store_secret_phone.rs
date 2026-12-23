@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent_secret::{SecretError, SecretScope};
-use crate::federation::{ApproverClass, ApproverDevice, ApproverPairing};
+use crate::federation::{ApproverClass, ApproverDevice, ApproverPairing, PhoneProof};
 use serde_json::{json, Value};
 
 pub const PHONE_MAPPING_SETTING: &str = "secret.phone_mapping";
@@ -563,6 +563,7 @@ impl EncryptedStore {
                 .map(|id| ApproverPairing {
                     id: id.to_owned(),
                     approval_key_fingerprint: None,
+                    phone_proof: PhoneProof::Unreported,
                 })
                 .as_ref(),
             observed_at_ms,
@@ -616,7 +617,8 @@ impl EncryptedStore {
         {
             return Err(SecretError::NotFound);
         }
-        let check_app_proof = device.class == ApproverClass::App
+        let row_decides_key = device.row_decides_approval_key(pairing);
+        let check_key_proof = row_decides_key
             && matches!(
                 op,
                 PhoneOperation::Register { .. }
@@ -648,10 +650,26 @@ impl EncryptedStore {
             let served_on_any_vault = served_on_any_vault(tx, op)?;
             let role_refusal = if discovering_remote_home || served_on_any_vault { None } else { role.phone_deposit_refusal() };
             let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
-            if check_app_proof && role_refusal.is_none() {
-                // Refuse unproven signing operations and delete statement requests
-                // before writing a pairing observation. Phone operations that record a
-                // pairing lookup still do so even if registration or admission fails.
+            if let (true, None, Some(pairing), PhoneOperation::Register { deposit_pub, approval_pub }) =
+                (admitted, &role_refusal, pairing, op)
+            {
+                // Without an accepted proof of the genuine app, a phone may not store or
+                // replace keys. Resending exactly the stored keys changes nothing, so the
+                // phone still learns that they are stored. Refuse before the pairing
+                // observation below, so a refused registration writes nothing.
+                if device.lacks_accepted_proof(pairing)
+                    && !stored_keys(tx, fingerprint, &pairing.id)?.is_some_and(
+                        |(deposit, approval)| deposit == *deposit_pub && approval == *approval_pub,
+                    )
+                {
+                    return Ok(Err(SecretError::PhoneNotAttested));
+                }
+            }
+            if check_key_proof && role_refusal.is_none() {
+                // When the pairing row decides the approval key, refuse unproven signing
+                // operations and delete statement requests before writing a pairing
+                // observation. Other phone operations still record the pairing lookup even
+                // if registration or admission fails.
                 if !admitted { return Ok(Err(SecretError::PairingUnavailable)); }
                 let Some(pairing) = pairing else { return Ok(Err(SecretError::PhoneNotRegistered)); };
                 if let PhoneOperation::Register { approval_pub, .. } = op {
@@ -694,10 +712,7 @@ impl EncryptedStore {
                 return Ok(refusal);
             }
             let pairing_id = pairing.id.as_str();
-            let keys: Option<(Vec<u8>, Vec<u8>)> = tx.query_row(
-                "SELECT deposit_pub, approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
-                rusqlite::params![fingerprint, pairing_id], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
+            let keys = stored_keys(tx, fingerprint, pairing_id)?;
             if let PhoneOperation::Register { deposit_pub, approval_pub } = op {
                 let actor = device.route_id();
                 let target = Some(format!("secret-phone|{fingerprint}"));
@@ -705,9 +720,11 @@ impl EncryptedStore {
                     if deposit == *deposit_pub && approval == *approval_pub {
                         return Ok(Ok(json!({"status":"already_stored"})));
                     }
-                    // The app proof above admits the submitted key. A still-proven
-                    // stored key keeps both of its keys, even if only the deposit key differs.
-                    if device.class != ApproverClass::App || pairing.proves_approval_key(&approval) {
+                    // Keys can be replaced only when the row decides the approval key, and
+                    // the check above then admitted the submitted key. While the row still
+                    // proves the stored approval key, neither stored key is replaced, even
+                    // if only the deposit key differs.
+                    if !row_decides_key || pairing.proves_approval_key(&approval) {
                         return Ok(Err(SecretError::PhoneKeyConflict));
                     }
                     tx.execute("UPDATE secret_phone_keys SET deposit_pub=?3, approval_pub=?4 WHERE fingerprint=?1 AND pairing_id=?2",
@@ -933,26 +950,34 @@ impl EncryptedStore {
     }
 }
 
-/// Build the shared role fields for `secret.home`. If the role is unknown,
-/// return a refusal rather than letting either app mistake a broken setup for a home.
+/// The deposit and approval keys stored for this device under this pairing.
+fn stored_keys(
+    conn: &rusqlite::Connection,
+    fingerprint: &str,
+    pairing_id: &str,
+) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT deposit_pub, approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
+        rusqlite::params![fingerprint, pairing_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+/// The approval key stored for this pairing. When the pairing row decides the key, the
+/// row must also still prove it.
 fn registered_approval_key(
     conn: &rusqlite::Connection,
     device: ApproverDevice<'_>,
     pairing: &ApproverPairing,
 ) -> rusqlite::Result<Result<Vec<u8>, SecretError>> {
-    let app = device.class == ApproverClass::App;
-    if app && pairing.approval_key_fingerprint.is_none() {
+    let row_decides_key = device.row_decides_approval_key(Some(pairing));
+    if row_decides_key && pairing.approval_key_fingerprint.is_none() {
         return Ok(Err(SecretError::ApprovalKeyUnproven));
     }
-    let key: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT approval_pub FROM secret_phone_keys WHERE fingerprint=?1 AND pairing_id=?2",
-            rusqlite::params![device.fingerprint, pairing.id],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let key = stored_keys(conn, device.fingerprint, &pairing.id)?.map(|(_, approval)| approval);
     Ok(match key {
-        Some(key) if !app || pairing.proves_approval_key(&key) => Ok(key),
+        Some(key) if !row_decides_key || pairing.proves_approval_key(&key) => Ok(key),
         Some(_) => Err(SecretError::ApprovalKeyUnproven),
         None => Err(SecretError::PhoneNotRegistered),
     })
@@ -991,6 +1016,8 @@ fn served_on_any_vault(conn: &rusqlite::Connection, op: &PhoneOperation) -> rusq
     Ok(false)
 }
 
+/// Build the shared role fields for `secret.home`. If the role is unknown,
+/// return a refusal rather than letting either app mistake a broken setup for a home.
 pub(super) fn home_reply(role: super::operator::SecretHomeRole) -> Result<Value, SecretError> {
     use super::operator::SecretHomeRole;
     match role {

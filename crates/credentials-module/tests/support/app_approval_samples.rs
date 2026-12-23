@@ -2,6 +2,8 @@
 
 #[path = "../vectors/vault-app-approval-vectors-v2.1/record.rs"]
 mod flow_entries;
+#[path = "phone_key_proofs.rs"]
+mod phone_key_proofs;
 
 use super::*;
 use crate::{

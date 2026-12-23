@@ -180,13 +180,26 @@ pub(super) async fn phone_attestation_bind(
     epoch: u32,
     peer_build: Option<serde_json::Value>,
 ) {
+    let harness = format!("fed-phone:{SC_FP}");
+    phone_build_bind(surface, admin, routes, (channel, epoch), harness, peer_build).await;
+}
+
+/// Bind any phone's route with the build mark the daemon stamps on it.
+pub(super) async fn phone_build_bind(
+    surface: &Arc<ReadSurface>,
+    admin: &Arc<admin_surface::AdminSurface>,
+    routes: &Arc<RouteEpochs>,
+    (channel, epoch): (u16, u32),
+    harness: String,
+    peer_build: Option<serde_json::Value>,
+) {
     let mut body = serde_json::to_value(ModuleControlRequest::RouteBind {
         route_channel: channel,
         epoch,
         target: subc_protocol::RouteTarget::ToolProvider {
             module_id: "claustrum".into(),
         },
-        identity: subc_protocol::BindIdentity::new(format!("fed-phone:{SC_FP}"), "s"),
+        identity: subc_protocol::BindIdentity::new(harness, "s"),
         principal: Some(reserved("callosum")),
         consumer_capabilities: None,
         role_versions: None,

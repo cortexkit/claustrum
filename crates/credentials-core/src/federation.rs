@@ -243,12 +243,63 @@ impl<'a> ApproverDevice<'a> {
     pub fn route_id(self) -> String {
         self.class.route_id(self.fingerprint)
     }
+
+    /// Whether only the approval key named by Callosum's row counts for this approver.
+    ///
+    /// A desktop app has one approval key, and the row proves it. An Android phone also has
+    /// one key, proven by that key's own certificates. An iPhone keeps a separate key for
+    /// Connected Devices and the row names that one, so for an iPhone the row says nothing
+    /// about the key registered here. A row that doesn't say which proof was accepted comes
+    /// from an older Callosum and is treated like an iPhone's.
+    pub fn row_decides_approval_key(self, pairing: Option<&ApproverPairing>) -> bool {
+        match self.class {
+            ApproverClass::App => true,
+            ApproverClass::Phone => {
+                pairing.is_some_and(|pairing| pairing.phone_proof == PhoneProof::AndroidKey)
+            }
+        }
+    }
+
+    /// Whether Callosum says no proof of the genuine app counts for this phone now, so it
+    /// may not register new keys.
+    pub fn lacks_accepted_proof(self, pairing: &ApproverPairing) -> bool {
+        self.class == ApproverClass::Phone && pairing.phone_proof == PhoneProof::NotAccepted
+    }
 }
 
-/// One device's current pairing and approval-key proof from the same Callosum row.
+/// The proof of the genuine app that Callosum accepted for a phone, from `attested_by` on
+/// the phone's row. Other device classes don't carry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneProof {
+    /// The row has no `attested_by`: an older Callosum.
+    Unreported,
+    /// Apple App Attest: an iPhone.
+    AppAttest,
+    /// The certificates of the phone's own Android key.
+    AndroidKey,
+    /// `none`, or a value this vault doesn't know. An unknown value must not pass for a
+    /// known proof.
+    NotAccepted,
+}
+
+impl PhoneProof {
+    pub fn from_roster(attested_by: Option<&serde_json::Value>) -> Self {
+        let Some(value) = attested_by else {
+            return Self::Unreported;
+        };
+        match value.as_str() {
+            Some("app_attest") => Self::AppAttest,
+            Some("android_key") => Self::AndroidKey,
+            _ => Self::NotAccepted,
+        }
+    }
+}
+
+/// One device's current pairing and proofs from the same Callosum row.
 pub struct ApproverPairing {
     pub id: String,
     pub approval_key_fingerprint: Option<String>,
+    pub phone_proof: PhoneProof,
 }
 
 impl ApproverPairing {

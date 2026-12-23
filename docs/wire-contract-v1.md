@@ -863,7 +863,8 @@ Company AI gateway credentials below). The three top-level fields are served tog
   what a deliberately bogus key returned. `status` is the HTTP status;
   `error_code_field` is an RFC 6901 JSON Pointer to the observed string `error_code`.
   Those two code fields are null together when no string code was observed. The
-  vault never evaluates this evidence. `invalid_key: null` means the descriptor is
+  vault never evaluates this evidence on a read; it uses it to check a key at sign-in.
+  `invalid_key: null` means the descriptor is
   known but no invalid-key observation is recorded.
 
 xAI API-key records (`apikey:xai` and labeled variants) allow `api.grok.com` and
@@ -12715,7 +12716,7 @@ carry no diagnostic text or class:
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
 | `callback_invalid` | The token endpoint rejected the accepted code. |
-| `key_rejected` | The API-key validator rejected the key. |
+| `key_rejected` | The provider gave the answer that it gives for a wrong key. A 401 or 403 with another meaning, such as a key with limited permissions, saves the key with the note `key_check_incomplete`. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |

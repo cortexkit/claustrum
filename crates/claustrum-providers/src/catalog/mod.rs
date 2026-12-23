@@ -1406,7 +1406,8 @@ impl ApiKeyProvider {
         }
     }
 
-    /// Send the catalog's status-only GET check, optionally capturing one response header.
+    /// Send the catalog's GET check without reading the reply's body, optionally
+    /// capturing one response header.
     pub async fn probe_get(
         &self,
         transport: &dyn crate::refresh_adapters::HttpTransport,

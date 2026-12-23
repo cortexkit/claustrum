@@ -94,6 +94,7 @@ mod tests {
             },
         });
         row.validation = validation;
+        row.invalid_key = None;
         row
     }
 
@@ -675,10 +676,10 @@ mod tests {
         let outcome = validate_key(&transport, &validation, "test-key", None).await;
         assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
 
-        // 4. Invalid response (403)
+        // 4. A 403 doesn't show that the key is wrong
         let transport = FixtureTransport::ok(403, "{}");
         let outcome = validate_key(&transport, &validation, "test-key", None).await;
-        assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
+        assert!(matches!(outcome, ValidationOutcome::Warning(_)));
 
         // 5. Warning response (500)
         let transport = FixtureTransport::ok(500, "{}");
@@ -717,7 +718,7 @@ mod tests {
             ]
         );
 
-        let transport = FixtureTransport::ok(401, "{}");
+        let transport = FixtureTransport::ok(401, invalid_key_reply(row));
         let outcome = validate_key(&transport, row, "sk-ant-test", None).await;
         assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
     }
@@ -758,10 +759,10 @@ mod tests {
         let outcome = validate_key(&transport, &validation, "test-key", None).await;
         assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
 
-        // 4. Invalid response (403)
+        // 4. A 403 doesn't show that the key is wrong
         let transport = FixtureTransport::ok(403, "{}");
         let outcome = validate_key(&transport, &validation, "test-key", None).await;
-        assert!(matches!(outcome, ValidationOutcome::Invalid(_)));
+        assert!(matches!(outcome, ValidationOutcome::Warning(_)));
 
         // 5. Warning response (500)
         let transport = FixtureTransport::ok(500, "{}");
@@ -1173,6 +1174,75 @@ mod tests {
         }
     }
 
+    /// The body recorded for a made-up key at this provider.
+    fn invalid_key_reply(row: &ApiKeyProvider) -> String {
+        let evidence = row.invalid_key.expect("recorded evidence");
+        let mut body = serde_json::json!({"message": "refused"});
+        if let Some((code, pointer)) = evidence.error_code.zip(evidence.error_code_field) {
+            body = pointer
+                .split('/')
+                .skip(1)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .fold(serde_json::json!(code), |value, name| {
+                    match name.parse::<usize>() {
+                        Ok(index) => {
+                            let mut list = vec![serde_json::Value::Null; index];
+                            list.push(value);
+                            serde_json::Value::Array(list)
+                        }
+                        Err(_) => serde_json::json!({ name: value }),
+                    }
+                });
+            assert_eq!(body.pointer(pointer).unwrap(), code, "{}", row.key);
+        }
+        body.to_string()
+    }
+
+    /// A key made with only some permissions is a good key, although the check that
+    /// lists models or reads the account answers 401 or 403 for it.
+    #[tokio::test]
+    async fn only_the_recorded_wrong_key_reply_refuses_a_key() {
+        let mut checked = 0;
+        for row in API_KEY_PROVIDERS {
+            let (Some(evidence), true) = (
+                row.invalid_key,
+                matches!(
+                    row.validation,
+                    KeyValidation::GetEndpoint { .. }
+                        | KeyValidation::OpenAiChat { .. }
+                        | KeyValidation::AnthropicMessages { .. }
+                ),
+            ) else {
+                continue;
+            };
+            let transport = FixtureTransport::ok(evidence.status, invalid_key_reply(row));
+            let outcome = validate_key(&transport, row, "test-key", None).await;
+            assert!(
+                matches!(outcome, ValidationOutcome::Invalid(_)),
+                "{}: accepted the wrong-key reply",
+                row.key
+            );
+            let mut others = vec![401, 403];
+            if evidence.error_code.is_none() {
+                // Nothing but the status tells a wrong key at this provider.
+                others.retain(|status| *status != evidence.status);
+            }
+            for status in others {
+                let transport = FixtureTransport::ok(status, r#"{"error":"missing_scope"}"#);
+                let outcome = validate_key(&transport, row, "test-key", None).await;
+                assert!(
+                    matches!(outcome, ValidationOutcome::Warning(_)),
+                    "{}: refused a {status} that doesn't call the key wrong",
+                    row.key
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
     #[tokio::test]
     async fn only_successful_probes_verify_api_keys() {
         let probes = [
@@ -1196,7 +1266,7 @@ mod tests {
                 let outcome = validate_key(&transport, &row, "test-key", None).await;
                 match status {
                     200 | 299 => assert_eq!(outcome, ValidationOutcome::Valid),
-                    401 | 403 => assert!(matches!(outcome, ValidationOutcome::Invalid(_))),
+                    401 => assert!(matches!(outcome, ValidationOutcome::Invalid(_))),
                     _ => assert!(
                         matches!(outcome, ValidationOutcome::Warning(_)),
                         "status {status}"

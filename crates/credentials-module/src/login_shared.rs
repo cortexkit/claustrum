@@ -6,7 +6,8 @@ use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use credentials_core::catalog::{
-    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, KeyValidation, LoginProvider,
+    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, InvalidKeyEvidence,
+    KeyValidation, LoginProvider,
 };
 use credentials_core::credential_id::{parse_credential_id, valid_api_key_service_name};
 use credentials_core::device_flow::{
@@ -157,15 +158,7 @@ pub(crate) async fn probe_api_key(
                 .post(&url, &headers, "application/json", body_bytes)
                 .await
             {
-                Ok(resp) => {
-                    if resp.status == 401 || resp.status == 403 {
-                        ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
-                    } else if (200..=299).contains(&resp.status) {
-                        ValidationOutcome::Valid
-                    } else {
-                        ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
-                    }
-                }
+                Ok(resp) => classify_key_reply(row, resp.status, &resp.body),
                 Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
             }
         }
@@ -184,15 +177,7 @@ pub(crate) async fn probe_api_key(
                 .post(&url, &headers, "application/json", body_bytes)
                 .await
             {
-                Ok(resp) => {
-                    if resp.status == 401 || resp.status == 403 {
-                        ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
-                    } else if (200..=299).contains(&resp.status) {
-                        ValidationOutcome::Valid
-                    } else {
-                        ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
-                    }
-                }
+                Ok(resp) => classify_key_reply(row, resp.status, &resp.body),
                 Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
             }
         }
@@ -286,20 +271,9 @@ pub(crate) async fn probe_api_key(
             .await
         {
             Ok(resp) => {
-                let invalid = row.invalid_key.is_some_and(|evidence| {
-                    resp.status == evidence.status
-                        && evidence
-                            .error_code
-                            .zip(evidence.error_code_field)
-                            .is_some_and(|(code, pointer)| {
-                                serde_json::from_slice::<serde_json::Value>(&resp.body).is_ok_and(
-                                    |body| {
-                                        body.pointer(pointer).and_then(serde_json::Value::as_str)
-                                            == Some(code)
-                                    },
-                                )
-                            })
-                });
+                let invalid = row
+                    .invalid_key
+                    .is_some_and(|evidence| matches_invalid_key(evidence, resp.status, &resp.body));
                 if invalid {
                     ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
                 } else {
@@ -311,18 +285,18 @@ pub(crate) async fn probe_api_key(
             }
             Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
         },
-        KeyValidation::GetEndpoint { .. } => match row.probe_get(transport, key, None).await {
-            Ok(resp) => {
-                if resp.status == 401 || resp.status == 403 {
-                    ValidationOutcome::Invalid(format!("unauthorized (status {})", resp.status))
-                } else if (200..=299).contains(&resp.status) {
-                    ValidationOutcome::Valid
-                } else {
-                    ValidationOutcome::Warning(format!("unexpected status {}", resp.status))
+        KeyValidation::GetEndpoint { url, extra_headers } => {
+            headers.extend_from_slice(extra_headers);
+            match transport
+                .get_bounded(url, &headers, KEY_CHECK_BODY_BYTES)
+                .await
+            {
+                Ok(resp) => {
+                    classify_key_reply(row, resp.status, resp.body.as_deref().unwrap_or_default())
                 }
+                Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
             }
-            Err(e) => ValidationOutcome::Warning(format!("transport error: {}", e)),
-        },
+        }
         KeyValidation::CloudflareWorkersAiModels { api_base } => {
             let Some(account_id) = account_id else {
                 // The account is part of the URL, so there is nothing to probe without
@@ -339,6 +313,46 @@ pub(crate) async fn probe_api_key(
             }
         }
         KeyValidation::Unvalidated { reason } => ValidationOutcome::Unchecked(reason),
+    }
+}
+
+/// Enough for a refusal's JSON. A list of models can be much longer, and only its
+/// status counts.
+const KEY_CHECK_BODY_BYTES: usize = 64 * 1024;
+
+/// Whether a reply is the one the provider was seen to give for a made-up key.
+fn matches_invalid_key(evidence: InvalidKeyEvidence, status: u16, body: &[u8]) -> bool {
+    if status != evidence.status {
+        return false;
+    }
+    let Some((code, pointer)) = evidence.error_code.zip(evidence.error_code_field) else {
+        return true;
+    };
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body.pointer(pointer).and_then(serde_json::Value::as_str) == Some(code))
+}
+
+/// Judge a key by the provider's answer to an ordinary request.
+///
+/// Refusing a good key blocks the sign-in outright, and a key made with only some
+/// permissions also gets a 401 or 403 when the check needs one that it lacks. So only
+/// the reply recorded for a wrong key refuses it. A provider without a recorded reply
+/// refuses on 401, the status that HTTP reserves for missing authentication.
+fn classify_key_reply(row: &ApiKeyProvider, status: u16, body: &[u8]) -> ValidationOutcome {
+    let wrong_key = match row.invalid_key {
+        Some(evidence) => matches_invalid_key(evidence, status, body),
+        None => status == 401,
+    };
+    match status {
+        status if wrong_key => {
+            ValidationOutcome::Invalid(format!("unauthorized (status {status})"))
+        }
+        200..=299 => ValidationOutcome::Valid,
+        status @ (401 | 403) => ValidationOutcome::Warning(format!(
+            "the provider refused the check (status {status}), which also happens to a \
+             working key with limited permissions"
+        )),
+        status => ValidationOutcome::Warning(format!("unexpected status {status}")),
     }
 }
 

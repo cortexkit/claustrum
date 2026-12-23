@@ -359,7 +359,7 @@ async fn grants_proposal_replaced_app_supersedes_and_blocks_late_signed_approval
     create_bot(&store, &new, 103);
     let next = pending(&store, &input(&new, 103), now);
     assert_ne!(next.grant_id, p.grant_id);
-    assert_eq!(next.ended_grant_ids, [p.grant_id.clone()]);
+    assert_eq!(next.ended_grant_ids, [p.grant_id.as_str()]);
     assert_eq!(status(&store, &p.grant_id).0, "superseded");
     assert_eq!(
         store.migration_withdrawals(now).unwrap(),
@@ -476,3 +476,6 @@ async fn grants_proposal_cutover_refuses_new_once_requests_without_writes() {
     );
     assert_eq!(every_table_row(&store.store), before);
 }
+
+#[path = "bot_card_tests.rs"]
+mod bot_card_tests;

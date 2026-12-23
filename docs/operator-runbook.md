@@ -666,8 +666,8 @@ create the bot, install it, and allow it once on an approval card:
 1. **Create.** Run `ck auth github-app create --agent <id>` and confirm on GitHub's
    page. The next section has the details.
 2. **Install.** GitHub's install page opens. Choose the repositories the bot may use.
-3. **Allow.** One approval card per repository appears on this computer or your phone.
-   Allow it there. The bot works from then on.
+3. **Allow.** One approval card with all the bot's repositories appears on this computer
+   and your phone. Allow it on either one. The bot works from then on.
 
 An approval card needs the shared list of Fonsos and projects, which also names your
 computers as one group. `create` checks this before it opens GitHub. If the list is
@@ -677,6 +677,27 @@ enable`. Run it once, then run `create` again.
 If the last lines of `create` say that GitHub's notices don't reach this computer, run
 `ck account relay connect github-apps` once. Without it the bot can write, but it
 doesn't see new comments, issues or pull requests.
+
+A bot has at most one open card, and it always shows the current list:
+
+- If the bot sees another repository, or no longer sees one, a new card with the new list
+  replaces the old one.
+- If nothing is left to ask, the card disappears on every device. This also happens when a
+  repository is archived or taken off the App.
+- If you allow the card, all its repositories get their permission. Repositories that
+  appeared in the meantime come on a new card.
+- If you say no, the vault doesn't ask for these repositories again. To be asked again,
+  take the repository off the App on GitHub, wait until Service Connections has looked at
+  the bot again, and then add it back.
+- A card ends after 24 hours. That is not a no, and a new card appears.
+
+If the vault can't reach Approvals to take a card back, it tries again every few seconds
+until the card ends. An answer that you gave before the card disappeared still counts.
+Archived repositories, repositories that the App can't see and repositories of another
+Fonso never come on the card.
+
+Earlier versions filed one card for each repository. When a vault with such open cards is
+updated, each bot keeps its newest card and its other cards disappear.
 
 The vault chooses this way by itself at its first start. An older vault also gets
 approval cards at its next start, if it never held a signed command list, a signed bot
@@ -836,7 +857,8 @@ tries again by itself.
    that Service Connections routes from `bot_grants.active` and
    `bot_grants.watch` in grants mode; that the AFT shim uses the vocabulary and
    grants rather than manifest bindings; and that Plexus reads the grants-mode
-   `manifest.propose_binding` replies. At filing time the vault also requires
+   `manifest.propose_binding` or `manifest.propose_bindings` replies. At filing time the
+   vault also requires
    Cingulate to advertise `grant-payload-v2/v1`.
 3. **Record the Fonso of older Apps.** Run
    `ck auth github-app record-fonsos --dry-run`, then the same command without

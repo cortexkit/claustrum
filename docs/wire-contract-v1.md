@@ -7338,6 +7338,7 @@ over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
 | Operation | Kind | Admitted caller | Exact params |
 |---|---|---|---|
 | `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
+| `manifest.propose_bindings` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repos}` |
 | `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
 | `manifest.latest` | Query | `reserved:aft` | `{}` |
 | `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
@@ -7354,12 +7355,12 @@ fields, such as `remedy_member`, sit beside `code` and `class`. Successes are
 distinction (§ 1a).
 
 The manifest home is the home for Fonso secrets, not a separate setting. A `Single` or
-`Home` vault serves all six operations locally. A `Remote` vault serves report_active
-locally and forwards latest and watch. It refuses propose and active_status with `not_found`, and
+`Home` vault serves all seven operations locally. A `Remote` vault serves report_active
+locally and forwards latest and watch. It refuses both propose operations and active_status with `not_found`, and
 gives approve the phone pipeline's `secret_home_elsewhere` with `remedy_member`
 naming the home, before checking phone registration. `RemoteSetupIncomplete`
 refuses latest, watch and report_active with `remote_setup_incomplete`/`permanent`
-and `remedy_member`, refuses propose and active_status with `not_found`, and gives
+and `remedy_member`, refuses both propose operations and active_status with `not_found`, and gives
 approve the phone pipeline's `remote_setup_incomplete` (with `remedy_member` when
 the self id is set). An unreadable role gives `store_error`/`transient`.
 
@@ -7495,21 +7496,35 @@ a retry works once Agents and Projects has named it. If the holder's pause-indep
 covers every pair in Read, Change and Send for this repository, even across
 multiple grants, the success result is `{status:"already_bound"}`. Another
 holder's winning inventory (including paused rows) gives
-`bound_to_other_agent`/`permanent`. Another holder's `pending` or `filed`
-proposal gives `repository_pending_other_agent`/`permanent`.
+`bound_to_other_agent`/`permanent`. A `pending` or `filed` proposal of another
+holder that asks for this repository gives
+`repository_pending_other_agent`/`permanent`.
 
-Otherwise the vault stores and files a `grant-payload/v2` card with one row
-naming the holder, bot and repository, all three groups, `decision:"use"`, no
-replacements, and no grant expiry. The card and delivery window last 24 hours
-from creation and the record targets only this computer. The Result is exactly
+Otherwise the repository joins the bot's [one open card](#one-card-for-each-bot).
+If that card already asks for it, the answer is that card. If not, the vault files
+a new card for the open card's repositories and this one, and withdraws the card it
+replaces. Two open cards stay as they are, and the answer names them although the
+repository is not on them: a card that the person has answered but whose signed
+record has not arrived, and a card that already has 64 repositories. A later call
+asks for the repository. This operation never takes a repository off the open card.
+It ignores the declined repositories of the newer operation, so a declined
+repository is asked for again, and it never clears them.
+
+A card is a `grant-payload/v2` grant with one row for each repository, in name
+order. A row names the holder, bot and repository and all three groups. The grant has
+`decision:"use"`, no replacements, and no grant expiry. The card and delivery window
+last 24 hours from creation and the record targets only this computer. The Result is exactly
 `{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
 known. Neither success contains manifest fields. The CLI prints the same fields.
 
-A proposal is `pending`, then `filed`, then ends `applied`, `declined`, `expired`
-or `failed`. It can end from `pending` when the guard accepts its signed grant
-or the answer feed arrives before the filing reply. A permanent filing or
-delivery refusal can end it `failed`. After the delivery deadline it expires.
-Only `pending` or `filed` proposals are reused for the same Fonso, repository
+A proposal is `pending`, then `filed`, then ends `applied`, `declined`, `expired`,
+`failed`, `withdrawn` or `superseded`. It can end from `pending` when the guard
+accepts its signed grant or the answer feed arrives before the filing reply. A
+permanent filing or delivery refusal can end it `failed`. After the delivery deadline
+it expires. `withdrawn` means that the vault took the card back; if its signed grant
+still arrives, the grant applies and the proposal becomes `applied`. `superseded`
+means that the bot's App or its Fonso was replaced; a late signed grant is refused.
+Only `pending` or `filed` proposals are reused for the same Fonso
 and App. After an end state the vault checks coverage again; if it is not
 already bound, the next proposal gets a new `proposal_id` and `grant_id`, even
 if the feed for a subsequently revoked grant has not caught up.
@@ -7517,9 +7532,89 @@ if the feed for a subsequently revoked grant has not caught up.
 Filing claims the attempt in a transaction only while the matching proposal is
 open and within its window; a late reply cannot update an ended proposal. If
 the Cingulate capability is unavailable or the filing reply is lost, the
-proposal stays open and the next call for the same tuple retries with the same
+proposal stays open and the next call for the same card retries with the same
 deduplication key. There is no timer for filing retries.
 See the [proposal replies and filing sample](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
+
+#### One card for each bot
+
+`manifest.propose_bindings` keeps one approval card for each bot and makes it ask for
+exactly the repositories that still need a permission. Service Connections calls it
+for every bot each time it compares the bot's repositories with its permissions, also
+with an empty list and without a change. It does not
+call when it could not read the installation or when the Fonso lives on another
+computer, so an empty list always means that there are none.
+
+The operation exists only in `grants` mode on the vault that holds the Fonso secrets.
+In `policy` mode and on any other vault it answers `not_found`/`permanent`. Its params
+are exactly:
+
+- `agent_id`, `app_id`, `app_slug`: as for `manifest.propose_binding`.
+- `repos`: the complete list of `owner/name`, each time: every repository that the App
+  can see and that has no permission yet, without archived ones. 0 to 64 names. Two
+  names that differ only in case are the same name, and a repeated name is
+  `invalid_params`, as is a 65th.
+
+The vault checks the identity and the recorded holder as `manifest.propose_binding`
+does. If `repos` is not empty, it then reads the App's installation from GitHub once.
+Both selections, `selected` and `all`, are accepted, because a person approves every
+repository on the card. An empty list asks nothing of GitHub, so the card of an App
+that is gone from GitHub can still be taken back. `fleet_unnamed` also applies only to
+a list with repositories.
+
+Each repository gets the first status that fits:
+
+| `status` | Meaning | On the card |
+|---|---|---|
+| `already_bound` | A live permission of this bot covers it. | no |
+| `declined` | The person said no to it, and it has been in every list since. | no |
+| `refused`, `code: "not_installed"` | The App does not see it. | no |
+| `refused`, `code: "archived"` | It is archived at GitHub. | no |
+| `refused`, `code: "bound_to_other_agent"` | Another Fonso has it. | no |
+| `refused`, `code: "repository_pending_other_agent"` | The open card of another Fonso's bot asks for it. | no |
+| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered. | yes |
+
+Every `refused` entry has `class: "permanent"`. A refused repository does not affect the
+others.
+
+For the `pending` repositories the vault keeps at most one open card for each `app_id`:
+
+- The same repositories as on the open card: that card, and nothing new.
+- Other repositories: a new card for the new list, and the old card is withdrawn.
+- None: the open card is withdrawn.
+- A card that the person has answered but whose signed record has not arrived is neither
+  replaced nor withdrawn. The reply names it, also for an empty list.
+
+A card the person declines puts its repositories on the bot's declined list. A repository
+leaves that list when a call for this bot comes without it. So taking a repository off the
+App at GitHub and adding it again asks again. An expired card is no decline, and the next
+call asks again.
+
+The result is exactly:
+
+```json
+{"status": "pending", "proposal_id": "…", "grant_id": "…", "card_id": "…",
+ "repos": [{"repo": "owner/a", "status": "pending"},
+           {"repo": "owner/b", "status": "refused", "code": "not_installed", "class": "permanent"}]}
+```
+
+`repos` has one entry for each requested name, in the order of the request and with the
+name as requested. `status` is `pending`, or `none` when no card is open; with `none` the
+three ids are absent. `card_id` is `null` until the vault knows the card's id.
+
+A refusal of the whole call changes nothing, and an open card stays as it is. The codes are
+those of `manifest.propose_binding`, listed under
+[domain refusals](#domain-refusals). `not_installed` for the whole call means that the App
+has no installation at all.
+
+The vault takes a card back with `consent.withdraw` on the route that files cards, and the
+card disappears on every device. If the person answered it first, the answer counts: an
+approval applies when its signed record arrives, and a decline reaches the declined list.
+The vault repeats a withdrawal that did not get through until the card's own delivery
+deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
+sends the same filing again to learn the card's id, and then withdraws it.
+
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
 
 ### Statement and proposer-filed consent card
 
@@ -7739,6 +7834,8 @@ In addition, callers outside each operation's admitted principal receive uniform
 |---|---|---|
 | `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete` (`policy` mode only); `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` (`policy` mode only); `holder_not_bound` and `repository_pending_other_agent` (`grants` mode only) |
 | `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
+| `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
+| `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |
 | `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
 | `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
 | `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |
@@ -12070,8 +12167,9 @@ These rules apply:
   state gives the same names. If an App has a new slug, Approvals sees changed
   content for the same `dedup_key`, withdraws the open card and files a new card.
 
-The member applies to the migration card, the card for one new repository
-(`manifest.propose_binding` in grants mode) and the card of the secrets switch.
+The member applies to the migration card, a bot's card for new repositories
+(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode) and the card
+of the secrets switch.
 See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-subject-names-v1/).
 
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |

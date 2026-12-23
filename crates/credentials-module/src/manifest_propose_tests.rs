@@ -782,12 +782,15 @@ async fn manifest_propose_permission_refusals_are_golden_and_match_contract() {
     let code = "installation_permissions_invalid";
     let doc = include_str!("../../../docs/wire-contract-v1.md");
     let section = doc.split("### Domain refusals").last().unwrap();
-    let permanent_row = section
-        .lines()
-        .find(|line| line.starts_with("| `manifest.propose_binding` | `permanent` |"))
-        .unwrap();
-    assert!(permanent_row.contains(&format!("`{code}`")));
-    assert_eq!(section.matches(&format!("`{code}`")).count(), 1);
+    // Both propose operations read the installation, and both refuse such a map for good.
+    for op in [OP_PROPOSE_BINDING, bindings::OP] {
+        let permanent_row = section
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{op}` | `permanent` |")))
+            .unwrap();
+        assert_eq!(permanent_row.matches(&format!("`{code}`")).count(), 1);
+    }
+    assert_eq!(section.matches(&format!("`{code}`")).count(), 2);
 
     let too_many: serde_json::Map<String, Value> = (0..65)
         .map(|index| (format!("permission_{index}"), json!("read")))

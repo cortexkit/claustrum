@@ -98,7 +98,7 @@ Syncs saved keys and secrets between your paired computers. Default: `true`. Set
 { "secrets_sync": false }
 ```
 
-The daemon's config gate applies this setting. You can set it across your fleet; a value in this computer's file overrides the fleet value here.
+You can set it for all your paired computers; a value in this computer's file wins here.
 
 ## Commands
 

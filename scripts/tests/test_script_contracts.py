@@ -815,7 +815,10 @@ sys.exit(101)
     def test_release_build_selects_linux_glibc_target(self):
         build = self.release_step('Build release binaries')
         entries = json.loads(self.release_matrix())['include']
-        self.executable('cargo', 'printf "%s\\n" "$@"')
+        self.executable('cargo', 'printf "%s\\n" "$@" "CFLAGS=$CFLAGS"')
+        # aws-lc doesn't remove its folder from its C code itself on Windows.
+        c_flags = {'windows-x64': '-d1trimfile:/cargo-home',
+                   'windows-arm64': '-Xclang -fmacro-prefix-map=/cargo-home='}
         self.executable('rustc', 'if [ "$1" = --print ]; then echo /toolchain; else echo "host: $TEST_HOST"; fi')
         for entry in entries:
             platform = entry['platform']
@@ -823,7 +826,7 @@ sys.exit(101)
             target = entry.get('rust_target', '')
             with self.subTest(platform=platform):
                 result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target,
-                                                               CARGO_HOME='/cargo-home', TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
+                                                               CARGO_HOME='/cargo-home', CFLAGS='', TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
                 self.assertEqual(result.returncode, 0, result.stdout)
                 config = ['--config', 'target/release-paths.toml']
                 # Without the static runtime the Windows programs need Microsoft's installed.
@@ -831,7 +834,8 @@ sys.exit(101)
                 self.assertEqual('+crt-static' in written, os_name == 'Windows')
                 self.assertIn('--remap-path-prefix=/toolchain=/rust', written)
                 expected = ['zigbuild', *config, '--locked', '--release', '--target', f'{target}.2.28'] if os_name == 'Linux' else ['build', *config, '--locked', '--release']
-                self.assertEqual(result.stdout.splitlines(), expected + ['--bin', 'ck-claustrum', '--bin', 'ck-auth'])
+                self.assertEqual(result.stdout.splitlines(), expected + [
+                    '--bin', 'ck-claustrum', '--bin', 'ck-auth', 'CFLAGS=' + c_flags.get(platform, '')])
 
     def test_release_checks_both_linux_binaries_before_any_asset_upload(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))

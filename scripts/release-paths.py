@@ -16,15 +16,28 @@ import subprocess
 import sys
 
 
+def short_name(path: str) -> str:
+    """Return the old 8.3 form of a Windows path, which aws-lc writes into its C code."""
+    if os.name != "nt":
+        return path
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, len(buffer))
+    # 0 means that the folder doesn't exist, so no compiler can have seen it.
+    return buffer.value if length else path
+
+
 def folders(root: Path, sysroot: str, environment: dict[str, str]) -> dict[str, str]:
-    """Return each build folder, as given and with links resolved, and its new name.
+    """Return each build folder, as given, with links resolved and shortened, and its new name.
 
     The compiler's own folder appears if its library sources are installed there.
     """
     cargo_home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
     found = {}
     for folder, name in ((root, "/claustrum"), (cargo_home, "/cargo"), (sysroot, "/rust")):
-        for path in (os.path.abspath(folder), os.path.realpath(folder)):
+        given, resolved = os.path.abspath(folder), os.path.realpath(folder)
+        for path in (given, resolved, short_name(given), short_name(resolved)):
             # Compilers on Windows write either separator.
             found[path] = name
             found[path.replace("\\", "/")] = name

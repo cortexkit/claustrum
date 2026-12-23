@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,6 +36,17 @@ class ReleasePathsTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(len(PATHS.remaining(text, renames)), 1)
         self.assertEqual(PATHS.remaining(b"/cargo/registry /claustrum/crates", renames), [])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows has 8.3 names")
+    def test_windows_short_names_are_found(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve() / "a long cargo folder"
+            home.mkdir()
+            short = PATHS.short_name(str(home))
+            if short == str(home):
+                self.skipTest("this volume has no 8.3 names")
+            renames = PATHS.folders(Path(directory), directory, {"CARGO_HOME": str(home)})
+            self.assertIn(short, PATHS.remaining(f"x {short}\\registry".encode(), renames))
 
     def test_only_windows_gets_the_static_runtime(self):
         static = '"-C", "target-feature=+crt-static"'

@@ -423,6 +423,118 @@ async fn this_computer_revoke_restart_retries_lost_reply_but_needs_startup_outbo
     assert_eq!(state, "accepted");
 }
 
+/// One way to remove a fleet secret grant, given its id.
+type Remove = fn(&EncryptedStore, &str) -> Value;
+
+#[tokio::test(start_paused = true)]
+async fn every_way_to_remove_a_secret_grant_reaches_connected_devices_without_a_restart() {
+    use credentials_core::{
+        agent_secret::{FlowIdentity, SecretScope},
+        store::PhoneOperation,
+        test_support::secret_page as seed,
+    };
+
+    const INCARNATION: &str = "00000000000000000000000000000001";
+    let (surface, _, store, db, _root) = scoped_rig_with_db(237);
+    let surface = ready_surface(surface);
+    seed::switched(&store, FLEET, true);
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/repos/a".into()),
+        location: "header:X-Api-Key".into(),
+    };
+    seed::agent_secret(&store, "sample", INCARNATION, &scope);
+    phone_row(&db, 1, &SigningKey::from_bytes((&[5; 32]).into()).unwrap());
+    let (sent, mut calls) = mpsc::unbounded_channel();
+    assert!(surface
+        .fleet_carrier
+        .stub
+        .set(Arc::new(move |call: RouteCall| {
+            assert_eq!(call.request["method"], lifecycle::REVOKE_SIGN);
+            let record = call.request["params"]["record"].clone();
+            let reply = json!({"queued":true,"record_id":record["id"]});
+            sent.send(record).unwrap();
+            Box::pin(ready(Ok(reply)))
+        }))
+        .is_ok());
+    let mut run = std::pin::pin!(Carrier::run_revokes(
+        Arc::clone(&surface),
+        None,
+        Duration::from_secs(60)
+    ));
+    completed_revoke_pass(run.as_mut(), &surface).await;
+
+    let removed = json!({"outcome":"revoked"});
+    let operator: Remove = |store, id| {
+        store
+            .secret_operator_revoke_audited(id, "operator")
+            .unwrap()
+    };
+    let ways: [(&str, &str, Remove); 5] = [
+        ("the phone", MACHINE, |store, id| {
+            let op = PhoneOperation::Revoke {
+                grant_id: id.into(),
+            };
+            let now = now_ms() as i64;
+            let device = format!("{:032x}", 1);
+            store
+                .secret_phone_operation(&device, Some("fixture-pairing"), now, &op, || true, || now)
+                .unwrap()
+        }),
+        ("the desktop and the terminal", MACHINE, operator),
+        ("Approvals", MACHINE, |store, id| {
+            store
+                .secret_permissions_revoke(id, "reserved:cingulate", now_ms() as i64)
+                .unwrap()
+        }),
+        ("an uninstalled automation", MACHINE, |store, _| {
+            assert_eq!(store.revoke_flow_grants("install-one", None), Ok(1));
+            json!({"outcome":"revoked"})
+        }),
+        ("another computer's grant", PEER, operator),
+    ];
+    for (n, (way, computer, remove)) in ways.into_iter().enumerate() {
+        let id = format!("{:032x}", 0x100 + n);
+        let flow = FlowIdentity {
+            flow_id: "daily-fetch".into(),
+            version: 1,
+            code_hash: "ab".repeat(32),
+            install_id: "install-one".into(),
+        };
+        let input = if way == "an uninstalled automation" {
+            seed::flow_grant_input(
+                &id,
+                computer,
+                "sample",
+                &scope,
+                &flow,
+                Some(vec!["GET".into()]),
+            )
+        } else {
+            seed::agent_grant_input(&id, computer, "sample", &scope, "agent_a", false, None)
+        };
+        if computer == MACHINE {
+            seed::accept_secret_grant(&store, FLEET, input, 1, INCARNATION);
+        } else {
+            seed::keep_inert_copy(&store, FLEET, input, 1);
+        }
+        poll_revoke_sender(run.as_mut()).await;
+        assert!(calls.try_recv().is_err(), "{way}: nothing is queued yet");
+
+        assert_eq!(remove(&store, &id), removed, "{way}");
+        completed_revoke_pass(run.as_mut(), &surface).await;
+        let record = calls.try_recv().expect(way);
+        assert_eq!(record["cancels"], json!([{"grant_id":id}]), "{way}");
+        let computers = if computer == MACHINE {
+            json!([MACHINE])
+        } else {
+            json!("fleet")
+        };
+        assert_eq!(record["computers"], computers, "{way}");
+        assert!(calls.try_recv().is_err(), "{way}: sent once");
+    }
+}
+
 fn fingerprint(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()

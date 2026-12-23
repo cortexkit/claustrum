@@ -206,6 +206,7 @@ impl FleetRecordTransaction<'_, '_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![fleet, target, record_id, digest, bytes, grant_id, row_key],
         )?;
+        self.store.note_fleet_revoke_queued();
         Ok(())
     }
 

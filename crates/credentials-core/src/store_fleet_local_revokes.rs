@@ -1,5 +1,6 @@
 use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record, Revoke};
 use rusqlite::{params, OptionalExtension, Transaction};
+use std::sync::atomic::Ordering;
 
 use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
@@ -26,9 +27,25 @@ pub enum LocalRevokeSubmission {
 }
 
 impl EncryptedStore {
-    /// Wake the signer after a durable grant removal commits fleet queue work.
+    /// Resolves once a commit has queued a fleet revoke since the last call returned.
     pub async fn local_fleet_revoke_ready(&self) {
         self.local_fleet_revoke_ready.notified().await;
+    }
+
+    /// Have the commit of the current write transaction wake the sender. The functions that
+    /// queue a removal call this, so the caller of a removal doesn't have to.
+    pub(in crate::store) fn note_fleet_revoke_queued(&self) {
+        self.fleet_revoke_queued.store(true, Ordering::Relaxed);
+    }
+
+    /// After a commit: wake the sender if a revoke was queued. An earlier write that finishes
+    /// late may take the flag of a transaction still open. That loses nothing, because the
+    /// sender starts with a write of its own, which waits for the open transaction. A
+    /// transaction that rolls back leaves the flag for one needless wake.
+    pub(in crate::store) fn signal_queued_fleet_revoke(&self) {
+        if self.fleet_revoke_queued.swap(false, Ordering::Relaxed) {
+            self.local_fleet_revoke_ready.notify_one();
+        }
     }
 
     /// Build records for intents saved before the machine ID was known.
@@ -233,11 +250,12 @@ impl Intent {
     /// transaction.
     fn insert(
         &self,
-        tx: &Transaction<'_>,
+        records: &FleetRecordTransaction<'_, '_>,
         fleet: &str,
         machine: Option<&str>,
         rows: &[String],
     ) -> rusqlite::Result<()> {
+        let tx = records.tx;
         let (state, record, digest) = match machine {
             Some(machine) => {
                 let (record, digest) = self.build(fleet, machine)?;
@@ -269,6 +287,7 @@ impl Intent {
                 params![self.grant_id, row_key],
             )?;
         }
+        records.store.note_fleet_revoke_queued();
         Ok(())
     }
 }
@@ -392,7 +411,7 @@ impl FleetRecordTransaction<'_, '_> {
                 .map(|_| true);
         }
         let intent = Intent::new(grant_id, cancel_row, now)?;
-        intent.insert(self.tx, fleet, Some(machine), &[row_key.to_owned()])?;
+        intent.insert(self, fleet, Some(machine), &[row_key.to_owned()])?;
         Ok(true)
     }
 
@@ -440,7 +459,7 @@ impl FleetRecordTransaction<'_, '_> {
             }
             return Ok(());
         }
-        intent.insert(self.tx, fleet, machine, rows)
+        intent.insert(self, fleet, machine, rows)
     }
 
     pub(crate) fn revoke_local_fleet_row(
@@ -456,7 +475,7 @@ impl FleetRecordTransaction<'_, '_> {
                 continue;
             }
             let intent = Intent::new(&pair.key.id, Some(&pair.row.row_key), now)?;
-            intent.insert(self.tx, &fleet, machine, &[pair.row.row_key])?;
+            intent.insert(self, &fleet, machine, &[pair.row.row_key])?;
             removed = true;
         }
         Ok(removed)

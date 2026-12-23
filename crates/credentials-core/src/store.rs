@@ -1595,6 +1595,8 @@ pub struct EncryptedStore {
     writes: tokio::sync::watch::Sender<()>,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     local_fleet_revoke_ready: tokio::sync::Notify,
+    /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
+    fleet_revoke_queued: AtomicBool,
     grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
@@ -2342,6 +2344,7 @@ impl EncryptedStore {
             writes: tokio::sync::watch::channel(()).0,
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
+            fleet_revoke_queued: AtomicBool::new(false),
             grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
@@ -2542,6 +2545,7 @@ impl EncryptedStore {
         }
         out.map(|(value, changed)| {
             after_commit(&value);
+            self.signal_queued_fleet_revoke();
             self.signal_commit(changed);
             value
         })

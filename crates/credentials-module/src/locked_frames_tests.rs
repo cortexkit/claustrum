@@ -11,8 +11,8 @@ use credentials_core::{
 };
 use serde_json::{json, Value};
 use subc_protocol::{
-    session::ModuleControlRequest,
-    BindIdentity, Flags, Frame, FrameType, Principal, Priority, RouteTarget, PROTOCOL_VERSION,
+    session::ModuleControlRequest, BindIdentity, Flags, Frame, FrameType, Principal, Priority,
+    RouteTarget, PROTOCOL_VERSION,
 };
 use subc_transport::{read_frame, write_frame};
 use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};

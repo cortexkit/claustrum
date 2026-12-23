@@ -257,7 +257,7 @@ fn a_vault_with_a_key_file_moves_behind_a_password() {
     assert_eq!(text(&output).0, 0, "{output:?}");
     vault.put();
 
-    // A vault keeps its way until a person moves it.
+    // The key stays in its file until a person moves it behind a password.
     let refused = text(&vault.run(&["bootstrap", "--password-stdin"], &[FIRST]));
     assert_eq!(refused.0, 1);
     assert!(refused.2.contains("ck auth key password"), "{}", refused.2);

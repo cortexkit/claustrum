@@ -535,15 +535,19 @@ async fn a_copy_is_live_or_held_only_on_a_fresh_report_for_its_exact_record() {
 }
 
 #[tokio::test]
-async fn removing_a_copy_lists_it_removed_at_once_whatever_its_target_reported() {
+async fn a_removed_copy_lists_removed_only_once_its_target_reports_it_gone() {
     let (_dir, _, store) = secret_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
     let copy = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
-    let live = reports(&[(OTHER, &copy, report(ReportedGrantState::Live, PAGE_NOW))]);
-    let state = |store: &EncryptedStore| {
-        page(store, &live)["other_computers"][0]["secrets"][0]["fleet_grants"][0]["state"].clone()
+    let state = |report: Option<GrantStateReport>| {
+        let reports = report.map_or_else(GrantStateReports::new, |report| {
+            reports(&[(OTHER, &copy, report)])
+        });
+        page(&store, &reports)["other_computers"][0]["secrets"][0]["fleet_grants"][0]["state"]
+            .clone()
     };
-    assert_eq!(state(&store), "live");
+    let live = || Some(report(ReportedGrantState::Live, PAGE_NOW));
+    assert_eq!(state(live()), "live");
     // The signed revoke is only queued here; it hasn't reached the target or come back.
     assert_eq!(
         store
@@ -555,7 +559,20 @@ async fn removing_a_copy_lists_it_removed_at_once_whatever_its_target_reported()
         .next_local_fleet_revoke(MACHINE, "")
         .unwrap()
         .is_some());
-    assert_eq!(state(&store), "removed");
+    // The other computer still serves it, or nothing is known, and the page says so.
+    assert_eq!(state(live()), "live");
+    assert_eq!(
+        state(Some(report(ReportedGrantState::Held, PAGE_NOW))),
+        "held"
+    );
+    assert_eq!(state(None), "unconfirmed");
+    // Its report that the grant is gone stays true however old the report gets.
+    for age in [0, GRANT_STATE_FRESH_MS + 1] {
+        assert_eq!(
+            state(Some(report(ReportedGrantState::Absent, PAGE_NOW - age))),
+            "removed"
+        );
+    }
 }
 
 #[tokio::test]

@@ -3654,7 +3654,8 @@ asker's copies don't already hold. A vault without this op (an older build) answ
 
 The asking vault calls this op only while it lists the Secrets page (`secret.list`) in
 fleet mode. It asks each paired computer it holds copies for whose last report is older
-than five minutes, in parallel, and waits at most 2 seconds in total
+than five minutes, and about a removed copy on every listing until its computer reports
+`absent`, in parallel, and waits at most 2 seconds in total
 (`GRANT_STATE_WAIT_LIMIT_MS`). A later answer is kept for the next listing. Reports live
 in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
 after a restart copies list `unconfirmed` until a refresh answers. On the phone route
@@ -5597,10 +5598,12 @@ waiting: the secret changed incarnation or destination) or `removed` (removal st
 here and the signed revoke hasn't come back). On another computer's grant it is `live` or
 `held` only when that computer said so in a
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
-within the last five minutes for that exact record id and digest, `removed` when this
-vault has a verified revoke for the copy or started its removal (at once, before
-`secret.revoke_grant` returns), and `unconfirmed` otherwise. A copy is never `live` on an
-old or missing report. An `other_computers[].secrets[]` entry carries that computer's
+within the last five minutes for that exact record id and digest. It is `removed` when a
+removal has started (here with `secret.revoke_grant`, or by a verified revoke from
+elsewhere) and that computer has reported `absent` for the record. Everything else is
+`unconfirmed`. So after `secret.revoke_grant` returns, the grant keeps its `live`, `held` or
+`unconfirmed` until its computer reports it gone: that computer keeps serving it until it
+has received the signed revoke. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
 last fresh report about the name: its `sync` member when the name is synced there, or
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
@@ -5690,6 +5693,13 @@ place of the signature. With `secret.desktop_confirm` off, the commit gets the u
 
 Request `{grant_id}`. Unsigned, because it only removes access. Reply `{outcome}`:
 `revoked`, or `not_found` for an unknown or expired grant.
+
+In fleet mode a grant of this computer stops serving before the reply. For a grant of
+another computer `revoked` means that the removal has started: the vault queues one signed
+revoke for the whole fleet, and the other computer stops serving the grant when it receives
+it. `secret.list` shows that. Repeating the call for such a grant answers `revoked` again
+and queues nothing new. If Connected Devices refuses the queued revoke, the removal ends
+without effect and can be started again.
 
 The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
 this phone method.
@@ -10359,7 +10369,12 @@ For a revoke, the first failed check in this table decides the refusal:
 | 2 | `revoke_not_addressed` | `permanent` | `computers` is neither `"fleet"` nor exactly `[this machine id]`. |
 | 3 | `no_current_fleet` / `fleet_mismatch` | `permanent` | There is no named current fleet, or the record names a different fleet, respectively. |
 | 4 | `issued_in_future` | `permanent` | `issued_at_ms` is more than five minutes ahead of the vault's clock. |
-| 5 | `revoke_not_requested` | `permanent` | The issuer is `claustrum` and the vault has no intent with the same record id and byte-identical canonical record in state `unsent`, `accepted` or `refused`. |
+| 5 | `revoke_not_requested` | `permanent` | The issuer is `claustrum` and the vault asked for no such revoke: it has neither an intent with the same record id and byte-identical canonical record in state `unsent`, `accepted` or `refused`, nor an open removal of another computer's secret grant with that id and those bytes. |
+
+The vault addresses the removal of one of its own grants to this computer. It addresses the
+removal of another computer's secret grant to `"fleet"`, because Connected Devices takes a
+revoke only for the fleet or for the computer it runs on; the cancelled grant lists only its
+own computer, so nothing else is touched.
 
 For another issuer, there is no intent or person check: Connected Devices
 admits live guard modules acting as their own issuer, and these records can
@@ -10668,8 +10683,17 @@ keys never authorize grants. Refusals, transport failures and malformed
 snapshots are not empty rosters. Each reply is a separate observation of its own
 roster; the vault reconciles both together only after both replies validate.
 
+A secret or saved-key grant is cancelled only by a revoke that names its record id
+(`grant_id`, alone or with the row and the `use` action) and is addressed either to
+`"fleet"` or to exactly the computers the grant lists. A revoke for other computers, for
+several computers, or that cancels by subject doesn't touch it. The revoke must verify like
+any other: it is signed by a counted approving device or by the vault of a computer that is
+paired now, and names the current fleet. A computer removed from the fleet can't remove
+permissions.
+
 A verified own revoke applies like any other revoke, even with no matching
-intent. If its canonical bytes match an `unsent` or `accepted` intent, delivery
+intent. If it is the revoke of another computer's grant that this vault asked for, delivery
+marks that removal finished. If its canonical bytes match an `unsent` or `accepted` intent, delivery
 sets that intent `signed` and drops the corresponding local removal in the same
 transaction. The verified revoke keeps the row removed. A matching `refused`
 intent is not advanced to `signed` on delivery.

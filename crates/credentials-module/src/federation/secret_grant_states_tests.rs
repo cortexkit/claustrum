@@ -309,10 +309,11 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
         stub.asked(),
         [
             (member(OTHER), vec![stale.id.clone(), old.id.clone()]),
-            (member(THIRD), vec![third.id.clone()]),
+            // A removed copy is asked about until its computer reports the grant gone.
+            (member(THIRD), vec![third.id.clone(), removed.id.clone()]),
         ]
     );
-    assert_eq!(reports.len(), 4);
+    assert_eq!(reports.len(), 5);
     for key in [
         copy_key(OTHER, &stale),
         copy_key(OTHER, &old),
@@ -329,14 +330,21 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
         ReportedGrantState::Held
     );
     assert!(!cache.reports().contains_key(&copy_key(OTHER, &gone)));
-    assert_eq!(cache.reports().len(), 4);
+    assert_eq!(cache.reports().len(), 5);
 
-    // Every answer is fresh now, so the next listing asks nobody.
-    let again = Stub::new("live");
-    cache
-        .refresh(Arc::clone(&store), asker(&again), fixed_clock())
-        .await;
-    assert!(again.asked().is_empty());
+    // Every answer is fresh now, so the next listing asks only about the removed copy, and
+    // not even that once its computer reports the grant gone.
+    for (reported, asked) in [
+        ("live", vec![(member(THIRD), vec![removed.id.clone()])]),
+        ("absent", vec![(member(THIRD), vec![removed.id.clone()])]),
+        ("absent", vec![]),
+    ] {
+        let again = Stub::new(reported);
+        cache
+            .refresh(Arc::clone(&store), asker(&again), fixed_clock())
+            .await;
+        assert_eq!(again.asked(), asked);
+    }
 }
 
 #[tokio::test]

@@ -472,6 +472,38 @@ async fn copy_revocation_checks_computers_grant_id_row_and_action() {
 }
 
 #[tokio::test]
+async fn a_fleet_wide_revoke_from_another_computer_marks_every_targets_copy() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    for (n, target) in [(8, OTHER), (9, THIRD)] {
+        let (_, bytes) = fixtures::device_grant(remote_input(n, target), FLEET, 1, UNTIL, &signer);
+        off_target(&guard, &store, &bytes, 3, &book).await;
+    }
+    let Record::Revoke(revoke) = remote_revoke(12, FLEET, &[OTHER], vec![cancel(8)]) else {
+        unreachable!()
+    };
+    let wide = Record::Revoke(Revoke {
+        computers: Computers::Fleet,
+        ..revoke
+    });
+    let bytes = signed(&wide, None, &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 3, &book, &Reports::default()).await,
+        applied()
+    );
+    let removed: Vec<_> = listed(&store)
+        .iter()
+        .map(|copy| (copy.key.id.clone(), copy.removed))
+        .collect();
+    assert_eq!(removed, [(id(8), true), (id(9), false)]);
+}
+
+#[tokio::test]
 async fn off_target_staging_failure_propagates_as_store_error() {
     let (_dir, _, store) = secret_rig();
     let signer = key(52);

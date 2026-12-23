@@ -23,7 +23,7 @@ recorded `local_use` with the same parser.
 | `fleet_own_grants` | This computer's grants: an agent head, an agent with workers, an hour grant, a flow grant with methods and a last use, and local `once` and `session` grants on an API key (no `local_use`); a `sudo` `once` grant on a local program secret; and an SSH `session` grant under `ssh_keys` on an enrolled key. `grants` and `flow_grants` stay empty. |
 | `copy_live` | A copy on another computer that reported within five minutes that it serves it, with that computer's `sync` member. |
 | `copy_unconfirmed` | A copy with no report: `unconfirmed`, never `live`. |
-| `copy_removed_revoke`, `copy_removed` | `secret.revoke_grant` on another computer's grant, then the copy listed `removed` before the signed revoke has reached its target. |
+| `copy_removed_revoke`, `copy_removal_pending`, `copy_removed` | `secret.revoke_grant` on another computer's grant; the copy still listed `live` while that computer reports that it serves it; and `removed` once that computer reports it gone. |
 | `two_digests` | One grant id in two signed versions: two entries, told apart by `record_digest`. |
 | `copy_secret_missing_here` | A copy on a third computer for a secret this computer doesn't have. |
 | `catch_up_incomplete` | Before the catch-up completes: `catch_up.complete` is false and no fleet grant or copy is listed. |

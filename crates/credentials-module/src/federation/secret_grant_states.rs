@@ -221,13 +221,17 @@ impl GrantStateCache {
         {
             let mut reports = self.reports();
             reports.retain(|key, _| listed.contains(key));
-            // A copy removed here lists `removed` whatever its target says, so it is not asked.
-            for copy in copies.iter().filter(|copy| !copy.removed) {
+            for copy in &copies {
                 let key = CopyKey {
                     computer: copy.target_computer_id.clone(),
                     key: copy.key.clone(),
                 };
-                if reports.get(&key).is_none_or(|report| !report.fresh_at(now)) {
+                // The page says `removed` only once the target reports the grant gone, so a
+                // removed copy is asked about on every listing until it does.
+                if reports.get(&key).is_none_or(|report| {
+                    !report.fresh_at(now)
+                        || (copy.removed && report.state != ReportedGrantState::Absent)
+                }) {
                     stale.entry(key.computer).or_default().push(key.key);
                 }
             }

@@ -202,10 +202,10 @@ fn surviving_actions_with(
         })
         .collect::<Vec<_>>();
     let mut set = effective(&facts, &removals, now);
-    // A secret grant is cut back only by a removal that lists exactly its target computers
-    // and names its own id. Subject cancels, cancels of an ancestor it replaced, and
-    // revokes addressed to other computers have no effect on it. Replacement is still
-    // decided across every grant, as the evaluator does.
+    // A secret grant is cut back only by a removal that names its own id and is addressed to
+    // the whole fleet or to exactly the grant's target computers. Subject cancels, cancels of
+    // an ancestor it replaced, and revokes addressed to other computers have no effect on it.
+    // Replacement is still decided across every grant, as the evaluator does.
     let replaced: BTreeSet<&str> = grants
         .iter()
         .flat_map(|grant| grant.replaces.iter().map(String::as_str))
@@ -216,7 +216,9 @@ fn surviving_actions_with(
         }
         let own = stored
             .iter()
-            .filter(|r| same_computers(&r.computers, &grant.computers))
+            .filter(|r| {
+                r.computers == Computers::Fleet || same_computers(&r.computers, &grant.computers)
+            })
             .map(|r| RemovalFacts {
                 id: r.key.id.clone(),
                 issued_at_ms: r.issued_at_ms,

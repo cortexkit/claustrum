@@ -1,11 +1,13 @@
-use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record, Revoke};
+use cortexkit_fleet_records::{Cancel, Computers};
 use rusqlite::params;
 
 use super::{
-    sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, RecordHeader, RecordKey,
-    SecretCatchUpStatus,
+    sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, Intent, RecordHeader,
+    RecordKey, SecretCatchUpStatus,
 };
-use crate::{fleet_record_guard::InertSecretCopy, StoreOpError};
+use crate::{
+    fleet_record_guard::InertSecretCopy, store::grant_revoke::record_matches, StoreOpError,
+};
 
 /// Catch-up state and inert copies from the same Secrets-page read snapshot.
 pub struct InertSecretListing {
@@ -133,6 +135,17 @@ impl FleetRecordTransaction<'_, '_> {
         if inserted != 0 {
             self.revoke_evidence_changed.set(true);
         }
+        self.complete_off_target_removal(header, record, now)
+    }
+
+    /// The exact signed revoke of a removal this vault started has come back.
+    pub(crate) fn complete_off_target_removal(
+        &self,
+        header: &RecordHeader,
+        record: &[u8],
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let RecordHeader { fleet_id, key, .. } = header;
         self.tx.execute(
             "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4
@@ -171,9 +184,11 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Queue this vault's removal of another computer's secret grant: one claustrum revoke
-    /// listing exactly `target`, cancelling `grant_id` (one row when `row_key` is set).
-    /// Connected Devices signs it with this vault's key and delivers it to the target; it
-    /// is completed when the signed revoke comes back through the off-target branch.
+    /// addressed to the whole fleet, cancelling `grant_id` (one row when `row_key` is set).
+    /// Connected Devices takes a revoke only when it is addressed to the fleet or to this
+    /// computer, and the grant lists only `target`, so no other grant is touched. It is
+    /// signed with this vault's key and delivered to every computer, and is completed when
+    /// the signed revoke comes back here.
     pub(crate) fn queue_off_target_removal(
         &self,
         fleet: &str,
@@ -183,35 +198,72 @@ impl FleetRecordTransaction<'_, '_> {
         record_id: &str,
         issued_at_ms: u64,
     ) -> rusqlite::Result<()> {
-        let record = Record::Revoke(Revoke {
-            id: record_id.into(),
-            fleet_id: fleet.into(),
-            issuer: "claustrum".into(),
-            computers: Computers::Listed(vec![target.into()]),
-            issued_at_ms,
-            cancels: vec![Cancel::Grant {
-                grant_id: grant_id.into(),
-                row_key: row_key.map(str::to_owned),
-                action_id: None,
-            }],
-        });
-        let bytes = record
-            .canonical_bytes()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let intent = Intent::with_id(record_id, grant_id, row_key, issued_at_ms);
+        let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
         self.tx.execute(
             "INSERT INTO fleet_secret_off_target_removal_intents
                  (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, row_key)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                fleet,
-                target,
-                record_id,
-                fingerprint(&bytes),
-                bytes,
-                grant_id,
-                row_key
-            ],
+            params![fleet, target, record_id, digest, bytes, grant_id, row_key],
         )?;
+        Ok(())
+    }
+
+    /// Address the open removals an earlier version queued to the fleet. Those listed only the
+    /// target computer, which Connected Devices refuses. Each gets a new record id, since the
+    /// old one belongs to different bytes, and keeps its time. A row that doesn't match its
+    /// record stays as it is; the queue reports it and never sends it.
+    pub(super) fn readdress_off_target_removals(&self, fleet: &str) -> rusqlite::Result<()> {
+        struct Open {
+            record_id: String,
+            digest: String,
+            record: Vec<u8>,
+            target: String,
+            grant_id: String,
+            row_key: Option<String>,
+        }
+        let mut stmt = self.tx.prepare(
+            "SELECT record_id, record_digest, record, target_computer_id, grant_id, row_key
+             FROM fleet_secret_off_target_removal_intents
+             WHERE fleet_id = ?1 AND completed_at_ms IS NULL",
+        )?;
+        let open = stmt
+            .query_map([fleet], |r| {
+                Ok(Open {
+                    record_id: r.get(0)?,
+                    digest: r.get(1)?,
+                    record: r.get(2)?,
+                    target: r.get(3)?,
+                    grant_id: r.get(4)?,
+                    row_key: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for row in open {
+            let mut issued_at_ms = 0;
+            let cancel = Cancel::Grant {
+                grant_id: row.grant_id.clone(),
+                row_key: row.row_key.clone(),
+                action_id: None,
+            };
+            if !record_matches(&row.record, &row.digest, |revoke| {
+                issued_at_ms = revoke.issued_at_ms;
+                revoke.id == row.record_id
+                    && revoke.fleet_id == fleet
+                    && revoke.computers == Computers::Listed(vec![row.target])
+                    && revoke.cancels == [cancel]
+            }) {
+                continue;
+            }
+            let intent = Intent::new(&row.grant_id, row.row_key.as_deref(), issued_at_ms)?;
+            let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
+            self.tx.execute(
+                "UPDATE fleet_secret_off_target_removal_intents
+                 SET record_id = ?3, record_digest = ?4, record = ?5
+                 WHERE fleet_id = ?1 AND record_id = ?2",
+                params![fleet, row.record_id, intent.record_id, digest, bytes],
+            )?;
+        }
         Ok(())
     }
 

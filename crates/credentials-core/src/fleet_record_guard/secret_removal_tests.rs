@@ -1,7 +1,7 @@
 //! Removing secret grants once this vault uses fleet permissions: a removal narrows at once in the same
 //! transaction that queues its signed revoke, a stored revoke cuts a secret grant only when
-//! it lists exactly the grant's computers and names its id, and a removal of another
-//! computer's grant narrows the inert copy here until its signed revoke returns.
+//! it is addressed to the fleet or to exactly the grant's computers and names its id, and a
+//! removal of another computer's grant reaches that computer as a fleet-wide revoke.
 
 use super::secret_preparation_tests::{flow_call, signed_preparation};
 use super::*;
@@ -297,7 +297,7 @@ async fn a_two_grant_removal_narrows_and_queues_both_or_neither_across_a_restart
 }
 
 #[tokio::test]
-async fn only_a_revoke_listing_exactly_the_grants_computer_and_naming_it_cuts_a_secret_grant() {
+async fn a_revoke_cuts_a_secret_grant_only_by_its_id_and_for_its_computer_or_the_fleet() {
     let (_dir, _, store) = secret_rig();
     seed_secret(&store);
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -317,7 +317,18 @@ async fn only_a_revoke_listing_exactly_the_grants_computer_and_naming_it_cuts_a_
 
     let no_effect = [
         listed_revoke(80, 3, on(&[MACHINE, OTHER]), vec![whole(&grant.id)]),
-        listed_revoke(81, 3, Computers::Fleet, vec![whole(&grant.id)]),
+        listed_revoke(79, 3, on(&[OTHER]), vec![whole(&grant.id)]),
+        listed_revoke(81, 3, Computers::Fleet, vec![whole(&id(99))]),
+        listed_revoke(
+            86,
+            3,
+            Computers::Fleet,
+            vec![Cancel::Subject {
+                subject: "secret:sample".into(),
+                row_key: None,
+                action_id: None,
+            }],
+        ),
         listed_revoke(
             82,
             3,
@@ -357,6 +368,18 @@ async fn only_a_revoke_listing_exactly_the_grants_computer_and_naming_it_cuts_a_
             std::slice::from_ref(&grant.id)
         );
     }
+
+    // A fleet-wide revoke naming exactly this grant is how another computer removes it.
+    let (_dir, _, elsewhere) = secret_rig();
+    seed_secret(&elsewhere);
+    let other_grant = apply_flow(&guard, &elsewhere, &call, &signer, 2).await;
+    let wide = listed_revoke(87, 3, Computers::Fleet, vec![whole(&other_grant.id)]);
+    let bytes = signed(&wide, None, &device(&signer), &signer);
+    assert_eq!(
+        deliver(&guard, &elsewhere, &bytes, 4, &book, &Reports::default()).await,
+        applied()
+    );
+    assert!(serving(&guard, &elsewhere, &call, 4).is_empty());
 
     let row = listed_revoke(
         85,
@@ -467,7 +490,7 @@ async fn a_revoke_signed_by_this_computers_vault_narrows_its_grant() {
 }
 
 #[tokio::test]
-async fn removing_another_computers_grant_shows_its_copy_removed_until_the_revoke_returns() {
+async fn removing_another_computers_grant_marks_its_copy_and_completes_when_the_revoke_returns() {
     let (_dir, _, store) = secret_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
     let signer = key(52);
@@ -501,13 +524,15 @@ async fn removing_another_computers_grant_shows_its_copy_removed_until_the_revok
         store
             .secret_permissions_revoke(&copy.id, "operator", 3)
             .unwrap(),
-        json!({"outcome":"not_found"})
+        json!({"outcome":"revoked"})
     );
+    // The page still lists the copy, so a second removal succeeds and queues nothing new.
+    assert_eq!(off_target_intents(&store).len(), 1);
 
     // The queue hands it to Connected Devices on every pass until its revoke returns.
     let pending = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
     let revoke = revoke_record(&pending);
-    assert_eq!(revoke.computers, on(&[OTHER]));
+    assert_eq!(revoke.computers, Computers::Fleet);
     assert_eq!(revoke.cancels, [whole(&copy.id)]);
     assert!(store
         .next_local_fleet_revoke(MACHINE, &pending.record_id)
@@ -523,7 +548,7 @@ async fn removing_another_computers_grant_shows_its_copy_removed_until_the_revok
             &Reports::default()
         )
         .await,
-        answer("wrong_computer")
+        applied()
     );
     assert_eq!(
         off_target_intents(&store),
@@ -657,4 +682,298 @@ async fn after_the_switch_a_local_session_grant_keeps_its_local_removal_and_reti
     assert!(!listed(&store).iter().any(|id| id == SESSION));
     assert!(local_intents(&store).is_empty());
     assert!(off_target_intents(&store).is_empty());
+}
+
+/// A vault on `machine` with its own fleet record key.
+fn vault_on(machine: &str) -> (TestTempDir, EncryptedStore, FleetRecordGuard) {
+    let (dir, _, store) = secret_rig();
+    seed_secret(&store);
+    store.ensure_fleet_keys(1).unwrap();
+    (dir, store, FleetRecordGuard::new(machine.into()))
+}
+
+/// Whether the store's accepted grant `id` still allows use on `machine`.
+fn serves(guard: &FleetRecordGuard, store: &EncryptedStore, id: &str, now: u64) -> bool {
+    store
+        .with_fleet_record_transaction(|tx| {
+            Ok(guard
+                .fleet_secret_use_candidates(tx, now, |_, _| true)?
+                .iter()
+                .any(|candidate| candidate.key.id == id))
+        })
+        .unwrap()
+}
+
+/// The key book a vault reads while `computers` are paired: the approving device and each
+/// computer's vault key.
+struct FleetBook {
+    device: DeviceKey,
+    computers: Vec<(String, [u8; 32])>,
+}
+
+impl KeyBook for FleetBook {
+    fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+        (records::fingerprint(&self.device.public_key) == fingerprint).then(|| self.device.clone())
+    }
+    fn computer(&self, box_id: &str) -> Vec<[u8; 32]> {
+        self.computers
+            .iter()
+            .filter(|(id, _)| id == box_id)
+            .map(|(_, key)| *key)
+            .collect()
+    }
+}
+
+fn vault_key(store: &EncryptedStore) -> [u8; 32] {
+    let key = store.get(crate::fleet::RECORD_KEY_ID).unwrap();
+    crate::signing::ed25519_public_bytes(std::str::from_utf8(key.payload.expose()).unwrap())
+        .unwrap()
+}
+
+async fn deliver_to(
+    guard: &FleetRecordGuard,
+    store: &EncryptedStore,
+    bytes: &[u8],
+    now: u64,
+    book: FleetBook,
+) -> RecordAnswer {
+    guard
+        .deliver(store, bytes, || now, ready(Some(book)), &Reports::default())
+        .await
+        .unwrap()
+}
+
+/// The next queued removal, signed by the vault's own signer as Connected Devices has it done.
+fn signed_by_vault(guard: &FleetRecordGuard, store: &EncryptedStore, now: u64) -> Vec<u8> {
+    use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+    let pending = store
+        .next_local_fleet_revoke(guard.machine_id(), "")
+        .unwrap()
+        .unwrap();
+    let record = Record::decode(&pending.record).unwrap();
+    let signed = sign_record(
+        store,
+        Some(guard),
+        &BASE64_URL_SAFE_NO_PAD.encode(&pending.record),
+        now,
+    )
+    .expect("the vault signs its own removal");
+    let signature = BASE64_URL_SAFE_NO_PAD
+        .decode(&signed.signature_b64url)
+        .unwrap();
+    records::encode_container(&record, &signed.signer, &signature, None).unwrap()
+}
+
+/// A grant that serves on the computer `OTHER`, with its inert copy on the computer
+/// `MACHINE`, which has removed it at 3.
+struct RemovedElsewhere {
+    here: (TestTempDir, EncryptedStore, FleetRecordGuard),
+    there: (TestTempDir, EncryptedStore, FleetRecordGuard),
+    device: SigningKey,
+    grant: String,
+}
+
+impl RemovedElsewhere {
+    async fn new() -> Self {
+        let here = vault_on(MACHINE);
+        let there = vault_on(OTHER);
+        let device = key(52);
+        let built = prepare_flow(&there.2, &there.1, &versioned("sample", 1), 1).unwrap();
+        let (grant, bytes) = signed_preparation(&built, &device);
+        let book = || FleetBook {
+            device: public(&device, None),
+            computers: Vec::new(),
+        };
+        assert_eq!(
+            deliver_to(&there.2, &there.1, &bytes, 2, book()).await,
+            applied()
+        );
+        assert_eq!(
+            deliver_to(&here.2, &here.1, &bytes, 2, book()).await,
+            answer("wrong_computer")
+        );
+        assert_eq!(
+            here.1
+                .secret_permissions_revoke(&grant.id, "operator", 3)
+                .unwrap(),
+            json!({"outcome":"revoked"})
+        );
+        // Removing it here changes nothing there yet.
+        assert!(serves(&there.2, &there.1, &grant.id, 3));
+        Self {
+            here,
+            there,
+            device,
+            grant: grant.id,
+        }
+    }
+
+    fn book(&self, paired: bool) -> FleetBook {
+        FleetBook {
+            device: public(&self.device, None),
+            computers: paired
+                .then(|| (MACHINE.to_owned(), vault_key(&self.here.1)))
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_grant_removed_for_another_computer_stops_serving_there() {
+    let t = RemovedElsewhere::new().await;
+    let (_, here, here_guard) = &t.here;
+    let (_, there, there_guard) = &t.there;
+    let bytes = signed_by_vault(here_guard, here, 4);
+    assert_eq!(
+        deliver_to(there_guard, there, &bytes, 5, t.book(true)).await,
+        applied()
+    );
+    assert!(!serves(there_guard, there, &t.grant, 5));
+    // It is addressed to every computer, so it comes back here and completes the removal.
+    assert_eq!(
+        deliver_to(here_guard, here, &bytes, 5, t.book(true)).await,
+        applied()
+    );
+    assert_eq!(
+        off_target_intents(here),
+        [(OTHER.to_owned(), t.grant.clone(), None, true)]
+    );
+    assert!(here.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_fleet_wide_removal_from_a_computer_outside_the_fleet_cuts_nothing() {
+    let t = RemovedElsewhere::new().await;
+    let (_, here, here_guard) = &t.here;
+    let (_, there, there_guard) = &t.there;
+    let bytes = signed_by_vault(here_guard, here, 4);
+    // The signing computer has been removed from the fleet: its key no longer counts.
+    assert_eq!(
+        deliver_to(there_guard, there, &bytes, 5, t.book(false)).await,
+        answer("signer_unknown")
+    );
+    assert!(serves(there_guard, there, &t.grant, 5));
+
+    // The same cancel signed by a current computer, but for another fleet.
+    let revoke = Record::Revoke(Revoke {
+        fleet_id: FLEET_B.into(),
+        ..match listed_revoke(90, 3, Computers::Fleet, vec![whole(&t.grant)]) {
+            Record::Revoke(revoke) => revoke,
+            _ => unreachable!(),
+        }
+    });
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let signer = Signer::Computer {
+        box_id: THIRD_BOX.into(),
+    };
+    let signature = pair.sign(&records::signing_input(&revoke, &signer));
+    let bytes = records::encode_container(&revoke, &signer, signature.as_ref(), None).unwrap();
+    let book = FleetBook {
+        device: public(&t.device, None),
+        computers: vec![(
+            THIRD_BOX.to_owned(),
+            pair.public_key().as_ref().try_into().unwrap(),
+        )],
+    };
+    assert_eq!(
+        deliver_to(there_guard, there, &bytes, 5, book).await,
+        answer("fleet_mismatch")
+    );
+    assert!(serves(there_guard, there, &t.grant, 5));
+}
+
+const THIRD_BOX: &str = "cccccccccccccccccccccccccccccccc";
+
+#[tokio::test]
+async fn only_an_open_removal_of_another_computers_grant_is_signed() {
+    use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+    let t = RemovedElsewhere::new().await;
+    let (_, here, guard) = &t.here;
+    let pending = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    let sign = |record: &Record| {
+        let bytes = BASE64_URL_SAFE_NO_PAD.encode(record.canonical_bytes().unwrap());
+        sign_record(here, Some(guard), &bytes, 4)
+            .map(|_| ())
+            .map_err(|refusal| refusal.code)
+    };
+    let queued = Record::decode(&pending.record).unwrap();
+    assert_eq!(sign(&queued), Ok(()));
+    let revoke = revoke_record(&pending);
+    // Another grant under the queued id, and the queued cancel listing the other computer.
+    assert_eq!(
+        sign(&Record::Revoke(Revoke {
+            cancels: vec![whole(&id(99))],
+            ..revoke_record(&pending)
+        })),
+        Err("revoke_not_requested")
+    );
+    assert_eq!(
+        sign(&Record::Revoke(Revoke {
+            computers: on(&[OTHER]),
+            ..revoke
+        })),
+        Err("revoke_not_addressed")
+    );
+    here.with_fleet_record_transaction(|tx| {
+        tx.test_execute(
+            "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = 5",
+            [],
+        )
+    })
+    .unwrap();
+    assert_eq!(sign(&queued), Err("revoke_not_requested"));
+}
+
+#[tokio::test]
+async fn a_refused_removal_of_another_computers_grant_can_be_started_again() {
+    use crate::store::fleet_records::LocalRevokeSubmission;
+    let t = RemovedElsewhere::new().await;
+    let (_, here, _) = &t.here;
+    let removed = || here.fleet_secret_inert_listing().unwrap().copies[0].removed;
+    let pending = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    here.finish_local_fleet_revoke(&pending.record_id, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    assert!(removed());
+
+    here.finish_local_fleet_revoke(&pending.record_id, LocalRevokeSubmission::Refused)
+        .unwrap();
+    assert!(!removed());
+    assert!(here.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+    here.secret_permissions_revoke(&t.grant, "operator", 5)
+        .unwrap();
+    assert!(removed());
+    let again = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_ne!(again.record_id, pending.record_id);
+}
+
+#[tokio::test]
+async fn a_removal_queued_for_one_listed_computer_is_sent_to_the_fleet() {
+    let t = RemovedElsewhere::new().await;
+    let (_, here, guard) = &t.here;
+    let old = listed_revoke(91, 3, on(&[OTHER]), vec![whole(&t.grant)]);
+    let key = record_key(&old);
+    here.with_fleet_record_transaction(|tx| {
+        tx.test_execute(
+            "UPDATE fleet_secret_off_target_removal_intents
+             SET record_id = ?1, record_digest = ?2, record = ?3",
+            params![key.id, key.digest, old.canonical_bytes().unwrap()],
+        )
+    })
+    .unwrap();
+    here.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let pending = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_ne!(pending.record_id, key.id);
+    let revoke = revoke_record(&pending);
+    assert_eq!(revoke.computers, Computers::Fleet);
+    assert_eq!(revoke.issued_at_ms, 3);
+    assert_eq!(revoke.cancels, [whole(&t.grant)]);
+    // Preparing again leaves a fleet-wide removal alone, and it reaches the other computer.
+    here.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let bytes = signed_by_vault(guard, here, 4);
+    assert_eq!(
+        deliver_to(&t.there.2, &t.there.1, &bytes, 5, t.book(true)).await,
+        applied()
+    );
+    assert!(!serves(&t.there.2, &t.there.1, &t.grant, 5));
 }

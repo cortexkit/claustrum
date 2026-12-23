@@ -570,7 +570,7 @@ async fn unknown_device_class_gets_no_grants_and_other_devices_still_reconcile()
             .iter()
             .filter(|entry| entry.op == "member_grant_create")
             .count(),
-        6
+        8
     );
 }
 

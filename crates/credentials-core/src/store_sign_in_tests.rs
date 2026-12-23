@@ -336,6 +336,44 @@ fn sign_in_time_is_absent_for_imports_and_pasted_secrets() {
     }
 }
 
+/// The time tells when the person was at the computer, so a caller that may only sign
+/// or open with the credential must not learn it.
+#[test]
+fn sign_in_time_and_grant_are_listed_only_with_read_or_list() {
+    let (_root, store) = rig("sign-in-disclosure", 90);
+    let record = mcp_record("mcp", Some(&["read"]));
+    store.create_audited(ID, &record, login()).unwrap();
+    backdate(&store, ID);
+    for (principal, operation, visible) in [
+        ("reader", GrantOperation::Read, true),
+        ("lister", GrantOperation::List, true),
+        ("signer", GrantOperation::Sign, false),
+        ("opener", GrantOperation::Open, false),
+    ] {
+        store
+            .create_read_grant_audited(
+                "reserved",
+                principal,
+                SelectorKind::Exact,
+                ID,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+        let rows = store
+            .list_scoped_snapshot("reserved", principal, &DeclaredGrantSet::empty())
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1, "{principal}");
+        assert_eq!(
+            rows[0].signed_in_at_ms,
+            visible.then_some(EARLIER),
+            "{principal}"
+        );
+        assert_eq!(rows[0].scopes.is_some(), visible, "{principal}");
+    }
+}
+
 #[test]
 fn sign_in_columns_stay_empty_for_rows_from_before_the_migration() {
     let (_root, sqlite) = sqlite("before-sign-in-columns", 90);

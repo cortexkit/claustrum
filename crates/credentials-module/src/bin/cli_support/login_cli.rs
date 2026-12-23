@@ -17,7 +17,9 @@ use super::{
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
-use credentials_core::catalog::{sign_in_warning, ExchangeWire, SignInWarning};
+use credentials_core::catalog::{
+    new_sign_in_offered, sign_in_warning, ExchangeWire, SignInWarning,
+};
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
 use std::time::Duration;
@@ -185,10 +187,12 @@ mod reply_replay {
 /// oauth:google): a bare `login --provider <name>` means the subscription login,
 /// and that name's api-key credential is reached with an explicit `--id apikey:<name>`.
 fn default_login_id(provider: &str) -> String {
-    if let Some(wire) = login_provider(provider) {
+    // A provider whose sign-in is no longer offered means its API key.
+    if let Some(wire) = login_provider(provider).filter(|wire| new_sign_in_offered(wire.default_id))
+    {
         return wire.default_id.to_string();
     }
-    if let Some(id) = google_login::default_id(provider) {
+    if let Some(id) = google_login::default_id(provider).filter(|id| new_sign_in_offered(id)) {
         return id.to_string();
     }
     if let Some(p) = api_key_login::API_KEY_PROVIDERS
@@ -214,7 +218,6 @@ const LOGIN_PICKER_ROWS: &[(&str, &str)] = &[
     ("github-copilot", "GitHub Copilot"),
     ("kimi", "Kimi Code"),
     ("meta", "Meta Muse (coding subscription)"),
-    ("google", "Google Gemini CLI (Code Assist)"),
     ("antigravity", "Antigravity (Gemini 3)"),
     ("cursor", "Cursor"),
     ("devin", "Devin"),
@@ -1032,6 +1035,12 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     }
 
     if !route_api_key && !login_replace(args, interactive.replace) {
+        if login_provider(&provider).is_some_and(|wire| !new_sign_in_offered(wire.default_id)) {
+            return Err(CliError::Usage(format!(
+                "Google doesn't allow this sign-in in other programs, so new ones aren't offered. \
+                 Use an API key: ck auth login --provider {provider}"
+            )));
+        }
         if let Some(warning) = sign_in_warning(&default_login_id(&provider)) {
             if !accept_sign_in_warning(args, warning)? {
                 let key = parse_credential_id(warning.instead);
@@ -2007,7 +2016,7 @@ mod tests {
         assert_eq!(antigravity.default_id, "antigravity:google");
         assert_eq!(antigravity.redirect_uri, "http://127.0.0.1:51121/callback");
         assert!(antigravity.paste_prompt.contains("51121"));
-        assert!(LOGIN_PICKER_ROWS.contains(&("google", "Google Gemini CLI (Code Assist)")));
+        assert!(!LOGIN_PICKER_ROWS.iter().any(|(key, _)| *key == "google"));
         assert!(LOGIN_PICKER_ROWS.contains(&("antigravity", "Antigravity (Gemini 3)")));
     }
 
@@ -2044,7 +2053,8 @@ mod tests {
         // that shadowed the ChatGPT login behind apikey:openai.
         assert_eq!(default_login_id("openai"), "chatgpt:openai");
         assert_eq!(default_login_id("xai"), "oauth:xai");
-        assert_eq!(default_login_id("google"), "oauth:google");
+        // Gemini CLI's sign-in is no longer offered, so the name means the API key.
+        assert_eq!(default_login_id("google"), "apikey:google");
         assert_eq!(default_login_id("antigravity"), "antigravity:google");
         assert_eq!(default_login_id("meta"), "oauth:meta");
     }

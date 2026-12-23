@@ -1623,7 +1623,8 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         if let Ok((_, Selection::Browser(wire, _, _) | Selection::Device(wire, _))) =
             start(entry.key, entry.default_id, None)
         {
-            if wire.default_id == entry.default_id {
+            // Left out below: Google forbids this sign-in in other programs.
+            if wire.default_id == entry.default_id && entry.default_id != "oauth:google" {
                 expected.insert(entry.default_id);
             }
         }
@@ -1703,24 +1704,21 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         }
         assert_eq!(row(&id), expected);
     }
-    // Gemini CLI and Antigravity sign in through the browser like any other OAuth row.
-    for (id, provider, name) in [
-        ("oauth:google", "google", "Gemini"),
-        ("antigravity:google", "antigravity", "Antigravity"),
-    ] {
-        let mut expected = json!({
-            "id": id, "provider": provider, "display_name": name,
+    // Antigravity signs in through the browser like any other OAuth row.
+    assert_eq!(
+        row("antigravity:google"),
+        json!({
+            "id": "antigravity:google", "provider": "antigravity", "display_name": "Antigravity",
             "mode": "browser", "device_option": false, "account_id": "none",
-        });
-        if provider == "antigravity" {
-            expected["warning"] = json!({
+            "warning": {
                 "text": "Google doesn't allow using an Antigravity plan in other companies' apps, and it can take Antigravity away from your account. This also counts for reading your usage limits. With an API key you're on the safe side.",
                 "rules": {"title": "Google's rules", "url": "https://antigravity.google/terms/"},
                 "instead": "apikey:google",
-            });
-        }
-        assert_eq!(row(id), expected);
-    }
+            },
+        })
+    );
+    // Google forbids Gemini CLI's sign-in in other programs, so the list leaves it out.
+    assert!(!ids.contains(&"oauth:google"));
     assert!(
         !ids.contains(&"oauth:snowflake"),
         "oauth:snowflake must not be listed"

@@ -46,6 +46,15 @@ const SIGN_IN_WARNINGS: &[(&str, SignInWarning)] = &[
     ),
 ];
 
+/// Whether lists offer a new sign-in with the login entry `default_id`.
+///
+/// Google forbids Gemini CLI's sign-in in other programs and can close the whole Google
+/// account, and nothing here needs it: Gemini works with an API key. Logins that exist
+/// keep refreshing, and a person can still sign in to them again.
+pub fn new_sign_in_offered(default_id: &str) -> bool {
+    default_id != "oauth:google"
+}
+
 /// The warning to show before a new sign-in with the login entry `default_id`.
 pub fn sign_in_warning(default_id: &str) -> Option<&'static SignInWarning> {
     SIGN_IN_WARNINGS

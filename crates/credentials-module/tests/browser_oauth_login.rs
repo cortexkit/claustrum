@@ -907,6 +907,21 @@ fn a_new_plan_sign_in_offers_the_api_key_first() {
 }
 
 #[test]
+fn a_new_gemini_cli_sign_in_points_to_the_api_key() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command("google", &["--id", "oauth:google", "--sign-in-anyway"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Use an API key: ck auth login --provider google"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_new_plan_sign_in_without_a_terminal_needs_the_flag() {
     let fixture = Fixture::new();
     let output = fixture
@@ -1005,8 +1020,14 @@ fn login_wait_reports_a_child_refusal_before_the_url() {
     // Hold an explicit callback port so the CLI refuses before writing to stdout.
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut login = Login::start(fixture.command_with_callback(
-        "google",
-        &["--approve-on", "this", "--browser", "show"],
+        "antigravity",
+        &[
+            "--approve-on",
+            "this",
+            "--browser",
+            "show",
+            "--sign-in-anyway",
+        ],
         occupied.local_addr().unwrap(),
     ));
     login.authorize_url();
@@ -1018,8 +1039,14 @@ fn google_busy_callback_port_refuses_without_authorization_url() {
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let output = fixture
         .command_with_callback(
-            "google",
-            &["--approve-on", "this", "--browser", "show"],
+            "antigravity",
+            &[
+                "--approve-on",
+                "this",
+                "--browser",
+                "show",
+                "--sign-in-anyway",
+            ],
             occupied.local_addr().unwrap(),
         )
         .output()
@@ -1081,11 +1108,17 @@ fn google_reuses_concurrent_paste_and_other_device_listener_policy() {
         // An exchange refusal proves the real Google driver reached the fake token
         // server without proceeding to its unrelated userinfo/project APIs.
         let server = fixture.exchange(false);
-        let flags = ["--approve-on", location, "--browser", "show"];
+        let flags = [
+            "--approve-on",
+            location,
+            "--browser",
+            "show",
+            "--sign-in-anyway",
+        ];
         let command = if location == "this" {
-            fixture.command("google", &flags)
+            fixture.command("antigravity", &flags)
         } else {
-            fixture.command_with_callback("google", &flags, occupied_addr)
+            fixture.command_with_callback("antigravity", &flags, occupied_addr)
         };
         let mut login = Login::start(command);
         let url = login.authorize_url();

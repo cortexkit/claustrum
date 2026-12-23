@@ -9,9 +9,9 @@ use std::time::Duration;
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V2};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
-    api_key_provider, api_key_provider_for_credential, login_provider, sign_in_warning,
-    AccountIdFormat, ApiKeyProvider, CredentialCategory, DeviceKind, ExchangeWire, KeyValidation,
-    LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS, PROVIDER_CATALOG,
+    api_key_provider, api_key_provider_for_credential, login_provider, new_sign_in_offered,
+    sign_in_warning, AccountIdFormat, ApiKeyProvider, CredentialCategory, DeviceKind, ExchangeWire,
+    KeyValidation, LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS, PROVIDER_CATALOG,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -1319,7 +1319,10 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     let mut rows = Vec::new();
     // The tables are `const`s, so an entry's address is not a stable identity across
     // crates; an entry is its key with its default id.
-    for entry in LOGIN_PROVIDERS {
+    for entry in LOGIN_PROVIDERS
+        .iter()
+        .filter(|entry| new_sign_in_offered(entry.default_id))
+    {
         let own = (entry.key, entry.default_id);
         let resource_required = matches!(entry.exchange, ExchangeWire::GenericMcp);
         let mode = match probe(entry.key, entry.default_id, None) {

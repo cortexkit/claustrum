@@ -7159,8 +7159,9 @@ when `login.start` with that `provider` and `id` would start it, supplying `reso
 when required. The daemon
 does not serve the Cursor, Devin, Snowflake, and DigitalOcean
 sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
-`google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
-`browser` rows, and `apikey:google` is a `key` row. App
+`google`) is absent too: Google forbids that sign-in in other programs. An existing one
+keeps working and can be signed in to again, and `login.start` is unchanged. Antigravity (`antigravity:google`, provider
+`antigravity`) is a `browser` row, and `apikey:google` is a `key` row. App
 Store Connect is the exception to the `login.start` rule and uses
 [`key.create`](#keycreate).
 

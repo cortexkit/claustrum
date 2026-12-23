@@ -17,7 +17,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
-use credentials_core::catalog::ExchangeWire;
+use credentials_core::catalog::{sign_in_warning, ExchangeWire, SignInWarning};
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
 use std::time::Duration;
@@ -272,6 +272,42 @@ fn provider_ids<'a>(inventory: &'a [(String, String)], default_id: &str) -> Vec<
         .map(|(id, _)| id.as_str())
         .filter(|id| *id == default_id || id.starts_with(&format!("{default_id}:")))
         .collect()
+}
+
+pub(super) fn sign_in_warning_text(warning: &SignInWarning) -> String {
+    format!(
+        "{}\n{}: {}",
+        warning.text, warning.rules.title, warning.rules.url
+    )
+}
+
+/// Show a provider's rule against using its plan here, and let the person decide.
+/// Returns `false` when they take the API key instead.
+///
+/// Without a terminal nobody can answer, so the sign-in needs `--sign-in-anyway`.
+fn accept_sign_in_warning(args: &[String], warning: &SignInWarning) -> Result<bool, CliError> {
+    let text = sign_in_warning_text(warning);
+    if has_flag(args, "--sign-in-anyway") {
+        println!("{text}\n");
+        return Ok(true);
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let key = parse_credential_id(warning.instead);
+        return Err(CliError::Usage(format!(
+            "{text}\n\
+             To use an API key: ck auth login --provider {} --id {}\n\
+             To sign in with the plan without being asked, add --sign-in-anyway",
+            key.provider, warning.instead
+        )));
+    }
+    println!("{text}\n");
+    let choice = dialoguer::Select::with_theme(&dialoguer::theme::ColorfulTheme::default())
+        .with_prompt("How do you want to go on?")
+        .items(&["Use an API key instead", "Sign in anyway"])
+        .default(0)
+        .interact()
+        .map_err(|error| CliError::Usage(format!("sign-in cancelled: {error}")))?;
+    Ok(choice == 1)
 }
 
 fn login_replace(args: &[String], interactive_replace: bool) -> bool {
@@ -993,6 +1029,18 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
     if let Some(provider) = own_client {
         return google_login::cmd_own_client(global, args, target_id, provider);
+    }
+
+    if !route_api_key && !login_replace(args, interactive.replace) {
+        if let Some(warning) = sign_in_warning(&default_login_id(&provider)) {
+            if !accept_sign_in_warning(args, warning)? {
+                let key = parse_credential_id(warning.instead);
+                return cmd_login(
+                    global,
+                    &["--provider", &key.provider, "--id", warning.instead].map(str::to_owned),
+                );
+            }
+        }
     }
 
     if !route_api_key && google_login::is_provider(&provider) {

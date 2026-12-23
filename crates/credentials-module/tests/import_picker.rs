@@ -130,6 +130,13 @@ fn injected_prompts_outrank_missing_tty_and_batch_commit_uses_final_ids() {
         combined(&output)
     );
     let text = combined(&output);
+    // The plan's rule stands before the confirmed batch, and only once.
+    let rule = "Anthropic doesn't allow using a Claude plan";
+    assert_eq!(text.matches(rule).count(), 1, "{text}");
+    assert!(
+        text.find(rule) < text.find("oauth:anthropic: stored"),
+        "{text}"
+    );
     assert!(text.contains("oauth:anthropic: stored"), "{text}");
     assert!(text.contains("apikey:openrouter:work: stored"), "{text}");
     assert!(!text.contains("anthropic-access-fixture"), "{text}");

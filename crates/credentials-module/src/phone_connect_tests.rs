@@ -151,6 +151,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.4",
         "connect-flow-v1.5",
         "login-providers-own-client-v1",
+        "login-warning-v1",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -1747,6 +1748,36 @@ async fn login_providers_own_client_sample_on_both_routes() {
         }
     }
     pin_sample("login-providers-own-client-v1", "login-providers.json", json!({
+        "method": "login.providers",
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    }));
+}
+
+/// Only the plans whose provider forbids this use carry the warning, on both routes, with
+/// an API-key entry of the same list to turn to.
+#[tokio::test]
+async fn login_providers_warning_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let params = json!({});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "login.providers", params.clone()).await;
+    let phone = rig.route(PHONE_CHANNEL, "login.providers", params.clone()).await;
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let reply = result(frame);
+        let rows = reply["providers"].as_array().unwrap();
+        let warned: Vec<_> = rows.iter().filter(|row| row.get("warning").is_some()).collect();
+        let ids: Vec<_> = warned.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["antigravity:google", "oauth:anthropic"]);
+        for row in warned {
+            let instead = rows.iter().find(|other| other["id"] == row["warning"]["instead"]).unwrap();
+            assert_eq!(instead["mode"], "key");
+        }
+    }
+    pin_sample("login-warning-v1", "login-providers.json", json!({
         "method": "login.providers",
         "cases": {
             "desktop": record_sample(&params, &desktop),

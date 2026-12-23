@@ -746,7 +746,13 @@ fn anthropic_cli_requests_one_year_on_both_redirects() {
         let server = fixture.exchange(false);
         let mut login = Login::start(fixture.command(
             "anthropic",
-            &["--approve-on", location, "--browser", "show"],
+            &[
+                "--approve-on",
+                location,
+                "--browser",
+                "show",
+                "--sign-in-anyway",
+            ],
         ));
         let url = login.authorize_url();
         let redirect = param(&url, "redirect_uri");
@@ -832,6 +838,8 @@ fn interactive_browser_choice_precedes_the_link_and_callback_wait() {
         let (status, output) = terminal_cli::run(
             command,
             &[
+                // The API key is preselected; one step down is the plan.
+                ("Sign in anyway", &b"\x1b[B\r"[..], false),
                 ("Just show it", show, false),
                 (paste_prompt, b"not a callback\r", true),
                 ("Could not parse the login callback", b"\x04", true),
@@ -865,6 +873,65 @@ fn interactive_browser_choice_precedes_the_link_and_callback_wait() {
         assert!(output.contains("Could not parse the login callback"));
         assert!(output.contains("stdin closed before a valid login callback was received"));
     }
+}
+
+#[test]
+fn a_new_plan_sign_in_offers_the_api_key_first() {
+    for (provider, rules, key_prompt) in [
+        (
+            "anthropic",
+            "https://code.claude.com/docs/en/legal-and-compliance",
+            "Enter API key for Anthropic (API Key)",
+        ),
+        (
+            "antigravity",
+            "https://antigravity.google/terms/",
+            "Enter API key for Google AI Studio (API Key)",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut command = fixture.command(provider, &["--approve-on", "other"]);
+        command.env("TERM", "xterm-256color");
+        let (status, output) = terminal_cli::run(
+            command,
+            &[
+                ("Sign in anyway", b"\r", false),
+                (key_prompt, b"\x03", false),
+            ],
+        );
+        assert!(!status.success());
+        let (before, _) = output.split_once("Use an API key instead").unwrap();
+        assert!(before.contains(rules), "{output}");
+        assert!(!output.contains("Copy the link"), "{output}");
+    }
+}
+
+#[test]
+fn a_new_plan_sign_in_without_a_terminal_needs_the_flag() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command("anthropic", &["--approve-on", "other", "--browser", "show"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("Anthropic doesn't allow using a Claude plan"));
+    assert!(stderr.contains("add --sign-in-anyway"), "{stderr}");
+    assert!(stderr.contains("ck auth login --provider anthropic --id apikey:anthropic"));
+    assert!(output.stdout.is_empty());
+
+    // Signing in again to an existing login was decided before.
+    let output = fixture
+        .command(
+            "anthropic",
+            &["--approve-on", "other", "--browser", "show", "--replace"],
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("doesn't allow"), "{stderr}");
 }
 
 #[test]

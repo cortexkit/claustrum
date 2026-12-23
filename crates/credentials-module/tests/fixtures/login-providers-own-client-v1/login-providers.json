@@ -95,7 +95,15 @@
               "display_name": "Antigravity",
               "id": "antigravity:google",
               "mode": "browser",
-              "provider": "antigravity"
+              "provider": "antigravity",
+              "warning": {
+                "instead": "apikey:google",
+                "rules": {
+                  "title": "Google's rules",
+                  "url": "https://antigravity.google/terms/"
+                },
+                "text": "Google doesn't allow using an Antigravity plan in other companies' apps, and it can take Antigravity away from your account. This also counts for reading your usage limits. With an API key you're on the safe side."
+              }
             },
             {
               "account_id": "none",
@@ -3007,7 +3015,15 @@
               "display_name": "Claude",
               "id": "oauth:anthropic",
               "mode": "browser",
-              "provider": "anthropic"
+              "provider": "anthropic",
+              "warning": {
+                "instead": "apikey:anthropic",
+                "rules": {
+                  "title": "Anthropic's rules",
+                  "url": "https://code.claude.com/docs/en/legal-and-compliance"
+                },
+                "text": "Anthropic doesn't allow using a Claude plan in other companies' apps, and it can block your Claude account without notice. This also counts for reading your usage limits. With an API key you're on the safe side."
+              }
             },
             {
               "account_id": "none",
@@ -3261,7 +3277,15 @@
               "display_name": "Antigravity",
               "id": "antigravity:google",
               "mode": "browser",
-              "provider": "antigravity"
+              "provider": "antigravity",
+              "warning": {
+                "instead": "apikey:google",
+                "rules": {
+                  "title": "Google's rules",
+                  "url": "https://antigravity.google/terms/"
+                },
+                "text": "Google doesn't allow using an Antigravity plan in other companies' apps, and it can take Antigravity away from your account. This also counts for reading your usage limits. With an API key you're on the safe side."
+              }
             },
             {
               "account_id": "none",
@@ -6173,7 +6197,15 @@
               "display_name": "Claude",
               "id": "oauth:anthropic",
               "mode": "browser",
-              "provider": "anthropic"
+              "provider": "anthropic",
+              "warning": {
+                "instead": "apikey:anthropic",
+                "rules": {
+                  "title": "Anthropic's rules",
+                  "url": "https://code.claude.com/docs/en/legal-and-compliance"
+                },
+                "text": "Anthropic doesn't allow using a Claude plan in other companies' apps, and it can block your Claude account without notice. This also counts for reading your usage limits. With an API key you're on the safe side."
+              }
             },
             {
               "account_id": "none",

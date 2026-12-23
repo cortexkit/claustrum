@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 
+use credentials_core::catalog::sign_in_warning_for_id;
 use credentials_core::record::VaultRecord;
 #[cfg(all(debug_assertions, feature = "import-prompt-seam"))]
 use serde::Deserialize;
@@ -17,7 +18,7 @@ use super::cli_support::import_detect::{
 use super::media_choice::{MediaChoice, Question};
 use super::{
     attach_import_identity, build_import_record, commit_admin, created_id_is_already_reachable,
-    login_id_is_valid, no_covering_grant_note, resolve_store_key, CliError, GlobalArgs,
+    login_cli, login_id_is_valid, no_covering_grant_note, resolve_store_key, CliError, GlobalArgs,
     IdentityFlags,
 };
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
@@ -493,6 +494,20 @@ where
             "  {id}: {}",
             action_text(classify_inventory_row(inventory, id))
         );
+    }
+    // The person answers "Import this batch?" knowing each new plan's rule.
+    let mut warned = Vec::new();
+    for &index in &selected {
+        let id = rows[index].final_id.as_deref().expect("final id");
+        if classify_inventory_row(inventory, id) != ImportAction::Create {
+            continue;
+        }
+        if let Some(warning) = sign_in_warning_for_id(id) {
+            if !warned.contains(&warning) {
+                println!("\n{}", login_cli::sign_in_warning_text(warning));
+                warned.push(warning);
+            }
+        }
     }
     match prompts.prompt(PromptRequest::ConfirmSummary)? {
         PromptResponse::Confirm(true) => {}

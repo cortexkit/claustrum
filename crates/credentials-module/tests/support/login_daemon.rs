@@ -1708,13 +1708,18 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
         ("oauth:google", "google", "Gemini"),
         ("antigravity:google", "antigravity", "Antigravity"),
     ] {
-        assert_eq!(
-            row(id),
-            json!({
-                "id": id, "provider": provider, "display_name": name,
-                "mode": "browser", "device_option": false, "account_id": "none",
-            })
-        );
+        let mut expected = json!({
+            "id": id, "provider": provider, "display_name": name,
+            "mode": "browser", "device_option": false, "account_id": "none",
+        });
+        if provider == "antigravity" {
+            expected["warning"] = json!({
+                "text": "Google doesn't allow using an Antigravity plan in other companies' apps, and it can take Antigravity away from your account. This also counts for reading your usage limits. With an API key you're on the safe side.",
+                "rules": {"title": "Google's rules", "url": "https://antigravity.google/terms/"},
+                "instead": "apikey:google",
+            });
+        }
+        assert_eq!(row(id), expected);
     }
     assert!(
         !ids.contains(&"oauth:snowflake"),

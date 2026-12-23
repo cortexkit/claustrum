@@ -945,6 +945,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--no-browser",
             "--device",
             "--json",
+            "--sign-in-anyway",
         ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],
@@ -1585,7 +1586,7 @@ fn help_verb(verb: &str) -> String {
              \x20             [--account-id <id>] [--approve-on this|other]\n\
              \x20             [--browser open|copy|show] [--resource <server-url>]\n\
              \x20             [--client-id <id>] [--client-secret-file <path|->]\n\
-             \x20             [--scope <scope>]... [--json]\n\
+             \x20             [--scope <scope>]... [--json] [--sign-in-anyway]\n\
              \n\
              \x20 --provider <name>      pick a provider; omit for an interactive picker of\n\
              \x20                        every provider\n\
@@ -1607,6 +1608,9 @@ fn help_verb(verb: &str) -> String {
              \x20 --no-listener          disable the loopback listener and paste the callback\n\
              \x20 --no-browser           skip the browser action picker and just show the URL\n\
              \x20 --device               select headless device authorization for openai/xai\n\
+             \x20 --sign-in-anyway       a new Claude or Antigravity plan sign-in: show the\n\
+             \x20                        provider's rule against it without asking; needed\n\
+             \x20                        without a terminal\n\
              \x20 --payload-file <path>  api-key logins: read the key from a file instead of\n\
              \x20                        prompting; - reads stdin, up to 512 KiB\n\
              \x20 --account-id <id>      cloudflare-workers-ai only: the Cloudflare account id\n\

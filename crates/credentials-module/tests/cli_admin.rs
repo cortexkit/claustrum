@@ -5379,6 +5379,7 @@ fn login_key_preflight_refuses_before_printing_the_authorize_url() {
             .arg("login")
             .arg("--provider")
             .arg("anthropic")
+            .arg("--sign-in-anyway")
             .arg("--no-listener")
             .arg("--no-browser")
             .arg("--data-dir")
@@ -5445,6 +5446,7 @@ fn login_without_a_listener_sends_anthropic_the_code_display_redirect() {
         .arg("login")
         .arg("--provider")
         .arg("anthropic")
+        .arg("--sign-in-anyway")
         .arg("--no-listener")
         .arg("--no-browser")
         .arg("--data-dir")
@@ -5528,6 +5530,7 @@ fn login_existence_preflight_refuses_before_printing_the_authorize_url() {
             .arg("login")
             .arg("--provider")
             .arg("anthropic")
+            .arg("--sign-in-anyway")
             .arg("--no-listener")
             .arg("--no-browser");
         if let Some(id) = id {
@@ -10923,6 +10926,7 @@ fn drive_anthropic_oauth_login(
         "other",
         "--browser",
         "show",
+        "--sign-in-anyway",
     ]);
     cmd.args(extra_args);
     cmd.arg("--data-dir").arg(data_dir);

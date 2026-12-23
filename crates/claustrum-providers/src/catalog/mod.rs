@@ -9,7 +9,9 @@ use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
 use ModelVendor::{DeepSeek, Inception, MiniMax, Qwen, Zhipu};
 
+mod sign_in_warning;
 mod token_keys;
+pub use sign_in_warning::{sign_in_warning, sign_in_warning_for_id, ProviderRules, SignInWarning};
 pub use token_keys::{
     TokenKeyField, TokenKeyFieldKind, TokenKeyJwtFormat, TokenKeyProvider, TOKEN_KEY_PROVIDERS,
 };

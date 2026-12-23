@@ -5,7 +5,7 @@ use super::put_prompt::ProviderPrompt;
 use super::{
     check_deposit_provider_flags, commit_admin, created_id_is_already_reachable, decode_hash,
     default_refresh_adapter, deposit_provider_ids, finish_provider_deposit, github_apps, has_flag,
-    hex_lower, import_picker, no_covering_grant_note, optional, parse_credential_id,
+    hex_lower, import_picker, login_cli, no_covering_grant_note, optional, parse_credential_id,
     print_unknown_charge_basis_note, provider_id_flags, provider_id_values, put_prompt, required,
     store_op, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs,
     ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
@@ -801,6 +801,10 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         )?;
         println!("replaced {id}");
     } else {
+        // Scripts use this form, so it informs and doesn't ask.
+        if let Some(warning) = credentials_core::catalog::sign_in_warning_for_id(&id) {
+            eprintln!("{}", login_cli::sign_in_warning_text(warning));
+        }
         let media = MediaChoice::for_create(global, &id, Question::Import, false)?;
         let result = commit_admin(global, media.create_op(&id, record, AdminAuditOp::Import))?;
         media.print_hint(&id, &result);

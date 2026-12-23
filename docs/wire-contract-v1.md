@@ -7176,6 +7176,15 @@ Store Connect is the exception to the `login.start` rule and uses
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
 | `client?` | `"own"` when the sign-in uses the person's own OAuth app (today `google-workspace` and `slack`). A first sign-in to a new id needs their client ID and secret, sent as `login.start`'s `client_id` and `client_secret`. Re-consent, signing in again on an existing id with `replace: true`, omits both and reuses the saved client. Absent for every other row. Ignore values you do not know. |
+| `warning?` | `{text, rules: {title, url}, instead?}` when the provider forbids using this sign-in in other companies' apps (today `oauth:anthropic` and `antigravity:google`). Absent for every other row. |
+
+Before a **new** sign-in with a row that has `warning`, show `text` unchanged, a link to
+`rules.url` named `rules.title`, and two choices: “Use an API key instead”, which opens the
+row whose `id` is `instead`, and “Sign in anyway”. Leave the first choice out when `instead`
+is absent. Signing in again to an existing id (`replace: true`) doesn't show it. The vault
+doesn't check that a person saw it: `login.start` is the same with or without the warning.
+`ck auth login` asks the same question, and without a terminal needs `--sign-in-anyway`.
+Recorded replies: [login-warning-v1](../crates/credentials-module/tests/fixtures/login-warning-v1/).
 
 Recorded replies for both routes: [login-providers-own-client-v1](../crates/credentials-module/tests/fixtures/login-providers-own-client-v1/).
 

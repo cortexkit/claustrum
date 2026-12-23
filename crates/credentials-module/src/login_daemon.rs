@@ -9,9 +9,9 @@ use std::time::Duration;
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V2};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::catalog::{
-    api_key_provider, api_key_provider_for_credential, login_provider, AccountIdFormat,
-    ApiKeyProvider, CredentialCategory, DeviceKind, ExchangeWire, KeyValidation, LoginProvider,
-    API_KEY_PROVIDERS, LOGIN_PROVIDERS, PROVIDER_CATALOG,
+    api_key_provider, api_key_provider_for_credential, login_provider, sign_in_warning,
+    AccountIdFormat, ApiKeyProvider, CredentialCategory, DeviceKind, ExchangeWire, KeyValidation,
+    LoginProvider, API_KEY_PROVIDERS, LOGIN_PROVIDERS, PROVIDER_CATALOG,
 };
 use credentials_core::device_flow::{
     DeviceClock, DeviceFlowError, DeviceTokens, SystemDeviceClock,
@@ -1343,6 +1343,9 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
         }
         if entry.own_client {
             row["client"] = json!("own");
+        }
+        if let Some(warning) = sign_in_warning(entry.default_id) {
+            row["warning"] = json!(warning);
         }
         rows.push(row);
     }

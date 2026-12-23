@@ -474,6 +474,17 @@ fn feed(store: &EncryptedStore, record: Value) {
 
 /// The approver's envelope choosing `duration` for one filed statement.
 fn envelope(id: &str, statement: &[u8], duration: &str, fingerprint: &str) -> Vec<u8> {
+    envelope_issued(id, statement, duration, fingerprint, NOW)
+}
+
+/// [`envelope`] signed when the device's own clock reads `issued`.
+fn envelope_issued(
+    id: &str,
+    statement: &[u8],
+    duration: &str,
+    fingerprint: &str,
+    issued: i64,
+) -> Vec<u8> {
     let length = if duration == "once" {
         600_000
     } else {
@@ -487,9 +498,9 @@ fn envelope(id: &str, statement: &[u8], duration: &str, fingerprint: &str) -> Ve
         }],
         decision: "allow".into(),
         duration: duration.into(),
-        grant_expires_at_ms: (NOW + length) as u64,
+        grant_expires_at_ms: (issued + length) as u64,
         device_fingerprint: fingerprint.into(),
-        issued_at_ms: NOW as u64,
+        issued_at_ms: issued as u64,
     }
     .canonical_bytes()
     .unwrap()
@@ -1730,4 +1741,49 @@ fn answer_signature_accepts_72_decoded_bytes_and_refuses_73() {
     assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
     assert_eq!(open_cards(&store), 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
+}
+
+#[test]
+fn a_card_answer_from_a_device_120_seconds_behind_counts_and_121_seconds_does_not() {
+    for (behind_ms, counts) in [
+        (1_000, true),
+        (120_000, true),
+        (120_001, false),
+        (121_000, false),
+    ] {
+        // The answer the vault reads from Approvals.
+        let (_root, store, id, statement) = filed_card(&format!("fleet-behind-{behind_ms}"));
+        let answer = envelope_issued(
+            &id,
+            &statement,
+            "once",
+            &approver_fingerprint(),
+            NOW - behind_ms,
+        );
+        feed_and_settle(&store, SSH_MACHINE, allow_record("card-1", &answer));
+        assert_eq!(
+            once_grants(&store),
+            i64::from(counts),
+            "feed, {behind_ms} ms"
+        );
+
+        // The same card named directly in `secret.approve`.
+        let (_root, store, id, statement) = filed_card(&format!("fleet-claim-behind-{behind_ms}"));
+        store
+            .set_secret_desktop_confirm_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            )
+            .unwrap();
+        let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
+        let claim = envelope_issued(&id, &statement, "once", fingerprint, NOW - behind_ms);
+        let checked = store
+            .check_desktop_approval(DesktopApprovalOp::Secret, claim, None, NOW)
+            .unwrap();
+        assert_eq!(
+            matches!(checked, DesktopApprovalCheck::Confirm(_)),
+            counts,
+            "secret.approve, {behind_ms} ms"
+        );
+    }
 }

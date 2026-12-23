@@ -8,7 +8,7 @@
 //! `secret.use` files a fresh card.
 
 use crate::agent_secret::{
-    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError,
+    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
@@ -49,6 +49,16 @@ struct Card {
     filing_destination: Option<String>,
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
+}
+
+impl Card {
+    /// Whether an answer signed at `issued` can belong to this card. A device whose clock is
+    /// up to [`SECRET_ISSUE_SKEW_LIMIT_MS`] behind may date its answer before the filing; the
+    /// request id and statement digest still bind the answer to this one request.
+    fn accepts_issue_time(&self, issued: i64) -> bool {
+        let filed = self.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS;
+        issued >= filed - SECRET_ISSUE_SKEW_LIMIT_MS && issued < self.expires_at_ms
+    }
 }
 
 fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
@@ -277,8 +287,7 @@ fn matching_envelope(card: &Card, choice: &str, envelope: &[u8]) -> Option<Appro
         && parsed.duration == choice
         && item.request_id == card.request_id
         && item.statement_sha256 == card.statement_sha256
-        && issued >= card.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS
-        && issued < card.expires_at_ms
+        && card.accepts_issue_time(issued)
         && parsed.issued_at_ms.checked_add(length) == Some(parsed.grant_expires_at_ms))
     .then_some(parsed)
 }

@@ -6489,9 +6489,10 @@ on every grant it creates and is the `payload_hash` of its audit rows.
 
 Per item, after the whole-envelope checks: the request must be live (unconsumed and
 before its expiry) and of the envelope's kind (approval or delete); `statement_sha256`
-must equal its stored statement digest; `request_expires_at_ms` − pending lifetime ≤
-`issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is 86,400,000 ms
-for flow requests and 600,000 ms for Fonso and delete requests;
+must equal its stored statement digest; `request_expires_at_ms` − pending lifetime −
+120,000 ≤ `issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is
+86,400,000 ms for flow requests and 600,000 ms for Fonso and delete requests, and the
+120,000 ms allow for a device whose clock is behind the vault's;
 |vault now − `issued_at_ms`| ≤ 120,000 (an [exact resend](#secretapprove) of an accepted
 envelope is answered before these checks); the statement's `member_id` must equal the current
 self member id; the duration must be
@@ -7761,7 +7762,8 @@ these checks in order:
    and a valid signature over the received bytes using the current pairing's
    registered `approval_pub`. Any failure gives `approval_invalid`.
 2. Require a known `proposal_id`, the stored `statement_sha256`, and
-   `issued_at_ms >= created_at_ms`. Re-derive the proposal commitments: the
+   `issued_at_ms >= created_at_ms − 120,000` (the approving device's clock may be up to
+   120 seconds behind). Re-derive the proposal commitments: the
    statement hash matches its bytes; its proposal id, Fonso id, app slug, repo,
    installation permissions and expiry match the stored proposal; its prior
    version/hash identify the stored base; its new version is base + 1 and matches
@@ -12065,8 +12067,8 @@ The confirmed route checks in a read first, then repeats the checks in the write
    except an identical resend from a paired device of the deciding envelope on an
    `approved` or `failed` request. The confirmed route also bounds replay by 120 s.
 3. An unknown or pruned request, a `statement_sha256` that is not
-   the stored statement's, or an `issued_at_ms` before the request's creation is
-   `approval_invalid`.
+   the stored statement's, or an `issued_at_ms` more than 120 000 ms before the
+   request's creation is `approval_invalid`.
 4. An identical resend (the same envelope bytes and approver fingerprint) returns
    the stored reply at any time while the request is still stored. The phone
    signature is verified, not compared. Any other envelope that reaches an
@@ -12115,7 +12117,7 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
 | `approval_key_unproven` | `permanent` | App route, or a phone whose row says `attested_by: "android_key"`: Callosum proof is missing or does not match the stored key. |
 | `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. Never in fleet mode, where every vault approves. |
-| `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
+| `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or more than 120 s before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
 | `not_found` | `permanent` | Trusted desktop with `secret.desktop_confirm` off; or the apply's own refusal when the pending enrollment is gone (a failed decision). |

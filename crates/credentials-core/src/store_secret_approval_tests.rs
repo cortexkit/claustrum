@@ -461,7 +461,10 @@ fn secret_approval_time_interval_skew_and_exact_expiry_boundaries() {
     for (delta, now_delta, valid) in [
         (0, 0, true),
         (599_999, 599_999, true),
-        (-1, 0, false),
+        // A device up to 120 seconds behind dates its answer before the request.
+        (-1, 0, true),
+        (-120_000, 0, true),
+        (-120_001, -1, false),
         (600_000, 600_000, false),
         (0, 120_000, true),
         (0, 120_001, false),

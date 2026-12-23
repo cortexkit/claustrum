@@ -6,9 +6,7 @@
 //! withdraws the card it filed.
 
 use super::{duration_ms, load, local_use, subject_present, Card};
-use crate::agent_secret::{
-    ApprovalEnvelope, ApprovalItem, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
-};
+use crate::agent_secret::{ApprovalEnvelope, ApprovalItem, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::store::{sha256_hex_of_bytes, EncryptedStore};
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
@@ -55,8 +53,7 @@ impl CardItem {
             && duration_ms(&envelope.duration)
                 .and_then(|length| envelope.issued_at_ms.checked_add(length))
                 == Some(envelope.grant_expires_at_ms)
-            && issued >= card.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS
-            && issued < card.expires_at_ms
+            && card.accepts_issue_time(issued)
             && now.abs_diff(issued) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64;
         Ok(accepted.then_some(Self { card, statement }))
     }

@@ -502,7 +502,7 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
         ("request_id", json!("a".repeat(64))),
         ("statement_sha256", json!("b".repeat(64))),
         ("decision", json!("decline")),
-        ("issued_at_ms", json!(NOW - 1)),
+        ("issued_at_ms", json!(NOW - SECRET_ISSUE_SKEW_LIMIT_MS - 1)),
         ("issued_at_ms", json!(NOW + SECRET_ISSUE_SKEW_LIMIT_MS + 1)),
     ] {
         let mut changed = valid.clone();
@@ -530,6 +530,27 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
         approve(&store, &phone_envelope(&request, NOW + 1), || NOW + 1),
         Err(SecretError::AlreadyDecided)
     );
+}
+
+#[test]
+fn an_approval_dated_up_to_120_seconds_before_the_request_counts() {
+    // `now` stays inside the window around the issue time, so only the comparison with the
+    // request's creation decides.
+    for (behind_ms, now, counts) in [
+        (1_000, NOW, true),
+        (120_000, NOW, true),
+        (120_001, NOW - 1, false),
+    ] {
+        let (_root, store) = rig(&format!("access-behind-{behind_ms}"), 165);
+        enable_phone(&store);
+        let request = request(&store, &grant_op("reserved", "agent"), "behind-grant-001");
+        let reply = approve(&store, &phone_envelope(&request, NOW - behind_ms), || now);
+        if counts {
+            assert_eq!(reply.unwrap()["result"], json!({"grant_created":true}));
+        } else {
+            assert_eq!(reply, Err(SecretError::ApprovalInvalid));
+        }
+    }
 }
 
 #[test]

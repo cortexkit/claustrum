@@ -866,8 +866,8 @@ mod tests {
         };
         // The rule holds from 23 December 2026, 00:00 UTC on.
         let start = 1_797_984_000_000;
-        assert_eq!(basis("mistral", start), Some(ChargeBasis::MeteredApi));
-        assert_eq!(basis("mistral", start - 1), None);
+        assert_eq!(basis("nebius", start), Some(ChargeBasis::MeteredApi));
+        assert_eq!(basis("nebius", start - 1), None);
         assert_eq!(basis("nano-gpt", start), None);
         decode_prices(served(
             "plan.prices \u{2014} synthetic charge basis timeline",

@@ -1538,6 +1538,40 @@ async fn manifest_propose_grants_mode_refuses_an_unnamed_fleet_as_transient() {
     );
 }
 
+/// No GitHub account has a dot in its name, so the grant library has no reason to accept
+/// this one in a later version.
+#[tokio::test]
+async fn manifest_propose_grants_mode_refuses_a_repository_that_cards_cannot_name() {
+    let repo = "octo.owner/new-repo";
+    let rig = rig("all policy setup");
+    seed_bot_holder(&rig);
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let mut request = params();
+    request["repo"] = json!(repo);
+    let http = HttpStub::new(vec![
+        (200, INSTALLATIONS.to_vec()),
+        (201, TOKENS.to_vec()),
+        (200, page(1, &[repo])),
+    ]);
+    let answer = checked_proposal(
+        Arc::clone(&rig.store),
+        preflight(&rig.store, Some(&plexus()), &request)
+            .ok()
+            .unwrap(),
+        &IdentityStub::good(),
+        Ok(&http),
+        ProposalTarget {
+            deadline: Instant::now() + PROPOSE_DEADLINE,
+            machine: Some(GRANT_MACHINE),
+            broker: None,
+        },
+        || NOW,
+        None,
+    )
+    .await;
+    assert_refusal(answer, "repository_unsupported", "permanent");
+}
+
 #[tokio::test]
 async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_bytes() {
     use crate::tests::federation_fixture_support::{

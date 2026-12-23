@@ -67,6 +67,8 @@ pub enum BotGrantRepositoryStatus {
     Declined,
     NotInstalled,
     Archived,
+    /// A permission card can't name it.
+    Unsupported,
     BoundToOtherAgent,
     /// Another Fonso's open card asks for it. One conflicting row makes the guard refuse
     /// a whole approved card, so it stays off this one.
@@ -147,8 +149,9 @@ impl EncryptedStore {
         let inventory =
             fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
         match bot.binding(&inventory, &repo)? {
-            Binding::OtherAgent => return Ok(Err(Error::BoundToOtherAgent)),
             Binding::Covered => return Ok(Ok(BotGrantProposalOutcome::AlreadyBound)),
+            _ if !card_can_name(&repo) => return Ok(Err(Error::RepositoryUnsupported)),
+            Binding::OtherAgent => return Ok(Err(Error::BoundToOtherAgent)),
             Binding::None => {}
         }
 
@@ -260,6 +263,8 @@ impl EncryptedStore {
                 Status::NotInstalled
             } else if *state == InstallationRepository::Archived {
                 Status::Archived
+            } else if !card_can_name(&repo) {
+                Status::Unsupported
             } else if binding == Binding::OtherAgent {
                 Status::BoundToOtherAgent
             } else if bot.asked_for_another(tx, &repo)? {
@@ -631,6 +636,16 @@ fn keep_declined(
         )?;
     }
     Ok(kept)
+}
+
+/// Whether a grant row can name this lower-case repository. One row that the grant library
+/// refuses makes it refuse the whole card. The library decides, so a version that accepts
+/// more names needs no change here. The holder and the bot in the key are fixed valid ones,
+/// so that only the repository decides the answer.
+fn card_can_name(repo: &str) -> bool {
+    cingulate_grant::valid_row_key(&format!(
+        "computer|bot:github_app:1|repository:github:{repo}"
+    ))
 }
 
 /// A grant row's label holds 120 characters and GitHub's longest `owner/name` 140. The key

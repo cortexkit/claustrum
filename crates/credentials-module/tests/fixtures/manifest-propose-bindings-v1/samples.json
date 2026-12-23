@@ -493,6 +493,57 @@
   {
     "body": {
       "result": {
+        "card_id": "card-1",
+        "grant_id": "00000000000000000000000000000006",
+        "proposal_id": "00000000000000000000000006",
+        "repos": [
+          {
+            "repo": "example-org/alpha",
+            "status": "pending"
+          },
+          {
+            "class": "permanent",
+            "code": "repository_unsupported",
+            "repo": "example.org/tools",
+            "status": "refused"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "repository-that-cards-cannot-name",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/alpha",
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha",
+          "example.org/tools",
+          "example-org/beta"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
         "error": {
           "class": "permanent",
           "code": "not_found"

@@ -72,6 +72,106 @@ fn owed(store: &EncryptedStore) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// What the grant library says when it encodes a card for this one repository.
+fn library_encodes(repo: &str) -> bool {
+    use cingulate_grant::{
+        GrantInput, Holder, Resource, ResourceKind, RowInput, Subject, SubjectKind,
+    };
+    let row = RowInput {
+        holder: Holder::Agent {
+            agent_id: "agent_0000000000000001".into(),
+            workers: None,
+        },
+        subject: Subject {
+            kind: SubjectKind::Bot,
+            id: "github_app:100".into(),
+            destination: None,
+        },
+        resource: Some(Resource {
+            kind: ResourceKind::Repository,
+            key: format!("github:{repo}"),
+            label: "example".into(),
+        }),
+        actions: Vec::new(),
+        methods: None,
+        groups: DEFAULT_GITHUB_VOCABULARY
+            .migration_groups()
+            .map(|group| group.grant_group())
+            .collect(),
+    };
+    let encoded = GrantPayload::encode(
+        GrantInput {
+            grant_id: "0".repeat(32),
+            issuer: "claustrum".into(),
+            decision: Decision::Use,
+            rows: vec![row],
+            computers: vec![MACHINE.into()],
+            expires_at_ms: None,
+            replaces: Vec::new(),
+        },
+        NOW_MS,
+    );
+    match encoded {
+        Ok(_) => true,
+        Err(refusal) => {
+            assert_eq!(refusal.field, "rows[0].resource.key", "{repo}");
+            false
+        }
+    }
+}
+
+/// GitHub gives company-managed users names like `anna_acme`. Whether a card can name them
+/// depends on the version of the grant library, so the library supplies the expected answer.
+#[tokio::test]
+async fn the_library_decides_which_repositories_a_card_can_name() {
+    let (_dir, store) = taxonomy_tests::rig("bot-card-names", 94);
+    let (policy, _) = switched(&store).await;
+    let bot = &policy.bindings[0];
+    let longest = format!("{}/{}", "o".repeat(39), "r".repeat(100));
+    let too_long = format!("{}/tools", "o".repeat(40));
+    let names = [
+        "anna_acme/tools",
+        "example-org/.git_hub",
+        "example.org/tools",
+        &longest,
+        &too_long,
+    ];
+    assert!(library_encodes(&longest));
+    assert!(!library_encodes("example.org/tools"));
+    let on_card: Vec<_> = names
+        .into_iter()
+        .filter(|name| library_encodes(name))
+        .collect();
+
+    let reply = list(&store, bot, 100, &names).unwrap();
+    for (name, status) in names.iter().zip(&reply.repos) {
+        let expected = if on_card.contains(name) {
+            Status::Pending
+        } else {
+            Status::Unsupported
+        };
+        assert_eq!(*status, expected, "{name}");
+    }
+    let card = reply.card.unwrap();
+    let mut asked = repos(&store, &card.grant_id);
+    asked.sort_by_key(|repo| names.iter().position(|name| name == repo));
+    assert_eq!(asked, on_card);
+
+    // The old operation refuses the same names and leaves the open card alone.
+    for name in names {
+        let mut request = input(bot, 100);
+        request.repo = name.into();
+        match propose(&store, &request, NOW_MS) {
+            Ok(BotGrantProposalOutcome::Pending(open)) if on_card.contains(&name) => {
+                assert_eq!(open.grant_id, card.grant_id);
+            }
+            Err(ProposalError::RepositoryUnsupported) if !on_card.contains(&name) => {}
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert_eq!(status(&store, &card.grant_id).0, "pending");
+}
+
 #[tokio::test]
 async fn the_old_operation_joins_the_open_card_and_never_drops_a_repository() {
     let (_dir, store) = taxonomy_tests::rig("bot-card-join", 91);

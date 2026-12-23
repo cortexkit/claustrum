@@ -100,6 +100,7 @@ fn store_refusal(error: GhManifestProposalError) -> ProposeAnswer {
         Error::RepositoryPendingOtherAgent => {
             refusal("repository_pending_other_agent", "permanent")
         }
+        Error::RepositoryUnsupported => refusal("repository_unsupported", "permanent"),
         Error::GrantsMode => refusal("grants_mode", "permanent"),
         Error::StaleBase => refusal("stale_base", "transient"),
         Error::NotReproducible => refusal("not_reproducible", "permanent"),

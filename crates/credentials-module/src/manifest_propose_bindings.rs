@@ -166,6 +166,7 @@ fn repository_reply(name: &str, status: Status) -> Value {
         Status::Declined => json!({"repo":name, "status":"declined"}),
         Status::NotInstalled => refused("not_installed"),
         Status::Archived => refused("archived"),
+        Status::Unsupported => refused("repository_unsupported"),
         Status::BoundToOtherAgent => refused("bound_to_other_agent"),
         Status::PendingOtherAgent => refused("repository_pending_other_agent"),
     }

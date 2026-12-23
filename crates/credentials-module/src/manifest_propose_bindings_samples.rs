@@ -165,6 +165,20 @@ async fn manifest_propose_bindings_pins_producer_samples() {
         )
         .await;
 
+    // No GitHub account has a dot in its name, so this refusal stays true when permission
+    // cards learn to name more accounts.
+    let rig = Rig::new().await;
+    rig.github.change(ONE, |app| {
+        app.repos.push(("example.org/tools".into(), false))
+    });
+    record
+        .call(
+            &rig,
+            "repository-that-cards-cannot-name",
+            params(ONE, &[ALPHA, "example.org/tools", BETA]),
+        )
+        .await;
+
     record_refusals(&mut record).await;
     pin(&record.cases);
 }

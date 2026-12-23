@@ -1,4 +1,5 @@
-//! Master-key storage in Windows Credential Manager and the Linux Secret Service.
+//! Master-key storage in Windows Credential Manager, the Linux Secret Service and
+//! systemd's encrypted credentials.
 //! Items are named exactly as the macOS keychain names them: a service string derived
 //! from the vault's data directory, and one account per key slot (current and next).
 //! Secret Service is called through its raw D-Bus methods, so a reply asking for an
@@ -109,6 +110,15 @@ mod windows {
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod system_credential;
+#[cfg(target_os = "linux")]
+pub use system_credential::SystemCredential;
+
+/// A key file encrypted by systemd. Only a Linux build can use it.
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+pub struct SystemCredential;
 
 macro_rules! unsupported_store {
     ($store:ty, $backend:literal) => {
@@ -134,6 +144,8 @@ macro_rules! unsupported_store {
 unsupported_store!(CredentialManager, "credential-manager");
 #[cfg(not(target_os = "linux"))]
 unsupported_store!(SecretService, "secret-service");
+#[cfg(not(target_os = "linux"))]
+unsupported_store!(SystemCredential, "system-credential");
 
 #[cfg(test)]
 mod tests {
@@ -171,7 +183,7 @@ mod tests {
     fn secret_service_prompt_handle_is_refused() {
         assert!(refuse_prompt_path("/").is_ok());
         let error = refuse_prompt_path("/org/freedesktop/secrets/prompt/1").unwrap_err();
-        assert!(error.to_string().contains("unlock the keyring"));
+        assert!(error.to_string().contains("ck auth bootstrap"));
         assert!(error.to_string().contains("interactive prompt"));
     }
 
@@ -181,24 +193,32 @@ mod tests {
         assert!(
             missing.contains("ck auth bootstrap") && missing.contains("restore the missing key")
         );
-        for backend in ["credential-manager", "secret-service"] {
+        let error = unavailable("credential-manager", "access refused");
+        assert!(error.is_vault_locked());
+        let message = error.to_string();
+        for expected in [
+            "credential-manager",
+            "--key-path",
+            "CK_MASTER_KEY_PATH",
+            "cannot be redirected",
+            "access refused",
+            "sign in as the vault owner",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+        // On a server nobody can open a keyring, so the messages name what helps there,
+        // and never the key file: that one is for people who know why they want it.
+        for (backend, remedy) in [
+            ("secret-service", "`ck auth bootstrap` finds a way"),
+            ("system-credential", "`ck auth recover`"),
+        ] {
             let error = unavailable(backend, "access refused");
             assert!(error.is_vault_locked());
             let message = error.to_string();
-            for expected in [
-                backend,
-                "--key-path",
-                "CK_MASTER_KEY_PATH",
-                "cannot be redirected",
-                "access refused",
-            ] {
+            for expected in [backend, "access refused", remedy] {
                 assert!(message.contains(expected), "{message}");
             }
-            assert!(message.contains(if backend == "secret-service" {
-                "unlock the keyring"
-            } else {
-                "sign in as the vault owner"
-            }));
+            assert!(!message.contains("--key-path"), "{message}");
         }
     }
 }

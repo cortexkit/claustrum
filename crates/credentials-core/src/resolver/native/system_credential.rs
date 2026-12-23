@@ -1,0 +1,242 @@
+//! The key encrypted by the system: `systemd-creds --user`, for this computer and this
+//! account, with the computer's security chip (TPM) if it has one.
+//!
+//! The key passes through pipes only. It never stands in the arguments or the environment
+//! of the child, where other programs of the account could read it. The encrypted text
+//! goes into the key folder beside the vault, one file for each slot.
+
+use super::{super::key_folder::KeyFolder, *};
+use std::{
+    io::{Read, Write},
+    os::unix::process::CommandExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+/// By absolute path: a name looked up on `PATH` could hand the key to any program that a
+/// caller's environment puts first.
+const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
+const LIMIT: Duration = Duration::from_secs(10);
+/// Far above what systemd writes for one key, with or without a TPM.
+const MAX_OUTPUT: u64 = 64 * 1024;
+const BACKEND: &str = "system-credential";
+
+pub struct SystemCredential {
+    program: PathBuf,
+    limit: Duration,
+}
+
+impl Default for SystemCredential {
+    fn default() -> Self {
+        Self {
+            program: SYSTEMD_CREDS.into(),
+            limit: LIMIT,
+        }
+    }
+}
+
+fn refused(reason: impl ToString) -> MasterKeyError {
+    unavailable(BACKEND, reason)
+}
+
+/// `<service>.<account>` as in the other stores, except that systemd refuses a colon in
+/// the name of a credential, and the service has one.
+fn credential_name(dir: &Path, slot: KeySlot) -> Result<String, MasterKeyError> {
+    let service = KeychainCli::service_for(dir)?.replace(':', "-");
+    Ok(format!("{service}.{}", KeychainCli::account_for(slot)))
+}
+
+fn file_name(slot: KeySlot) -> String {
+    format!("{}.cred", KeychainCli::account_for(slot))
+}
+
+impl SystemCredential {
+    /// Run another program in place of systemd's.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_program(program: impl Into<PathBuf>, limit: Duration) -> Self {
+        Self {
+            program: program.into(),
+            limit,
+        }
+    }
+
+    fn encrypt(&self, name: &str, key: &MasterKey) -> Result<Zeroizing<Vec<u8>>, MasterKeyError> {
+        // The name stands inside the encrypted text as well, so that opening another
+        // slot's or another vault's file can't pass for opening this one.
+        let encoded = super::super::encode_hex_key(key);
+        let mut plain = Zeroizing::new(Vec::with_capacity(name.len() + encoded.len() + 2));
+        plain.extend_from_slice(name.as_bytes());
+        plain.push(b'\n');
+        plain.extend_from_slice(encoded.as_bytes());
+        plain.push(b'\n');
+        let sealed = self.run("encrypt", name, plain)?;
+        let text = |b: &u8| b.is_ascii_alphanumeric() || b"+/=\r\n".contains(b);
+        if sealed.is_empty() || !sealed.iter().all(text) {
+            return Err(refused(
+                "systemd-creds answered with something that isn't a credential",
+            ));
+        }
+        Ok(sealed)
+    }
+
+    fn decrypt(&self, name: &str, sealed: Vec<u8>) -> Result<MasterKey, MasterKeyError> {
+        let plain = self.run("decrypt", name, Zeroizing::new(sealed))?;
+        let key = plain
+            .strip_prefix(name.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b"\n"))
+            .ok_or_else(|| refused("systemd-creds answered with a different credential"))?;
+        decode_secret(key)
+    }
+
+    fn run(
+        &self,
+        verb: &str,
+        name: &str,
+        input: Zeroizing<Vec<u8>>,
+    ) -> Result<Zeroizing<Vec<u8>>, MasterKeyError> {
+        let mut child = Command::new(&self.program)
+            .args([verb, "--user", &format!("--name={name}"), "-", "-"])
+            // systemd-creds asks the system's own service and needs nothing from the
+            // caller, whose variables could change what it does.
+            .env_clear()
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // With a process group of its own it can't read from the person's terminal:
+            // a question stops it, and the limit below ends it.
+            .process_group(0)
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => refused("this system has no systemd-creds"),
+                _ => refused(format!("systemd-creds could not be started: {e}")),
+            })?;
+        let deadline = Instant::now() + self.limit;
+        let mut stdin = child.stdin.take().expect("stdin was piped");
+        std::thread::spawn(move || {
+            // A child that stops reading shows in its exit status or in the limit.
+            let _ = stdin.write_all(&input);
+        });
+        let output = collect(child.stdout.take().expect("stdout was piped"));
+        let errors = collect(child.stderr.take().expect("stderr was piped"));
+
+        let result = (|| {
+            let output = receive(&output, deadline)?;
+            let errors = receive(&errors, deadline)?;
+            Some((output, errors, wait(&mut child, deadline)?))
+        })();
+        let Some((output, errors, status)) = result else {
+            end(&mut child);
+            return Err(refused(format!(
+                "systemd-creds did not answer within {} seconds",
+                self.limit.as_secs()
+            )));
+        };
+        if !status.success() {
+            return Err(refused(match told(&errors) {
+                Some(line) => format!("systemd-creds refused to {verb}: {line}"),
+                None => format!("systemd-creds refused to {verb} ({status})"),
+            }));
+        }
+        if output.len() as u64 > MAX_OUTPUT {
+            return Err(refused("systemd-creds answered with too much"));
+        }
+        Ok(output)
+    }
+}
+
+type Collected = mpsc::Receiver<Zeroizing<Vec<u8>>>;
+
+fn collect(pipe: impl Read + Send + 'static) -> Collected {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Reserve the most that is read: growing would leave copies of the key behind.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_OUTPUT as usize + 1));
+        let mut pipe = pipe.take(MAX_OUTPUT + 1);
+        if pipe.read_to_end(&mut bytes).is_ok() {
+            let _ = send.send(bytes);
+        }
+    });
+    receive
+}
+
+fn receive(from: &Collected, deadline: Instant) -> Option<Zeroizing<Vec<u8>>> {
+    from.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+}
+
+/// Its output has ended, so the child is about to exit.
+fn wait(child: &mut Child, deadline: Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// End the child with everything it started, and collect it.
+fn end(child: &mut Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The last line the child wrote to stderr, for a person to read. A line that could carry
+/// key material is left out.
+fn told(errors: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(errors);
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let mut run = 0;
+    let looks_like_a_key = line.chars().any(|c| {
+        run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };
+        run >= 32
+    });
+    (!looks_like_a_key).then(|| {
+        line.trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect()
+    })
+}
+
+impl MasterKeyStore for SystemCredential {
+    fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
+        let name = credential_name(dir, slot)?;
+        let Some(sealed) = KeyFolder::for_vault(dir)?.read(&file_name(slot), MAX_OUTPUT)? else {
+            return Ok(None);
+        };
+        self.decrypt(&name, sealed).map(Some)
+    }
+
+    fn store_slot(&self, dir: &Path, slot: KeySlot, key: &MasterKey) -> Result<(), MasterKeyError> {
+        let name = credential_name(dir, slot)?;
+        let folder = KeyFolder::for_vault(dir)?;
+        let sealed = self.encrypt(&name, key)?;
+        // Open it again before it replaces the slot's file: a rotation overwrites the
+        // only other copy of this key next.
+        let opened = self.decrypt(&name, sealed.to_vec())?;
+        if !bool::from(opened.as_bytes().ct_eq(key.as_bytes())) {
+            return Err(refused("systemd-creds did not give back the same key"));
+        }
+        folder.replace(&file_name(slot), &sealed)
+    }
+
+    fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
+        KeyFolder::for_vault(dir)?.remove(&file_name(slot))
+    }
+}
+
+#[cfg(test)]
+#[path = "system_credential_tests.rs"]
+mod tests;

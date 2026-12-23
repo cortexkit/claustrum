@@ -39,9 +39,10 @@ fn normalize_file_path(path: &Path) -> Result<PathBuf, MasterKeyError> {
 
 fn name(source: &KeySource) -> Result<String, MasterKeyError> {
     match source {
-        KeySource::Keychain => Ok("keychain".into()),
-        KeySource::CredentialManager => Ok("credential-manager".into()),
-        KeySource::SecretService => Ok("secret-service".into()),
+        KeySource::Keychain
+        | KeySource::CredentialManager
+        | KeySource::SecretService
+        | KeySource::SystemCredential => Ok(source.name().into()),
         KeySource::OperatorPath { path } => {
             let path = normalize_file_path(path)?;
             let raw = path
@@ -84,6 +85,8 @@ pub fn parse_key_source_record(raw: &str) -> Result<KeySource, MasterKeyError> {
         KeySource::CredentialManager
     } else if backend == "secret-service" {
         KeySource::SecretService
+    } else if backend == "system-credential" {
+        KeySource::SystemCredential
     } else if let Some(raw_path) = backend.strip_prefix("file:") {
         let path = PathBuf::from(raw_path);
         if !path.is_absolute() {
@@ -157,7 +160,7 @@ fn select_source(
     }
 }
 
-fn recorded_or_requested_source(
+pub(super) fn recorded_or_requested_source(
     data_dir: &Path,
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
@@ -207,11 +210,19 @@ fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoreKeyState {
     NeverKeyed,
     Keyed,
     Unverified,
+}
+
+/// The id of the key that the store is sealed under. It stands there in plain text.
+pub(super) fn store_key_id(data_dir: &Path) -> Result<Option<crate::KeyId>, MasterKeyError> {
+    let id = inspect_store(data_dir, |conn| {
+        Ok(crate::usable::read_db_key_id_read_only(conn))
+    })?;
+    Ok(id.flatten())
 }
 
 pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
@@ -609,6 +620,7 @@ mod tests {
         for (source, name) in [
             (KeySource::CredentialManager, "credential-manager"),
             (KeySource::SecretService, "secret-service"),
+            (KeySource::SystemCredential, "system-credential"),
         ] {
             let dir = config.data_dir.join(name);
             std::fs::create_dir(&dir).unwrap();
@@ -775,7 +787,7 @@ mod tests {
             error,
             MasterKeyError::NativeStoreUnavailable { .. }
         ));
-        assert!(error.to_string().contains("--key-path"));
+        assert!(error.to_string().contains("ck auth bootstrap"));
         assert!(!config.data_dir.join("key-source").exists());
         assert_eq!(
             file_source

@@ -833,6 +833,49 @@ mod tests {
     }
 
     #[test]
+    fn charge_basis_reads_the_entries_that_follow_from_list_prices() {
+        use credentials_core::{
+            charge_basis::{resolve, ChargeBasis},
+            ListAuthMethod,
+        };
+
+        let golden: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/catalog-pay-per-use-v1/served-payloads.json"
+        ))
+        .unwrap();
+        let served = |case: &str| golden[case]["response"].clone();
+        let current = served("plan.prices \u{2014} current charge basis");
+        let without_review = current["charge_basis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.get("review_by_ms").is_none())
+            .count();
+        assert!(without_review > 0, "the sample no longer shows this form");
+        let timelines = decode_prices(current).expect("current reply");
+        let basis = |provider: &str, at: u64| {
+            resolve(
+                None,
+                Some(&timelines),
+                Some(provider),
+                None,
+                Some(ListAuthMethod::Apikey),
+                at,
+            )
+            .map(|basis| basis.basis)
+        };
+        // The rule holds from 23 December 2026, 00:00 UTC on.
+        let start = 1_797_984_000_000;
+        assert_eq!(basis("mistral", start), Some(ChargeBasis::MeteredApi));
+        assert_eq!(basis("mistral", start - 1), None);
+        assert_eq!(basis("nano-gpt", start), None);
+        decode_prices(served(
+            "plan.prices \u{2014} synthetic charge basis timeline",
+        ))
+        .expect("an entry may end without a successor");
+    }
+
+    #[test]
     fn charge_basis_validates_unused_price_data_but_accepts_open_claim_strings() {
         let mut reply: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/catalog-plan-prices-source/live-plan-prices.json"

@@ -1,10 +1,16 @@
 repository=https://github.com/cortexkit/callosum
-tag=paired-devices-vectors-v6.0
-commit=fbf09536
-path=test-vectors/paired-devices-v6
-sha256=040b01654754d799f714957166c10531a6cedee52d5e62cb24d7859d418c50f3  SHA256SUMS
+tag=paired-devices-vectors-v7.0
+commit=cc33cdc7
+path=test-vectors/paired-devices-v7
+sha256=e14ec2649cdaf8c79e62aed56d4b31081f295ccd22a23fce6ac90c36a2b3a4bc  SHA256SUMS
 
-Vault reader: app and self_app carry both approval_key_form and
+Vault reader: a phone row's attested_by says which proof of the genuine app
+Callosum accepted. android_key makes the row's approval key the only one the
+vault accepts for that phone; app_attest, and a row without the member, leave
+the vault's own registration in charge; none and any unknown value refuse new
+keys. The fleet key book ignores the member.
+
+App and self_app rows carry both approval_key_form and
 approval_public_key_b64url, or neither in older replies. The key must be
 strict unpadded base64url and match its declared form: p256_sec1 is a 65-byte
 uncompressed on-curve SEC1 point; rsa2048_spki is a 294-byte canonical

@@ -4954,7 +4954,21 @@ stored key must still match it for the same fingerprint and current pairing id.
 Requesting a `secret.delete` statement with `{name}` also requires that match.
 A missing or nonmatching proof is permanent `approval_key_unproven`; the vault
 writes nothing, including no pairing observation, request decision or audit row.
-Phones do not use this field.
+
+A phone needs the build mark whatever its row says. Its current `phone` row may also
+say in `attested_by` which proof of the genuine app Callosum accepted, and that
+decides whether the row's `approval_key_fingerprint` matters:
+
+| `attested_by` on the `phone` row | Registering keys | Signed answers |
+|---|---|---|
+| `"app_attest"` (iPhone) | create-only; the row's key is ignored, because it names the iPhone's separate Connected Devices key | verified against the stored key |
+| `"android_key"` | the row's key decides, as for `fed-app:` | the row must still prove the stored key, as for `fed-app:`, including on a retry and for the `secret.delete` statement request |
+| `"none"`, or any other present value, including one that is not a string | permanent `phone_not_attested` for new or different keys, with nothing written; resending exactly the stored keys gives `already_stored` | verified against the stored key |
+| member absent (an older Callosum) | as for `"app_attest"` | as for `"app_attest"` |
+
+For `"android_key"`, a missing or nonmatching proof is the same permanent
+`approval_key_unproven`, and nothing is written. Keys already stored stay stored when
+a row changes to `"none"`. `attested_by` is read only on `phone` rows.
 
 `secret.list`, `secret.home` and `secret.deposit_keys` remain available without the
 mark because they read inventory, home location or public deposit keys rather
@@ -4976,7 +4990,9 @@ they expose connector inventory, not signing authority or approvals.
    for the route identity (`fed-phone:<fp>` or `fed-app:<fp>`). No answer/transient
    refusal gives `pairing_unavailable`; an absent device gives `phone_not_registered`.
    Persist answered pairing/absence observations where the operation uses them;
-   refuse unproven app registrations and answers before writing an observation.
+   where the row decides the approval key, refuse unproven registrations and answers
+   before writing an observation, and refuse new keys the same way for a phone whose
+   row reports no accepted proof of the genuine app.
    `ck auth secret phone-gate status` performs no pairing lookup.
 3. Except for `deposit_keys` and registration, require keys under the current
    `(fingerprint, pairing_id)`, otherwise `phone_not_registered`.
@@ -5160,17 +5176,21 @@ Reply `{status}`, with `stored`, `already_stored` or `replaced`.
 ```
 
 The first registration for a pairing answers `{"status":"stored"}`. After admission,
-an identical retry answers `{"status":"already_stored"}`. On `fed-app:` only, if either
-submitted key differs, the vault replaces both keys when the current pairing row
-proves the submitted approval key but no longer proves the stored approval key.
+an identical retry answers `{"status":"already_stored"}`. On `fed-app:`, and on
+`fed-phone:` when the pairing row says `attested_by: "android_key"`, the row decides
+the approval key: if either submitted key differs, the vault replaces both keys when
+the current pairing row proves the submitted approval key but no longer proves the
+stored approval key.
 The vault updates both keys and appends a `secret_phone_replace` chain row in the same
 transaction, then answers `{"status":"replaced"}`. Existing grants are unchanged;
 unanswered requests verify against the key registered when the answer arrives.
 
-A missing or nonmatching proof for the submitted app key gives
-`approval_key_unproven` before registration is attempted. Different keys give
-`phone_key_conflict` on `fed-phone:` (which stays create-only) or when the stored
-app approval key is still proven. A conflict adds no chain row, but records one
+Where the row decides, a missing or nonmatching proof for the submitted approval key
+gives `approval_key_unproven` before registration is attempted. A phone whose row has
+any other `attested_by` value than `"app_attest"` or `"android_key"` gets
+`phone_not_attested` for new or different keys, and nothing is written. Different keys
+give `phone_key_conflict` on every other phone (registration there stays create-only),
+or when the row decides and still proves the stored approval key. A conflict adds no chain row, but records one
 best-effort `secret_use_refusal` diagnostic under `secret-phone|<fp>` with principal
 kind `phone`, id `fed-phone:<fp>` or `fed-app:<fp>`, detail `phone_key_conflict`.
 
@@ -6389,9 +6409,9 @@ the message is fixed text and never echoes the request.
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |
 | `phone_not_registered` | `permanent` | result error | the device is absent from Callosum, or has no keys under its current pairing |
-| `phone_not_attested` | `permanent` | result error | a key registration, secret approval/delete or manifest approval arrived without the route's production build mark |
-| `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) on a phone route or with a still-proven app key |
-| `approval_key_unproven` | `permanent` | result error | an app registration, signed approval or delete statement request has no matching Callosum proof for the current pairing's approval key |
+| `phone_not_attested` | `permanent` | result error | a key registration, secret approval/delete or manifest approval arrived without the route's production build mark, or a phone whose pairing row reports no accepted proof of the genuine app tried to register new or different keys |
+| `phone_key_conflict` | `permanent` | result error | different keys for an already registered (fingerprint, pairing) on a phone route, or while the row that decides the approval key still proves the stored one |
+| `approval_key_unproven` | `permanent` | result error | a registration, signed approval or delete statement request from an app, or from a phone whose row says `attested_by: "android_key"`, has no matching Callosum proof for the current pairing's approval key |
 | `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, a different member or operation, or an incarnation that no longer exists |
 | `name_exists` | `permanent` | result error | a new deposit for a name that already has a record, corrupt included |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
@@ -6430,7 +6450,7 @@ material or its digest. Vault-global rows have no target.
 | `ssh_key_agent_allow` | offline-cli or route-admin | signing credential id | keyed fingerprint of the resulting enrollment JSON |
 | `ssh_key_agent_deny` | offline-cli or route-admin | signing credential id | keyed fingerprint of JSON `null` |
 | `secret_phone_register` | `fed-phone:<fp>` or `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, raw deposit_pub, raw approval_pub |
-| `secret_phone_replace` | `fed-app:<fp>` | secret-phone\|<fp> | pairing_id, old raw approval_pub, new raw deposit_pub, new raw approval_pub |
+| `secret_phone_replace` | `fed-app:<fp>` or `fed-phone:<fp>` | secret-phone\|<fp> | pairing_id, old raw approval_pub, new raw deposit_pub, new raw approval_pub |
 | `secret_store` | fed-phone:<fp> | secret\|<name> | kind, incarnation, scope fields, deposit_id |
 | `secret_grant_expire` | vault | secret\|<name> | grant_id, incarnation, expires_at_ms (u64 LE) |
 
@@ -7473,7 +7493,8 @@ sends nothing to the vault. `statement_sha256` commits the exact statement bytes
 The phone route must carry the recorded `peer_build: "production"` mark. Otherwise
 `phone_not_attested` is returned before parsing the envelope, with no store or
 audit changes, even for a valid signature from a registered phone.
-An app route instead checks the registered approval key against the current Callosum proof.
+An app route instead checks the registered approval key against the current Callosum proof;
+a phone whose row says `attested_by: "android_key"` needs both.
 
 Domain separation runs both ways. `manifest.approve` refuses a non-manifest `v`
 with `approval_invalid` **before signature verification**.
@@ -8906,8 +8927,8 @@ later than `issued_at_ms`. A first approval must be recorded before the request'
 expiry, and its `issued_at_ms` must also precede expiry. An already recorded
 approval returns the same reply only for an exact envelope hash and fingerprint
 match, after signature and time-window verification. It does not extend the
-request or write another row. An app with a missing or nonmatching approval-key
-proof gets `approval_key_unproven`; other refusals on an admitted route with a
+request or write another row. An app, or a phone whose row says
+`attested_by: "android_key"`, with a missing or nonmatching approval-key proof gets `approval_key_unproven`; other refusals on an admitted route with a
 well-formed body return `{"error":{"code":"approval_invalid","class":"permanent"}}`.
 No refusal writes an approval, audit row, or phone observation.
 
@@ -10325,7 +10346,8 @@ For verification, startup, a key change and a retry, the vault calls
 first supplies `devices` rows identified by `class`, `fingerprint` and
 `pairing_id`; approval-key rows carry `approval_key_fingerprint`,
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
-`vouched_by`. The vault accepts paired-devices v6 (and older replies).
+`vouched_by`. The vault accepts paired-devices v7 (and older replies). `attested_by`
+on a `phone` row does not change which keys count for fleet verification.
 A `phone` row with approval metadata may carry `approval_public_key_b64url`,
 the Connected Devices consent key as strict unpadded base64url of a 65-byte,
 uncompressed, on-curve SEC1 P-256 point. If `approval_key_form` is present on
@@ -10981,7 +11003,7 @@ as `failed`.
 | `invalid_params` | classless transport Error | Bearer params, wrong members, bad base64url or a decoded length outside the table. |
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
-| `approval_key_unproven` | `permanent` | An app's stored approval key lacks matching Callosum proof. |
+| `approval_key_unproven` | `permanent` | The stored approval key of an app, or of a phone whose row says `attested_by: "android_key"`, lacks matching Callosum proof. |
 | `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. In fleet mode only the operations that stay with the old home refuse this way (see "Secret home", fleet mode). |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
@@ -11744,6 +11766,7 @@ approval-key lookup and the envelope checks. `access.approve` never writes the p
 observation row, whether it succeeds, is refused or replays.
 An app does not need the phone's build mark; after pairing and role checks its
 registered key must match the current Callosum proof or it gets `approval_key_unproven`.
+The same proof check applies to a phone whose row says `attested_by: "android_key"`.
 
 **Daemon-confirmed desktop route.** With `secret.desktop_confirm` on, the stamped
 `alfonso-desktop` route serves `access.approve` with exactly `{envelope_b64url}`
@@ -11819,7 +11842,7 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `phone_not_attested` | `permanent` | Phone route, the paired build is not `production` (simulator, development). |
 | `pairing_unavailable` | `transient` | Paired approver route, the pairing lookup failed. |
 | `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
-| `approval_key_unproven` | `permanent` | App route, Callosum proof is missing or does not match the stored key. |
+| `approval_key_unproven` | `permanent` | App route, or a phone whose row says `attested_by: "android_key"`: Callosum proof is missing or does not match the stored key. |
 | `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. Never in fleet mode, where every vault approves. |
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |

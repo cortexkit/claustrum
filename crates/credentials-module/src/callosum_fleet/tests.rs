@@ -1381,27 +1381,27 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
     assert_eq!(book[second].removed_after, Some(220), "{name}: remove");
 }
 
-fn paired_devices_v6() -> Value {
-    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v6/cases.json");
+fn paired_devices_v7() -> Value {
+    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v7/cases.json");
     assert_eq!(
         fingerprint(bytes),
-        "cea4110cb2c1fc5c81e85a939787877aff40e785c32b2004d1ecd22c3e0affbc"
+        "b50101b109dc1da258b24410c569d291e8c58a61bcffa9b00cf74c0d022a3af2"
     );
     let paired: Value = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(paired["version"], 6);
+    assert_eq!(paired["version"], 7);
     paired
 }
 
 #[test]
-fn fleet_guard_replays_callosum_paired_devices_v6() {
-    let paired = paired_devices_v6();
+fn fleet_guard_replays_callosum_paired_devices_v7() {
+    let paired = paired_devices_v7();
     let cases = paired["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 25);
+    assert_eq!(cases.len(), 27);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let body = &case["reply"];
         match name {
-            "empty" | "all_classes" | "tombstones" => v6_no_remote_key(name, body, None),
+            "empty" | "all_classes" | "tombstones" => v7_no_remote_key(name, body, None),
             "occipital_caller"
             | "wrong_caller"
             | "watch_wrong_caller"
@@ -1425,7 +1425,7 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                     (2, 3)
                 };
                 v5_sharing_notice(name, notice, devices, tombstones);
-                v6_no_remote_key(name, notice, None);
+                v7_no_remote_key(name, notice, None);
             }
             "ckbus_read" | "ckbus_watch" => {
                 assert_eq!(case["caller"], "reserved:ckbus");
@@ -1440,13 +1440,13 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                 // The bus projection omits pairing ids; it is not a vault snapshot.
                 assert!(keybook::decode_devices(projection).is_none(), "{name}");
             }
-            "local_approval_key_read" => v6_no_remote_key(name, body, Some(10)),
+            "local_approval_key_read" => v7_no_remote_key(name, body, Some(10)),
             "local_approval_key_ckbus_watch" => {
                 let [notice] = v5_notices(case) else {
                     panic!("{name}: expected one notice");
                 };
                 v5_sharing_notice(name, notice, 0, 0);
-                v6_no_remote_key(name, notice, Some(10));
+                v7_no_remote_key(name, notice, Some(10));
             }
             "local_approval_key_watch" => {
                 let notices = v5_notices(case);
@@ -1454,17 +1454,17 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                 assert_eq!(notices.len(), expected.len(), "{name}");
                 for (notice, since) in notices.iter().zip(expected) {
                     v5_sharing_notice(name, notice, 0, 0);
-                    v6_no_remote_key(name, notice, since);
+                    v7_no_remote_key(name, notice, since);
                 }
             }
             "paired_desktop_approval_key" => {
-                v6_no_remote_key(name, &json!({"devices":[case["device_before"]]}), None);
+                v7_no_remote_key(name, &json!({"devices":[case["device_before"]]}), None);
                 for (stage, since) in [
                     ("device_after", Some(100)),
                     ("device_after_permission_removed", None),
                 ] {
                     let reply = json!({"devices":[case[stage]]});
-                    v6_desktop_observation(stage, &reply, since);
+                    v7_desktop_observation(stage, &reply, since);
                 }
             }
             "phone_approval_key_read" => {
@@ -1478,16 +1478,25 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
                 for notice in [initial, register, replace, remove] {
                     v5_sharing_notice(name, notice, 2, 0);
                 }
-                v6_no_remote_key(name, initial, None);
-                v6_no_remote_key(name, remove, None);
+                v7_no_remote_key(name, initial, None);
+                v7_no_remote_key(name, remove, None);
                 if name == "phone_approval_key_watch" {
                     for (notice, since) in [(register, 100), (replace, 200)] {
                         let snapshot = paired_devices(name, notice);
                         v5_phone_observation(name, notice, &snapshot, since);
                     }
                 } else {
-                    v6_desktop_observation("P-256 desktop watch", register, Some(100));
-                    v6_desktop_observation("RSA desktop watch", replace, Some(200));
+                    v7_desktop_observation("P-256 desktop watch", register, Some(100));
+                    v7_desktop_observation("RSA desktop watch", replace, Some(200));
+                }
+            }
+            "phone_proofs_read" => v7_phone_proofs(name, body),
+            "phone_proofs_watch" => {
+                let notices = v5_notices(case);
+                assert_eq!(notices.len(), 2, "{name}");
+                for notice in notices {
+                    v5_sharing_notice(name, notice, 4, 0);
+                    v7_phone_proofs(name, notice);
                 }
             }
             _ => panic!("no replay expectations for {name}"),
@@ -1495,7 +1504,34 @@ fn fleet_guard_replays_callosum_paired_devices_v6() {
     }
 }
 
-fn v6_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
+/// The proof of the genuine app doesn't affect the fleet key book: a phone counts when
+/// its row carries the key and the fleet flag, on an iPhone and an Android phone alike.
+fn v7_phone_proofs(name: &str, body: &Value) {
+    let snapshot = paired_devices(name, body);
+    let keyed: Vec<_> = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("approval_key_fingerprint").is_some())
+        .collect();
+    let proofs: Vec<_> = keyed.iter().map(|row| &row["attested_by"]).collect();
+    assert_eq!(proofs, ["app_attest", "android_key"], "{name}");
+    let (_, _, store, _, _root) = scoped_rig_with_db(233);
+    let book = store
+        .reconcile_fleet_devices(Some(&snapshot), 110)
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.len(), keyed.len(), "{name}");
+    for row in keyed {
+        let public = URL_SAFE_NO_PAD
+            .decode(row["approval_public_key_b64url"].as_str().unwrap())
+            .unwrap();
+        let advertised = row["approval_key_fingerprint"].as_str().unwrap();
+        assert_eq!(book[advertised].public_key, public, "{name}");
+    }
+}
+
+fn v7_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
     let snapshot = paired_devices(name, body);
     assert!(snapshot.devices.is_empty(), "{name}");
     assert_eq!(
@@ -1511,7 +1547,7 @@ fn v6_no_remote_key(name: &str, body: &Value, since: Option<u64>) {
     }
 }
 
-fn v6_desktop_observation(name: &str, body: &Value, since: Option<u64>) {
+fn v7_desktop_observation(name: &str, body: &Value, since: Option<u64>) {
     let snapshot = paired_devices(name, body);
     assert!(snapshot.self_app.is_none(), "{name}");
     let (_, _, store, db, _root) = scoped_rig_with_db(235);
@@ -1564,8 +1600,8 @@ fn v6_desktop_observation(name: &str, body: &Value, since: Option<u64>) {
 }
 
 #[test]
-fn fleet_guard_keybook_rejects_mismatched_v6_desktop_fingerprint() {
-    let paired = paired_devices_v6();
+fn fleet_guard_keybook_rejects_mismatched_v7_desktop_fingerprint() {
+    let paired = paired_devices_v7();
     let app = &named(&paired, "paired_desktop_approval_key")["device_after"];
     let local = &named(&paired, "local_approval_key_read")["reply"];
     for (name, mut body) in [
@@ -1596,8 +1632,8 @@ fn fleet_guard_keybook_rejects_mismatched_v6_desktop_fingerprint() {
 }
 
 #[test]
-fn fleet_guard_keybook_rejects_one_byte_short_v6_desktop_key() {
-    let paired = paired_devices_v6();
+fn fleet_guard_keybook_rejects_one_byte_short_v7_desktop_key() {
+    let paired = paired_devices_v7();
     let case = named(&paired, "paired_desktop_approval_key");
     for stage in ["device_after", "device_after_permission_removed"] {
         let mut row = case[stage].clone();
@@ -1615,10 +1651,10 @@ fn fleet_guard_keybook_rejects_one_byte_short_v6_desktop_key() {
 }
 
 #[test]
-fn fleet_guard_keybook_rejects_non_p256_v6_phone_form() {
-    let paired = paired_devices_v6();
+fn fleet_guard_keybook_rejects_non_p256_v7_phone_form() {
+    let paired = paired_devices_v7();
     let body = &named(&paired, "phone_approval_key_read")["reply"];
-    paired_devices("valid v6 phone", body);
+    paired_devices("valid v7 phone", body);
     let mut wrong_form = body.clone();
     wrong_form["devices"][0]["approval_key_form"] = json!("rsa2048_spki");
     assert!(
@@ -1635,8 +1671,8 @@ fn fleet_guard_keybook_rejects_non_p256_v6_phone_form() {
 }
 
 #[test]
-fn fleet_guard_keybook_rejects_invalid_v6_desktop_projections() {
-    let paired = paired_devices_v6();
+fn fleet_guard_keybook_rejects_invalid_v7_desktop_projections() {
+    let paired = paired_devices_v7();
     let read = named(&paired, "paired_desktop_approval_key");
     let watch = named(&paired, "paired_desktop_approval_key_watch");
     let local = named(&paired, "local_approval_key_read");
@@ -1652,7 +1688,7 @@ fn fleet_guard_keybook_rejects_invalid_v6_desktop_projections() {
                 json!({"devices":[row]})
             }
         };
-        paired_devices("valid v6 desktop", &wrap(row));
+        paired_devices("valid v7 desktop", &wrap(row));
         for field in ["approval_key_form", "approval_public_key_b64url"] {
             let mut absent = row.clone();
             absent.as_object_mut().unwrap().remove(field).unwrap();
@@ -1759,7 +1795,7 @@ impl ReportSink for IgnoreReports {
 }
 
 fn paired_desktop_row(form: &str, public: &[u8]) -> Value {
-    let vectors = paired_devices_v6();
+    let vectors = paired_devices_v7();
     let watch = named(&vectors, "paired_desktop_approval_key_watch");
     let mut row = v5_notices(watch)[1..=2]
         .iter()

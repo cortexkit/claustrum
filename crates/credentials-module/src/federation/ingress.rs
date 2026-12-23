@@ -39,8 +39,8 @@ use credentials_core::audit::{AuditCtx, AuditOp, AuthEventKind, ReporterSource};
 use credentials_core::engine::{EngineError, GetWithRefreshStatus, RefreshEngine};
 use credentials_core::federation::{
     is_vault_transfer_id, valid_member_id, ApproverClass, ApproverDevice, ApproverPairing,
-    MemberGrant, MemberGrantOperation, MemberGrantSelector, RemoteHomeState, RemoteWatchRow,
-    MEMBER_ID_PREFIX,
+    MemberGrant, MemberGrantOperation, MemberGrantSelector, PhoneProof, RemoteHomeState,
+    RemoteWatchRow, MEMBER_ID_PREFIX,
 };
 use credentials_core::plan_detection::DetectedPlan;
 use credentials_core::record::{RecordIdentity, RecordState, VaultRecord};
@@ -412,6 +412,7 @@ pub(crate) fn decode_approver_pairing(
                 .get("approval_key_fingerprint")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            phone_proof: PhoneProof::from_roster(row.get("attested_by")),
         }),
         Lookup::Absent => Lookup::Absent,
         Lookup::Unavailable => Lookup::Unavailable,

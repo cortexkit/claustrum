@@ -508,9 +508,10 @@ async fn serve_with_pairing(
     if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
         return answer(Err(SecretError::NotFound));
     }
-    // Phones attest a release build on the route. An app may lack App Attest, so
-    // Callosum records its approval-key hash after platform attestation or a
-    // confirmation of the key on the desktop that holds it.
+    // Every phone needs the route's release mark, including one whose approval key the
+    // pairing row decides. An app may lack App Attest, so Callosum records its
+    // approval-key hash after platform attestation or a confirmation of the key on
+    // the desktop that holds it.
     if device.class == ApproverClass::Phone
         && ATTESTED_PHONE_OPS.contains(&method)
         && peer_build != Some("production")

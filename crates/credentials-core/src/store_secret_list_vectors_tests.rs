@@ -133,6 +133,7 @@ fn list_with(store: &EncryptedStore, page: FleetPageInputs<'_>) -> Value {
             Some(&ApproverPairing {
                 id: "pair-A".into(),
                 approval_key_fingerprint: None,
+                phone_proof: crate::federation::PhoneProof::Unreported,
             }),
             now,
             &PhoneOperation::List,

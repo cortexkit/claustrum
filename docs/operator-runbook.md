@@ -2406,7 +2406,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | Value | Meaning |
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
-| `stale_nonrefreshable_latch` | A stale report on a non-refreshable credential was latched as `needs_reauth`. |
+| `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report, or, with the detail `token_ended`, because its token reached its known end. |
 | `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. |
 | `consumer_report_latch` | A consumer report immediately latched a non-refreshable credential. |
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |

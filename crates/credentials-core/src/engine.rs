@@ -727,7 +727,18 @@ impl RefreshEngine {
                 .and_then(|name| self.adapters.get(name))
                 .zip(initial.record.oauth.as_ref())
                 .is_none_or(|(adapter, oauth)| adapter.can_refresh_credential(oauth));
-        if stale_pending && !can_refresh {
+        // A token that can't be renewed and has reached its known end is dead. A 1-year
+        // Claude token is the exception: the vault warns before its end, and it is served
+        // until a consumer reports a refusal.
+        let ended = initial.record.is_refreshable()
+            && !can_refresh
+            && !initial.record.is_long_lived()
+            && initial
+                .record
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| oauth.is_access_expired(now_ms(), 0));
+        if ended || (stale_pending && !can_refresh) {
             // A stale marker means a consumer already refused this exact token. A
             // non-refreshable record cannot replace it, so defer to the existing
             // version-fenced terminal transition rather than serving it again.
@@ -744,7 +755,7 @@ impl RefreshEngine {
                         Some(AuthObservation {
                             kind: AuthEventKind::StaleNonrefreshableLatch.as_str(),
                             provider_status: None,
-                            detail: None,
+                            detail: ended.then_some("token_ended"),
                             reporter_source: None,
                             principal: None,
                         }),

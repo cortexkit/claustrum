@@ -95,6 +95,10 @@ impl RefreshAdapter for DevinAdapter {
         ADAPTER_NAME
     }
 
+    fn can_refresh(&self) -> bool {
+        false
+    }
+
     async fn refresh(
         &self,
         _cred: &OAuthCredential,

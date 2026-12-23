@@ -449,7 +449,7 @@ pub trait RefreshAdapter: Send + Sync {
     /// Whether this credential supports an exchange with this adapter.
     /// Some providers issue both rotating and non-rotating access tokens.
     fn can_refresh_credential(&self, _credential: &OAuthCredential) -> bool {
-        true
+        self.can_refresh()
     }
 
     /// Exchange the credential's refresh token for new tokens. ROTATES — never

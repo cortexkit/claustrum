@@ -944,8 +944,11 @@ someone withdrew it, never that the credential behind it was fixed.
 For other credentials, the following optional levers control refresh. For token keys,
 see below.
 
-- `force_refresh: true` — exchange before serving if the record has a refresh adapter.
-  A record with no refresh adapter still serves its stored secret.
+- `force_refresh: true` — exchange before serving if the login can be renewed.
+  A record with no refresh adapter still serves its stored secret, and so does a login
+  that can't be renewed (Devin, DigitalOcean, a 1-year Claude token). Asking for a
+  fresh token never ends such a login. Once its known end has passed, a read of a Devin
+  or DigitalOcean login answers `needs_reauth`.
 - `min_ttl_ms: <n>` — exchange if the token has less than `n` remaining.
 
 `min_ttl_ms` is evaluated **only when you supply it**. There is no implicit floor, and

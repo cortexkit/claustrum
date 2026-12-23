@@ -2651,6 +2651,66 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
     }
 }
 
+/// A program may ask for a fresh token at any time. That must not end a login which the
+/// provider still accepts, only because the vault can't renew it.
+#[tokio::test]
+async fn a_forced_read_never_ends_a_valid_login_that_cannot_be_renewed() {
+    use crate::store::RecordState;
+
+    let adapters = crate::refresh_adapters::registered_refresh_adapters(Default::default());
+    let names: Vec<_> = adapters
+        .iter()
+        .filter(|adapter| !adapter.can_refresh())
+        .map(|adapter| adapter.name().to_owned())
+        .collect();
+    assert_eq!(names, ["devin", "digitalocean"]);
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 74);
+    let record = |adapter: &str, expires_at_ms: i64| {
+        let mut record = stale_oauth_record();
+        record.refresh_adapter = Some(adapter.into());
+        record.expires_at_ms = Some(expires_at_ms);
+        record.oauth.as_mut().unwrap().expires_at_ms = Some(expires_at_ms);
+        record
+    };
+    let in_300_days = now_ms() + 300 * 24 * 3_600_000;
+    for name in &names {
+        store.create(name, &record(name, in_300_days)).unwrap();
+        store
+            .create(&format!("{name}:ended"), &record(name, now_ms()))
+            .unwrap();
+    }
+    let eng = RefreshEngine::new(Arc::new(store), adapters, Arc::new(NoHttp));
+    for name in &names {
+        for (min_ttl_ms, force_refresh) in [(None, true), (Some(i64::MAX), false)] {
+            let served = eng.get(name, min_ttl_ms, force_refresh).await.unwrap();
+            assert_eq!(served, record(name, in_300_days), "{name}");
+        }
+        let state = |id: &str| eng.store().meta(id).unwrap().state;
+        assert_eq!(state(name), RecordState::Active, "{name}");
+
+        // Once the token has ended, every program is told to sign in again.
+        let ended = format!("{name}:ended");
+        assert!(matches!(
+            eng.get(&ended, None, false).await,
+            Err(EngineError::Store(StoreOpError::NeedsReauth))
+        ));
+        assert_eq!(state(&ended), RecordState::NeedsReauth, "{name}");
+    }
+    let details: Vec<_> = eng
+        .store()
+        .recent_auth_events(10)
+        .unwrap()
+        .into_iter()
+        .map(|event| (event.kind, event.detail))
+        .collect();
+    let latched = (
+        "stale_nonrefreshable_latch".to_owned(),
+        Some("token_ended".to_owned()),
+    );
+    assert_eq!(details, [latched.clone(), latched]);
+}
+
 #[tokio::test]
 async fn long_lived_anthropic_latches_needs_reauth_after_a_401_report() {
     let (_root, descriptor) = tmp_descriptor();

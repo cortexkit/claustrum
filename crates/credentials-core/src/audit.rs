@@ -482,7 +482,8 @@ auth_event_kinds! {
     SecretForward => "secret_forward",
     /// A provider refresh attempt failed without producing a committed replacement.
     RefreshFailed => "refresh_failed",
-    /// A stale report on a non-refreshable credential was latched as `needs_reauth`.
+    /// A login that can't be renewed was latched as `needs_reauth`: after a stale report,
+    /// or, with the detail `token_ended`, because its token reached its known end.
     StaleNonrefreshableLatch => "stale_nonrefreshable_latch",
     /// A consumer report marked a refreshable credential stale for its next read.
     ConsumerReportStale => "consumer_report_stale",

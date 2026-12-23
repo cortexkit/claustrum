@@ -8,8 +8,8 @@
 //! `secret.use` files a fresh card.
 
 use crate::agent_secret::{
-    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
-    SECRET_PENDING_LIFETIME_LIMIT_MS,
+    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError,
+    RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
 use crate::store::{grant_install_ms, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
@@ -25,8 +25,9 @@ pub(in crate::store) use claims::CardItem;
 
 /// The decoded size limit of a `ck-secret-use-envelope/v1` answer.
 pub const MAX_ANSWER_ENVELOPE_BYTES: usize = 16_384;
-/// The largest DER encoding of a P-256 ECDSA signature.
-pub const MAX_ANSWER_SIGNATURE_BYTES: usize = 72;
+/// The longest signature an approval key makes: 256 bytes for the RSA-2048 key a paired
+/// computer may register. A P-256 signature is shorter.
+pub const MAX_ANSWER_SIGNATURE_BYTES: usize = RSA_APPROVAL_SIGNATURE_BYTES;
 
 const ONCE_MS: u64 = 600_000;
 const SESSION_MS: u64 = 86_400_000;

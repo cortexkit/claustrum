@@ -1671,9 +1671,9 @@ fn signed_record(card_id: &str, envelope: &[u8], signature: &[u8]) -> Value {
 }
 
 /// A `once` envelope for the card and the approver's DER signature over it, chosen so the
-/// signature is 72 bytes long: the longest DER encoding of a P-256 ECDSA signature, and the
-/// answer's signature limit. ECDSA signing here is deterministic, so the search moves the
-/// issue time until both signature integers need a leading zero byte.
+/// signature is 72 bytes long: the longest DER encoding of a P-256 ECDSA signature. ECDSA
+/// signing here is deterministic, so the search moves the issue time until both signature
+/// integers need a leading zero byte.
 fn longest_signed_envelope(id: &str, statement: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (0..64)
         .find_map(|offset| {
@@ -1720,27 +1720,86 @@ fn answer_envelope_accepts_16384_decoded_bytes_and_refuses_16385() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
 }
 
+/// A paired computer's RSA-2048 approval key, which signs 256 bytes.
+fn rsa_device() -> (Vec<u8>, ring::signature::RsaKeyPair) {
+    let public =
+        include_bytes!("../../credentials-module/tests/fixtures/app-approval-rsa/public-key.spki");
+    let key = ring::signature::RsaKeyPair::from_pkcs8(include_bytes!(
+        "../../credentials-module/tests/fixtures/app-approval-rsa/synthetic-signing-key.pkcs8"
+    ))
+    .unwrap();
+    (public.to_vec(), key)
+}
+
+/// The RSA device's signed `once` for the card, with the key book that lists the device.
+fn rsa_answer(
+    store: &EncryptedStore,
+    id: &str,
+    statement: &[u8],
+) -> (FleetKeyBook, Vec<u8>, Vec<u8>) {
+    let (public, key) = rsa_device();
+    let fingerprint = cortexkit_fleet_records::fingerprint(&public);
+    let book = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![DeviceObservation {
+                device_fingerprint: "0000000000000000000000000000000c".into(),
+                pairing_id: "fixture-pairing".into(),
+                approval_key_fingerprint: fingerprint.clone(),
+                approval_public_key: Some(public),
+                fleet_records: true,
+                fleet_since_ms: 30,
+            }],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: 40,
+    }
+    .reconcile(store, &FleetRecordGuard::new(SSH_MACHINE.into()))
+    .unwrap();
+    let answer = envelope(id, statement, "once", &fingerprint);
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        &answer,
+        &mut signature,
+    )
+    .unwrap();
+    (book, answer, signature)
+}
+
 #[test]
-fn answer_signature_accepts_72_decoded_bytes_and_refuses_73() {
-    // A signature at the limit passes intake, verifies and grants.
+fn answer_signature_accepts_256_decoded_bytes_and_refuses_257() {
+    // A signature at the limit, from a paired computer's RSA key, passes intake, verifies
+    // and grants.
     let (_root, store, id, statement) = filed_card("fleet-answer-signature-at-limit");
-    let (answer, signature) = longest_signed_envelope(&id, &statement);
+    let (book, answer, signature) = rsa_answer(&store, &id, &statement);
+    assert_eq!(signature.len(), 256);
     feed(&store, signed_record("card-1", &answer, &signature));
     assert!(store.fleet_card_answers_unverified(NOW).unwrap());
-    store
-        .settle_fleet_card_answers(&keys(&store, SSH_MACHINE), NOW)
-        .unwrap();
+    store.settle_fleet_card_answers(&book, NOW).unwrap();
     assert_eq!(once_grants(&store), 1);
 
     // One byte more voids the answer at intake, before any signature check runs.
     let (_root, store, id, statement) = filed_card("fleet-answer-signature-over-limit");
-    let (answer, mut signature) = longest_signed_envelope(&id, &statement);
+    let (_, answer, mut signature) = rsa_answer(&store, &id, &statement);
     signature.push(0);
-    assert_eq!(signature.len(), 73);
     feed(&store, signed_record("card-1", &answer, &signature));
     assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
     assert_eq!(open_cards(&store), 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
+}
+
+#[test]
+fn the_longest_p256_signature_still_grants() {
+    let (_root, store, id, statement) = filed_card("fleet-answer-signature-p256");
+    let (answer, signature) = longest_signed_envelope(&id, &statement);
+    feed(&store, signed_record("card-1", &answer, &signature));
+    store
+        .settle_fleet_card_answers(&keys(&store, SSH_MACHINE), NOW)
+        .unwrap();
+    assert_eq!(once_grants(&store), 1);
 }
 
 #[test]

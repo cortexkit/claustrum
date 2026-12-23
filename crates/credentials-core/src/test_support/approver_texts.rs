@@ -1,0 +1,616 @@
+//! One approval text of every kind the vault's approval key signs, written by the encoders
+//! that write the real ones.
+
+use cingulate_grant::{
+    Action, Decision, Effect, GrantInput, Holder, RowInput, SecretDestination, SecretKind, Subject,
+    SubjectKind,
+};
+use cortexkit_fleet_records::{encode_container, signing_input, Record, Signer};
+use serde_json::{json, Value};
+
+use super::fleet_records::{bot_row, grant};
+use crate::{
+    agent_secret::{
+        self, AskingScope, CredentialFlowUse, FlowCredentialSelector, FlowIdentity, LocalUse,
+        SecretScope, SecretSender, SecretUse, UseTarget,
+    },
+    broker_action::{
+        BrokerActionField, BrokerActionScope, BrokerActionShape, BrokerActionStatement, FieldValue,
+    },
+    gh_manifest::sha256_hex,
+    recovery::passkey_phone,
+    store::fleet_records::RecordKey,
+};
+
+pub const NOW: i64 = 1_700_000_000_000;
+pub const MACHINE: &str = "0000000000000000000000000000000a";
+pub const MEMBER: &str = "fed-computer:22222222222222222222222222222222";
+pub const OTHER_MEMBER: &str = "fed-computer:33333333333333333333333333333333";
+pub const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const AGENT: &str = "agent_4444444444444444";
+const INCARNATION: &str = "00000000000000000000000000000149";
+const EXPIRY: i64 = NOW + 600_000;
+
+#[derive(Clone)]
+pub struct ApproverText {
+    pub input: Vec<u8>,
+    pub statements: Vec<Vec<u8>>,
+    pub payload: Option<Vec<u8>>,
+}
+
+pub fn request_id(n: u8) -> String {
+    format!("01HF7YAT00{n:016}")
+}
+
+pub fn jcs(value: &Value) -> Vec<u8> {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    serde_json::to_vec(&value).unwrap()
+}
+
+// ---- permission records ----------------------------------------------------------------
+
+pub fn permission(fingerprint: &str, input: GrantInput) -> ApproverText {
+    permission_at(fingerprint, input, NOW as u64)
+}
+
+pub fn permission_at(fingerprint: &str, input: GrantInput, issued_at_ms: u64) -> ApproverText {
+    let (record, payload) = grant(input, FLEET, issued_at_ms, issued_at_ms + 86_400_000);
+    ApproverText {
+        input: signing_input(
+            &record,
+            &Signer::Device {
+                fingerprint: fingerprint.into(),
+            },
+        ),
+        statements: vec![record.canonical_bytes().unwrap()],
+        payload: Some(payload),
+    }
+}
+
+/// The delivery of a signed permission record, and the key the vault holds it under.
+pub fn container(text: &ApproverText, fingerprint: &str, signature: &[u8]) -> (RecordKey, Vec<u8>) {
+    let record = Record::decode(&text.statements[0]).unwrap();
+    let Record::Grant(grant) = &record else {
+        panic!("a permission record");
+    };
+    let key = RecordKey {
+        id: grant.id.clone(),
+        digest: sha256_hex(&text.statements[0]),
+    };
+    let signer = Signer::Device {
+        fingerprint: fingerprint.into(),
+    };
+    let bytes = encode_container(&record, &signer, signature, text.payload.as_deref()).unwrap();
+    (key, bytes)
+}
+
+pub fn grant_of(rows: Vec<RowInput>) -> GrantInput {
+    GrantInput {
+        grant_id: "00000000000000000000000000000001".into(),
+        issuer: "claustrum".into(),
+        decision: Decision::Use,
+        rows,
+        computers: vec![MACHINE.into()],
+        expires_at_ms: None,
+        replaces: Vec::new(),
+    }
+}
+
+pub fn one_bot() -> GrantInput {
+    grant_of(vec![bot_row(AGENT, "20418", "example-org/demo")])
+}
+
+pub fn bots(count: usize) -> GrantInput {
+    grant_of(
+        (1..=count)
+            .map(|n| bot_row(AGENT, "20418", &format!("example-org/repo-{n:02}")))
+            .collect(),
+    )
+}
+
+pub fn secret_row(holder: Holder, host: &str) -> RowInput {
+    let methods = matches!(holder, Holder::Flow { .. }).then(|| vec!["GET".to_owned()]);
+    RowInput {
+        holder,
+        subject: Subject {
+            kind: SubjectKind::Secret,
+            id: "hetzner".into(),
+            destination: Some(SecretDestination {
+                kind: SecretKind::AgentApiKey,
+                r#use: json!({"host": host, "path_prefix": "", "location": "authorization_bearer"}),
+                machine_id: None,
+            }),
+        },
+        resource: None,
+        actions: vec![Action {
+            id: "use".into(),
+            definition_digest: "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe"
+                .into(),
+            label: "Use this secret".into(),
+            effect: Effect::Send,
+        }],
+        groups: Vec::new(),
+        methods,
+    }
+}
+
+pub fn flow_holder() -> Holder {
+    let flow = flow();
+    Holder::Flow {
+        machine_id: MACHINE.into(),
+        flow_id: flow.flow_id,
+        install_id: flow.install_id,
+        version: flow.version as i64,
+        code_hash: flow.code_hash,
+    }
+}
+
+// ---- statements ------------------------------------------------------------------------
+
+pub fn api_scope(host: &str) -> SecretScope {
+    SecretScope::ApiKey {
+        host: host.into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    }
+}
+
+pub fn flow() -> FlowIdentity {
+    FlowIdentity {
+        flow_id: "daily-report".into(),
+        version: 7,
+        code_hash: "0123456789abcdef".repeat(4),
+        install_id: "install-A".into(),
+    }
+}
+
+pub fn call(name: &str, agent: Option<&str>, target: UseTarget) -> SecretUse {
+    SecretUse {
+        name: name.into(),
+        sender: SecretSender::Aft,
+        scope: AskingScope {
+            owner: "reserved:prefrontal-core".into(),
+            kind: "head".into(),
+            scope_ref: "session-1".into(),
+            epoch: 7,
+        },
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: agent.map(str::to_owned),
+        target,
+    }
+}
+
+pub fn web_call(agent: Option<&str>) -> SecretUse {
+    call(
+        "hetzner",
+        agent,
+        UseTarget::SiteLogin {
+            origin: String::new(),
+        },
+    )
+}
+
+pub fn use_statement(n: u8, call: &SecretUse, scope: &SecretScope, asker: &str) -> Vec<u8> {
+    jcs(&agent_secret::approval_statement_for_asker(
+        &request_id(n),
+        MEMBER,
+        INCARNATION,
+        call,
+        scope,
+        EXPIRY,
+        asker,
+    ))
+}
+
+pub fn fleet_use_statement(n: u8, call: &SecretUse, scope: &SecretScope) -> Vec<u8> {
+    let id = request_id(n);
+    jcs(
+        &agent_secret::fleet_approval_statement(&id, MEMBER, INCARNATION, call, scope, EXPIRY)
+            .unwrap(),
+    )
+}
+
+pub fn sudo() -> LocalUse {
+    LocalUse::from_value(&json!({
+        "program":"sudo", "use":"sudo_password", "target":{"user":"root"},
+        "command":"apt upgrade", "workdir":"/home/u", "purpose":"update the packages",
+        "expects":"password prompt", "undoable":"no",
+    }))
+    .unwrap()
+}
+
+pub fn ssh(host: &str) -> LocalUse {
+    LocalUse::from_value(&json!({
+        "program":"ssh", "use":"ssh_sign", "target":{"user":"deploy","host":host,"port":22},
+        "command":"ssh deploy@server", "workdir":"/home/u",
+    }))
+    .unwrap()
+}
+
+pub fn local_statement(n: u8, name: &str, local: &LocalUse, fleet: bool) -> Vec<u8> {
+    let call = call(name, Some(AGENT), UseTarget::LocalProgram(local.clone()));
+    let key = local.is_ssh().then_some("SHA256:synthetic-key-fingerprint");
+    let id = request_id(n);
+    let statement = if fleet {
+        agent_secret::fleet_local_approval_statement(
+            &id,
+            MEMBER,
+            INCARNATION,
+            &call,
+            local,
+            key,
+            EXPIRY,
+        )
+    } else {
+        agent_secret::local_approval_statement(
+            &id,
+            MEMBER,
+            INCARNATION,
+            &call,
+            local,
+            key,
+            EXPIRY,
+            "",
+        )
+    };
+    jcs(&statement.unwrap())
+}
+
+pub fn flow_statement(n: u8, name: &str, host: &str, flow: &FlowIdentity) -> Vec<u8> {
+    jcs(&agent_secret::flow_approval_statement(
+        &request_id(n),
+        MEMBER,
+        INCARNATION,
+        name,
+        flow,
+        &api_scope(host),
+        Some(&["GET".into()]),
+        EXPIRY,
+    )
+    .unwrap())
+}
+
+pub fn flow_entry_statement(n: u8, connect: bool, fleet: bool) -> Vec<u8> {
+    let selector = if connect {
+        FlowCredentialSelector::Connect {
+            provider: "appstoreconnect",
+            connect_ref: "card:release.1",
+            fleet,
+        }
+    } else {
+        FlowCredentialSelector::Credential {
+            id: "tokenkey:appstoreconnect:release",
+            incarnation: INCARNATION,
+            fleet,
+        }
+    };
+    agent_secret::credential_flow_approval_statement(
+        &request_id(n),
+        MEMBER,
+        &flow(),
+        "release-key",
+        selector,
+        CredentialFlowUse {
+            host: "api.appstoreconnect.apple.com",
+            location: "authorization_bearer",
+            methods: &["GET".into()],
+            path_prefix: "/v1/apps",
+        },
+        EXPIRY,
+    )
+    .unwrap()
+}
+
+pub fn delete_statement(n: u8, everywhere: bool) -> Vec<u8> {
+    let mut statement = agent_secret::delete_statement(
+        &request_id(n),
+        MEMBER,
+        "hetzner",
+        "agent_api_key",
+        INCARNATION,
+        EXPIRY,
+    );
+    if everywhere {
+        statement["v"] = json!(agent_secret::SYNC_DELETE_STATEMENT_TAG);
+        statement["all_computers"] = json!(true);
+        statement["items"] = json!([{"item_id": "000000000000000000000000000000c1", "version": 3}]);
+    }
+    jcs(&statement)
+}
+
+// ---- envelopes -------------------------------------------------------------------------
+
+/// Answer `statements` with one envelope.
+pub fn secret_envelope(
+    fingerprint: &str,
+    statements: Vec<Vec<u8>>,
+    decision: &str,
+    duration: &str,
+) -> ApproverText {
+    let ends = match duration {
+        "once" => NOW + 600_000,
+        "hour" => NOW + 3_600_000,
+        "session" => NOW + 86_400_000,
+        "none" => EXPIRY,
+        _ => 0,
+    };
+    let items: Vec<_> = statements
+        .iter()
+        .map(|bytes| {
+            let statement: Value = serde_json::from_slice(bytes).unwrap();
+            json!({"request_id":statement["request_id"], "statement_sha256":sha256_hex(bytes)})
+        })
+        .collect();
+    ApproverText {
+        input: jcs(&json!({
+            "v":"ck-secret-use-envelope/v1", "items":items, "decision":decision,
+            "duration":duration, "grant_expires_at_ms":ends,
+            "device_fingerprint":fingerprint, "issued_at_ms":NOW,
+        })),
+        statements,
+        payload: None,
+    }
+}
+
+/// Answer one statement with the envelope `tag`, which names it by `id_member`.
+pub fn envelope(fingerprint: &str, tag: &str, id_member: &str, statement: Vec<u8>) -> ApproverText {
+    let read: Value = serde_json::from_slice(&statement).unwrap();
+    let mut envelope = json!({
+        "v":tag, "statement_sha256":sha256_hex(&statement), "decision":"allow",
+        "device_fingerprint":fingerprint, "issued_at_ms":NOW,
+    });
+    envelope[id_member] = read[id_member].clone();
+    if tag == "ck-vault-recovery-passkey-envelope/v1" {
+        envelope["payload_sha256"] = json!("5c".repeat(32));
+    }
+    ApproverText {
+        input: jcs(&envelope),
+        statements: vec![statement],
+        payload: None,
+    }
+}
+
+pub fn manifest_statement() -> Value {
+    json!({
+        "v":"ck-manifest-binding-statement/v1", "proposal_id":request_id(1), "agent_id":AGENT,
+        "app_slug":"example-bot", "repo":"example-org/demo",
+        "installation_permissions":{"contents":"write","metadata":"read"},
+        "manifest_version":29, "manifest_sha256":"1a".repeat(32), "prior_version":28,
+        "prior_sha256":"2b".repeat(32), "expires_at_ms":EXPIRY,
+    })
+}
+
+pub fn manifest(fingerprint: &str, statement: &Value) -> ApproverText {
+    envelope(
+        fingerprint,
+        "ck-manifest-binding-envelope/v1",
+        "proposal_id",
+        jcs(statement),
+    )
+}
+
+/// A plugin to connect, with two permissions.
+pub fn plugin_statement() -> Value {
+    json!({
+        "v":"ck-vault-access-statement/v1", "request_id":"3c".repeat(32), "computer":MEMBER,
+        "op_sha256":"4d".repeat(32), "kind":"enroll", "principal":"enrolled:sample-plugin",
+        "proposed_name":"sample", "final_name":"sample-plugin",
+        "grants":[
+            {"selector_kind":"exact", "selector":"apikey:openai", "operation":"read"},
+            {"selector_kind":"category", "selector":"category:ci", "operation":"list"},
+        ],
+        "issued_at_ms":NOW, "expires_at_ms":EXPIRY,
+    })
+}
+
+pub fn added_access_statement() -> Value {
+    json!({
+        "v":"ck-vault-access-statement/v1", "request_id":"3d".repeat(32), "computer":MEMBER,
+        "op_sha256":"4e".repeat(32), "kind":"grant", "principal":"enrolled:sample-plugin",
+        "grants":[{"selector_kind":"exact", "selector":"apikey:openai", "operation":"read"}],
+        "issued_at_ms":NOW, "expires_at_ms":EXPIRY,
+    })
+}
+
+pub fn access(fingerprint: &str, statement: &Value) -> ApproverText {
+    envelope(
+        fingerprint,
+        "ck-vault-access-envelope/v1",
+        "request_id",
+        jcs(statement),
+    )
+}
+
+pub fn broker_statement() -> BrokerActionStatement {
+    BrokerActionStatement {
+        request_id: request_id(1),
+        agent_id: AGENT.into(),
+        scope: BrokerActionScope {
+            owner: "reserved:prefrontal-core".into(),
+            kind: "head".into(),
+            scope_ref: "session-1".into(),
+            epoch: 7,
+        },
+        service: "github".into(),
+        identity: "github_app:example-bot".into(),
+        action: "pull_request.merge".into(),
+        host: "api.github.com".into(),
+        resource: "example-org/demo".into(),
+        policy_version: 3,
+        policy_sha256: "6e".repeat(32),
+        fields: vec![BrokerActionField {
+            name: "number".into(),
+            value: FieldValue::Integer(12),
+        }],
+        shape: BrokerActionShape::OneLeg {
+            kind: "pull_request.merge".into(),
+            method: "PUT".into(),
+            request_sha256: "7f".repeat(32),
+        },
+        context: None,
+        expires_at_ms: EXPIRY as u64,
+    }
+}
+
+pub fn broker(fingerprint: &str, statement: &BrokerActionStatement) -> ApproverText {
+    envelope(
+        fingerprint,
+        "ck-broker-action-envelope/v1",
+        "request_id",
+        statement.encode().unwrap().bytes().to_vec(),
+    )
+}
+
+pub fn passkey(fingerprint: &str, computer: &str, recovery_key_id: &str) -> ApproverText {
+    let statement = passkey_phone::Statement::new(
+        &"8a".repeat(16),
+        computer,
+        recovery_key_id,
+        &[9; 32],
+        &[0x11; passkey_phone::KEM_PUBLIC_BYTES],
+        NOW,
+    )
+    .unwrap();
+    envelope(
+        fingerprint,
+        "ck-vault-recovery-passkey-envelope/v1",
+        "request_id",
+        statement.encode().unwrap(),
+    )
+}
+
+/// One text of every accepted kind, for the key with `fingerprint`.
+pub fn every_kind(fingerprint: &str) -> Vec<(&'static str, ApproverText)> {
+    let secret = |statements, duration| secret_envelope(fingerprint, statements, "allow", duration);
+    let agent = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: Some(false),
+    };
+    let mut until = grant_of(vec![secret_row(agent, "api.hetzner.cloud")]);
+    until.expires_at_ms = Some(NOW + 30 * 86_400_000);
+    let mut keep = one_bot();
+    keep.decision = Decision::KeepExisting;
+    let api = api_scope("api.hetzner.cloud");
+    let rules = SecretScope::ApiKeyRules {
+        rules: ["api.hetzner.cloud", "dns.hetzner.com"]
+            .map(|host| agent_secret::SecretRule {
+                host: host.into(),
+                path_prefix: None,
+            })
+            .into(),
+        location: "authorization_bearer".into(),
+    };
+    vec![
+        ("permission-bot", permission(fingerprint, one_bot())),
+        ("permission-keep", permission(fingerprint, keep)),
+        ("permission-secret-until", permission(fingerprint, until)),
+        (
+            "permission-automation-secret",
+            permission(
+                fingerprint,
+                grant_of(vec![secret_row(flow_holder(), "api.hetzner.cloud")]),
+            ),
+        ),
+        ("permission-bundle", permission(fingerprint, bots(39))),
+        (
+            "secret-once",
+            secret(
+                vec![fleet_use_statement(1, &web_call(Some(AGENT)), &api)],
+                "once",
+            ),
+        ),
+        (
+            "secret-hour",
+            secret(
+                vec![use_statement(1, &web_call(Some(AGENT)), &api, "")],
+                "hour",
+            ),
+        ),
+        (
+            "secret-several-hosts",
+            secret(
+                vec![use_statement(1, &web_call(Some(AGENT)), &rules, "")],
+                "permanent",
+            ),
+        ),
+        (
+            "local-sudo",
+            secret(
+                vec![local_statement(1, "sudo-password", &sudo(), true)],
+                "once",
+            ),
+        ),
+        (
+            "local-ssh",
+            secret(
+                vec![local_statement(
+                    1,
+                    "signing:deploy",
+                    &ssh("server.example.org"),
+                    true,
+                )],
+                "once",
+            ),
+        ),
+        (
+            "automation-secret",
+            secret(
+                vec![flow_statement(1, "hetzner", "api.hetzner.cloud", &flow())],
+                "version",
+            ),
+        ),
+        (
+            "automation-sign-in",
+            secret(vec![flow_entry_statement(1, false, true)], "version"),
+        ),
+        (
+            "automation-new-sign-in",
+            secret(vec![flow_entry_statement(1, true, true)], "version"),
+        ),
+        (
+            "automation-three-items",
+            secret(
+                vec![
+                    flow_statement(1, "hetzner", "api.hetzner.cloud", &flow()),
+                    flow_entry_statement(2, false, true),
+                    flow_entry_statement(3, true, true),
+                ],
+                "version",
+            ),
+        ),
+        (
+            "secret-delete",
+            secret_envelope(
+                fingerprint,
+                vec![delete_statement(1, false)],
+                "delete",
+                "none",
+            ),
+        ),
+        (
+            "secret-delete-everywhere",
+            secret_envelope(
+                fingerprint,
+                vec![delete_statement(1, true)],
+                "delete",
+                "none",
+            ),
+        ),
+        (
+            "bot-repository",
+            manifest(fingerprint, &manifest_statement()),
+        ),
+        ("plugin-connect", access(fingerprint, &plugin_statement())),
+        (
+            "plugin-more-access",
+            access(fingerprint, &added_access_statement()),
+        ),
+        ("one-time-action", broker(fingerprint, &broker_statement())),
+        (
+            "recovery-passkey",
+            passkey(fingerprint, MEMBER, "0123456789abcdef"),
+        ),
+    ]
+}

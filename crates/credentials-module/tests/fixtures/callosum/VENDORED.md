@@ -31,6 +31,9 @@ the corresponding test pins.
 | `computers-read-v1.2/cases.json` | `test-vectors/computers-read-v1.2/cases.json` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `21ca1d5db3fc25c2c4baff11847d1292e5941569d5883a5c010677acfee46bac` |
 | `computers-read-v1.2/README.md` | `test-vectors/computers-read-v1.2/README.md` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `2b3f40f10e0d59fa5a98c40b302f69af1be55e9a08e849470dfef8a143c5f0ab` |
 | `computers-read-v1.2/SHA256SUMS` | `test-vectors/computers-read-v1.2/SHA256SUMS` | `computers-read-vectors-v1.2` | `cdc8571b7549dfecc92e03442ac6c09b7c4d3f33` | `804ae0834d2bea969f84ba735b11dac6468d938e6175f6564236add266ff5a0d` |
+| `vault-approval-key/cases.json` | `test-vectors/vault-approval-key-v1/cases.json` | not published yet | recorded 23 December 2026 | `4606935e8d2f5cd3f8c976987925fc4b4b1bf2845d285799d039b59f6cb9a2f9` |
+| `vault-approval-key/README.md` | `test-vectors/vault-approval-key-v1/README.md` | not published yet | recorded 23 December 2026 | `5fd47efd47ca6c2495af4c843429003ce557b0f342062032c08d21ae9f506a7a` |
+| `vault-approval-key/SHA256SUMS` | `test-vectors/vault-approval-key-v1/SHA256SUMS` | not published yet | recorded 23 December 2026 | `24fd89559d42425e2821a054762e0bb7b3365011c4f7a0af12cefda30487ce29` |
 
 The paired-devices fixture's own static key is `8520f009…4e6a`, and its documented
 member id is `fed-computer:300c9c9603b92a4b39ed3958bf924011` (the first 16 bytes of
@@ -49,3 +52,5 @@ send `attested_by` on phone rows.
 
 The paired-devices-v7 fixture is replayed in the same file. Its phone rows also drive
 key registration in `tests/support/phone_key_proofs.rs`.
+
+The vault-approval-key fixture is pinned and replayed in `src/approver_key_tests.rs`.

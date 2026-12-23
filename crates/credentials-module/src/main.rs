@@ -34,6 +34,7 @@ mod admin_surface;
 #[cfg(test)]
 #[path = "../tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
+mod approver_key;
 mod broker_action;
 mod callosum_fleet;
 mod catalog_copy;
@@ -319,6 +320,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("operator.op", "Make a change from the desktop app"),
     ("operator.request", "Ask to approve a plugin's access"),
     ("operator.request_status", "Check a plugin approval"),
+    (approver_key::STATUS, "Show this computer's approval key"),
+    (approver_key::CREATE, "Make this computer's approval key"),
+    (approver_key::SIGN, "Sign an approval after Verify it's you"),
+    (approver_key::DELETE, "Delete this computer's approval key"),
     ("credential.deposit_cookie", "Save a browser session"),
     ("module_secret.put", "Save a module secret"),
     ("module_secret.get", "Read a module secret"),
@@ -1075,6 +1080,7 @@ where
         return serve_roaming_refusal(read_half, &egress.control, roaming, local).await;
     }
     let daemon_control = federation::outbound::RegistrationClaims::new(egress.control.clone());
+    daemon_control.note_capabilities(&ack.subc_capabilities);
     let claims = config
         .registration
         .is_channel()
@@ -1229,6 +1235,11 @@ where
     .ok_or_else(|| ModuleError::Message("fleet guard startup re-evaluation failed".into()))?;
     let _fleet_guard = AbortOnDrop(tokio::spawn(fleet_carrier));
     let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
+        Arc::clone(&surface),
+        Some(outbound.clone()),
+        callosum_fleet::RETRY_INTERVAL,
+    )));
+    let _approver_withdrawals = AbortOnDrop(tokio::spawn(approver_key::run_withdrawals(
         Arc::clone(&surface),
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
@@ -1992,6 +2003,7 @@ async fn handle_frame(
             let mut request = RouteRequest::decode(frame);
             if request.body.as_ref().is_ok_and(|body| {
                 read_surface::confirmed_account_token::is_request(&body.method, &body.params)
+                    || body.method == approver_key::SIGN
             }) {
                 request.confirmed_token = routes.confirmed_tokens().register(request.header);
                 if request.confirmed_token.is_none() {
@@ -2315,6 +2327,7 @@ async fn handle_control_request(
     send(writer, response).await?;
     if callosum_route_up {
         surface.fleet_carrier.revoke_wake.notify_one();
+        surface.approver_key.wake();
     }
     Ok(())
 }
@@ -2389,6 +2402,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
                 | federation::sync_resolve::OP
+                | approver_key::SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2448,6 +2462,7 @@ fn secret_carrier(
 ) -> SecretCarrier {
     if !request.body.as_ref().is_ok_and(|body| {
         callosum_fleet::DesktopKeyOp::parse(&body.method).is_some()
+            || approver_key::Op::parse(&body.method).is_some()
             || matches!(
                 body.method.as_str(),
                 secret_phone::HOME_OP
@@ -2494,6 +2509,17 @@ async fn dispatch_request(
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
+    let approver_op = decoded
+        .body
+        .as_ref()
+        .ok()
+        .and_then(|request| approver_key::Op::parse(&request.method));
+    if let Some(op) = approver_op {
+        let SecretCarrier::Desktop(bind) = &secret_carrier else {
+            return send_route_result(writer, header, uniform_not_found()).await;
+        };
+        return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
+    }
     let method = decoded.body.as_ref().ok();
     if !matches!(&caller, federation::RouteCaller::Principal(_))
         && method.is_some_and(|request| {
@@ -4613,6 +4639,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             },
             ManagementOperation { name: "operator.request".into(), description: Some("Send an approval card for a plugin or for added access.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "operator.request_status".into(), description: Some("Check whether a plugin approval card has been answered.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "approver.key_status".into(), description: Some("Show whether this vault keeps this computer's approval key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "approver.key_create".into(), description: Some("Make an approval key for a computer that has no other safe place for one.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.sign".into(), description: Some("Sign one approval after the person at this computer has confirmed it.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.key_delete".into(), description: Some("Delete the approval key this vault keeps for this computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Save an approved browser session in this vault.".to_string()),
@@ -5551,6 +5581,10 @@ mod tests {
             ("operator.op", "Make a change from the desktop app"),
             ("operator.request", "Ask to approve a plugin's access"),
             ("operator.request_status", "Check a plugin approval"),
+            ("approver.key_status", "Show this computer's approval key"),
+            ("approver.key_create", "Make this computer's approval key"),
+            ("approver.sign", "Sign an approval after Verify it's you"),
+            ("approver.key_delete", "Delete this computer's approval key"),
             ("credential.deposit_cookie", "Save a browser session"),
             ("module_secret.put", "Save a module secret"),
             ("module_secret.get", "Read a module secret"),

@@ -2,7 +2,7 @@
 
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
 use crate::agent_secret::SecretError;
 use crate::audit::{AuditOp, AuditRecord};
 use crate::enrollment::{valid_enrollment_name, RequestedGrant, ENROLLMENT_PENDING_TTL_MS};
-use crate::federation::{valid_member_id, SELF_MEMBER_SETTING};
+use crate::federation::{is_lower_hex_sha256, valid_member_id, SELF_MEMBER_SETTING};
 use crate::gh_manifest::sha256_hex;
 use crate::AdminOpBody;
 
@@ -176,6 +176,74 @@ struct Statement<'a> {
     grants: Vec<StatementGrant<'a>>,
     issued_at_ms: i64,
     expires_at_ms: i64,
+}
+
+/// A statement as an approver reads it back, before the vault signs an approval of it.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccessStatement {
+    v: String,
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    op_sha256: String,
+    kind: String,
+    pub principal: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposed_name: Option<String>,
+    /// The name of the plugin to connect; absent when a connected one gets more access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+    pub grants: Vec<AccessStatementGrant>,
+    issued_at_ms: i64,
+    expires_at_ms: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccessStatementGrant {
+    selector_kind: SelectorKind,
+    pub selector: String,
+    pub operation: GrantOperation,
+}
+
+impl AccessStatement {
+    /// Accept only the bytes that [`AccessTarget::statement`] writes for these members.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let statement: Self = serde_json::from_slice(bytes).ok()?;
+        let shape = match (
+            statement.kind.as_str(),
+            &statement.proposed_name,
+            &statement.final_name,
+        ) {
+            ("enroll", Some(_), Some(name)) => {
+                valid_enrollment_name(name) && statement.principal == format!("enrolled:{name}")
+            }
+            ("grant", None, None) => {
+                statement.display_name.is_none()
+                    && statement.grants.len() == 1
+                    && statement.principal.contains(':')
+            }
+            _ => false,
+        };
+        (shape
+            && statement.v == ACCESS_STATEMENT_VERSION
+            && is_lower_hex_sha256(&statement.op_sha256)
+            && statement.computer.as_deref().is_none_or(valid_member_id)
+            && statement.grants.iter().all(|grant| {
+                matches!(
+                    (grant.selector_kind, grant.operation),
+                    (
+                        SelectorKind::Category | SelectorKind::Exact,
+                        GrantOperation::Read | GrantOperation::List
+                    )
+                )
+            })
+            && canonical_bytes(&statement).is_ok_and(|encoded| encoded == bytes))
+        .then_some(statement)
+    }
 }
 
 impl AccessTarget<'_> {

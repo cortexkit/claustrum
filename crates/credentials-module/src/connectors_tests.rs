@@ -1327,6 +1327,11 @@ mod connectors_contract {
                 | "sync.resolve"
                 | "operator.request"
                 | "operator.request_status"
+                // This computer's Alfonso is admitted by the service's mark, not by a grant.
+                | "approver.key_status"
+                | "approver.key_create"
+                | "approver.sign"
+                | "approver.key_delete"
                 // Read on the same routes as `connectors.list`: names and states only, no grant.
                 | "enrollment.list"
                 | "login.providers"

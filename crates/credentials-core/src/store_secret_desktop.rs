@@ -405,7 +405,7 @@ pub(in crate::store) fn summary(literals: &[&str], labels: &[&str]) -> String {
     result
 }
 
-fn clean_label(label: &str) -> String {
+pub(in crate::store) fn clean_label(label: &str) -> String {
     let cleaned: String = label
         .chars()
         .filter_map(|c| {

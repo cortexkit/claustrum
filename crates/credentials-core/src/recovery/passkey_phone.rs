@@ -24,6 +24,7 @@ use crate::{
 };
 
 const STATEMENT_VERSION: &str = "ck-vault-recovery-passkey-statement/v1";
+const ENVELOPE_VERSION: &[u8] = b"ck-vault-recovery-passkey-envelope/v1";
 const KEM_NAME: &str = "ML-KEM-768";
 const TRANSPORT_INFO: &[u8] = b"claustrum/passkey-phone-transport/v1";
 
@@ -283,17 +284,18 @@ impl Envelope {
         Ok(envelope)
     }
 
+    /// Read an envelope that nobody has signed yet, with every check of the signed one.
+    pub(crate) fn read_unverified(bytes: &[u8], fingerprint: &str) -> Result<Self, SecretError> {
+        Self::parse_for_replay(bytes, fingerprint, ENVELOPE_VERSION)
+    }
+
     /// Verify the signed bytes without checking time: a replay can outlive the issue window.
     pub fn verify_for_replay(
         params: &SealParams,
         public_key: &[u8],
         fingerprint: &str,
     ) -> Result<Self, SecretError> {
-        let envelope = Self::parse_for_replay(
-            &params.envelope,
-            fingerprint,
-            b"ck-vault-recovery-passkey-envelope/v1",
-        )?;
+        let envelope = Self::parse_for_replay(&params.envelope, fingerprint, ENVELOPE_VERSION)?;
         verify_approval_signature(&params.envelope, &params.signature, public_key)?;
         Ok(envelope)
     }

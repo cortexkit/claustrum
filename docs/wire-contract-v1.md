@@ -10255,6 +10255,92 @@ history at commit. A removed key stays in history when re-registered. It counts
 again only once `self_app.fleet_since_ms` is greater than its last-seen value at
 removal; grants issued before the earlier removal still cannot be newly verified.
 
+### This computer's approval key in the vault
+
+Some computers have no safe place for the desktop app's own approval key: Linux
+without a keyring, or Windows without Windows Hello. On those, the vault makes a
+P-256 key, keeps it, and signs approvals with it, each time after a person has
+confirmed "Verify it's you" at this computer. The admission is that of the
+desktop fleet key above: a direct, unscoped route stamped
+`operator_app: "alfonso-desktop"`. Every other route receives the uniform
+`not_found` before parameter decoding.
+
+| Method | Parameters | Successful reply |
+|---|---|---|
+| `approver.key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
+| `approver.key_create` | `{}` | `{state:"held", public_key_b64url}` |
+| `approver.sign` | `{input_b64url, statements_b64url, payload_b64url?}` | `{signature_b64url}` |
+| `approver.key_delete` | `{}` | `{state:"none"}` |
+
+Missing, mistyped or unknown fields, base64 that isn't strict unpadded base64url,
+and fewer than 1 or more than 16 statements give an `invalid_params` frame.
+
+**Making the key.** `approver.key_create` makes the key unless the vault has one,
+registers its public half with Connected Devices
+(`callosum.vault_approval_key_register`), and proves and stores it as this
+computer's desktop fleet key, as `fleet.desktop_key_register` does. It answers
+only after all of that, and asks nobody: the first signature asks. It registers
+at every call, which repairs a try that broke off, and never makes a second key.
+`approver.key_status` says `held` only while the vault can use the key and lists
+it as this computer's key. If Connected Devices lists another key, the vault
+stops listing its own and leaves the other one alone. The public key is the
+65-byte uncompressed SEC1 point.
+
+**Signing.** The signature is DER-encoded ECDSA over SHA-256 of `input`, the exact
+bytes the desktop app would sign with a key of its own. The vault reads `input`
+and the documents it names, writes the question from them, and signs those bytes
+once after the answer. It accepts:
+
+| `input` | `statements_b64url` | `payload_b64url` |
+|---|---|---|
+| The `cortexkit_fleet_records` signing input of a `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | the grant payload; required |
+| `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent |
+| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-broker-action-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent |
+
+Everything else is `text_not_signable`, before anybody is asked: an unknown kind,
+version or member, another key's fingerprint, a digest or request id that doesn't
+match, a statement of another kind of envelope, a statement the vault's own
+encoder wouldn't write byte for byte, a grant end that isn't the one the chosen
+duration means, an issue time more than two minutes ahead of this computer's
+clock, and a name that can't be shown as it is. `fleet-revoke/v1`,
+`fleet-setting/v1` and `ck-config-consent-local/v1` are not signable.
+
+**The question** is one line of at most 200 characters. It names who is allowed
+what, where and for how long. A long name is cut in the middle and carries a code
+of the whole name. For several permissions or requests it names the first one and
+the number.
+
+**The answer.** The question goes to the CortexKit service with
+`"answer_at":"this_computer"`, so no phone and no other computer can answer it,
+and only if the service announced `operator-confirm-answer-at/v1`. The vault signs
+only on a reply with `outcome:"confirmed"`, `answered_at:"this_computer"` and
+`interactive:true`. Cancelling the call or closing its route withdraws the
+question, and nothing is signed. Each answer allows one signature.
+
+**Deleting.** `approver.key_delete` destroys the key at once, without a question,
+and withdraws it from Connected Devices (`callosum.vault_approval_key_remove`).
+While Connected Devices can't take the withdrawal, the vault repeats it by itself.
+
+| Code | Class | When |
+|---|---|---|
+| `approver_key_missing` | permanent | Signing without a registered key |
+| `text_not_signable` | permanent | See above |
+| `operator_declined` | permanent | The person said no, or said no a moment ago |
+| `account_password_missing` | permanent | The person's account on this computer has no password, so "Verify it's you" can't check anything |
+| `operator_presence_unavailable` | transient | No answer by a person at this computer |
+| `approver_registration_refused` | permanent | Connected Devices refused the key; `detail.fingerprint` names the key it lists instead, if that is why |
+| `approver_registration_unavailable` | transient | Connected Devices can't be reached or isn't ready |
+| `store_error` | transient | The vault's store failed; nothing was signed |
+
+The key lives in a table of its own, sealed under the master key. It isn't a
+credential: no list, grant, handle, sync, transfer or export knows it, and
+`credential.sign` refuses it. A master-key rotation reseals it. A restore from a
+backup always drops it. Each creation, signature and deletion writes one audit
+row; a signature's row holds the SHA-256 of `input`.
+
+Producer samples:
+[`approver-key-v1`](../crates/credentials-module/tests/fixtures/approver-key-v1/).
+
 ### Fleet record guard (`fleet-guard/v1`)
 
 The vault declares `role_declarations["fleet-guard/v1"]` as

@@ -18,7 +18,7 @@ use crate::{
 
 mod keybook;
 mod lifecycle;
-pub(crate) use lifecycle::{Carrier, Ticket, RETRY_INTERVAL};
+pub(crate) use lifecycle::{Callosum, Carrier, Ticket, RETRY_INTERVAL};
 
 #[cfg(test)]
 mod tests;

@@ -2238,6 +2238,9 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_register` | The trusted local desktop registers its proven fleet key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_replace` | The trusted local desktop replaces its fleet key after proving the new key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
+| `approver_key_create` | The trusted local desktop had the vault make this computer's approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
+| `approver_key_sign` | The vault signed one approval text after the person answered "Verify it's you" at this computer; no target, payload hash is the SHA-256 of the signed bytes. |
+| `approver_key_delete` | The trusted local desktop had the vault destroy its approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
 | `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Repeating the stored setting writes no audit row. |

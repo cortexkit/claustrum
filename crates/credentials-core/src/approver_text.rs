@@ -1,0 +1,1042 @@
+//! Reads an approval text completely and writes the question a person answers before the
+//! vault signs it.
+//!
+//! The caller claims nothing: everything in the question comes from the signed bytes and
+//! from the documents whose digests they hold. A statement is accepted only if the vault's
+//! own encoder writes the same bytes from what was read, so an unknown version or member is
+//! refused instead of being signed unseen.
+
+use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
+use cingulate_grant::{
+    Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
+    SecretKind, Subject, SubjectKind,
+};
+use cortexkit_fleet_records::{signing_input, Computers, Record, Signer};
+use serde_json::{json, Value};
+
+use crate::{
+    agent_policy::github_vocabulary::{GithubActionSupport, DEFAULT_GITHUB_VOCABULARY},
+    agent_secret::{
+        self, ApprovalEnvelope, AskingScope, FlowCredentialSelector, FlowIdentity, LocalUse,
+        SecretScope, SecretSender, SecretUse, UseTarget, MAX_SECRET_JSON_INTEGER,
+        SECRET_ISSUE_SKEW_LIMIT_MS,
+    },
+    broker_action::{
+        check_statement, valid_ulid, BrokerActionEnvelope, FieldValue,
+        BROKER_ACTION_ENVELOPE_VERSION,
+    },
+    federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
+    gh_manifest::{ManifestBindingEnvelope, ManifestBindingStatement, MANIFEST_BINDING_STATEMENT_V1},
+    recovery::passkey_phone,
+    store::{
+        access_approval::parse_desktop_access_envelope,
+        access_request::AccessStatement,
+        federation_store, sha256_hex_of_bytes,
+        store_agent_secrets::desktop::{clean_label, MAX_OPERATOR_SUMMARY_SCALARS},
+        valid_sync_items, EncryptedStore, StoreOpError, SyncResolveCandidate,
+    },
+};
+
+/// A text the vault doesn't sign: an unknown kind, a digest or fingerprint that doesn't
+/// match, or something in it that the vault can't read or can't show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextNotSignable;
+
+type Read<T> = Result<T, TextNotSignable>;
+
+fn need(ok: bool) -> Read<()> {
+    ok.then_some(()).ok_or(TextNotSignable)
+}
+
+/// The exact bytes to sign and the question that describes them. Only this module makes
+/// one, and signing consumes it.
+pub struct SignableText {
+    input: Vec<u8>,
+    question: String,
+    key_fingerprint: String,
+}
+
+impl std::fmt::Debug for SignableText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignableText { .. }")
+    }
+}
+
+impl SignableText {
+    pub fn question(&self) -> &str {
+        &self.question
+    }
+
+    pub(super) fn input(&self) -> &[u8] {
+        &self.input
+    }
+
+    pub(super) fn key_fingerprint(&self) -> &str {
+        &self.key_fingerprint
+    }
+}
+
+/// What the vault knows without the text: whose key signs, and what to call things.
+struct Known<'a> {
+    fingerprint: &'a str,
+    machine: &'a str,
+    member: Option<String>,
+    now_ms: u64,
+    bot_name: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl EncryptedStore {
+    /// Read `input` for the key with `fingerprint`. `statements` and `payload` are the
+    /// documents that `input` names only by digest.
+    pub fn read_approver_text(
+        &self,
+        machine: &str,
+        fingerprint: &str,
+        input: Vec<u8>,
+        statements: &[Vec<u8>],
+        payload: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<Read<SignableText>, StoreOpError> {
+        let member = self
+            .store
+            .with_conn(|conn| federation_store::read_setting(conn, SELF_MEMBER_SETTING))
+            .map_err(StoreOpError::from)?;
+        let known = Known {
+            fingerprint,
+            machine,
+            member,
+            now_ms,
+            bot_name: &|app_id| self.bot_name(app_id).ok().flatten(),
+        };
+        Ok(
+            read_question(&known, &input, statements, payload).map(|question| SignableText {
+                input,
+                question,
+                key_fingerprint: fingerprint.to_owned(),
+            }),
+        )
+    }
+}
+
+fn read_question(
+    known: &Known<'_>,
+    input: &[u8],
+    statements: &[Vec<u8>],
+    payload: Option<&[u8]>,
+) -> Read<String> {
+    let head: Value = serde_json::from_slice(input).map_err(|_| TextNotSignable)?;
+    if head.get("kind").and_then(Value::as_str) == Some("fleet-signature/v1") {
+        let ([record], Some(payload)) = (statements, payload) else {
+            return Err(TextNotSignable);
+        };
+        return permission_record(known, input, record, payload);
+    }
+    need(payload.is_none())?;
+    let one = || match statements {
+        [statement] => Ok(statement.as_slice()),
+        _ => Err(TextNotSignable),
+    };
+    // Each branch hands the tag it matched to the reader that also verifies this envelope.
+    match head.get("v").and_then(Value::as_str) {
+        Some("ck-secret-use-envelope/v1") => secret_envelope(known, input, statements),
+        Some("ck-manifest-binding-envelope/v1") => manifest_envelope(known, input, one()?),
+        Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
+        Some("ck-broker-action-envelope/v1") => broker_envelope(known, input, one()?),
+        Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
+        _ => Err(TextNotSignable),
+    }
+}
+
+/// The other computers refuse a text issued later than their clock. Signing one would store
+/// up an approval for later, while the question speaks of now.
+fn not_from_the_future(known: &Known<'_>, issued_at_ms: u64) -> Read<()> {
+    need(issued_at_ms <= known.now_ms.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS as u64))
+}
+
+// ---- the question --------------------------------------------------------------------
+
+/// One piece of the question.
+enum Part {
+    Words(String),
+    /// Something the approval is about. It must be readable as it is. A cut name carries a
+    /// short code of the whole name, so two names never give the same question.
+    Name(String),
+    /// More about what is allowed. It gives way first when the line is full.
+    Detail(String),
+}
+
+use Part::{Detail, Name, Words};
+
+fn words(text: impl Into<String>) -> Part {
+    Words(text.into())
+}
+
+fn name(text: impl Into<String>) -> Part {
+    Name(text.into())
+}
+
+const CUT_CODE_CHARS: usize = 6;
+/// Below this a cut name says too little to be a question about it.
+const MIN_CUT_NAME: usize = 16;
+const MIN_DETAIL: usize = 24;
+
+fn compose(parts: Vec<Part>) -> Read<String> {
+    let mut left = MAX_OPERATOR_SUMMARY_SCALARS;
+    let mut names = Vec::new();
+    let mut detail_length = 0;
+    for (index, part) in parts.iter().enumerate() {
+        match part {
+            Words(text) => {
+                left = left
+                    .checked_sub(text.chars().count())
+                    .ok_or(TextNotSignable)?;
+            }
+            Name(text) => {
+                need(clean_label(text) == *text)?;
+                names.push((text.chars().count(), index));
+            }
+            Detail(text) => detail_length = clean_label(text).chars().count(),
+        }
+    }
+    let kept_for_detail = detail_length.min(MIN_DETAIL);
+    let mut name_budget = left.checked_sub(kept_for_detail).ok_or(TextNotSignable)?;
+    // Short names first: they leave their unused share to the long ones.
+    names.sort_unstable();
+    let mut allowed = vec![0; parts.len()];
+    for (position, &(length, index)) in names.iter().enumerate() {
+        let share = length.min(name_budget / (names.len() - position));
+        need(share == length || share >= MIN_CUT_NAME)?;
+        name_budget -= share;
+        allowed[index] = share;
+    }
+    let detail_budget = name_budget + kept_for_detail;
+    let mut question = String::new();
+    for (part, allowed) in parts.into_iter().zip(allowed) {
+        match part {
+            Words(text) => question.push_str(&text),
+            Name(text) => question.push_str(&cut_name(&text, allowed)),
+            Detail(text) => {
+                let text = clean_label(&text);
+                if text.chars().count() <= detail_budget {
+                    question.push_str(&text);
+                } else {
+                    question.extend(text.chars().take(detail_budget - 1));
+                    question.push('…');
+                }
+            }
+        }
+    }
+    Ok(question)
+}
+
+fn cut_name(text: &str, allowed: usize) -> String {
+    let length = text.chars().count();
+    if length <= allowed {
+        return text.to_owned();
+    }
+    let kept = allowed - CUT_CODE_CHARS - 2;
+    let tail = kept / 2;
+    let head: String = text.chars().take(kept - tail).collect();
+    let end: String = text.chars().skip(length - tail).collect();
+    let code = sha256_hex_of_bytes(text.as_bytes());
+    format!("{head}…{}…{end}", &code[..CUT_CODE_CHARS])
+}
+
+/// A question about several things names the first one and the number.
+fn with_number(mut first: Vec<Part>, count: usize, noun: &str) -> Vec<Part> {
+    if count > 1 {
+        first.push(words(format!(
+            ", and {} more. {count} {noun}, listed in Alfonso.",
+            count - 1
+        )));
+    } else {
+        first.push(words("."));
+    }
+    first
+}
+
+fn duration_words(duration: &str) -> Read<&'static str> {
+    Ok(match duration {
+        "once" => " once",
+        "hour" => " for an hour",
+        "session" => " for a day",
+        "permanent" => " until you remove it",
+        _ => return Err(TextNotSignable),
+    })
+}
+
+fn until(expires_at_ms: Option<i64>) -> Read<String> {
+    let Some(at) = expires_at_ms else {
+        return Ok(" until you remove it".into());
+    };
+    let at = chrono::DateTime::from_timestamp_millis(at).ok_or(TextNotSignable)?;
+    Ok(format!(" until {} UTC", at.format("%-d %b %Y %H:%M")))
+}
+
+/// The start of a computer's id, as the approval cards show it.
+fn short_computer(id: &str) -> &str {
+    let id = id.strip_prefix(MEMBER_ID_PREFIX).unwrap_or(id);
+    id.get(..8).unwrap_or(id)
+}
+
+fn place(known: &Known<'_>, member: &str) -> Vec<Part> {
+    if known.member.as_deref() == Some(member) {
+        Vec::new()
+    } else {
+        vec![
+            words(" on the computer "),
+            name(short_computer(member).to_owned()),
+        ]
+    }
+}
+
+// ---- permission records --------------------------------------------------------------
+
+fn permission_record(
+    known: &Known<'_>,
+    input: &[u8],
+    record: &[u8],
+    payload: &[u8],
+) -> Read<String> {
+    let record = Record::decode(record).map_err(|_| TextNotSignable)?;
+    let signer = Signer::Device {
+        fingerprint: known.fingerprint.to_owned(),
+    };
+    need(signing_input(&record, &signer) == input)?;
+    let Record::Grant(grant) = record else {
+        return Err(TextNotSignable);
+    };
+    let Computers::Listed(computers) = &grant.computers else {
+        return Err(TextNotSignable);
+    };
+    not_from_the_future(known, grant.issued_at_ms)?;
+    let payload = GrantPayload::decode(
+        payload,
+        RecordFacts {
+            id: &grant.id,
+            computers,
+            payload_digest: &grant.payload_digest,
+            issued_at_ms: grant.issued_at_ms as i64,
+        },
+    )
+    .map_err(|_| TextNotSignable)?;
+    need(payload.issuer() == grant.issuer)?;
+    let rows = payload.rows();
+    let first = rows.first().ok_or(TextNotSignable)?;
+    if payload.issuer() == crate::contract::MODULE_ID {
+        need(rows.iter().all(github_labels_are_true))?;
+    }
+    let single = rows.len() == 1;
+
+    let holder = holder_parts(first.holder());
+    let subject = subject_parts(known, first.subject())?;
+    let mut parts = match payload.decision() {
+        Decision::Use => vec![words("Allow ")],
+        Decision::Install | Decision::InstallAndUse => vec![words("Install ")],
+        Decision::KeepExisting => vec![words("Let ")],
+    };
+    match payload.decision() {
+        Decision::Use => {
+            parts.extend(holder);
+            parts.push(words(" to use "));
+            parts.extend(subject);
+        }
+        Decision::KeepExisting => {
+            parts.extend(holder);
+            parts.push(words(" keep using "));
+            parts.extend(subject);
+        }
+        Decision::Install => {
+            parts.extend(subject);
+            parts.push(words(" for "));
+            parts.extend(holder);
+        }
+        Decision::InstallAndUse => {
+            parts.extend(subject);
+            parts.push(words(" and allow "));
+            parts.extend(holder);
+            parts.push(words(" to use it"));
+        }
+    }
+    parts.extend(first.resource().into_iter().flat_map(resource_parts));
+    match computers.as_slice() {
+        [own] if own == known.machine => {}
+        [other] => {
+            parts.push(words(" on the computer "));
+            parts.push(name(short_computer(other).to_owned()));
+        }
+        all => parts.push(words(format!(" on {} computers", all.len()))),
+    }
+    parts.push(words(until(payload.expires_at_ms())?));
+    let mut parts = with_number(parts, rows.len(), "permissions");
+    if single && first.subject().kind != SubjectKind::Secret {
+        let labels: Vec<_> = first
+            .groups()
+            .iter()
+            .map(|group| group.label.as_str())
+            .chain(first.actions().iter().map(|action| action.label.as_str()))
+            .collect();
+        parts.push(words(" Allowed: "));
+        parts.push(Detail(labels.join(", ")));
+    }
+    compose(parts)
+}
+
+/// This vault enforces its own GitHub permissions by digest. A label that says something
+/// else than the digest would put a false line in the question.
+fn github_labels_are_true(row: &Row) -> bool {
+    let vocabulary = &DEFAULT_GITHUB_VOCABULARY;
+    row.subject().kind != SubjectKind::Bot
+        || (row.actions().iter().all(|action| {
+            vocabulary.check_display(
+                &action.id,
+                &action.definition_digest,
+                &action.label,
+                action.effect.as_str(),
+            ) != GithubActionSupport::DisplayMismatch
+        }) && row.groups().iter().all(|group| {
+            vocabulary.check_group_display(
+                &group.id,
+                &group.digest,
+                &group.label,
+                group.effect.as_str(),
+            ) != GithubActionSupport::DisplayMismatch
+        }))
+}
+
+fn holder_parts(holder: &Holder) -> Vec<Part> {
+    match holder {
+        Holder::Agent { agent_id, workers } => {
+            let mut parts = vec![words("Fonso "), name(agent_id)];
+            if *workers == Some(true) {
+                parts.push(words(" and its workers"));
+            }
+            parts
+        }
+        Holder::Project { project_root } => vec![words("the project "), name(project_root)],
+        Holder::Package { name: package } => vec![words("the plugin "), name(package)],
+        Holder::Computer => vec![words("everything on the computer")],
+        Holder::Flow {
+            flow_id, version, ..
+        } => flow_parts(flow_id, *version),
+    }
+}
+
+fn flow_parts(flow_id: &str, version: impl std::fmt::Display) -> Vec<Part> {
+    vec![
+        words("the automation "),
+        name(flow_id),
+        words(format!(" (version {version})")),
+    ]
+}
+
+fn subject_parts(known: &Known<'_>, subject: &Subject) -> Read<Vec<Part>> {
+    let id = subject.id.as_str();
+    let mut parts = match subject.kind {
+        SubjectKind::Bot => {
+            let slug = id
+                .strip_prefix("github_app:")
+                .and_then(|app| (known.bot_name)(app));
+            vec![words("the bot "), name(slug.as_deref().unwrap_or(id))]
+        }
+        SubjectKind::Connection => vec![words("the connection "), name(id)],
+        SubjectKind::Package => vec![words("the plugin "), name(id)],
+        SubjectKind::Ability => vec![words("the ability "), name(id)],
+        SubjectKind::Credential => vec![words("the sign-in "), name(id)],
+        SubjectKind::Secret => vec![words("the secret "), name(id)],
+    };
+    if let Some(destination) = &subject.destination {
+        parts.extend(destination_parts(destination)?);
+    }
+    Ok(parts)
+}
+
+fn destination_parts(destination: &SecretDestination) -> Read<Vec<Part>> {
+    let kind = destination.kind.as_str();
+    if destination.kind == SecretKind::LocalProgram {
+        let users: Option<Vec<_>> = destination.r#use["targets"]
+            .as_array()
+            .and_then(|targets| targets.iter().map(|t| t["user"].as_str()).collect());
+        let users = users.ok_or(TextNotSignable)?;
+        return Ok(vec![words(" with sudo as "), name(users.join(", "))]);
+    }
+    let scope = scope_from_use(kind, &destination.r#use).ok_or(TextNotSignable)?;
+    Ok(vec![words(" for "), name(targets(&scope))])
+}
+
+fn resource_parts(resource: &Resource) -> Vec<Part> {
+    let key = resource.key.as_str();
+    match resource.kind {
+        ResourceKind::Repository => {
+            vec![
+                words(" in "),
+                name(key.strip_prefix("github:").unwrap_or(key)),
+            ]
+        }
+        ResourceKind::Account => vec![words(" with the account "), name(key)],
+        ResourceKind::MailDomain => vec![words(" for mail to "), name(key)],
+        ResourceKind::Host => vec![words(" for "), name(key)],
+        ResourceKind::Folder => vec![words(" in the folder "), name(key)],
+        ResourceKind::Target => vec![words(" for the target "), name(key)],
+    }
+}
+
+// ---- saved secrets, local programs, automations and deletes ----------------------------
+
+/// A statement of a `ck-secret-use-envelope/v1` item.
+struct SecretStatement {
+    request_id: String,
+    expires_at_ms: i64,
+    /// The durations the card offered; empty for a delete.
+    durations: Vec<String>,
+    /// What comes before and after the words for the duration.
+    asks: Vec<Part>,
+    place: Vec<Part>,
+}
+
+fn secret_envelope(known: &Known<'_>, input: &[u8], statements: &[Vec<u8>]) -> Read<String> {
+    let envelope = ApprovalEnvelope::parse_canonical(input, known.fingerprint)
+        .map_err(|_| TextNotSignable)?;
+    not_from_the_future(known, envelope.issued_at_ms)?;
+    need(statements.len() == envelope.items.len())?;
+    let delete = envelope.decision == "delete";
+    let mut first = None;
+    for (item, bytes) in envelope.items.iter().zip(statements) {
+        need(sha256_hex_of_bytes(bytes) == item.statement_sha256)?;
+        let statement = secret_statement(known, bytes)?;
+        need(statement.request_id == item.request_id)?;
+        need(statement.durations.is_empty() == delete)?;
+        // The vault accepts an answer only with exactly this end, so any other one would
+        // make the words for the duration false.
+        let ends = match envelope.duration.as_str() {
+            "none" if delete => Some(statement.expires_at_ms as u64),
+            duration if statement.durations.iter().any(|d| d == duration) => match duration {
+                "once" => envelope.issued_at_ms.checked_add(600_000),
+                "hour" => envelope.issued_at_ms.checked_add(3_600_000),
+                "session" => envelope.issued_at_ms.checked_add(86_400_000),
+                "permanent" | "version" => Some(0),
+                _ => None,
+            },
+            _ => None,
+        };
+        need(ends == Some(envelope.grant_expires_at_ms))?;
+        first.get_or_insert(statement);
+    }
+    let first = first.ok_or(TextNotSignable)?;
+    let mut parts = first.asks;
+    // An automation's approval ends with its version, which its name already says.
+    if !delete && envelope.duration != "version" {
+        parts.push(words(duration_words(&envelope.duration)?));
+    }
+    parts.extend(first.place);
+    compose(with_number(parts, statements.len(), "requests"))
+}
+
+fn secret_statement(known: &Known<'_>, bytes: &[u8]) -> Read<SecretStatement> {
+    let statement: Value = serde_json::from_slice(bytes).map_err(|_| TextNotSignable)?;
+    let (rebuilt, asks) = rebuild_secret_statement(&statement).ok_or(TextNotSignable)?;
+    // Also refuses duplicate members, which the parser would drop.
+    need(rebuilt == bytes)?;
+    let text = |key: &str| statement[key].as_str().ok_or(TextNotSignable);
+    let (request_id, member) = (text("request_id")?, text("member_id")?);
+    let expires_at_ms = statement["request_expires_at_ms"]
+        .as_i64()
+        .filter(|at| (0..=MAX_SECRET_JSON_INTEGER as i64).contains(at))
+        .ok_or(TextNotSignable)?;
+    need(valid_ulid(request_id) && valid_member_id(member))?;
+    let mut place = place(known, member);
+    if let Some(asker) = statement.get("asking_member_id") {
+        let asker = asker.as_str().ok_or(TextNotSignable)?;
+        need(valid_member_id(asker))?;
+        place.push(words(", asked from the computer "));
+        place.push(name(short_computer(asker).to_owned()));
+    }
+    let durations = match statement.get("durations") {
+        Some(list) => serde_json::from_value(list.clone()).map_err(|_| TextNotSignable)?,
+        None => Vec::new(),
+    };
+    Ok(SecretStatement {
+        request_id: request_id.to_owned(),
+        expires_at_ms,
+        durations,
+        asks,
+        place,
+    })
+}
+
+/// The bytes the vault's own encoder writes for this statement, and what it asks.
+fn rebuild_secret_statement(statement: &Value) -> Option<(Vec<u8>, Vec<Part>)> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let id = statement["request_id"].as_str()?;
+    let member = statement["member_id"].as_str()?;
+    let expiry = statement["request_expires_at_ms"].as_i64()?;
+    let asker = match statement.get("asking_member_id") {
+        None => "",
+        Some(asker) => asker.as_str().filter(|asker| !asker.is_empty())?,
+    };
+    let secret = &statement["secret"];
+    let mut rebuilt;
+    let asks;
+    match statement["v"].as_str()? {
+        "ck-secret-use-statement/v1"
+        | agent_secret::USE_STATEMENT_V2
+        | agent_secret::USE_STATEMENT_V3
+        | agent_secret::USE_STATEMENT_FLEET => {
+            let secret_name = secret["name"].as_str()?;
+            agent_secret::validate_name(secret_name).ok()?;
+            let incarnation = secret["incarnation"].as_str()?;
+            let scope = scope_from_use(secret["kind"].as_str()?, &statement["use"])?;
+            let call = asking_call(statement, secret_name, None)?;
+            rebuilt = if statement["v"] == agent_secret::USE_STATEMENT_FLEET {
+                agent_secret::fleet_approval_statement(
+                    id, member, incarnation, &call, &scope, expiry,
+                )
+                .ok()?
+            } else {
+                agent_secret::approval_statement_for_asker(
+                    id, member, incarnation, &call, &scope, expiry, asker,
+                )
+            };
+            let mut parts = vec![words("Allow ")];
+            parts.extend(asker_parts(&call)?);
+            parts.extend([
+                words(" to use the secret "),
+                name(secret_name),
+                words(" for "),
+                name(targets(&scope)),
+            ]);
+            asks = parts;
+        }
+        agent_secret::LOCAL_USE_STATEMENT | agent_secret::LOCAL_USE_STATEMENT_FLEET => {
+            let mut members = serde_json::Map::new();
+            for key in [
+                "program", "use", "target", "command", "workdir", "purpose", "expects", "undoable",
+            ] {
+                if let Some(value) = statement.get(key) {
+                    members.insert(key.to_owned(), value.clone());
+                }
+            }
+            let local = LocalUse::from_value(&Value::Object(members)).ok()?;
+            let key = &statement["key"];
+            let (subject, incarnation, fingerprint) = if local.is_ssh() {
+                (
+                    text(&key["credential_id"])?,
+                    text(&key["incarnation"])?,
+                    Some(text(&key["fingerprint"])?),
+                )
+            } else {
+                let subject = text(&secret["name"])?;
+                agent_secret::validate_name(&subject).ok()?;
+                (subject, text(&secret["incarnation"])?, None)
+            };
+            let call = asking_call(statement, &subject, Some(&local))?;
+            let build = if statement["v"] == agent_secret::LOCAL_USE_STATEMENT_FLEET {
+                agent_secret::fleet_local_approval_statement(
+                    id,
+                    member,
+                    &incarnation,
+                    &call,
+                    &local,
+                    fingerprint.as_deref(),
+                    expiry,
+                )
+            } else {
+                agent_secret::local_approval_statement(
+                    id,
+                    member,
+                    &incarnation,
+                    &call,
+                    &local,
+                    fingerprint.as_deref(),
+                    expiry,
+                    asker,
+                )
+            };
+            rebuilt = build.ok()?;
+            let mut parts = vec![words("Allow ")];
+            parts.extend(asker_parts(&call)?);
+            if local.is_ssh() {
+                let target = &statement["target"];
+                let (host, port) = (target["host"].as_str()?, target["port"].as_u64()?);
+                parts.extend([
+                    words(" to sign in to "),
+                    name(format!("{}@{host}", local.user())),
+                    words(format!(" port {port} with the SSH key ")),
+                    name(subject),
+                ]);
+            } else {
+                parts.extend([
+                    words(" to run "),
+                    name(statement["command"].as_str()?),
+                    words(" with sudo as "),
+                    name(local.user()),
+                ]);
+            }
+            asks = parts;
+        }
+        "ck-secret-flow-statement/v1"
+        | agent_secret::FLOW_STATEMENT_V2
+        | agent_secret::FLOW_STATEMENT_V3 => {
+            let secret_name = secret["name"].as_str()?;
+            agent_secret::validate_name(secret_name).ok()?;
+            let flow: FlowIdentity = serde_json::from_value(statement["flow"].clone()).ok()?;
+            let (methods, plain_use) = split_methods(&statement["use"])?;
+            let scope = scope_from_use(secret["kind"].as_str()?, &plain_use)?;
+            rebuilt = agent_secret::flow_approval_statement_for_asker(
+                id,
+                member,
+                secret["incarnation"].as_str()?,
+                secret_name,
+                &flow,
+                &scope,
+                methods.as_deref(),
+                expiry,
+                asker,
+            )
+            .ok()?;
+            let mut parts = vec![words("Allow ")];
+            parts.extend(flow_parts(&flow.flow_id, flow.version));
+            parts.extend([
+                words(" to use the secret "),
+                name(secret_name),
+                words(" for "),
+                name(targets(&scope)),
+            ]);
+            asks = parts;
+        }
+        tag @ ("ck-secret-flow-credential-statement/v1"
+        | "ck-secret-flow-credential-statement/v2"
+        | "ck-secret-flow-connect-statement/v1"
+        | "ck-secret-flow-connect-statement/v2") => {
+            let fleet = tag.ends_with("/v2");
+            let flow: FlowIdentity = serde_json::from_value(statement["flow"].clone()).ok()?;
+            let target = &statement["use"];
+            let methods: Vec<String> = serde_json::from_value(target["methods"].clone()).ok()?;
+            let (host, path_prefix) = (target["host"].as_str()?, target["path_prefix"].as_str()?);
+            let (subject, selector, called) =
+                if let Some(credential) = statement.get("credential") {
+                    let id = credential["id"].as_str()?;
+                    let selector = FlowCredentialSelector::Credential {
+                        id,
+                        incarnation: credential["incarnation"].as_str()?,
+                        fleet,
+                    };
+                    (
+                        credential,
+                        selector,
+                        vec![words(" to use the sign-in "), name(id)],
+                    )
+                } else {
+                    let connect = statement.get("connect")?;
+                    let provider = connect["provider"].as_str()?;
+                    let selector = FlowCredentialSelector::Connect {
+                        provider,
+                        connect_ref: connect["connect_ref"].as_str()?,
+                        fleet,
+                    };
+                    (
+                        connect,
+                        selector,
+                        vec![
+                            words(" to use the new sign-in for "),
+                            name(provider),
+                        ],
+                    )
+                };
+            let bytes = agent_secret::credential_flow_approval_statement(
+                id,
+                member,
+                &flow,
+                subject["name"].as_str()?,
+                selector,
+                agent_secret::CredentialFlowUse {
+                    host,
+                    location: target["location"].as_str()?,
+                    methods: &methods,
+                    path_prefix,
+                },
+                expiry,
+            )
+            .ok()?;
+            let mut parts = vec![words("Allow ")];
+            parts.extend(flow_parts(&flow.flow_id, flow.version));
+            parts.extend(called);
+            parts.extend([words(" at "), name(format!("{host}{path_prefix}"))]);
+            return Some((bytes, parts));
+        }
+        tag @ ("ck-secret-delete-statement/v1" | agent_secret::SYNC_DELETE_STATEMENT_TAG) => {
+            let (secret_name, kind) = (secret["name"].as_str()?, secret["kind"].as_str()?);
+            agent_secret::validate_name(secret_name).ok()?;
+            if !matches!(kind, "agent_api_key" | "site_login" | "local_program") {
+                return None;
+            }
+            rebuilt = agent_secret::delete_statement(
+                id,
+                member,
+                secret_name,
+                kind,
+                secret["incarnation"].as_str()?,
+                expiry,
+            );
+            let everywhere = tag == agent_secret::SYNC_DELETE_STATEMENT_TAG;
+            if everywhere {
+                let items: Vec<SyncResolveCandidate> =
+                    serde_json::from_value(statement["items"].clone()).ok()?;
+                if !valid_sync_items(&items) {
+                    return None;
+                }
+                rebuilt["v"] = json!(tag);
+                rebuilt["items"] = json!(items);
+                rebuilt["all_computers"] = json!(true);
+            }
+            asks = vec![
+                words("Delete the secret "),
+                name(secret_name),
+                words(if everywhere {
+                    " on all your computers"
+                } else {
+                    ""
+                }),
+            ];
+        }
+        _ => return None,
+    }
+    rebuilt.sort_all_objects();
+    Some((serde_json::to_vec(&rebuilt).ok()?, asks))
+}
+
+/// The scope a statement's `use` object describes, checked as a stored scope is.
+fn scope_from_use(kind: &str, fields: &Value) -> Option<SecretScope> {
+    let text = |key: &str| fields.get(key).and_then(Value::as_str);
+    let list = |key: &str| fields.get(key).map(Value::to_string);
+    SecretScope::from_columns(
+        kind,
+        text("host"),
+        text("path_prefix").filter(|prefix| !prefix.is_empty()),
+        text("location"),
+        text("origin"),
+        list("rules").or_else(|| list("origins")).as_deref(),
+    )
+    .ok()
+}
+
+fn split_methods(fields: &Value) -> Option<(Option<Vec<String>>, Value)> {
+    let mut plain = fields.clone();
+    let methods = plain.as_object_mut()?.remove("methods");
+    let methods = methods
+        .map(serde_json::from_value)
+        .transpose()
+        .ok()?;
+    Some((methods, plain))
+}
+
+fn targets(scope: &SecretScope) -> String {
+    let at = |host: &str, prefix: Option<&str>| format!("{host}{}", prefix.unwrap_or(""));
+    match scope {
+        SecretScope::ApiKey {
+            host, path_prefix, ..
+        } => at(host, path_prefix.as_deref()),
+        SecretScope::ApiKeyRules { rules, .. } => rules
+            .iter()
+            .map(|rule| at(&rule.host, rule.path_prefix.as_deref()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        SecretScope::SiteLogin { origin } => origin.clone(),
+        SecretScope::SiteLoginOrigins { origins } => origins.join(", "),
+        SecretScope::LocalProgram { .. } => "sudo".into(),
+    }
+}
+
+/// The call a statement was written for. The encoder reads only the signed members, so the
+/// sender and an API target's details can hold any value.
+fn asking_call(statement: &Value, subject: &str, local: Option<&LocalUse>) -> Option<SecretUse> {
+    let scope = &statement["scope"];
+    let agent_id = match statement.get("agent_id")? {
+        Value::Null => None,
+        agent => Some(agent.as_str()?.to_owned()),
+    };
+    Some(SecretUse {
+        name: subject.to_owned(),
+        sender: SecretSender::Aft,
+        scope: AskingScope {
+            owner: scope["owner"].as_str()?.to_owned(),
+            kind: scope["kind"].as_str()?.to_owned(),
+            scope_ref: scope["ref"].as_str()?.to_owned(),
+            epoch: scope["epoch"].as_u64()?,
+        },
+        worker_parent: None,
+        coverage: statement["coverage"].as_str()?.to_owned(),
+        agent_id,
+        target: match local {
+            Some(local) => UseTarget::LocalProgram(local.clone()),
+            None => UseTarget::SiteLogin {
+                origin: String::new(),
+            },
+        },
+    })
+}
+
+fn asker_parts(call: &SecretUse) -> Option<Vec<Part>> {
+    let (kind, whole_team) = (call.scope.kind.as_str(), match call.coverage.as_str() {
+        "scope" => false,
+        "agent_and_workers" => true,
+        _ => return None,
+    });
+    let who = match kind {
+        "head" => "",
+        "worker" => "a worker of ",
+        "ephemeral" => "a short task of ",
+        _ => return None,
+    };
+    let mut parts = match &call.agent_id {
+        Some(agent) => vec![words(format!("{who}Fonso ")), name(agent)],
+        // Without a Fonso's id, the asking session is all the text names.
+        None => vec![
+            words("the session "),
+            name(&call.scope.scope_ref),
+            words(" of "),
+            name(
+                call.scope
+                    .owner
+                    .strip_prefix("reserved:")
+                    .unwrap_or(&call.scope.owner),
+            ),
+        ],
+    };
+    if whole_team {
+        parts.push(words(" and its workers"));
+    }
+    Some(parts)
+}
+
+// ---- the envelopes about one request -------------------------------------------------
+
+fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
+    let envelope = ManifestBindingEnvelope::parse_canonical(input, known.fingerprint)
+        .map_err(|_| TextNotSignable)?;
+    not_from_the_future(known, envelope.issued_at_ms)?;
+    need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
+    let read: ManifestBindingStatement =
+        serde_json::from_slice(statement).map_err(|_| TextNotSignable)?;
+    need(
+        read.v == MANIFEST_BINDING_STATEMENT_V1
+            && read.proposal_id == envelope.proposal_id
+            && read
+                .canonical_bytes()
+                .is_ok_and(|bytes| bytes == statement),
+    )?;
+    let permissions: Vec<_> = read
+        .installation_permissions
+        .iter()
+        .map(|(permission, level)| format!("{permission} {level}"))
+        .collect();
+    compose(vec![
+        words("Allow Fonso "),
+        name(read.agent_id),
+        words(" to use the bot "),
+        name(read.app_slug),
+        words(" in "),
+        name(read.repo),
+        words(" until you remove it. Allowed: "),
+        Detail(permissions.join(", ")),
+    ])
+}
+
+fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
+    let envelope = parse_desktop_access_envelope(input, known.fingerprint)
+        .map_err(|_| TextNotSignable)?;
+    not_from_the_future(known, envelope.issued_at_ms)?;
+    need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
+    let read = AccessStatement::decode(statement).ok_or(TextNotSignable)?;
+    need(read.request_id == envelope.request_id)?;
+    let mut parts = match &read.final_name {
+        Some(plugin) => vec![words("Connect the plugin "), name(plugin)],
+        None => {
+            let (kind, id) = read.principal.split_once(':').ok_or(TextNotSignable)?;
+            let kind = match kind {
+                "enrolled" => "the plugin ",
+                "reserved" => "the CortexKit module ",
+                _ => return Err(TextNotSignable),
+            };
+            vec![words(format!("Give {kind}")), name(id)]
+        }
+    };
+    if let Some(grant) = read.grants.first() {
+        let connects = read.final_name.is_some();
+        let to = if connects { " and give it" } else { "" };
+        parts.push(words(format!("{to} {} access to ", grant.operation.as_str())));
+        parts.push(name(&grant.selector));
+    }
+    parts.push(words(" until you remove it"));
+    if let Some(member) = &read.computer {
+        parts.extend(place(known, member));
+    }
+    compose(with_number(parts, read.grants.len(), "permissions"))
+}
+
+fn broker_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
+    let envelope = BrokerActionEnvelope::parse_canonical(
+        input,
+        known.fingerprint,
+        BROKER_ACTION_ENVELOPE_VERSION,
+        valid_ulid,
+    )
+    .map_err(|_| TextNotSignable)?;
+    not_from_the_future(known, envelope.issued_at_ms)?;
+    let checked = check_statement(&BASE64_URL_SAFE_NO_PAD.encode(statement))
+        .map_err(|_| TextNotSignable)?;
+    need(checked.sha256() == envelope.statement_sha256)?;
+    let read = checked.statement();
+    need(read.request_id == envelope.request_id)?;
+    let bot = read
+        .identity
+        .strip_prefix("github_app:")
+        .unwrap_or(&read.identity);
+    let mut parts = vec![
+        words("Allow Fonso "),
+        name(&read.agent_id),
+        words(" to do "),
+        name(&read.action),
+        words(" once in "),
+        name(&read.resource),
+        words(" on "),
+        name(&read.host),
+        words(" as the bot "),
+        name(bot),
+        words("."),
+    ];
+    if !read.fields.is_empty() {
+        let fields: Vec<_> = read
+            .fields
+            .iter()
+            .map(|field| format!("{}: {}", field.name, field_text(&field.value)))
+            .collect();
+        parts.push(words(" "));
+        parts.push(Detail(fields.join(", ")));
+    }
+    compose(parts)
+}
+
+fn field_text(value: &FieldValue) -> String {
+    match value {
+        FieldValue::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
+    let envelope = passkey_phone::Envelope::read_unverified(input, known.fingerprint)
+        .map_err(|_| TextNotSignable)?;
+    not_from_the_future(known, envelope.issued_at_ms)?;
+    need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
+    let read = passkey_phone::Statement::decode(&BASE64_URL_SAFE_NO_PAD.encode(statement))
+        .map_err(|_| TextNotSignable)?;
+    need(read.request_id == envelope.request_id)?;
+    let mut parts = vec![
+        words("Make a recovery file that your passkey opens, for the recovery key "),
+        name(read.recovery_key_id),
+    ];
+    parts.extend(place(known, &read.computer));
+    parts.push(words("."));
+    compose(parts)
+}

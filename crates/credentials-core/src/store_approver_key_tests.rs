@@ -1,0 +1,1145 @@
+use std::collections::BTreeSet;
+
+use cingulate_grant::{Decision, Holder};
+use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::{
+    agent_secret::{ApprovalEnvelope, LocalUse, SecretScope, SecretUse},
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    gh_manifest::ManifestBindingEnvelope,
+    store::fleet_records::{DesktopKeyChange, DeviceSnapshot, LocalDeviceObservation},
+    test_support::{
+        approver_texts::{self as texts, ApproverText, AGENT, FLEET, MACHINE, NOW},
+        fleet_records::bot_row,
+        TestTempDir,
+    },
+};
+
+const SCALAR: [u8; 32] = [0x21; 32];
+const OTHER_MACHINE: &str = "0000000000000000000000000000000b";
+
+struct Rig {
+    _root: TestTempDir,
+    path: std::path::PathBuf,
+    store: EncryptedStore,
+    fingerprint: String,
+    public_key: Vec<u8>,
+}
+
+fn descriptor(path: &std::path::Path) -> StorageDescriptor {
+    StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_str().unwrap().into(),
+        },
+    }
+}
+
+fn master() -> MasterKey {
+    MasterKey::from_bytes([61; 32])
+}
+
+impl Rig {
+    /// A vault that has made its key and has it registered.
+    fn new(name: &str) -> Self {
+        let root = TestTempDir::new(name);
+        let path = root.canonicalize().unwrap().join("store.db");
+        let sqlite = open_sqlite(&descriptor(&path)).unwrap();
+        EncryptedStore::migrate_with_key(&sqlite, &master()).unwrap();
+        let store = EncryptedStore::open(sqlite, master()).unwrap();
+        store
+            .set_federation_self_member_audited(
+                texts::MEMBER,
+                crate::audit::AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        let held = store
+            .keep_approver_key(MACHINE, NewApproverKey::from_scalar_for_test(&SCALAR))
+            .unwrap();
+        assert!(!held.registered);
+        list(&store, &held.public_key);
+        Self {
+            _root: root,
+            path,
+            store,
+            fingerprint: held.fingerprint,
+            public_key: held.public_key,
+        }
+    }
+
+    fn read(&self, text: &ApproverText) -> Result<SignableText, TextNotSignable> {
+        self.read_at(text, NOW as u64)
+    }
+
+    fn read_at(&self, text: &ApproverText, now: u64) -> Result<SignableText, TextNotSignable> {
+        self.store
+            .read_approver_text(
+                MACHINE,
+                &self.fingerprint,
+                text.input.clone(),
+                &text.statements,
+                text.payload.as_deref(),
+                now,
+            )
+            .unwrap()
+    }
+
+    fn question(&self, text: &ApproverText) -> String {
+        self.read(text).unwrap().question().to_owned()
+    }
+
+    fn refuses(&self, text: &ApproverText, why: &str) {
+        assert_eq!(self.read(text).err(), Some(TextNotSignable), "{why}");
+    }
+
+    fn audit(&self) -> Vec<(String, Option<String>)> {
+        self.store
+            .read_audit(None)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.op.starts_with("approver_key"))
+            .map(|row| {
+                assert_eq!(row.actor, "operator_app:alfonso-desktop");
+                assert!(row.credential_id.is_none());
+                (row.op, row.payload_hash)
+            })
+            .collect()
+    }
+}
+
+/// Register `public_key` as this computer's key the way a proven registration does.
+fn list(store: &EncryptedStore, public_key: &[u8]) {
+    let snapshot = DeviceSnapshot {
+        devices: Vec::new(),
+        self_app: Some(LocalDeviceObservation {
+            approval_key_fingerprint: fingerprint(public_key),
+            fleet_since_ms: 10,
+        }),
+    };
+    assert!(store
+        .with_fleet_record_transaction(|tx| tx.change_desktop_key(
+            DesktopKeyChange::Register(public_key),
+            &snapshot,
+            || 10,
+        ))
+        .unwrap());
+}
+
+// ---- the texts -----------------------------------------------------------------------
+
+#[test]
+fn approver_text_questions_for_every_kind() {
+    let rig = Rig::new("approver-questions");
+    let asked: Vec<_> = texts::every_kind(&rig.fingerprint)
+        .into_iter()
+        .map(|(name, text)| (name, rig.question(&text)))
+        .collect();
+    for (name, question) in &asked {
+        assert!(question.chars().count() <= 200, "{name}");
+        println!("(\"{name}\", {question:?}),");
+    }
+}
+
+/// Every change of what is allowed gives another question.
+#[test]
+fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
+    let rig = Rig::new("approver-question-changes");
+    let fp = rig.fingerprint.as_str();
+    let distinct = |what: &str, questions: Vec<String>| {
+        let count = questions.len();
+        assert_eq!(
+            questions.iter().collect::<BTreeSet<_>>().len(),
+            count,
+            "{what}: {questions:#?}"
+        );
+    };
+
+    let grant = |change: &dyn Fn(&mut cingulate_grant::GrantInput)| {
+        let mut input = texts::one_bot();
+        change(&mut input);
+        rig.question(&texts::permission(fp, input))
+    };
+    distinct(
+        "permission",
+        vec![
+            grant(&|_| ()),
+            grant(&|g| g.rows = vec![bot_row("agent_5555", "20418", "example-org/demo")]),
+            grant(&|g| g.rows = vec![bot_row(AGENT, "20419", "example-org/demo")]),
+            grant(&|g| g.rows = vec![bot_row(AGENT, "20418", "example-org/other")]),
+            grant(&|g| g.decision = Decision::KeepExisting),
+            grant(&|g| g.decision = Decision::Install),
+            grant(&|g| g.decision = Decision::InstallAndUse),
+            grant(&|g| g.expires_at_ms = Some(NOW + 86_400_000)),
+            grant(&|g| g.expires_at_ms = Some(NOW + 2 * 86_400_000)),
+            grant(&|g| g.computers = vec![OTHER_MACHINE.into()]),
+            grant(&|g| g.computers = vec![MACHINE.into(), OTHER_MACHINE.into()]),
+            grant(&|g| *g = texts::bots(2)),
+            grant(&|g| *g = texts::bots(39)),
+        ],
+    );
+
+    let agent = |id: &str, workers| Holder::Agent {
+        agent_id: id.into(),
+        workers: Some(workers),
+    };
+    let secret_row = |holder, host| {
+        rig.question(&texts::permission(
+            fp,
+            texts::grant_of(vec![texts::secret_row(holder, host)]),
+        ))
+    };
+    distinct(
+        "secret permission",
+        vec![
+            secret_row(agent(AGENT, false), "api.hetzner.cloud"),
+            secret_row(agent("agent_5555", false), "api.hetzner.cloud"),
+            secret_row(agent(AGENT, true), "api.hetzner.cloud"),
+            secret_row(agent(AGENT, false), "dns.hetzner.com"),
+            secret_row(texts::flow_holder(), "api.hetzner.cloud"),
+            secret_row(
+                Holder::Package {
+                    name: "sample".into(),
+                },
+                "api.hetzner.cloud",
+            ),
+        ],
+    );
+
+    let api = texts::api_scope("api.hetzner.cloud");
+    let ask = |statement, decision: &str, duration: &str| {
+        rig.question(&texts::secret_envelope(
+            fp,
+            vec![statement],
+            decision,
+            duration,
+        ))
+    };
+    let used = |call: &SecretUse, scope: &SecretScope, asker: &str| {
+        texts::use_statement(1, call, scope, asker)
+    };
+    let usual = texts::web_call(Some(AGENT));
+    let mut worker = texts::web_call(Some(AGENT));
+    worker.scope.kind = "worker".into();
+    let mut team = texts::web_call(Some(AGENT));
+    team.coverage = "agent_and_workers".into();
+    let mut other_session = texts::web_call(None);
+    other_session.scope.scope_ref = "session-2".into();
+    distinct(
+        "secret answer",
+        vec![
+            ask(used(&usual, &api, ""), "allow", "once"),
+            ask(used(&usual, &api, ""), "allow", "hour"),
+            ask(used(&usual, &api, ""), "allow", "session"),
+            ask(used(&usual, &api, ""), "allow", "permanent"),
+            ask(
+                used(&texts::web_call(Some("agent_5555")), &api, ""),
+                "allow",
+                "once",
+            ),
+            ask(used(&texts::web_call(None), &api, ""), "allow", "once"),
+            ask(used(&other_session, &api, ""), "allow", "once"),
+            ask(used(&worker, &api, ""), "allow", "once"),
+            ask(used(&team, &api, ""), "allow", "permanent"),
+            ask(
+                used(&usual, &texts::api_scope("dns.hetzner.com"), ""),
+                "allow",
+                "once",
+            ),
+            ask(
+                used(
+                    &usual,
+                    &SecretScope::SiteLogin {
+                        origin: "https://hetzner.com".into(),
+                    },
+                    "",
+                ),
+                "allow",
+                "once",
+            ),
+            ask(used(&usual, &api, texts::OTHER_MEMBER), "allow", "once"),
+            ask(texts::delete_statement(1, false), "delete", "none"),
+            ask(texts::delete_statement(1, true), "delete", "none"),
+        ],
+    );
+
+    let mut next_version = texts::flow();
+    next_version.version += 1;
+    let mut other_flow = texts::flow();
+    other_flow.flow_id = "weekly-report".into();
+    let flow = |name, host, flow| {
+        ask(
+            texts::flow_statement(1, name, host, flow),
+            "allow",
+            "version",
+        )
+    };
+    let several = |last| {
+        rig.question(&texts::secret_envelope(
+            fp,
+            (1..=last)
+                .map(|n| texts::flow_entry_statement(n, false, true))
+                .collect(),
+            "allow",
+            "version",
+        ))
+    };
+    distinct(
+        "automation",
+        vec![
+            flow("hetzner", "api.hetzner.cloud", &texts::flow()),
+            flow("hetzner", "api.hetzner.cloud", &next_version),
+            flow("hetzner", "api.hetzner.cloud", &other_flow),
+            flow("other", "api.hetzner.cloud", &texts::flow()),
+            flow("hetzner", "dns.hetzner.com", &texts::flow()),
+            several(1),
+            several(2),
+            several(16),
+        ],
+    );
+
+    let mut other_command = texts::sudo().members();
+    other_command["command"] = json!("apt purge");
+    let other_command = LocalUse::from_value(&other_command).unwrap();
+    let local = |name, local, duration| {
+        ask(
+            texts::local_statement(1, name, local, false),
+            "allow",
+            duration,
+        )
+    };
+    distinct(
+        "local use",
+        vec![
+            local("sudo-password", &texts::sudo(), "once"),
+            local("sudo-password", &other_command, "once"),
+            local("signing:deploy", &texts::ssh("server.example.org"), "once"),
+            local("signing:deploy", &texts::ssh("server.example.net"), "once"),
+            local("signing:deploy", &texts::ssh("server.example.org"), "hour"),
+            local("signing:other", &texts::ssh("server.example.org"), "once"),
+        ],
+    );
+
+    let changed = |base: &Value, member: &str, value: Value| {
+        let mut changed = base.clone();
+        changed[member] = value;
+        changed
+    };
+    let base = texts::manifest_statement();
+    let mut manifests = vec![rig.question(&texts::manifest(fp, &base))];
+    for (member, value) in [
+        ("agent_id", json!("agent_5555")),
+        ("app_slug", json!("another-bot")),
+        ("repo", json!("example-org/other")),
+        ("installation_permissions", json!({"contents":"read"})),
+    ] {
+        manifests.push(rig.question(&texts::manifest(fp, &changed(&base, member, value))));
+    }
+    distinct("bot repository", manifests);
+
+    let base = texts::added_access_statement();
+    let grant = |selector: &str, operation: &str| {
+        json!([{"selector_kind":"exact","selector":selector,"operation":operation}])
+    };
+    let mut accesses = vec![
+        rig.question(&texts::access(fp, &base)),
+        rig.question(&texts::access(fp, &texts::plugin_statement())),
+    ];
+    for (member, value) in [
+        ("principal", json!("enrolled:other-plugin")),
+        ("grants", grant("apikey:other", "read")),
+        ("grants", grant("apikey:openai", "list")),
+        ("computer", json!(texts::OTHER_MEMBER)),
+    ] {
+        accesses.push(rig.question(&texts::access(fp, &changed(&base, member, value))));
+    }
+    distinct("plugin access", accesses);
+
+    let broker = |change: &dyn Fn(&mut crate::broker_action::BrokerActionStatement)| {
+        let mut statement = texts::broker_statement();
+        change(&mut statement);
+        rig.question(&texts::broker(fp, &statement))
+    };
+    distinct(
+        "one-time action",
+        vec![
+            broker(&|_| ()),
+            broker(&|s| s.agent_id = "agent_5555".into()),
+            broker(&|s| s.resource = "example-org/other".into()),
+            broker(&|s| s.host = "github.example.org".into()),
+            broker(&|s| s.identity = "github_app:another-bot".into()),
+            broker(&|s| s.fields[0].value = crate::broker_action::FieldValue::Integer(13)),
+        ],
+    );
+
+    distinct(
+        "recovery passkey",
+        vec![
+            rig.question(&texts::passkey(fp, texts::MEMBER, "0123456789abcdef")),
+            rig.question(&texts::passkey(fp, texts::OTHER_MEMBER, "0123456789abcdef")),
+            rig.question(&texts::passkey(fp, texts::MEMBER, "0123456789abcdee")),
+        ],
+    );
+}
+
+/// A name too long for the line is cut, but two different names never read the same.
+#[test]
+fn approver_text_long_names_stay_apart_and_unreadable_ones_are_refused() {
+    let rig = Rig::new("approver-long-names");
+    let fp = rig.fingerprint.as_str();
+    let ask = |agent: &str| {
+        rig.read(&texts::secret_envelope(
+            fp,
+            vec![texts::use_statement(
+                1,
+                &texts::web_call(Some(agent)),
+                &texts::api_scope("api.hetzner.cloud"),
+                "",
+            )],
+            "allow",
+            "once",
+        ))
+        .map(|text| text.question().to_owned())
+    };
+    let long = |middle: &str| format!("{}{middle}{}", "a".repeat(200), "z".repeat(200));
+    let (one, two) = (ask(&long("1")).unwrap(), ask(&long("2")).unwrap());
+    assert_ne!(one, two);
+    for question in [&one, &two] {
+        assert_eq!(question.chars().count(), 200);
+        assert!(question.contains("aaaa") && question.contains("zzzz"));
+        assert!(question.ends_with(" for api.hetzner.cloud once."));
+    }
+    for agent in ["", " agent", "agent\n", "a\u{200b}b", "a\u{202e}b"] {
+        assert_eq!(ask(agent), Err(TextNotSignable), "{agent:?}");
+    }
+}
+
+#[test]
+fn approver_text_shows_the_bots_name_when_the_vault_knows_it() {
+    let rig = Rig::new("approver-bot-name");
+    rig.store
+        .create(
+            "github_app:example-bot",
+            &crate::VaultRecord::new_static(
+                crate::CredentialKind::ApiKey,
+                "test",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    rig.store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE credentials SET github_app_id = '20418', github_app_slug = 'example-bot'",
+                [],
+            )
+        })
+        .unwrap();
+    let question = rig.question(&texts::permission(&rig.fingerprint, texts::one_bot()));
+    assert!(question.contains(" the bot example-bot in "), "{question}");
+}
+
+#[test]
+fn approver_text_refuses_wrong_digests_keys_and_statement_kinds() {
+    let rig = Rig::new("approver-refusals");
+    let fp = rig.fingerprint.clone();
+    let stranger = "cd".repeat(32);
+    let kinds = texts::every_kind(&fp);
+    let strangers = texts::every_kind(&stranger);
+    assert_eq!(kinds.len(), strangers.len());
+    for ((name, text), (_, foreign)) in kinds.iter().zip(&strangers) {
+        assert!(rig.read(text).is_ok(), "{name}");
+        rig.refuses(foreign, name);
+
+        // Another statement of the same kind, whose digest the envelope doesn't hold.
+        let mut other = text.clone();
+        let mut statement: Value = serde_json::from_slice(&other.statements[0]).unwrap();
+        let time = [
+            "request_expires_at_ms",
+            "expires_at_ms",
+            "deliver_until_ms",
+        ]
+        .into_iter()
+        .find(|member| statement.get(member).is_some())
+        .unwrap();
+        statement[time] = json!(statement[time].as_i64().unwrap() + 1);
+        other.statements[0] = texts::jcs(&statement);
+        rig.refuses(&other, name);
+
+        let mut missing = text.clone();
+        missing.statements.pop();
+        rig.refuses(&missing, name);
+        let mut extra = text.clone();
+        extra.statements.push(text.statements[0].clone());
+        rig.refuses(&extra, name);
+
+        let mut payload = text.clone();
+        payload.payload = match text.payload {
+            Some(_) => None,
+            None => Some(b"{}".to_vec()),
+        };
+        rig.refuses(&payload, name);
+
+        // Another version or an additional member of the text itself.
+        let mut input: Value = serde_json::from_slice(&text.input).unwrap();
+        input["extra"] = json!(true);
+        rig.refuses(
+            &ApproverText {
+                input: texts::jcs(&input),
+                ..text.clone()
+            },
+            name,
+        );
+        input.as_object_mut().unwrap().remove("extra");
+        let tag = if input.get("v").is_some() { "v" } else { "kind" };
+        input[tag] = json!(input[tag].as_str().unwrap().replace("/v1", "/v9"));
+        rig.refuses(
+            &ApproverText {
+                input: texts::jcs(&input),
+                ..text.clone()
+            },
+            name,
+        );
+        let mut spaced = text.clone();
+        spaced.input.push(b' ');
+        rig.refuses(&spaced, name);
+    }
+    for unknown in [
+        &b"{}"[..],
+        b"null",
+        b"not json",
+        br#"{"v":"ck-config-consent-local/v1"}"#,
+    ] {
+        rig.refuses(
+            &ApproverText {
+                input: unknown.to_vec(),
+                statements: vec![b"{}".to_vec()],
+                payload: None,
+            },
+            "unknown text",
+        );
+    }
+
+    let mut swapped = kinds
+        .iter()
+        .find(|(name, _)| *name == "automation-three-items")
+        .unwrap()
+        .1
+        .clone();
+    swapped.statements.swap(0, 1);
+    rig.refuses(&swapped, "statements in another order");
+}
+
+/// The envelope holds the right digest, but of a statement that belongs to another kind of
+/// envelope, or that says more than the vault can read.
+#[test]
+fn approver_text_refuses_a_statement_the_vault_would_not_write() {
+    let rig = Rig::new("approver-statement-kinds");
+    let fp = rig.fingerprint.as_str();
+    let api = texts::api_scope("api.hetzner.cloud");
+    let usual = texts::use_statement(1, &texts::web_call(Some(AGENT)), &api, "");
+    let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+
+    let foreign = [
+        texts::jcs(&texts::plugin_statement()),
+        texts::jcs(&texts::manifest_statement()),
+        texts::broker_statement().encode().unwrap().bytes().to_vec(),
+    ];
+    for statement in foreign {
+        for (decision, duration) in [("allow", "once"), ("allow", "version"), ("delete", "none")] {
+            let text = texts::secret_envelope(fp, vec![statement.clone()], decision, duration);
+            rig.refuses(&text, "another envelope's statement");
+        }
+    }
+    let mut with_id = read(&usual);
+    with_id["proposal_id"] = with_id["request_id"].clone();
+    rig.refuses(
+        &texts::manifest(fp, &with_id),
+        "a secret statement in a bot envelope",
+    );
+    for tag in [
+        "ck-vault-access-envelope/v1",
+        "ck-broker-action-envelope/v1",
+        "ck-vault-recovery-passkey-envelope/v1",
+    ] {
+        rig.refuses(&texts::envelope(fp, tag, "request_id", usual.clone()), tag);
+    }
+
+    let mut deleted = read(&texts::delete_statement(1, true));
+    deleted["all_computers"] = json!(false);
+    let mut version = read(&usual);
+    version["v"] = json!("ck-secret-use-statement/v9");
+    let mut member = read(&usual);
+    member["note"] = json!("also everything else");
+    let mut offered = read(&usual);
+    offered["durations"] = json!(["once", "forever"]);
+    let mut scope = read(&usual);
+    scope["use"]["also"] = json!("another.host");
+    let mut coverage = read(&usual);
+    coverage["coverage"] = json!("everyone");
+    let mut asker = read(&usual);
+    asker["asking_member_id"] = json!(texts::OTHER_MEMBER);
+    for (why, statement, decision, duration) in [
+        ("delete everywhere, but not", deleted, "delete", "none"),
+        ("unknown version", version, "allow", "once"),
+        ("unknown member", member, "allow", "once"),
+        ("unknown duration", offered, "allow", "once"),
+        ("unknown scope member", scope, "allow", "once"),
+        ("unknown coverage", coverage, "allow", "once"),
+        ("asker in a version without one", asker, "allow", "once"),
+    ] {
+        let text = texts::secret_envelope(fp, vec![texts::jcs(&statement)], decision, duration);
+        rig.refuses(&text, why);
+    }
+    let duplicate = String::from_utf8(usual.clone())
+        .unwrap()
+        .replacen('{', "{\"coverage\":\"agent_and_workers\",", 1);
+    rig.refuses(
+        &texts::secret_envelope(fp, vec![duplicate.into_bytes()], "allow", "once"),
+        "duplicate member",
+    );
+
+    for (why, statement, decision, duration) in [
+        ("delete as allow", texts::delete_statement(1, false), "allow", "once"),
+        ("allow as delete", usual.clone(), "delete", "none"),
+        ("duration the card did not offer", usual.clone(), "allow", "version"),
+        (
+            "fleet card for an hour",
+            texts::fleet_use_statement(1, &texts::web_call(Some(AGENT)), &api),
+            "allow",
+            "hour",
+        ),
+    ] {
+        rig.refuses(
+            &texts::secret_envelope(fp, vec![statement], decision, duration),
+            why,
+        );
+    }
+
+    // "Once" with an end in a year.
+    let text = texts::secret_envelope(fp, vec![usual], "allow", "once");
+    let mut envelope = read(&text.input);
+    envelope["grant_expires_at_ms"] = json!(NOW + 365 * 86_400_000);
+    rig.refuses(
+        &ApproverText {
+            input: texts::jcs(&envelope),
+            ..text
+        },
+        "another end than the duration says",
+    );
+}
+
+#[test]
+fn approver_text_refuses_records_other_than_readable_permissions() {
+    use cortexkit_fleet_records::{signing_input, Computers, Record, Revoke, Setting, Signer};
+    let rig = Rig::new("approver-records");
+    let fp = rig.fingerprint.as_str();
+    let signer = Signer::Device {
+        fingerprint: fp.into(),
+    };
+    let revoke = Record::Revoke(Revoke {
+        id: "1".repeat(32),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        cancels: vec![cortexkit_fleet_records::Cancel::Grant {
+            grant_id: "2".repeat(32),
+            row_key: None,
+            action_id: None,
+        }],
+        issued_at_ms: NOW as u64,
+    });
+    let setting = Record::Setting(Setting {
+        id: "1".repeat(32),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        subject: cortexkit_fleet_records::SettingSubject {
+            guard: "claustrum".into(),
+            key: "mode".into(),
+        },
+        value_digest: "3".repeat(64),
+        supersedes: None,
+        generation: 1,
+        issued_at_ms: NOW as u64,
+    });
+    for record in [revoke, setting] {
+        rig.refuses(
+            &ApproverText {
+                input: signing_input(&record, &signer),
+                statements: vec![record.canonical_bytes().unwrap()],
+                payload: Some(b"{}".to_vec()),
+            },
+            "not a permission",
+        );
+    }
+    // As a computer's key: that signature would be read as the vault's, not a person's.
+    let text = texts::permission(fp, texts::one_bot());
+    let record = Record::decode(&text.statements[0]).unwrap();
+    rig.refuses(
+        &ApproverText {
+            input: signing_input(
+                &record,
+                &Signer::Computer {
+                    box_id: MACHINE.into(),
+                },
+            ),
+            ..text.clone()
+        },
+        "a computer's signature",
+    );
+    let other = texts::permission(fp, texts::bots(1));
+    rig.refuses(
+        &ApproverText {
+            payload: other.payload,
+            ..text
+        },
+        "another payload",
+    );
+
+    // A label that says less than its digest allows.
+    let mut mislabelled = texts::one_bot();
+    let group = &mut mislabelled.rows[0].groups[0];
+    group.label = "Only look".into();
+    rig.refuses(&texts::permission(fp, mislabelled), "a false label");
+}
+
+/// The last accepted and the first refused issue time.
+#[test]
+fn approver_text_refuses_an_approval_stored_up_for_later() {
+    let rig = Rig::new("approver-future");
+    let skew = crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS as u64;
+    for (name, text) in texts::every_kind(&rig.fingerprint) {
+        assert!(rig.read_at(&text, NOW as u64 - skew).is_ok(), "{name}");
+        assert!(rig.read_at(&text, NOW as u64 - skew - 1).is_err(), "{name}");
+    }
+}
+
+/// The statement fixtures that have no public encoder are what the vault itself writes.
+#[test]
+fn approver_text_reads_a_real_plugin_statement() {
+    let rig = Rig::new("approver-real-access");
+    let op: crate::AdminOpBody = serde_json::from_value(json!({
+        "op":"admin.grant_create_v2", "v":2, "principal_kind":"reserved",
+        "principal_id":"sample-module", "selector_kind":"exact", "selector":"apikey:openai",
+        "operation":"read",
+    }))
+    .unwrap();
+    let crate::store::AccessRequestOutcome::File(filing) = rig
+        .store
+        .request_access("approver-real-access-01", &op, || NOW)
+        .unwrap()
+    else {
+        panic!("the request files a card");
+    };
+    let statement = base64::Engine::decode(
+        &base64::prelude::BASE64_URL_SAFE_NO_PAD,
+        filing.statement_b64url,
+    )
+    .unwrap();
+    let statement: Value = serde_json::from_slice(&statement).unwrap();
+    let question = rig.question(&texts::access(&rig.fingerprint, &statement));
+    assert_eq!(
+        question,
+        "Give the CortexKit module sample-module read access to apikey:openai until you remove it."
+    );
+}
+
+// ---- the signature -------------------------------------------------------------------
+
+#[test]
+fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
+    let rig = Rig::new("approver-verifiers");
+    for (name, text) in texts::every_kind(&rig.fingerprint) {
+        let digest = fingerprint(&text.input);
+        let signature = rig
+            .store
+            .sign_approver_text(MACHINE, rig.read(&text).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rig.audit().last().unwrap(),
+            &("approver_key_sign".into(), Some(digest)),
+            "{name}"
+        );
+        crate::agent_secret::verify_approval_signature(&text.input, &signature, &rig.public_key)
+            .unwrap();
+        let mut other = text.input.clone();
+        other[0] ^= 1;
+        assert!(crate::agent_secret::verify_approval_signature(
+            &other,
+            &signature,
+            &rig.public_key
+        )
+        .is_err());
+
+        let head: Value = serde_json::from_slice(&text.input).unwrap();
+        let (key, fp) = (rig.public_key.as_slice(), rig.fingerprint.as_str());
+        match head["v"].as_str() {
+            Some("ck-secret-use-envelope/v1") => {
+                ApprovalEnvelope::verify(&text.input, &signature, key, fp).unwrap();
+            }
+            Some("ck-manifest-binding-envelope/v1") => {
+                ManifestBindingEnvelope::verify(&text.input, &signature, key, fp).unwrap();
+            }
+            Some("ck-vault-access-envelope/v1") => {
+                crate::broker_action::BrokerActionEnvelope::verify(
+                    &text.input,
+                    &signature,
+                    key,
+                    fp,
+                    b"ck-vault-access-envelope/v1",
+                    crate::enrollment::is_lower_hex_32,
+                )
+                .unwrap();
+            }
+            Some("ck-broker-action-envelope/v1") => {
+                crate::broker_action::BrokerActionEnvelope::verify(
+                    &text.input,
+                    &signature,
+                    key,
+                    fp,
+                    crate::broker_action::BROKER_ACTION_ENVELOPE_VERSION,
+                    crate::broker_action::valid_ulid,
+                )
+                .unwrap();
+            }
+            Some("ck-vault-recovery-passkey-envelope/v1") => {
+                // The signature is what matters here; the passkey payload has its own tests.
+                crate::recovery::passkey_phone::Envelope::read_unverified(&text.input, fp).unwrap();
+            }
+            None => verify_record(&rig, &text, &signature),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The check every other computer makes of a permission record.
+fn verify_record(rig: &Rig, text: &ApproverText, signature: &[u8]) {
+    use cortexkit_fleet_records::{self as records, DeviceKey, Kind, Record, Signer};
+    struct Book<'a>(&'a Rig);
+    impl records::KeyBook for Book<'_> {
+        fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+            (fingerprint == self.0.fingerprint).then(|| DeviceKey {
+                public_key: self.0.public_key.clone(),
+                registered_at_ms: 10,
+                removed_after: None,
+            })
+        }
+        fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+            Vec::new()
+        }
+    }
+    let record = Record::decode(&text.statements[0]).unwrap();
+    let signer = Signer::Device {
+        fingerprint: rig.fingerprint.clone(),
+    };
+    let container =
+        records::encode_container(&record, &signer, signature, text.payload.as_deref()).unwrap();
+    records::verify(
+        &container,
+        &records::Context {
+            expected_kinds: &[Kind::Grant],
+            fleet_id: FLEET,
+            machine_id: MACHINE,
+            now_ms: NOW as u64,
+            keys: &Book(rig),
+            first_apply: true,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn approver_key_signs_only_while_it_is_the_registered_key_of_this_computer() {
+    let rig = Rig::new("approver-registered");
+    let text = || {
+        rig.read(&texts::permission(&rig.fingerprint, texts::one_bot()))
+            .unwrap()
+    };
+    let sign = |machine| rig.store.sign_approver_text(machine, text()).unwrap();
+    assert!(sign(MACHINE).is_some());
+    let audited = rig.audit().len();
+
+    // Copied to another computer, the row is there but can't be used.
+    assert_eq!(rig.store.approver_key(OTHER_MACHINE).unwrap(), None);
+    assert!(sign(OTHER_MACHINE).is_none());
+
+    // Alfonso registered a key of its own in place of this one.
+    let own = public_half(&NewApproverKey::from_scalar_for_test(&[0x33; 32]).0);
+    list(&rig.store, &own);
+    assert!(!rig.store.approver_key(MACHINE).unwrap().unwrap().registered);
+    assert!(sign(MACHINE).is_none());
+    assert_eq!(rig.audit().len(), audited);
+
+    // Deleting the old key leaves Alfonso's own key listed.
+    rig.store.delete_approver_key(20).unwrap();
+    assert_eq!(rig.store.fleet_desktop_key().unwrap(), Some(own));
+    assert_eq!(rig.store.approver_key(MACHINE).unwrap(), None);
+    assert!(sign(MACHINE).is_none());
+}
+
+/// A read for one key never signs with the key that took its place.
+#[test]
+fn approver_key_does_not_sign_a_text_read_for_an_earlier_key() {
+    let rig = Rig::new("approver-replaced");
+    let text = rig
+        .read(&texts::permission(&rig.fingerprint, texts::one_bot()))
+        .unwrap();
+    rig.store.delete_approver_key(20).unwrap();
+    let new = rig
+        .store
+        .keep_approver_key(MACHINE, NewApproverKey::generate().unwrap())
+        .unwrap();
+    assert_ne!(new.fingerprint, rig.fingerprint);
+    list(&rig.store, &new.public_key);
+    assert_eq!(rig.store.sign_approver_text(MACHINE, text).unwrap(), None);
+}
+
+// ---- keeping the key -------------------------------------------------------------------
+
+#[test]
+fn approver_key_is_made_once_and_audited_once_per_change() {
+    let rig = Rig::new("approver-once");
+    let again = rig
+        .store
+        .keep_approver_key(MACHINE, NewApproverKey::generate().unwrap())
+        .unwrap();
+    assert_eq!(again.public_key, rig.public_key);
+    assert!(again.registered);
+    assert!(rig.store.approver_key_withdrawals().unwrap().is_empty());
+
+    rig.store.delete_approver_key(20).unwrap();
+    rig.store.delete_approver_key(21).unwrap();
+    assert_eq!(rig.store.approver_key(MACHINE).unwrap(), None);
+    assert_eq!(rig.store.fleet_desktop_key().unwrap(), None);
+    assert_eq!(
+        rig.store.approver_key_withdrawals().unwrap(),
+        [rig.fingerprint.clone()]
+    );
+    let hash = Some(rig.fingerprint.clone());
+    assert_eq!(
+        rig.audit(),
+        [
+            ("approver_key_create".into(), hash.clone()),
+            ("approver_key_delete".into(), hash),
+        ]
+    );
+    rig.store
+        .finish_approver_key_withdrawal(&rig.fingerprint)
+        .unwrap();
+    assert!(rig.store.approver_key_withdrawals().unwrap().is_empty());
+}
+
+#[test]
+fn approver_key_and_its_audit_row_commit_together() {
+    for op in ["approver_key_create", "approver_key_sign", "approver_key_delete"] {
+        let rig = Rig::new(&format!("approver-atomic-{op}"));
+        if op == "approver_key_create" {
+            rig.store.delete_approver_key(20).unwrap();
+        }
+        let before = (
+            rig.store.approver_key(MACHINE).unwrap(),
+            rig.store.approver_key_withdrawals().unwrap(),
+            rig.store.read_audit(None).unwrap(),
+        );
+        let trigger = format!(
+            "CREATE TRIGGER cut AFTER INSERT ON audit_log WHEN NEW.op = '{op}' \
+             BEGIN SELECT RAISE(FAIL, 'cut'); END;"
+        );
+        rusqlite::Connection::open(&rig.path)
+            .unwrap()
+            .execute_batch(&trigger)
+            .unwrap();
+        let failed = match op {
+            "approver_key_create" => rig
+                .store
+                .keep_approver_key(MACHINE, NewApproverKey::generate().unwrap())
+                .is_err(),
+            "approver_key_sign" => {
+                let text = texts::permission(&rig.fingerprint, texts::one_bot());
+                rig.store
+                    .sign_approver_text(MACHINE, rig.read(&text).unwrap())
+                    .is_err()
+            }
+            _ => rig.store.delete_approver_key(20).is_err(),
+        };
+        assert!(failed, "{op}");
+        let after = (
+            rig.store.approver_key(MACHINE).unwrap(),
+            rig.store.approver_key_withdrawals().unwrap(),
+            rig.store.read_audit(None).unwrap(),
+        );
+        assert!(before == after, "{op}");
+    }
+}
+
+#[test]
+fn approver_key_is_sealed_and_survives_a_master_key_rotation() {
+    let mut rig = Rig::new("approver-rotation");
+    let sealed = |store: &EncryptedStore| {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT key_id, envelope FROM approver_key", [], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
+            })
+            .unwrap()
+    };
+    let before = sealed(&rig.store);
+    assert!(!before.1.windows(32).any(|window| window == SCALAR));
+    let text = texts::permission(&rig.fingerprint, texts::one_bot());
+    let signature = rig
+        .store
+        .sign_approver_text(MACHINE, rig.read(&text).unwrap())
+        .unwrap();
+
+    let new = MasterKey::from_bytes([62; 32]);
+    let new_id = new.key_id().to_hex();
+    rig.store.rotate_master_key(new).unwrap();
+    let after = sealed(&rig.store);
+    assert_eq!(after.0, new_id);
+    assert_ne!(after.1, before.1);
+    assert_eq!(
+        rig.store
+            .sign_approver_text(MACHINE, rig.read(&text).unwrap())
+            .unwrap(),
+        signature
+    );
+
+    // Opened again with the new key, as after a restart.
+    let Rig { path, store, .. } = rig;
+    drop(store);
+    let sqlite = open_sqlite(&descriptor(&path)).unwrap();
+    let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([62; 32])).unwrap();
+    let held = store.approver_key(MACHINE).unwrap().unwrap();
+    assert!(held.registered);
+    assert_eq!(held.public_key, rig.public_key);
+    // What `ck auth verify-audit --store` checks.
+    let mut read_only = crate::usable::open_store_read_only(&path).unwrap();
+    let checked = crate::store::verify_store_snapshot(
+        &mut read_only,
+        None,
+        Ok(MasterKey::from_bytes([62; 32])),
+    )
+    .unwrap();
+    assert!(matches!(
+        checked.database,
+        crate::store::StoreDatabaseCheck::Ok
+    ));
+    assert_eq!(checked.audit.unwrap(), None);
+}
+
+#[test]
+fn approver_key_that_does_not_open_is_replaced_and_never_stops_a_rotation() {
+    for rotate in [false, true] {
+        let mut rig = Rig::new(&format!("approver-damaged-{rotate}"));
+        rig.store
+            .with_raw_conn(|conn| conn.execute("UPDATE approver_key SET envelope = x'00'", []))
+            .unwrap();
+        assert_eq!(rig.store.approver_key(MACHINE).unwrap(), None);
+        if rotate {
+            rig.store
+                .rotate_master_key(MasterKey::from_bytes([62; 32]))
+                .unwrap();
+        } else {
+            let new = rig
+                .store
+                .keep_approver_key(MACHINE, NewApproverKey::generate().unwrap())
+                .unwrap();
+            assert_ne!(new.fingerprint, rig.fingerprint);
+        }
+        assert_eq!(
+            rig.store.approver_key_withdrawals().unwrap(),
+            [rig.fingerprint]
+        );
+    }
+}
+
+#[test]
+fn approver_key_is_gone_after_a_restore() {
+    let rig = Rig::new("approver-restore");
+    let recovery = crate::recovery::RecoveryKey::new([0x43; 32]);
+    let data = rig.path.parent().unwrap().to_owned();
+    rig.store.publish_recovery_wrap(&data, &recovery).unwrap();
+    let Rig {
+        _root: root,
+        path,
+        store,
+        fingerprint,
+        ..
+    } = rig;
+    drop(store);
+    let (restored, _, _) = crate::recovery::recover::RecoveryPreflight::open(&descriptor(&path))
+        .unwrap()
+        .authenticate(recovery)
+        .unwrap()
+        .commit()
+        .unwrap();
+    // Even on the computer that made it.
+    for machine in [MACHINE, OTHER_MACHINE] {
+        assert_eq!(restored.approver_key(machine).unwrap(), None);
+    }
+    let rows: i64 = restored
+        .with_raw_conn(|conn| {
+            conn.query_row("SELECT count(*) FROM approver_key", [], |row| row.get(0))
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(restored.approver_key_withdrawals().unwrap(), [fingerprint]);
+    drop(root);
+}
+
+/// Everything that names, lists or moves what the vault holds.
+#[test]
+fn approver_key_shows_in_no_inventory_and_no_other_table() {
+    let rig = Rig::new("approver-inventory");
+    assert!(rig.store.list_meta().unwrap().is_empty());
+    let credentials: i64 = rig
+        .store
+        .with_raw_conn(|conn| {
+            conn.query_row("SELECT count(*) FROM credentials", [], |row| row.get(0))
+        })
+        .unwrap();
+    assert_eq!(credentials, 0);
+    let (envelope, tables) = rig
+        .store
+        .with_raw_conn(|conn| {
+            let envelope: Vec<u8> =
+                conn.query_row("SELECT envelope FROM approver_key", [], |row| row.get(0))?;
+            let tables = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((envelope, tables))
+        })
+        .unwrap();
+    for table in tables {
+        let found: bool = rig
+            .store
+            .with_raw_conn(|conn| {
+                let mut rows = conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
+                let width = rows.column_count();
+                let mut rows = rows.query([])?;
+                while let Some(row) = rows.next()? {
+                    for column in 0..width {
+                        use rusqlite::types::ValueRef;
+                        if let ValueRef::Blob(bytes) | ValueRef::Text(bytes) = row.get_ref(column)? {
+                            if bytes == envelope || bytes.windows(32).any(|w| w == SCALAR) {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                Ok(false)
+            })
+            .unwrap();
+        assert_eq!(found, table == "approver_key", "{table}");
+    }
+    let text = texts::permission(&rig.fingerprint, texts::one_bot());
+    let debug = format!("{:?}", rig.read(&text).unwrap());
+    assert_eq!(debug, "SignableText { .. }");
+}

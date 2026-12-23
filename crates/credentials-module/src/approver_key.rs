@@ -1,0 +1,527 @@
+//! `approver.*`: the approval key the vault keeps for a computer that can't keep one itself.
+//!
+//! Only this computer's Alfonso may call these, and nothing is signed before a person has
+//! answered "Verify it's you" at this computer. See the wire contract, "This computer's
+//! approval key in the vault".
+
+use std::{sync::Arc, time::Duration};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use credentials_core::{
+    agent_secret::MAX_ENVELOPE_ITEMS,
+    federation::is_lower_hex_sha256,
+    store::{
+        approver_key::{HeldApproverKey, NewApproverKey},
+        fleet_records::DesktopKeyChange,
+    },
+    StoreOpError,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader, Frame};
+use tokio::sync::{mpsc, Notify};
+
+use crate::{
+    admin_surface::AdminSurface,
+    blocking_task,
+    callosum_fleet::{self, Callosum},
+    desktop_confirm::{confirm_here, HereRefusal},
+    federation::{OutboundClient, OutboundError},
+    invalid_params,
+    operator_admission::{admitted_bind, valid_remove_summary, OperatorBind},
+    route_result_frame, send_live_operator_frame, uniform_not_found, wrap_result, ModuleError,
+    ReadSurface, RouteEpochs, RouteRequest,
+};
+
+#[cfg(test)]
+#[path = "approver_key_tests.rs"]
+mod tests;
+
+pub(crate) const STATUS: &str = "approver.key_status";
+pub(crate) const CREATE: &str = "approver.key_create";
+pub(crate) const SIGN: &str = "approver.sign";
+pub(crate) const DELETE: &str = "approver.key_delete";
+
+const REGISTER: &str = "callosum.vault_approval_key_register";
+const REMOVE: &str = "callosum.vault_approval_key_remove";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Status,
+    Create,
+    Sign,
+    Delete,
+}
+
+impl Op {
+    pub(crate) fn parse(method: &str) -> Option<Self> {
+        match method {
+            STATUS => Some(Self::Status),
+            CREATE => Some(Self::Create),
+            SIGN => Some(Self::Sign),
+            DELETE => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
+/// Shared state of the operations and of the task that repeats a withdrawal.
+#[derive(Default)]
+pub(crate) struct Keeper {
+    /// Making, registering and deleting the key happen one after the other. A question to
+    /// the person never holds this.
+    serial: tokio::sync::Mutex<()>,
+    wake: Notify,
+    #[cfg(test)]
+    fixed_scalar: std::sync::OnceLock<[u8; 32]>,
+    #[cfg(test)]
+    pass_completed: Notify,
+}
+
+impl Keeper {
+    /// Connected Devices may be reachable again.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    fn new_key(&self) -> Result<NewApproverKey, StoreOpError> {
+        #[cfg(test)]
+        if let Some(scalar) = self.fixed_scalar.get() {
+            return Ok(NewApproverKey::from_scalar_for_test(scalar));
+        }
+        NewApproverKey::generate()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignWire<'a> {
+    input_b64url: &'a str,
+    statements_b64url: Vec<&'a str>,
+    #[serde(default, deserialize_with = "present")]
+    payload_b64url: Option<&'a str>,
+}
+
+/// An explicit null is not an absent member.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de str>, D::Error> {
+    <&str>::deserialize(d).map(Some)
+}
+
+struct SignParams {
+    input: Vec<u8>,
+    statements: Vec<Vec<u8>>,
+    payload: Option<Vec<u8>>,
+}
+
+impl SignParams {
+    fn parse(params: &Value) -> Option<Self> {
+        if !params.is_object() {
+            return None;
+        }
+        let wire = SignWire::deserialize(params).ok()?;
+        if !(1..=MAX_ENVELOPE_ITEMS).contains(&wire.statements_b64url.len()) {
+            return None;
+        }
+        let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
+        Some(Self {
+            input: decode(wire.input_b64url)?,
+            statements: wire
+                .statements_b64url
+                .into_iter()
+                .map(decode)
+                .collect::<Option<_>>()?,
+            payload: match wire.payload_b64url {
+                Some(payload) => Some(decode(payload)?),
+                None => None,
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
+enum Refusal {
+    KeyMissing,
+    NotSignable,
+    Declined,
+    PasswordMissing,
+    PresenceUnavailable,
+    RegistrationUnavailable,
+    /// The fingerprint of the key that is registered instead, when Connected Devices names it.
+    RegistrationRefused(Option<String>),
+    Store,
+}
+
+impl From<StoreOpError> for Refusal {
+    fn from(_: StoreOpError) -> Self {
+        Self::Store
+    }
+}
+
+impl Refusal {
+    fn body(&self) -> Value {
+        let (code, class) = match self {
+            Self::KeyMissing => ("approver_key_missing", "permanent"),
+            Self::NotSignable => ("text_not_signable", "permanent"),
+            Self::Declined => ("operator_declined", "permanent"),
+            Self::PasswordMissing => ("account_password_missing", "permanent"),
+            Self::PresenceUnavailable => ("operator_presence_unavailable", "transient"),
+            Self::RegistrationUnavailable => ("approver_registration_unavailable", "transient"),
+            Self::RegistrationRefused(_) => ("approver_registration_refused", "permanent"),
+            Self::Store => ("store_error", "transient"),
+        };
+        let mut body = json!({"error": {"code": code, "class": class}});
+        if let Self::RegistrationRefused(Some(fingerprint)) = self {
+            body["error"]["detail"] = json!({ "fingerprint": fingerprint });
+        }
+        body
+    }
+}
+
+/// Serve one call that arrived on the bind the CortexKit service marked as this computer's
+/// Alfonso. The caller has already refused every other route.
+pub(crate) async fn serve(
+    op: Op,
+    request: RouteRequest,
+    writer: &mpsc::Sender<Frame>,
+    surface: &Arc<ReadSurface>,
+    admin: &AdminSurface,
+    bind: &OperatorBind,
+    routes: &RouteEpochs,
+) -> Result<(), ModuleError> {
+    let header = request.header;
+    let pending = request.confirmed_token;
+    let params = request.body.map_err(ModuleError::Json)?.params;
+    let client = admin.home().outbound();
+    let empty = params.as_object().is_some_and(serde_json::Map::is_empty);
+    let reply = match op {
+        Op::Status if empty => status(surface).await?,
+        Op::Create if empty => create(surface, client).await?,
+        Op::Delete if empty => delete(surface, client).await?,
+        Op::Sign => {
+            let Some(sign_params) = SignParams::parse(&params) else {
+                return bad_params(writer, header).await;
+            };
+            let live = || admitted_bind(Some(bind), &routes.0, header, &params).is_some();
+            let signing = sign(surface, admin, header, sign_params, live);
+            let signed = match pending {
+                Some(mut pending) => {
+                    let signed = tokio::select! {
+                        biased;
+                        // Dropping the question withdraws it from the person's screen.
+                        _ = pending.cancelled() => None,
+                        signed = signing => Some(signed?),
+                    };
+                    // The caller may use the correlation again after the last frame.
+                    drop(pending);
+                    signed
+                }
+                None => Some(signing.await?),
+            };
+            match signed {
+                Some(reply) => reply,
+                None => {
+                    let last = crate::cancelled_watch_frame(header)?;
+                    return send_live_operator_frame(writer, header, routes, last).await;
+                }
+            }
+        }
+        _ => return bad_params(writer, header).await,
+    };
+    let reply = match reply {
+        Ok(Some(reply)) => wrap_result(reply),
+        Ok(None) => uniform_not_found(),
+        Err(refusal) => wrap_result(refusal.body()),
+    };
+    let frame = route_result_frame(header, reply)?;
+    send_live_operator_frame(writer, header, routes, frame).await
+}
+
+async fn bad_params(
+    writer: &mpsc::Sender<Frame>,
+    header: EnvelopeHeader,
+) -> Result<(), ModuleError> {
+    invalid_params(
+        writer,
+        header.ver,
+        header.channel,
+        header.epoch,
+        header.corr,
+        "invalid approval key parameters",
+    )
+    .await
+}
+
+/// A reply, a refusal, or `None` when the route may no longer be answered.
+type Answer = Result<Option<Value>, Refusal>;
+
+fn machine(surface: &ReadSurface) -> Option<String> {
+    surface
+        .fleet_record_guard()
+        .map(|guard| guard.machine_id().to_owned())
+}
+
+async fn registered_key(
+    surface: &Arc<ReadSurface>,
+) -> Result<Result<Option<HeldApproverKey>, Refusal>, ModuleError> {
+    let Some(machine) = machine(surface) else {
+        return Ok(Ok(None));
+    };
+    let store = Arc::clone(surface.store());
+    let key = blocking_task(move || store.approver_key(&machine)).await?;
+    Ok(key
+        .map(|key| key.filter(|key| key.registered))
+        .map_err(Refusal::from))
+}
+
+fn held(public_key: &[u8]) -> Value {
+    json!({"state": "held", "public_key_b64url": URL_SAFE_NO_PAD.encode(public_key)})
+}
+
+async fn status(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
+    Ok(registered_key(surface).await?.map(|key| {
+        Some(match key {
+            Some(key) => held(&key.public_key),
+            None => json!({"state": "none"}),
+        })
+    }))
+}
+
+async fn create(
+    surface: &Arc<ReadSurface>,
+    client: Option<&OutboundClient>,
+) -> Result<Answer, ModuleError> {
+    // The key is bound to this computer, so one without an identity can't have it.
+    let Some(machine) = machine(surface) else {
+        return Ok(Err(Refusal::RegistrationUnavailable));
+    };
+    let _serial = surface.approver_key.serial.lock().await;
+    let kept = Arc::clone(surface);
+    let key = blocking_task(move || {
+        let new = kept.approver_key.new_key()?;
+        kept.store().keep_approver_key(&machine, new)
+    })
+    .await?;
+    let key = match key {
+        Ok(key) => key,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    let callosum = surface.fleet_carrier.callosum(client);
+    // A destroyed key that is still listed would stand in the way of this one.
+    let waiting = match withdraw(surface, &callosum).await? {
+        Ok(waiting) => waiting,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    // Also when the vault already has the key: that repairs a try that broke off.
+    if let Err(refusal) = register(&callosum, &key, &waiting).await {
+        // Another key has taken this one's place. The vault must stop offering its own as
+        // this computer's approval key, also when its list hasn't caught up yet.
+        if key.registered && matches!(refusal, Refusal::RegistrationRefused(Some(_))) {
+            let unlisted = surface
+                .fleet_carrier
+                .change_desktop_key(surface, client, DesktopKeyChange::Remove)
+                .await;
+            if unlisted.get("error").is_some() {
+                return Ok(Err(Refusal::RegistrationUnavailable));
+            }
+        }
+        return Ok(Err(refusal));
+    }
+    let listed = surface
+        .fleet_carrier
+        .change_desktop_key(surface, client, DesktopKeyChange::Register(&key.public_key))
+        .await;
+    if listed.get("error").is_some() {
+        let store = listed["error"]["code"] == "store_error";
+        return Ok(Err(if store {
+            Refusal::Store
+        } else {
+            Refusal::RegistrationUnavailable
+        }));
+    }
+    Ok(Ok(Some(held(&key.public_key))))
+}
+
+async fn delete(
+    surface: &Arc<ReadSurface>,
+    client: Option<&OutboundClient>,
+) -> Result<Answer, ModuleError> {
+    let _serial = surface.approver_key.serial.lock().await;
+    let store = Arc::clone(surface.store());
+    let deleted =
+        blocking_task(move || store.delete_approver_key(callosum_fleet::now_ms())).await?;
+    if let Err(error) = deleted {
+        return Ok(Err(error.into()));
+    }
+    // The key is gone whatever Connected Devices says. The task repeats what's left.
+    let left = withdraw(surface, &surface.fleet_carrier.callosum(client)).await?;
+    if !left.is_ok_and(|left| left.is_empty()) {
+        surface.approver_key.wake();
+    }
+    Ok(Ok(Some(json!({"state": "none"}))))
+}
+
+async fn sign(
+    surface: &Arc<ReadSurface>,
+    admin: &AdminSurface,
+    header: EnvelopeHeader,
+    params: SignParams,
+    live: impl Fn() -> bool,
+) -> Result<Answer, ModuleError> {
+    let key = match registered_key(surface).await? {
+        Ok(Some(key)) => key,
+        Ok(None) => return Ok(Err(Refusal::KeyMissing)),
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Some(machine) = machine(surface) else {
+        return Ok(Err(Refusal::KeyMissing));
+    };
+    let store = Arc::clone(surface.store());
+    let own_machine = machine.clone();
+    let text = blocking_task(move || {
+        store.read_approver_text(
+            &own_machine,
+            &key.fingerprint,
+            params.input,
+            &params.statements,
+            params.payload.as_deref(),
+            callosum_fleet::now_ms(),
+        )
+    })
+    .await?;
+    let text = match text {
+        Ok(Ok(text)) if valid_remove_summary(text.question()) => text,
+        Ok(_) => return Ok(Err(Refusal::NotSignable)),
+        Err(error) => return Ok(Err(error.into())),
+    };
+    // No `kind`: a named operation could be let through without a question.
+    let question = OperatorConfirmRequest::new(text.question(), header.channel, header.epoch);
+    if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, SIGN).await {
+        return Ok(Err(match refusal {
+            HereRefusal::Declined => Refusal::Declined,
+            HereRefusal::PasswordMissing => Refusal::PasswordMissing,
+            HereRefusal::Unavailable => Refusal::PresenceUnavailable,
+        }));
+    }
+    // The answer belongs to the Alfonso that asked. If its route closed meanwhile, nobody
+    // is left who asked for a signature.
+    if !live() {
+        return Ok(Ok(None));
+    }
+    let store = Arc::clone(surface.store());
+    let signature = blocking_task(move || store.sign_approver_text(&machine, text)).await?;
+    Ok(match signature {
+        Ok(Some(signature)) => Ok(Some(
+            json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signature)}),
+        )),
+        Ok(None) => Err(Refusal::KeyMissing),
+        Err(error) => Err(error.into()),
+    })
+}
+
+// ---- Connected Devices ----------------------------------------------------------------
+
+async fn register(
+    callosum: &Callosum,
+    key: &HeldApproverKey,
+    being_withdrawn: &[String],
+) -> Result<(), Refusal> {
+    let reply = callosum
+        .request(
+            REGISTER,
+            json!({"public_key_b64url": URL_SAFE_NO_PAD.encode(&key.public_key)}),
+        )
+        .await;
+    match reply {
+        Ok(reply) if reply["registered"] == true && reply["fingerprint"] == key.fingerprint => {
+            Ok(())
+        }
+        Ok(_) => Err(Refusal::RegistrationUnavailable),
+        Err(error) => Err(registration_refusal(&error, being_withdrawn)),
+    }
+}
+
+fn registration_refusal(error: &OutboundError, being_withdrawn: &[String]) -> Refusal {
+    let (code, detail) = match error {
+        OutboundError::ModuleRefused { code, refusal, .. } => (
+            code.as_str(),
+            refusal
+                .as_ref()
+                .and_then(|body| body["detail"]["fingerprint"].as_str())
+                .filter(|fingerprint| is_lower_hex_sha256(fingerprint)),
+        ),
+        OutboundError::Refused { code, .. } => (code.as_str(), None),
+        OutboundError::Unavailable(_) => return Refusal::RegistrationUnavailable,
+    };
+    match (code, detail) {
+        // The vault's own destroyed key is on its way out: trying again later helps.
+        ("fed_approval_key_exists", Some(listed))
+            if being_withdrawn.iter().any(|own| own == listed) =>
+        {
+            Refusal::RegistrationUnavailable
+        }
+        ("fed_approval_key_exists", listed) => {
+            Refusal::RegistrationRefused(listed.map(str::to_owned))
+        }
+        ("fed_not_authorized" | "fed_bad_request", _) => Refusal::RegistrationRefused(None),
+        _ => Refusal::RegistrationUnavailable,
+    }
+}
+
+/// Whether Connected Devices no longer lists the key with this fingerprint.
+async fn unregister(callosum: &Callosum, fingerprint: &str) -> bool {
+    let reply = callosum
+        .request(REMOVE, json!({"fingerprint": fingerprint}))
+        .await;
+    // `false` means that another key or none was listed, which is just as good.
+    reply.is_ok_and(|reply| reply["removed"].is_boolean())
+}
+
+/// Ask Connected Devices to forget each destroyed key, and return the ones it hasn't yet.
+async fn withdraw(
+    surface: &Arc<ReadSurface>,
+    callosum: &Callosum,
+) -> Result<Result<Vec<String>, Refusal>, ModuleError> {
+    let store = Arc::clone(surface.store());
+    let waiting = match blocking_task(move || store.approver_key_withdrawals()).await? {
+        Ok(waiting) => waiting,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    let mut left = Vec::new();
+    for fingerprint in waiting {
+        if !unregister(callosum, &fingerprint).await {
+            left.push(fingerprint);
+            continue;
+        }
+        let store = Arc::clone(surface.store());
+        let done = fingerprint.clone();
+        if blocking_task(move || store.finish_approver_key_withdrawal(&done))
+            .await?
+            .is_err()
+        {
+            left.push(fingerprint);
+        }
+    }
+    Ok(Ok(left))
+}
+
+/// Repeat each withdrawal until Connected Devices has taken it.
+pub(crate) async fn run_withdrawals(
+    surface: Arc<ReadSurface>,
+    client: Option<OutboundClient>,
+    retry_interval: Duration,
+) {
+    loop {
+        let left = {
+            let _serial = surface.approver_key.serial.lock().await;
+            let callosum = surface.fleet_carrier.callosum(client.as_ref());
+            withdraw(&surface, &callosum).await
+        };
+        let retry = !matches!(left, Ok(Ok(left)) if left.is_empty());
+        #[cfg(test)]
+        surface.approver_key.pass_completed.notify_one();
+        tokio::select! {
+            () = surface.approver_key.wake.notified() => {},
+            () = tokio::time::sleep(retry_interval), if retry => {},
+        }
+    }
+}

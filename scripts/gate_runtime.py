@@ -38,7 +38,9 @@ def remote_command(mode, plan=None):
     # the migration-compatibility test.
     # Windows has an offline registry/tool image and refuses network-enabled jobs.
     if mode != "windows":
-        command.append("--net")
+        # Our builds used at most 8 GB in a week of records; the server's default asks for
+        # more, and a job that asks for less finds room sooner.
+        command += ["--net", "--memory", "12"]
     if mode in ("full", "windows"):
         sibling = os.environ.get("CRED_SUBCONSCIOUS_ROOT", "../subconscious")
         if mode == "windows":

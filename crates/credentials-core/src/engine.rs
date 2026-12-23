@@ -191,6 +191,7 @@ impl UnmappedPlanObservation {
         let provider = match record.refresh_adapter.as_deref()? {
             "anthropic" => "anthropic",
             "openai" => "chatgpt",
+            "xai" => "xai",
             _ => return None,
         };
         let plan = record.detected_plan.as_ref()?;
@@ -1353,10 +1354,11 @@ fn apply_refreshed(
         scopes: old_oauth.scopes.clone(),
     };
     let mut new_record = record.clone();
-    if record.refresh_adapter.as_deref() == Some("openai") {
-        new_record.detected_plan = Some(crate::plan_detection::chatgpt_plan(
-            new_oauth.access_token.expose(),
-        ));
+    let reported = record.refresh_adapter.as_deref().and_then(|adapter| {
+        crate::plan_detection::access_token_plan(adapter, new_oauth.access_token.expose())
+    });
+    if reported.is_some() {
+        new_record.detected_plan = reported;
     }
     new_record.expires_at_ms = tokens.expires_at_ms;
     new_record.payload = payload;

@@ -1178,14 +1178,16 @@ ck auth list
 
 `set-plan` needs exactly one of `--tier` or `--clear`. A tier is a lowercase ASCII letter
 followed by lowercase letters, digits or underscores, 1–32 characters. The pricing service
-owns the vocabulary; current tiers include Anthropic `pro`, `max_5x`, `max_20x` and OpenAI
-`plus`, `pro_100`, `pro_200`, `pro_500`. `--tier` always wins over automatic detection;
-`--clear` removes only the override and reveals the detected tier. **An absent tier means
+owns the vocabulary; current tiers include Anthropic `pro`, `max_5x`, `max_20x`,
+`enterprise`; OpenAI `free`, `go`, `plus`, `pro_100`, `pro_200`, `pro_500`, `edu`,
+`enterprise`; and xAI `free`, `supergrok`, `supergrok_lite`, `supergrok_heavy`,
+`supergrok_plus`, `x_premium`, `x_premium_plus`. `--tier` always wins over automatic
+detection; `--clear` removes only the override and reveals the detected tier. **An absent tier means
 unknown, not a default plan.** Replacements into a different account and `set-identity`
 clear both the old override and the old detection.
 
-Automatic detection reads ChatGPT's access-token JWT at login and every refresh, and makes
-one bearer profile request for Claude at login. For refreshing Claude logins it also
+Automatic detection reads ChatGPT's and xAI's access-token JWT at login and every refresh,
+and makes one bearer profile request for Claude at login. For refreshing Claude logins it also
 checks after each successful refresh. The post-refresh observation is
 held durably across vault restarts and lands only with the next refresh's token commit,
 without an extra record-version bump. A failed observation write only loses that reading;

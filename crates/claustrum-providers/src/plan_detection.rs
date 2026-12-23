@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-pub use claustrum_model::plan_detection::{chatgpt_plan, DetectedPlan};
+pub use claustrum_model::plan_detection::{
+    access_token_plan, chatgpt_plan, xai_plan, DetectedPlan,
+};
 
 use crate::record::{ClaudeOrgIdentity, ClaudePersonMismatch, RecordIdentity};
 use crate::refresh_adapters::{HttpTransport, RefreshError};
@@ -86,16 +88,23 @@ fn decode_anthropic_profile(body: &[u8]) -> Result<AnthropicProfile, RefreshErro
     let profile: Profile =
         serde_json::from_slice(body).map_err(|_| RefreshError::Decode("invalid profile".into()))?;
     let org = profile.organization;
-    let tier = match (
-        org.rate_limit_tier.as_deref(),
-        org.organization_type.as_deref(),
-    ) {
-        (Some("default_claude_max_20x"), _) => Some("max_20x"),
-        (Some("default_claude_max_5x"), _) => Some("max_5x"),
-        (Some("default_claude_pro"), _) | (None, Some("claude_pro")) => Some("pro"),
-        _ => None,
+    // A company organisation has its own seat price, but its rate limit can equal a
+    // personal plan's: a Team organisation can report `default_claude_max_5x`. For these
+    // two the organisation type therefore decides, and is the value kept for diagnosis.
+    // `claude_team` alone does not say which Team seat it is, so it gets no tier.
+    let (raw, tier) = match org.organization_type.as_deref() {
+        Some("claude_enterprise") => (org.organization_type, Some("enterprise")),
+        Some("claude_team") => (org.organization_type, None),
+        organization_type => {
+            let tier = match (org.rate_limit_tier.as_deref(), organization_type) {
+                (Some("default_claude_max_20x"), _) => Some("max_20x"),
+                (Some("default_claude_max_5x"), _) => Some("max_5x"),
+                (Some("default_claude_pro"), _) | (None, Some("claude_pro")) => Some("pro"),
+                _ => None,
+            };
+            (org.rate_limit_tier.or(org.organization_type), tier)
+        }
     };
-    let raw = org.rate_limit_tier.or(org.organization_type);
     Ok(AnthropicProfile {
         plan: DetectedPlan::observed(raw, tier),
         person: profile.account.and_then(|account| account.uuid),

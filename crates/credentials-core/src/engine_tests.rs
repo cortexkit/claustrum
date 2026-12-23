@@ -2937,10 +2937,24 @@ async fn hung_anthropic_profile_does_not_delay_refresh_or_bump_version() {
 
 #[tokio::test]
 async fn anthropic_refresh_returns_only_committed_unmapped_plan_observations() {
-    for (raw, unknown) in [
-        (Some("default_claude_ultra"), true),
-        (Some("default_claude_max_20x"), false),
-        (None, false),
+    for (raw, organization_type, unknown) in [
+        (
+            Some("default_claude_ultra"),
+            None,
+            Some("default_claude_ultra"),
+        ),
+        (Some("default_claude_max_20x"), None, None),
+        (
+            Some("default_claude_max_5x"),
+            Some("claude_team"),
+            Some("claude_team"),
+        ),
+        (
+            Some("default_claude_max_5x"),
+            Some("claude_enterprise"),
+            None,
+        ),
+        (None, None, None),
     ] {
         let (_root, descriptor) = tmp_descriptor();
         let store = open_store(&descriptor, 197);
@@ -2951,7 +2965,10 @@ async fn anthropic_refresh_returns_only_committed_unmapped_plan_observations() {
                 Ok(crate::refresh_adapters::HttpResponse {
                     status: 200,
                     body: serde_json::to_vec(&serde_json::json!({
-                        "organization": {"rate_limit_tier": raw}
+                        "organization": {
+                            "rate_limit_tier": raw,
+                            "organization_type": organization_type,
+                        }
                     }))
                     .unwrap(),
                 }),
@@ -2981,15 +2998,11 @@ async fn anthropic_refresh_returns_only_committed_unmapped_plan_observations() {
         assert_eq!(second.record.record_version, 3);
         assert_eq!(
             second.unmapped_plan,
-            if unknown {
-                Some(crate::engine::UnmappedPlanObservation {
-                    credential_id: id.into(),
-                    provider: "anthropic",
-                    raw: "default_claude_ultra".into(),
-                })
-            } else {
-                None
-            }
+            unknown.map(|raw| crate::engine::UnmappedPlanObservation {
+                credential_id: id.into(),
+                provider: "anthropic",
+                raw: raw.into(),
+            })
         );
         assert_eq!(engine.store().get(id).unwrap(), second.record);
         let fresh = engine
@@ -3257,6 +3270,85 @@ async fn chatgpt_refresh_detects_each_new_token_in_the_token_commit() {
         assert_eq!(record.detected_plan.as_ref().unwrap().tier.as_deref(), tier);
     }
     assert_eq!(http.requests().len(), 4, "no profile calls for ChatGPT");
+}
+
+#[tokio::test]
+async fn xai_refresh_follows_the_new_token_and_a_hand_set_plan_wins() {
+    use crate::plan_detection::{effective_plan, tests::xai_jwt};
+    use serde_json::json;
+
+    const ID: &str = "oauth:xai";
+    let steps = [
+        (Some(json!(1)), Some("supergrok"), None),
+        (Some(json!(5)), Some("supergrok_heavy"), None),
+        (Some(json!(2)), None, Some("2")),
+        (Some(json!(6)), Some("supergrok_lite"), None),
+        (None, None, None),
+    ];
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 198);
+    let mut old = stale_oauth_record();
+    old.refresh_adapter = Some("xai".into());
+    store.create(ID, &old).unwrap();
+    let http = Arc::new(crate::refresh_adapters::fixture::FixtureTransport::new(
+        steps
+            .iter()
+            .map(|(claim, _, _)| {
+                Ok(crate::refresh_adapters::HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&json!({
+                        "access_token": xai_jwt(claim.clone()),
+                        "expires_in": 21600,
+                    }))
+                    .unwrap(),
+                })
+            })
+            .collect(),
+    ));
+    let engine = RefreshEngine::new(
+        Arc::new(store),
+        vec![Arc::new(crate::refresh_adapters::xai::XaiAdapter::new())],
+        http.clone(),
+    );
+    let effective = |record: &VaultRecord| {
+        effective_plan(
+            engine.store().meta(ID).unwrap().plan_tier,
+            record.detected_plan.as_ref(),
+        )
+    };
+    for (claim, tier, unmapped) in steps {
+        let served = engine
+            .get_with_refresh_status(ID, None, true)
+            .await
+            .unwrap();
+        let plan = served.record.detected_plan.as_ref().unwrap();
+        assert_eq!(plan.tier.as_deref(), tier, "{claim:?}");
+        assert_eq!(
+            served.unmapped_plan,
+            unmapped.map(|raw| crate::engine::UnmappedPlanObservation {
+                credential_id: ID.into(),
+                provider: "xai",
+                raw: raw.into(),
+            }),
+            "{claim:?}"
+        );
+        assert_eq!(engine.store().get(ID).unwrap(), served.record);
+        engine
+            .store()
+            .set_plan_audited(ID, Some("x_premium"), AuditCtx::admin(AuditOp::SetPlan))
+            .unwrap();
+        assert_eq!(
+            effective(&served.record),
+            (Some("x_premium".into()), Some("operator".into())),
+            "{claim:?}"
+        );
+        engine
+            .store()
+            .set_plan_audited(ID, None, AuditCtx::admin(AuditOp::SetPlan))
+            .unwrap();
+        assert_eq!(effective(&served.record).0.as_deref(), tier, "{claim:?}");
+    }
+    assert_eq!(http.requests().len(), 5, "the plan needs no extra request");
 }
 
 #[tokio::test]

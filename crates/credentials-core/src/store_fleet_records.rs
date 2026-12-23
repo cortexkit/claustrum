@@ -25,6 +25,8 @@ mod local_revokes;
 pub(super) use local_revokes::Intent;
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
+#[path = "store_fleet_recovered_grants.rs"]
+mod recovered_grants;
 #[path = "store_secret_catch_up.rs"]
 mod secret_catch_up;
 #[path = "store_secret_grant_states.rs"]

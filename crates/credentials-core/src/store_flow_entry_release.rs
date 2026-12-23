@@ -150,19 +150,17 @@ fn signed_credential_id(state: &FleetSecretUse) -> Option<&str> {
 
 impl Grant {
     fn is_gated(&self, conn: &Connection, store: &EncryptedStore) -> rusqlite::Result<bool> {
+        if let GrantSource::Fleet { key, .. } = &self.source {
+            return grant_revoke_barrier::fleet_grant_is_gated(conn, store, key);
+        }
         if !store.grant_revoke_barrier().is_closed() {
             return Ok(false);
         }
-        let provenance: String = match &self.source {
-            GrantSource::Local => conn.query_row(
-                "SELECT provenance FROM flow_entry_grants WHERE grant_id=?1",
-                [&self.id],
-                |r| r.get(0),
-            )?,
-            GrantSource::Fleet { key, .. } => {
-                return grant_revoke_barrier::fleet_grant_is_gated(conn, store, key)
-            }
-        };
+        let provenance: String = conn.query_row(
+            "SELECT provenance FROM flow_entry_grants WHERE grant_id=?1",
+            [&self.id],
+            |r| r.get(0),
+        )?;
         Ok(grant_revoke_barrier::lasting_grant_is_gated(&provenance))
     }
 

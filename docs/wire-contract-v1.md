@@ -64,7 +64,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `vault_locked` | transient | the master key could not be resolved |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
-| `grant_revocations_pending` | transient | the vault is applying delayed removals after startup or account change; nothing was released |
+| `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
 | `invalid_service_name` | permanent | an API-key service is empty, contains `-gw-`, or contains a colon, whitespace, control character or `\|` |
 | `service_in_provider_catalog` | permanent | a provider registration names a service already owned by the fixed API-key catalog |
@@ -5594,7 +5594,8 @@ flow-grant methods, `local_use` a local-program grant's `{program, use, target}`
 `last_use_ms` appears on this computer's own grants after their first served call.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
-waiting: the secret changed incarnation or destination) or `removed` (removal started
+waiting: the secret changed incarnation or destination, or the fleet is
+[paused](#pause-after-recovery-and-adoption)) or `removed` (removal started
 here and the signed revoke hasn't come back). On another computer's grant it is `live` or
 `held` only when that computer said so in a
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
@@ -6586,7 +6587,7 @@ the message is fixed text and never echoes the request.
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
 | `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago |
-| `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup or account change; nothing was released |
+| `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
 
@@ -10700,14 +10701,22 @@ intent is not advanced to `signed` on delivery.
 
 #### Pause after recovery and adoption
 
-Recovery discards held fleet records, local revoke intents and local removals,
-and pauses the named current fleet in the same transaction. If no fleet is
+Recovery discards held and accepted fleet records, local revoke intents and local
+removals, and pauses the named current fleet in the same transaction. It keeps the id and
+digest of every grant that was accepted, so that the permission survives: when Connected
+Devices delivers exactly the same record again, the vault accepts it even after its
+delivery deadline. Its signature is checked again, and it takes effect only after the
+pause. Not kept are grants that had expired, grants with a local removal that no signed
+revoke confirmed yet, and secret grants on hold because the secret's destination changed; a
+grant the vault had not accepted before is refused after its deadline as always. If no fleet is
 named, recovery pauses nothing. An adopt or join that changes the current fleet
 pauses the new fleet in the change transaction, including re-adoption after
 `fleet.drop`. Neither an `adopted: false` reply nor an upgrade alone adds a pause.
 The pause survives restart. Accepted grants on a paused fleet are held and
 listed but are not in effect, so redelivered grants cannot take effect before
-the corresponding revokes are redelivered.
+the corresponding revokes are redelivered. A call that such a secret or saved-key grant
+covers is refused with `grant_revocations_pending` (`transient`) until the pause ends, and
+`secret.list` shows the grant as `held`.
 
 Only `fleet.records_caught_up` naming the current fleet clears its pause. The
 same write records `through` for that fleet without comparing it to earlier

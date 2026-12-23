@@ -1243,6 +1243,84 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
 }
 
 #[tokio::test]
+async fn a_recovered_vault_accepts_its_bot_grants_again_after_their_deadline() {
+    use crate::recovery::{recover::RecoveryPreflight, RecoveryKey};
+
+    let (f, descriptor) = Fixture::with_storage();
+    let (accepted, payload) = grant(grant_input(1), 10, 100);
+    let key = record_key(&accepted);
+    assert_eq!(f.deliver(&accepted, Some(&payload), 20).await, applied());
+    // Same id, other bytes: this vault never accepted it.
+    let (changed, changed_payload) = grant(grant_input(1), 11, 100);
+    let (never, never_payload) = grant(grant_input(2), 10, 100);
+
+    f.store.ensure_fleet_keys(23).unwrap();
+    let words = RecoveryKey::new([67; 32]);
+    f.store
+        .publish_recovery_wrap(&f._dir.canonicalize().unwrap(), &words)
+        .unwrap();
+    let Fixture {
+        _dir,
+        store,
+        secret,
+        ..
+    } = f;
+    drop(store);
+    let (store, _, _) = RecoveryPreflight::open(&descriptor)
+        .unwrap()
+        .authenticate(words)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let f = Fixture {
+        _dir,
+        store,
+        guard: FleetRecordGuard::new(MACHINE.into()),
+        reports: Reports::default(),
+        secret,
+    };
+    for (record, payload) in [(&never, &never_payload), (&changed, &changed_payload)] {
+        assert_eq!(
+            f.deliver(record, Some(payload), 101).await,
+            answer("window_ended")
+        );
+    }
+    assert_eq!(f.deliver(&accepted, Some(&payload), 101).await, applied());
+    assert_eq!(
+        f.store.fleet_held_record(&key).unwrap().unwrap().phase,
+        RecordPhase::Accepted
+    );
+    assert!(f.effective(101).await.0.is_empty(), "still paused");
+    f.store.fleet_records_caught_up(FLEET, 42).unwrap();
+    assert!(f.effective(102).await.0.contains_key(ROW_KEY));
+}
+
+#[tokio::test]
+async fn a_migrated_bot_grant_is_accepted_again_after_a_recovery() {
+    let (f, _) = Fixture::with_storage();
+    let mut input = grant_input(1);
+    input.decision = cingulate_grant::Decision::KeepExisting;
+    let (migrated, payload) = grant(input, 10, 100);
+    // Without a migration waiting for it, such a record is refused...
+    assert_eq!(
+        f.deliver(&migrated, Some(&payload), 101).await,
+        answer("keep_existing_not_covered")
+    );
+    // ...unless this vault had accepted it before a recovery.
+    let key = record_key(&migrated);
+    f.store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms)
+                 VALUES ('fleet.recovered_grants', json_object(?1, ?2), 0)",
+                rusqlite::params![key.id, key.digest],
+            )
+        })
+        .unwrap();
+    assert_eq!(f.deliver(&migrated, Some(&payload), 101).await, applied());
+}
+
+#[tokio::test]
 async fn proof_recovery_suppresses_the_old_grant_after_verified_reacceptance() {
     use crate::store::grant_revoke::{
         GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke,

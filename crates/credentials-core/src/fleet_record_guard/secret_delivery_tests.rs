@@ -23,6 +23,8 @@ mod secret_listing_tests;
 mod secret_permission_list_tests;
 #[path = "secret_preparation_tests.rs"]
 mod secret_preparation_tests;
+#[path = "secret_recovery_tests.rs"]
+mod secret_recovery_tests;
 #[path = "secret_release_tests.rs"]
 mod secret_release_tests;
 #[path = "secret_removal_tests.rs"]

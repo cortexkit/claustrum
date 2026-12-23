@@ -15,7 +15,9 @@ use crate::store::{read_schema_version, SECRET_PERMISSION_SCHEMA_VERSION};
 /// serve and remove on a store one migration behind; such a store holds no
 /// preparations or accepted fleet secret grants and is in forwarded mode, so callers
 /// skip those tables instead of failing on them.
-fn secret_permission_schema_present(conn: &Connection) -> rusqlite::Result<bool> {
+pub(in crate::store) fn secret_permission_schema_present(
+    conn: &Connection,
+) -> rusqlite::Result<bool> {
     Ok(read_schema_version(conn)? >= SECRET_PERMISSION_SCHEMA_VERSION)
 }
 
@@ -218,6 +220,10 @@ pub(crate) fn secret_scope(
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// The preparation behind a delivered record, which must match it byte for byte. A
+    /// preparation counts only while it is active and in its delivery window, except for a
+    /// record this vault had `accepted_before` a recovery: accepting it the first time used
+    /// up its preparation and its card's answer.
     pub(crate) fn prepared_secret(
         &self,
         key: &RecordKey,
@@ -225,16 +231,25 @@ impl FleetRecordTransaction<'_, '_> {
         payload_digest: &str,
         payload: &[u8],
         now: u64,
+        accepted_before: bool,
     ) -> rusqlite::Result<Option<PreparedSecret>> {
         self.tx
             .query_row(
-                "SELECT CASE WHEN flow_install_id IS NULL THEN request_id END, binding_name,
+                "SELECT CASE WHEN flow_install_id IS NULL AND NOT ?7 THEN request_id END, binding_name,
                         credential_id, incarnation, entry_fingerprint, entry_replaced, destination, resolved_provider
              FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?2
-                AND payload_digest = ?3 AND record = ?4 AND payload = ?5 AND active = 1
-                AND deliver_until_ms >= ?6
+                AND payload_digest = ?3 AND record = ?4 AND payload = ?5
+                AND (?7 OR (active = 1 AND deliver_until_ms >= ?6))
                 AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations WHERE record_id = ?1)",
-                params![key.id, key.digest, payload_digest, record, payload, sql_i64(now)?],
+                params![
+                    key.id,
+                    key.digest,
+                    payload_digest,
+                    record,
+                    payload,
+                    sql_i64(now)?,
+                    accepted_before
+                ],
                 |row| {
                     Ok(PreparedSecret {
                         answer_request_id: row.get(0)?,
@@ -708,12 +723,15 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
+    /// Accept the grant with the reviewed use its preparation keeps. `accepted_before` is as
+    /// for [`Self::prepared_secret`].
     pub(crate) fn accept_secret_grant(
         &self,
         grant: &AcceptedGrant,
         payload: &GrantPayload,
         hash: &str,
         answer: &RecordAnswer,
+        accepted_before: bool,
     ) -> rusqlite::Result<bool> {
         if !self.insert_accepted_grant(grant, hash, answer, crate::store::GrantProvenance::Card)? {
             return Ok(false);
@@ -726,8 +744,8 @@ impl FleetRecordTransaction<'_, '_> {
                      entry_fingerprint, entry_replaced, binding_name, resolved_provider)
                  SELECT record_id, ?2, destination, ?3, incarnation, credential_id,
                         entry_fingerprint, entry_replaced, binding_name, resolved_provider
-                  FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?4 AND active = 1",
-                 params![grant.key.id, row.row_key(), methods, grant.key.digest],
+                  FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?4 AND (active = 1 OR ?5)",
+                 params![grant.key.id, row.row_key(), methods, grant.key.digest, accepted_before],
             )? != 1
             {
                 return Err(rusqlite::Error::InvalidQuery);

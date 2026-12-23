@@ -31,6 +31,46 @@ pub enum UseAnswer {
     InvalidParams,
 }
 
+/// A call refused before the store decides it. The checks are shared with SSH signing and
+/// with calls another computer forwarded, and neither may answer with a reason, so it
+/// stays beside the answer until the local agent `secret.use` adds it.
+struct Refused {
+    answer: UseAnswer,
+    reason: Option<NotFoundReason>,
+}
+
+impl Refused {
+    fn not_found(reason: NotFoundReason) -> Self {
+        Self {
+            answer: UseAnswer::Reply(SecretError::NotFound.body()),
+            reason: Some(reason),
+        }
+    }
+
+    fn explained(self) -> UseAnswer {
+        match self.answer {
+            UseAnswer::Reply(body) => UseAnswer::Reply(with_reason(body, self.reason)),
+            UseAnswer::InvalidParams => UseAnswer::InvalidParams,
+        }
+    }
+}
+
+impl From<UseAnswer> for Refused {
+    fn from(answer: UseAnswer) -> Self {
+        Self {
+            answer,
+            reason: None,
+        }
+    }
+}
+
+fn with_reason(mut body: Value, reason: Option<NotFoundReason>) -> Value {
+    if let Some(reason) = reason {
+        body["error"]["reason"] = reason.as_str().into();
+    }
+    body
+}
+
 enum ParsedUse {
     Named(SecretUse),
     ByTarget(SecretUseByTarget),
@@ -217,23 +257,23 @@ fn local_scope(
     name: &str,
     stamp: Value,
     coverage: &str,
-) -> Result<(AskingScope, Option<AskingScope>, Option<String>), UseAnswer> {
+) -> Result<(AskingScope, Option<AskingScope>, Option<String>), Refused> {
     if coverage != "scope" {
-        return Err(local_error(store, name, SecretError::InvalidParams));
+        return Err(local_error(store, name, SecretError::InvalidParams).into());
     }
     let stamp = match decode_stamp(stamp) {
         Ok(s) => s,
         Err(StampError::Unmapped) => {
             store.record_secret_use_refusal(SecretSender::Aft, Some(name), "unmapped");
-            return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+            return Err(Refused::not_found(NotFoundReason::NoFonso));
         }
         Err(StampError::Invalid) => {
-            return Err(local_error(store, name, SecretError::InvalidParams))
+            return Err(local_error(store, name, SecretError::InvalidParams).into())
         }
     };
     let Some((scope, parent)) = asking(&stamp) else {
         store.record_secret_use_refusal(SecretSender::Aft, Some(name), "unmapped");
-        return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+        return Err(Refused::not_found(NotFoundReason::NoFonso));
     };
     Ok((scope, parent, stamp_agent(&stamp).map(str::to_owned)))
 }
@@ -242,16 +282,16 @@ fn parse_local_use(
     store: &EncryptedStore,
     sender: SecretSender,
     params: &Value,
-) -> Result<SecretUse, UseAnswer> {
+) -> Result<SecretUse, Refused> {
     if sender != SecretSender::Aft {
-        return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+        return Err(UseAnswer::Reply(SecretError::NotFound.body()).into());
     }
     let params: Params =
         serde_json::from_value(params.clone()).map_err(|_| UseAnswer::InvalidParams)?;
     let name = params.name.ok_or(UseAnswer::InvalidParams)?;
     validate_name(&name).map_err(|_| UseAnswer::InvalidParams)?;
     let Target::Local(target) = params.target else {
-        return Err(UseAnswer::InvalidParams);
+        return Err(UseAnswer::InvalidParams.into());
     };
     local_enabled(store)?;
     let (scope, worker_parent, agent_id) =
@@ -260,7 +300,7 @@ fn parse_local_use(
         LocalUse::from_value(&serde_json::to_value(target).expect("local target serializes"))
             .map_err(|e| local_error(store, &name, e))?;
     if local.is_ssh() {
-        return Err(local_error(store, &name, SecretError::InvalidParams));
+        return Err(local_error(store, &name, SecretError::InvalidParams).into());
     }
     Ok(SecretUse {
         name,
@@ -283,7 +323,8 @@ pub(crate) fn parse_ssh_sign(
         .map_err(|_| UseAnswer::InvalidParams)?;
     local_enabled(store)?;
     let (scope, worker_parent, agent_id) =
-        local_scope(store, &params.key, params.stamp, &params.coverage)?;
+        local_scope(store, &params.key, params.stamp, &params.coverage)
+            .map_err(|refused| refused.answer)?;
     let local_use = LocalUse::from_value(&serde_json::json!({"program":"ssh","use":"ssh_sign","target":params.target,"command":params.command,"workdir":params.workdir}))
         .map_err(|e| local_error(store, &params.key, e))?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -341,7 +382,7 @@ pub(crate) fn serve_ssh_sign_attempt(
     }
     let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
-        Err(answer) => return answer,
+        Err(refused) => return refused.answer,
     };
     let call = match parse_ssh_sign(store, params) {
         Ok(call) => call,
@@ -492,7 +533,7 @@ pub(crate) fn stamp_agent(stamp: &ScopeStamp) -> Option<&str> {
 fn admit_agent_stamp(
     store: &EncryptedStore,
     params: &Value,
-) -> Result<Option<ScopeStamp>, UseAnswer> {
+) -> Result<Option<ScopeStamp>, Refused> {
     // Leave missing or malformed stamps to the endpoint parsers.
     let stamp = params
         .get("stamp")
@@ -505,7 +546,7 @@ fn admit_agent_stamp(
         {
             // Refuse before observing the scope or looking up the secret, even if a
             // local grant would match the scope alone.
-            return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+            return Err(Refused::not_found(NotFoundReason::NoFonso));
         }
     }
     Ok(stamp)
@@ -604,6 +645,10 @@ pub fn serve(
 }
 
 /// Caller admission precedes all parsing and all diagnostics, including malformed params.
+///
+/// AFT and Cerebellum are told why a use is `not_found`: one that knows whether to correct
+/// the name, the destination or the stamp can say so to the person waiting. No other
+/// caller learns anything beyond the uniform refusal.
 pub fn serve_on_machine(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
@@ -639,7 +684,7 @@ pub(crate) fn serve_agent_use_attempt(
     };
     let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
-        Err(answer) => return answer,
+        Err(refused) => return refused.explained(),
     };
     // Record admitted local observations even if the target or grant later refuses use.
     if let Some(stamp) = &stamp {
@@ -649,7 +694,7 @@ pub(crate) fn serve_agent_use_attempt(
     }
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
-        Err(answer) => return answer,
+        Err(refused) => return refused.explained(),
     };
     let (scope, parent) = match &call {
         ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
@@ -679,7 +724,7 @@ pub(crate) fn serve_agent_use_attempt(
         (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
             Ok(true) => return UseAnswer::Reply(serde_json::json!({"status":"approval_required"})),
             Ok(false) => Ok(FleetAgentUse::ForwardedMode),
-            Err(_) => Err(SecretError::StoreError),
+            Err(_) => Err(SecretError::StoreError.into()),
         },
         (ParsedUse::Named(call), Some((machine, asking))) => {
             store.fleet_agent_use_for_card(machine, stamp, asking, call, &clock)
@@ -716,11 +761,11 @@ pub(crate) fn serve_agent_use_attempt(
             }
             UseAnswer::Reply(outcome.reply)
         }
-        Err(error) if is_local_use(params) => match error {
+        Err(refusal) if is_local_use(params) => match refusal.error {
             SecretError::InvalidParams => UseAnswer::InvalidParams,
-            _ => UseAnswer::Reply(local_body(error)),
+            error => UseAnswer::Reply(with_reason(local_body(error), refusal.reason)),
         },
-        Err(error) => UseAnswer::Reply(error.body()),
+        Err(refusal) => UseAnswer::Reply(with_reason(refusal.error.body(), refusal.reason)),
     }
 }
 
@@ -772,7 +817,7 @@ fn parse_use(
     store: &EncryptedStore,
     sender: SecretSender,
     params: &Value,
-) -> Result<ParsedUse, UseAnswer> {
+) -> Result<ParsedUse, Refused> {
     if is_local_use(params) {
         return parse_local_use(store, sender, params).map(ParsedUse::Named);
     }
@@ -786,10 +831,10 @@ fn parse_use(
                 "grammar"
             },
         );
-        match error {
+        Refused::from(match error {
             ValidationError::InvalidParams => UseAnswer::InvalidParams,
             ValidationError::LimitExceeded => UseAnswer::Reply(SecretError::LimitExceeded.body()),
-        }
+        })
     };
     if params.get("name").is_some_and(|name| !name.is_string()) {
         return Err(invalid(ValidationError::InvalidParams));
@@ -817,17 +862,17 @@ fn parse_use(
         Ok(s) => s,
         Err(StampError::Unmapped) => {
             store.record_secret_use_refusal(sender, None, "unmapped");
-            return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+            return Err(Refused::not_found(NotFoundReason::NoFonso));
         }
         Err(StampError::Invalid) => return Err(invalid(ValidationError::InvalidParams)),
     };
     let Some((scope, worker_parent)) = asking(&stamp) else {
         store.record_secret_use_refusal(sender, None, "unmapped");
-        return Err(UseAnswer::Reply(SecretError::NotFound.body()));
+        return Err(Refused::not_found(NotFoundReason::NoFonso));
     };
     if params.coverage == "agent_and_workers" && scope.kind != "head" {
         store.record_secret_use_refusal(sender, None, "coverage");
-        return Err(UseAnswer::InvalidParams);
+        return Err(UseAnswer::InvalidParams.into());
     }
     let call = SecretUseByTarget {
         sender,
@@ -844,7 +889,9 @@ fn parse_use(
         None if sender == SecretSender::Aft && matches!(call.target, UseTarget::ApiKey { .. }) => {
             Ok(ParsedUse::ByTarget(call))
         }
-        None => Err(UseAnswer::Reply(SecretError::NotFound.body())),
+        // Only Basic sign-in keys can be used without a name, and none of those covers
+        // a site login.
+        None => Err(Refused::not_found(NotFoundReason::UnknownName)),
     }
 }
 
@@ -900,7 +947,7 @@ pub(crate) fn serve_forwarded_attempt<E>(
     if is_local_use(call) {
         let call = match parse_local_use(store, sender, call) {
             Ok(call) => call,
-            Err(answer) => return answer.into(),
+            Err(refused) => return refused.answer.into(),
         };
         return local_forwarded_answer(store.secret_use_sealed_attempt(
             &call,
@@ -915,7 +962,7 @@ pub(crate) fn serve_forwarded_attempt<E>(
     }
     let call = match parse_use(store, sender, call) {
         Ok(call) => call,
-        Err(answer) => return answer.into(),
+        Err(refused) => return refused.answer.into(),
     };
     forwarded_answer(match call {
         ParsedUse::Named(call) => {
@@ -1003,7 +1050,8 @@ mod fleet_head_stamp_tests {
             let UseAnswer::Reply(reply) = serve(&store, Some(&aft), call, || 1000) else {
                 panic!("expected a refusal reply");
             };
-            assert_eq!(reply, SecretError::NotFound.body());
+            let unknown = Some(NotFoundReason::UnknownName);
+            assert_eq!(reply, with_reason(SecretError::NotFound.body(), unknown));
         };
         refused(&call);
         let count: i64 = db

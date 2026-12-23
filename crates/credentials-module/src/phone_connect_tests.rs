@@ -2123,9 +2123,11 @@ async fn agent_key_query_release_sample(rig: &Rig) -> Value {
 
     let mut refused = request.clone();
     refused["target"]["port"] = json!(8443);
-    assert_eq!(release(&refused), permanent("not_found"));
+    let mut elsewhere = permanent("not_found");
+    elsewhere["error"]["reason"] = json!("other_destination");
+    assert_eq!(release(&refused), elsewhere);
     refused["target"].as_object_mut().unwrap().remove("query");
-    assert_eq!(release(&refused), permanent("not_found"));
+    assert_eq!(release(&refused), elsewhere);
 
     reply["key_b64url"] = json!("<key_b64url>");
     json!({"params":request,"result":reply})

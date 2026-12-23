@@ -32,6 +32,10 @@ fn stamp(kind: ScopeKind) -> ScopeStamp {
 fn params() -> Value {
     json!({"name":"key","stamp":stamp(ScopeKind::Head),"target":{"scheme":"https","host":"x.test","path":"/repos/a/canary-token"}})
 }
+/// The refusal AFT and Cerebellum get, spelled out so a changed wire value fails here.
+fn not_found_because(reason: &str) -> Value {
+    json!({"error":{"code":"not_found","class":"permanent","reason":reason}})
+}
 fn body(answer: UseAnswer) -> Value {
     match answer {
         UseAnswer::Reply(v) => v,
@@ -52,7 +56,7 @@ fn secret_use_query_accepts_2048_bytes_and_refuses_2049() {
         "x".repeat(2048),
     ] {
         request["target"]["query"] = json!(query);
-        assert_eq!(use_aft(&request), SecretError::NotFound.body());
+        assert_eq!(use_aft(&request), not_found_because("unknown_name"));
     }
     for query in [
         Value::Null,
@@ -99,7 +103,7 @@ fn secret_use_only_trusted_senders_parse_and_write_diagnostics() {
         );
         assert_eq!(
             body(serve(&store, Some(&principal(module)), &params(), || 1000)),
-            SecretError::NotFound.body()
+            not_found_because("unknown_name")
         );
     }
     let events = store.recent_auth_events(100).unwrap();
@@ -127,7 +131,7 @@ fn secret_federated_scope_maps_to_nothing_and_is_refused() {
     for module in ["aft", "cerebellum"] {
         assert_eq!(
             body(serve(&store, Some(&principal(module)), &p, || 1000)),
-            SecretError::NotFound.body()
+            not_found_because("no_fonso")
         );
     }
     assert!(store
@@ -186,7 +190,7 @@ fn secret_ephemeral_mapping_requires_live_prefrontal_parent_and_equal_epoch() {
         );
     }
     let (_root, store) = rig("unmapped");
-    let expected = serde_json::to_vec(&SecretError::NotFound.body()).unwrap();
+    let expected = serde_json::to_vec(&not_found_because("no_fonso")).unwrap();
     for field in ["owner", "ref", "scope_epoch", "kind", "owner_authorized"] {
         let mut p = params();
         p["stamp"].as_object_mut().unwrap().remove(field);
@@ -206,7 +210,7 @@ fn secret_ephemeral_mapping_requires_live_prefrontal_parent_and_equal_epoch() {
         .with_attributes(ScopeAttributes::new().with_flow_id(Some("flow-read".into()))));
     assert_eq!(
         body(serve(&store, Some(&principal("aft")), &p, || 1000)),
-        SecretError::NotFound.body()
+        not_found_because("no_fonso")
     );
 }
 
@@ -270,7 +274,7 @@ fn secret_worker_under_head_requires_owner_ref_live_state_and_equal_epoch() {
         .with_parent_state(Some(ParentState::Linked)));
     assert_eq!(
         body(serve(&store, Some(&principal("aft")), &p, || 1000)),
-        SecretError::NotFound.body(),
+        not_found_because("unknown_name"),
         "mapped Ephemeral Head coverage gets as far as the name lookup"
     );
     assert_eq!(
@@ -286,7 +290,7 @@ fn secret_use_grammar_targets_and_key_sets() {
     let invalid = json!({"transport":"invalid_params"});
     let mut p = params();
     p["stamp"]["scope_epoch"] = json!(9_007_199_254_740_991u64);
-    assert_eq!(run(&p), SecretError::NotFound.body());
+    assert_eq!(run(&p), not_found_because("unknown_name"));
     p["stamp"]["scope_epoch"] = json!(9_007_199_254_740_992u64);
     assert_eq!(run(&p), invalid);
     for name in ["", ".leading", "a b", "a|b", "a\n", "é", "a\u{202e}"] {
@@ -296,7 +300,7 @@ fn secret_use_grammar_targets_and_key_sets() {
     }
     let mut p = params();
     p["name"] = json!("a".repeat(64));
-    assert_eq!(run(&p), SecretError::NotFound.body());
+    assert_eq!(run(&p), not_found_because("unknown_name"));
     p["name"] = json!("a".repeat(65));
     assert_eq!(run(&p), SecretError::LimitExceeded.body());
     // The vault takes no caller-supplied agent name; passing one is an unknown key.
@@ -312,7 +316,7 @@ fn secret_use_grammar_targets_and_key_sets() {
     // sign-in secret, and an empty vault has no matching candidate.
     let mut nameless = params();
     nameless.as_object_mut().unwrap().remove("name");
-    assert_eq!(run(&nameless), SecretError::NotFound.body());
+    assert_eq!(run(&nameless), not_found_because("unknown_name"));
     for key in ["stamp", "target"] {
         let mut p = params();
         p.as_object_mut().unwrap().remove(key);
@@ -340,7 +344,7 @@ fn secret_use_grammar_targets_and_key_sets() {
     ] {
         let mut p = params();
         p["target"] = target;
-        assert_eq!(run(&p), SecretError::NotFound.body());
+        assert_eq!(run(&p), not_found_because("unknown_name"));
     }
 }
 
@@ -479,7 +483,12 @@ fn local_ops_check_admission_closed_params_setting_then_scope_and_text() {
         } else {
             p["target"]["command"] = json!("x".repeat(MAX_LOCAL_COMMAND_BYTES + 1));
         }
-        assert_eq!(run(&p), SecretError::NotFound.body(), "stamp before text");
+        let unmapped = if ssh {
+            SecretError::NotFound.body()
+        } else {
+            not_found_because("no_fonso")
+        };
+        assert_eq!(run(&p), unmapped, "stamp before text");
         p["stamp"] = base["stamp"].clone();
         p["coverage"] = json!("agent_and_workers");
         assert_eq!(run(&p), invalid, "coverage before text");
@@ -534,7 +543,7 @@ fn local_use_closed_target_and_legacy_limit_framing_stay_distinct() {
     local["target"]["command"] = json!("x".repeat(MAX_LOCAL_COMMAND_BYTES));
     assert_eq!(
         run(&local),
-        SecretError::NotFound.body(),
+        not_found_because("unknown_name"),
         "last accepted command length"
     );
     local["target"]["command"] = json!("x".repeat(MAX_LOCAL_COMMAND_BYTES + 1));
@@ -624,10 +633,14 @@ fn nameless_secret_use_refuses_cerebellum_basal_and_flow_with_uniform_not_found(
         assert!(sender_call("secret.use", Some(&principal(module)), &request).is_none());
     }
     request["stamp"]["attributes"]["flow_id"] = json!("flow-A");
-    for module in ["aft", "cerebellum", "basal"] {
+    for (module, expected) in [
+        ("aft", not_found_because("no_fonso")),
+        ("cerebellum", SecretError::NotFound.body()),
+        ("basal", SecretError::NotFound.body()),
+    ] {
         assert_eq!(
             body(serve(&store, Some(&principal(module)), &request, || 1000)),
-            SecretError::NotFound.body()
+            expected
         );
     }
 }
@@ -664,4 +677,232 @@ fn nameless_secret_use_parses_only_absence_and_reuses_the_named_card() {
         body(serve(&store, Some(&principal("aft")), &request, || 1000)),
         SecretError::Ambiguous.body()
     );
+}
+
+const MACHINE: &str = "fed-computer:22222222222222222222222222222222";
+
+fn put_login(store: &EncryptedStore, name: &str) {
+    store
+        .secret_put_audited(
+            &SecretPut {
+                name: name.into(),
+                kind: "site_login".into(),
+                host: None,
+                path_prefix: None,
+                location: None,
+                origin: Some("https://x.test".into()),
+                rules: None,
+                origins: None,
+                program: None,
+                r#use: None,
+                targets: None,
+                material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                    deposit_plaintext(&SecretMaterial::SiteLogin {
+                        username: credentials_core::secret::Secret::new("alice".into()),
+                        password: credentials_core::secret::Secret::new("password".into()),
+                        otpauth: None,
+                    })
+                    .expose(),
+                ),
+            },
+            "operator",
+        )
+        .unwrap();
+}
+
+/// Run `check` against each way a local use is decided: a vault in forwarded or fleet
+/// mode, with or without a computer id, first asking for a grant and then for a new card.
+fn in_every_local_mode(
+    tag: &str,
+    check: impl Fn(&EncryptedStore, &rusqlite::Connection, &dyn Fn(&str, &Value) -> Value),
+) {
+    for fleet in [false, true] {
+        for machine in [None, Some(MACHINE)] {
+            for fresh_card in [false, true] {
+                // A fleet vault that has no computer id files no card, so it answers a
+                // request for a new one before it looks at the secret.
+                if fleet && machine.is_none() && fresh_card {
+                    continue;
+                }
+                let (root, store) =
+                    rig(&format!("{tag}-{fleet}-{}-{fresh_card}", machine.is_some()));
+                put_basic(&store, "key");
+                put_login(&store, "login");
+                let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+                if fleet {
+                    db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
+                        .unwrap();
+                }
+                check(&store, &db, &|module, params| {
+                    body(serve_agent_use_attempt(
+                        &store,
+                        machine,
+                        Some(&principal(module)),
+                        params,
+                        fresh_card,
+                        || 1000,
+                    ))
+                });
+            }
+        }
+    }
+}
+
+fn login_params() -> Value {
+    json!({"name":"login","stamp":stamp(ScopeKind::Head),"target":{"origin":"https://x.test"}})
+}
+
+#[test]
+fn secret_use_reports_an_uncovered_target_as_another_destination() {
+    in_every_local_mode("destination", |store, _, ask| {
+        // The saved secrets are usable where they are approved, so only the destination
+        // can be what the refusals below report.
+        assert_eq!(ask("aft", &params())["status"], "approval_required");
+        assert_eq!(
+            ask("cerebellum", &login_params())["status"],
+            "approval_required"
+        );
+        for (field, value) in [
+            ("host", json!("other.test")),
+            ("path", json!("/repos/b")),
+            ("scheme", json!("http")),
+            ("port", json!(8443)),
+        ] {
+            let mut elsewhere = params();
+            elsewhere["target"][field] = value;
+            assert_eq!(
+                ask("aft", &elsewhere),
+                not_found_because("other_destination"),
+                "{field}"
+            );
+        }
+        for origin in ["https://other.test", "https://x.test:8443", "http://x.test"] {
+            let mut elsewhere = login_params();
+            elsewhere["target"]["origin"] = json!(origin);
+            assert_eq!(
+                ask("cerebellum", &elsewhere),
+                not_found_because("other_destination"),
+                "{origin}"
+            );
+        }
+        assert_eq!(
+            store.recent_auth_events(1).unwrap()[0].detail.as_deref(),
+            Some("target")
+        );
+    });
+}
+
+#[test]
+fn secret_use_reports_a_kind_the_caller_never_receives_as_an_unknown_name() {
+    in_every_local_mode("kind", |store, db, ask| {
+        let unknown = not_found_because("unknown_name");
+        let detail = || store.recent_auth_events(1).unwrap()[0].detail.clone();
+        for (module, own, other_kind) in [
+            ("aft", params(), "login"),
+            ("cerebellum", login_params(), "key"),
+        ] {
+            let mut absent = own.clone();
+            absent["name"] = json!("absent");
+            assert_eq!(ask(module, &absent), unknown, "{module}");
+            assert_eq!(detail().as_deref(), Some("unknown_name"));
+            for target in [params()["target"].clone(), login_params()["target"].clone()] {
+                let mut other = own.clone();
+                other["name"] = json!(other_kind);
+                other["target"] = target;
+                assert_eq!(ask(module, &other), unknown, "{module} {other}");
+                assert_eq!(detail().as_deref(), Some("kind"));
+            }
+        }
+        // Damage is found before the kind is known, so it must not single a record out.
+        db.execute("UPDATE agent_secrets SET state = 'corrupt'", [])
+            .unwrap();
+        for module in ["aft", "cerebellum"] {
+            for request in [params(), login_params()] {
+                assert_eq!(ask(module, &request), unknown, "{module} {request}");
+                assert_eq!(detail().as_deref(), Some("corrupt"));
+            }
+        }
+    });
+}
+
+#[test]
+fn secret_use_reports_a_stamp_without_a_fonso() {
+    in_every_local_mode("stamp", |store, _, ask| {
+        let mut flow = stamp(ScopeKind::Head);
+        flow.attributes.flow_id = Some("flow-read".into());
+        let orphan = stamp(ScopeKind::Ephemeral);
+        for (module, request) in [("aft", params()), ("cerebellum", login_params())] {
+            for unmapped in [json!({}), json!(flow), json!(orphan)] {
+                let mut request = request.clone();
+                request["stamp"] = unmapped;
+                assert_eq!(
+                    ask(module, &request),
+                    not_found_because("no_fonso"),
+                    "{module}"
+                );
+            }
+            // Only a fleet vault needs the stamp to name one.
+            let mut unnamed = request;
+            unnamed["stamp"]["attributes"] = json!({});
+            let answer = ask(module, &unnamed);
+            if store.secret_permissions_fleet().unwrap() {
+                assert_eq!(answer, not_found_because("no_fonso"), "{module}");
+            } else {
+                assert_eq!(answer["status"], "approval_required", "{module}");
+            }
+        }
+    });
+}
+
+#[test]
+fn secret_use_without_a_name_reports_an_unknown_name() {
+    in_every_local_mode("nameless", |_, _, ask| {
+        let mut request = params();
+        request.as_object_mut().unwrap().remove("name");
+        assert_eq!(ask("aft", &request)["status"], "approval_required");
+        for target in [
+            json!({"scheme":"https","host":"other.test","path":"/repos/a"}),
+            json!({"scheme":"http","host":"x.test","path":"/repos/a"}),
+            json!({"origin":"https://x.test"}),
+        ] {
+            request["target"] = target;
+            assert_eq!(
+                ask("aft", &request),
+                not_found_because("unknown_name"),
+                "{request}"
+            );
+        }
+        // Cerebellum may not send this form at all, so it learns nothing from it.
+        assert_eq!(ask("cerebellum", &request), SecretError::NotFound.body());
+    });
+}
+
+#[test]
+fn forwarded_secret_use_answers_without_a_reason() {
+    let (_root, store) = rig("forwarded-reason");
+    put_basic(&store, "key");
+    let request = ReleaseRequest {
+        requester: "fed-computer:11111111111111111111111111111111",
+        pairing_id: "pair-A",
+        nonce: "00000000000000000000000000000000",
+        aad: b"aad",
+    };
+    let mut unmapped = params();
+    unmapped["stamp"] = json!({});
+    let mut nameless_login = login_params();
+    nameless_login.as_object_mut().unwrap().remove("name");
+    for call in [unmapped, nameless_login] {
+        let answer = serve_forwarded(
+            &store,
+            SecretSender::Aft,
+            &call,
+            &request,
+            |_| Err::<SealedRelease, _>("nothing is released"),
+            || 1000,
+        );
+        let ForwardedUseAnswer::Reply(reply) = answer else {
+            panic!("expected a refusal for {call}: {answer:?}");
+        };
+        assert_eq!(reply, SecretError::NotFound.body(), "{call}");
+    }
 }

@@ -19,6 +19,10 @@ fn worker(scope: &str, epoch: u64) -> ScopeStamp {
         .with_attributes(attributes)
 }
 
+fn no_fonso() -> Value {
+    json!({"error":{"code":"not_found","class":"permanent","reason":"no_fonso"}})
+}
+
 fn seed_site_login(f: &Fixture) {
     use credentials_core::{
         agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
@@ -55,8 +59,6 @@ fn seed_site_login(f: &Fixture) {
 
 #[tokio::test]
 async fn fleet_secret_use_refuses_agentless_api_key_sudo_and_site_login_without_filing() {
-    use credentials_core::agent_secret::SecretError;
-
     let mut t = Answers::new().await;
     seed_sudo(&t.f);
     seed_site_login(&t.f);
@@ -91,17 +93,9 @@ async fn fleet_secret_use_refuses_agentless_api_key_sudo_and_site_login_without_
         agentless["stamp"]["attributes"] = json!({});
         let filings = t.filings();
         let audits = t.count("SELECT count(*) FROM audit_log");
-        assert_eq!(
-            call(&t, caller, &agentless),
-            SecretError::NotFound.body(),
-            "{kind}"
-        );
+        assert_eq!(call(&t, caller, &agentless), no_fonso(), "{kind}");
         agentless["name"] = json!("absent");
-        assert_eq!(
-            call(&t, caller, &agentless),
-            SecretError::NotFound.body(),
-            "absent {kind}"
-        );
+        assert_eq!(call(&t, caller, &agentless), no_fonso(), "absent {kind}");
         assert_eq!(t.count("SELECT count(*) FROM audit_log"), audits, "{kind}");
         assert_no_fleet_use_rows(&t.f.rig.db());
         t.pass().await;
@@ -140,8 +134,6 @@ async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> 
 
 #[tokio::test]
 async fn fleet_secret_use_refuses_agentless_aft_flow_stamp_before_diagnostics() {
-    use credentials_core::agent_secret::SecretError;
-
     let mut t = Answers::new().await;
     let mut params = review_key_params(fleet_agent_card_head("H", 1), "scope");
     params["stamp"]["attributes"] = json!({
@@ -152,10 +144,7 @@ async fn fleet_secret_use_refuses_agentless_aft_flow_stamp_before_diagnostics() 
         "SELECT count(*) FROM auth_events WHERE kind='secret_use_refusal' AND principal_id='aft'";
     let before = t.count(events);
     let filings = t.filings();
-    assert_eq!(
-        fleet_use_reply(&t.f, &params, t.now),
-        SecretError::NotFound.body()
-    );
+    assert_eq!(fleet_use_reply(&t.f, &params, t.now), no_fonso());
     assert_eq!(t.count(events), before, "refused before scope mapping");
     assert_no_fleet_use_rows(&t.f.rig.db());
     t.pass().await;
@@ -201,8 +190,6 @@ async fn session_grant_serves_only_its_request_scope_and_epoch() {
 
 #[tokio::test]
 async fn fleet_secret_use_refuses_agentless_scope_even_with_a_live_local_grant() {
-    use credentials_core::agent_secret::SecretError;
-
     let mut t = Answers::new().await;
     let head = fleet_agent_card_head("H", 1);
     let mut agentless = head.clone();
@@ -212,10 +199,7 @@ async fn fleet_secret_use_refuses_agentless_scope_even_with_a_live_local_grant()
         settle_local(&mut t, &card, duration).await;
         let filings = t.filings();
         let audits = t.count("SELECT count(*) FROM audit_log");
-        assert_eq!(
-            review_key_use(&t.f, &agentless, "scope", t.now),
-            SecretError::NotFound.body()
-        );
+        assert_eq!(review_key_use(&t.f, &agentless, "scope", t.now), no_fonso());
         assert_eq!(t.count("SELECT count(*) FROM audit_log"), audits);
         t.pass().await;
         assert_eq!(t.filings(), filings);

@@ -102,7 +102,7 @@ fn approve(store: &EncryptedStore, now: i64) -> Value {
     };
     let request = store
         .secret_use(&call, || now)
-        .map_or_else(|e| e.body(), |o| o.reply);
+        .map_or_else(|e| e.error.body(), |o| o.reply);
     let statement = URL_SAFE_NO_PAD
         .decode(request["statement_b64url"].as_str().unwrap())
         .unwrap();

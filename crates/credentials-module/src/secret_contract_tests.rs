@@ -84,6 +84,7 @@ const SECRET_GOLDEN_IDS: &[&str] = &[
     "use.result.released.api_key",
     "use.result.released.site_login",
     "use.result.approval_required",
+    "use.result.not_found.other_destination",
     "use.request.flow.api_key",
     "use.request.flow.site_login",
     "request_flow_approval.request.api_key",
@@ -715,7 +716,7 @@ async fn secret_use_request_and_result_key_sets_match_the_contract() {
         if key == "coverage" {
             assert_eq!(answer, asked, "coverage defaults to scope");
         } else if key == "name" {
-            assert_eq!(answer, credentials_core::agent_secret::SecretError::NotFound.body(),
+            assert_eq!(answer, secret_golden("basic_auth.not_found"),
                 "the covering header secret is not a Basic sign-in candidate");
         } else {
             assert_eq!(answer, invalid, "secret.use without {key}");
@@ -744,8 +745,15 @@ async fn secret_use_request_and_result_key_sets_match_the_contract() {
     let mut params = login.clone();
     params["target"]["host"] = api["target"]["host"].clone();
     assert_eq!(flow.use_secret("cerebellum", &params), invalid);
-    // A stamp missing a field the mapping needs is the uniform refusal, not grammar.
-    let not_found = credentials_core::agent_secret::SecretError::NotFound.body();
+    let mut params = api.clone();
+    params["target"]["host"] = json!("elsewhere.test");
+    assert_eq!(
+        flow.use_secret("aft", &params),
+        secret_golden("use.result.not_found.other_destination")
+    );
+    // A stamp missing a field the mapping needs is a refusal, not grammar.
+    let not_found =
+        json!({"error":{"code":"not_found","class":"permanent","reason":"no_fonso"}});
     for key in ["owner", "ref", "scope_epoch", "kind", "owner_authorized"] {
         let mut params = api.clone();
         params["stamp"].as_object_mut().unwrap().remove(key);
@@ -2544,6 +2552,7 @@ fn local_ops_preserve_every_legacy_golden_byte() {
         if SC_LOCAL_GOLDENS.contains(&id)
             || SC_BASIC_AUTH_GOLDENS.contains(&id)
             || id == "error.phone_not_attested"
+            || id == "use.result.not_found.other_destination"
             || id.starts_with("policy.")
         {
             continue;
@@ -2576,7 +2585,12 @@ async fn local_ops_goldens_match_closed_requests_and_real_replies() {
                 flow.use_secret("aft", p)
             }
         };
-        assert_eq!(run(call), sh_not_found(), "valid golden reaches lookup");
+        let absent = if is_ssh {
+            sh_not_found()
+        } else {
+            json!({"error":{"code":"not_found","class":"permanent","reason":"unknown_name"}})
+        };
+        assert_eq!(run(call), absent, "valid golden reaches lookup");
         for key in call.as_object().unwrap().keys() {
             let mut p = call.clone();
             p.as_object_mut().unwrap().remove(key);
@@ -2746,8 +2760,9 @@ async fn local_ops_sudo_release_golden_and_cross_kind_invisibility() {
     let mut reverse = local.clone();
     reverse["name"] = json!("key");
     let before = sc_local_counts(&flow);
-    assert_eq!(flow.use_secret("aft", &https), sh_not_found());
-    assert_eq!(flow.use_secret("aft", &reverse), sh_not_found());
+    let other_destination = secret_golden("use.result.not_found.other_destination");
+    assert_eq!(flow.use_secret("aft", &https), other_destination);
+    assert_eq!(flow.use_secret("aft", &reverse), other_destination);
     assert_eq!(sc_local_counts(&flow), before);
     let asked = flow.use_secret("aft", &local);
     assert_eq!(SecretHome::statement(&asked)["durations"], json!(["once"]));
@@ -3166,8 +3181,10 @@ async fn basic_auth_goldens_pin_target_only_request_and_permanent_refusals() {
     let request = secret_golden("use.request.basic_auth_by_target");
     assert!(request.get("name").is_none());
     let flow = SecretFlow::new(234).await;
-    assert_eq!(flow.use_secret("aft", &request), SecretError::NotFound.body());
-    for (id, error) in [("basic_auth.disabled", SecretError::SecretBasicAuthDisabled), ("basic_auth.not_found", SecretError::NotFound), ("basic_auth.ambiguous", SecretError::Ambiguous)] {
+    let missed = flow.use_secret("aft", &request);
+    assert_eq!(missed["error"]["reason"], "unknown_name");
+    assert_eq!(missed, secret_golden("basic_auth.not_found"));
+    for (id, error) in [("basic_auth.disabled", SecretError::SecretBasicAuthDisabled), ("basic_auth.ambiguous", SecretError::Ambiguous)] {
         assert_eq!(secret_golden(id), error.body());
     }
 }

@@ -531,7 +531,8 @@ fn refusal_vectors(rig: &Rig, deposit: &PhoneDeposit, deposit_sample: &Value) ->
             rig.store
                 .secret_use(&use_call(false, true), || NOW)
                 .err()
-                .unwrap(),
+                .unwrap()
+                .error,
         ),
         (
             "setting-off-ssh",

@@ -1,7 +1,8 @@
 use super::*;
 use crate::agent_secret::{
-    AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
-    MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
+    AskingScope, NotFoundReason, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
+    SecretUseRefusal, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
+    SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use base64::Engine;
@@ -44,6 +45,32 @@ pub(super) struct Refusal {
     detail: &'static str,
     addressed: bool,
 }
+
+impl Refusal {
+    /// The reason an agent sender may be told, or none for a detail it cannot act on.
+    fn reason(&self) -> Option<NotFoundReason> {
+        match self.detail {
+            // A damaged record is checked before its kind, so giving it its own answer
+            // would reveal a secret of a kind the sender never receives.
+            "unknown_name" | "corrupt" | "sealed_scope" | "kind" => {
+                Some(NotFoundReason::UnknownName)
+            }
+            "target" => Some(NotFoundReason::OtherDestination),
+            _ => None,
+        }
+    }
+}
+
+/// A name-less call that selected no secret. It named none, so a target no saved secret
+/// covers is an unknown secret rather than a known one with another destination.
+fn selection_refused(error: SecretError) -> SecretUseRefusal {
+    if error == SecretError::NotFound {
+        SecretUseRefusal::not_found(NotFoundReason::UnknownName)
+    } else {
+        error.into()
+    }
+}
+
 /// The `asking_member_id` of a grant or pending request made on this vault itself.
 ///
 /// A call forwarded here by a paired computer carries that computer's member id
@@ -209,18 +236,18 @@ impl EncryptedStore {
         &self,
         call: &SecretUse,
         now: i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
             self.validate_local_use(call, local, now)?;
         }
         if call.sender == SecretSender::Basal {
-            return Err(SecretError::NotFound);
+            return Err(SecretError::NotFound.into());
         }
         let answer = self
             .fenced_write(|tx| self.secret_use_tx(tx, call, LOCAL_ASKING_MEMBER, now, true))
             .map_err(|_| SecretError::StoreError)?;
         match answer {
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(Into::into),
             Err(refusal) => self.use_refused(call, refusal),
         }
     }
@@ -229,7 +256,7 @@ impl EncryptedStore {
         &self,
         call: &agent_secret::SecretUseByTarget,
         now: i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         let mut selected = None;
         let answer = self
             .fenced_write(|tx| {
@@ -243,7 +270,8 @@ impl EncryptedStore {
             })
             .map_err(|_| SecretError::StoreError)?;
         match answer {
-            Ok(answer) => answer,
+            Ok(answer) if selected.is_none() => answer.map_err(selection_refused),
+            Ok(answer) => answer.map_err(Into::into),
             Err(refusal) => {
                 self.use_refused(selected.as_ref().ok_or(SecretError::StoreError)?, refusal)
             }
@@ -292,7 +320,7 @@ impl EncryptedStore {
         &self,
         call: &agent_secret::SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         let now = clock();
         let snapshot = self.store.with_conn(|conn| {
             let named = match self.select_basic_auth(conn, call)? {
@@ -316,10 +344,10 @@ impl EncryptedStore {
         match snapshot {
             BasicSnapshot::Selection(SecretError::NotFound) => {
                 self.record_secret_use_refusal(call.sender, None, "unknown_name");
-                return Err(SecretError::NotFound);
+                return Err(selection_refused(SecretError::NotFound));
             }
-            BasicSnapshot::Selection(error) => return Err(error),
-            BasicSnapshot::Pending => return Err(SecretError::GrantRevocationsPending),
+            BasicSnapshot::Selection(error) => return Err(error.into()),
+            BasicSnapshot::Pending => return Err(SecretError::GrantRevocationsPending.into()),
             BasicSnapshot::Refusal(call, refusal) => return self.use_refused(&call, refusal),
             BasicSnapshot::FastPath(record, grant) => {
                 return Ok(SecretUseOutcome {
@@ -344,15 +372,15 @@ impl EncryptedStore {
         match answer {
             Ok(Err(SecretError::NotFound)) if selected.is_none() => {
                 self.record_secret_use_refusal(call.sender, None, "unknown_name");
-                Err(SecretError::NotFound)
+                Err(selection_refused(SecretError::NotFound))
             }
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(Into::into),
             // A refusal comes only from the named path, which runs after a secret was
             // selected; a missing selection would be a store bug, answered as one
             // rather than by crashing the vault.
             Err(refusal) => match selected.as_ref() {
                 Some(call) => self.use_refused(call, refusal),
-                None => Err(SecretError::StoreError),
+                None => Err(SecretError::StoreError.into()),
             },
         }
     }
@@ -846,7 +874,7 @@ impl EncryptedStore {
         &self,
         call: &SecretUse,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         self.secret_use_from(call, LOCAL_ASKING_MEMBER, clock)
     }
 
@@ -860,11 +888,11 @@ impl EncryptedStore {
         call: &SecretUse,
         asking_member: &str,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
             self.validate_local_use(call, local, clock())?;
             if local.is_ssh() {
-                return Err(SecretError::InvalidParams);
+                return Err(SecretError::InvalidParams.into());
             }
         }
         if call.sender == SecretSender::Basal {
@@ -886,7 +914,9 @@ impl EncryptedStore {
         }).map_err(|_|SecretError::StoreError)?;
         match snapshot {
             Err(refusal) => return self.use_refused(call, refusal),
-            Ok((_, GrantChoice::Pending, _)) => return Err(SecretError::GrantRevocationsPending),
+            Ok((_, GrantChoice::Pending, _)) => {
+                return Err(SecretError::GrantRevocationsPending.into())
+            }
             Ok((record, GrantChoice::Available(grant), false))
                 if grant.first
                     && grant.duration != "once"
@@ -909,7 +939,7 @@ impl EncryptedStore {
             .map_err(|_| SecretError::StoreError)?;
         match answer {
             Err(refusal) => self.use_refused(call, refusal),
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(Into::into),
         }
     }
 
@@ -1274,8 +1304,16 @@ impl EncryptedStore {
         &self,
         call: &SecretUse,
         refusal: Refusal,
-    ) -> Result<SecretUseOutcome, SecretError> {
-        Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal))
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        Err(self.explain_refusal(call, refusal))
+    }
+
+    /// Record a refused agent use as [`Self::refuse_secret_target`] does, and keep the
+    /// reason its sender may be told.
+    fn explain_refusal(&self, call: &SecretUse, refusal: Refusal) -> SecretUseRefusal {
+        let reason = refusal.reason();
+        let error = self.refuse_secret_target(&call.name, call.sender, &call.target, refusal);
+        SecretUseRefusal { error, reason }
     }
 
     fn refuse_secret_target(

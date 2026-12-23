@@ -1431,6 +1431,11 @@ crates/credentials-module/src/secret_phone_tests.rs INLINE_007 b.test
 crates/credentials-module/src/secret_phone_tests.rs INLINE_008 a.test
 crates/credentials-module/src/secret_use_tests.rs INLINE_001 x.test:443
 crates/credentials-module/src/secret_use_tests.rs INLINE_002 x.test
+crates/credentials-module/src/secret_use_tests.rs INLINE_003 x.test
+crates/credentials-module/src/secret_use_tests.rs INLINE_004 x.test
+crates/credentials-module/src/secret_use_tests.rs INLINE_005 other.test
+crates/credentials-module/src/secret_use_tests.rs INLINE_006 x.test:8443
+crates/credentials-module/src/secret_use_tests.rs INLINE_007 x.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_001 server.example.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_002 server.example.test
 crates/credentials-module/src/watch_scoped_tests.rs INLINE_003 authorization.example.test

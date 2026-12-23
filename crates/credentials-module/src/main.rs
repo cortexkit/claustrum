@@ -4983,6 +4983,9 @@ mod tests {
     include!("grant_revocations_pending_samples.rs");
     include!("credential_permissions_tests.rs");
     include!("secret_flow_contract_tests.rs");
+    mod secret_use_reason_samples {
+        include!("../tests/support/secret_use_reason_samples.rs");
+    }
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
     include!("../tests/support/shared_login_copies.rs");
@@ -8768,9 +8771,15 @@ mod tests {
                         assert_eq!(body["code"], "invalid_params");
                         assert!(body.get("class").is_none());
                         let params = json!({"name":"unknown","stamp":subc_protocol::scope::ScopeStamp::new(subc_protocol::Principal::Reserved{module_id:"prefrontal-core".into()},"H",7,subc_protocol::scope::ScopeKind::Head),"target":{"scheme":"https","host":"x.test","path":"/repos/a/canary-token"}});
+                        let (frame, body) =
+                            routed_reply(&surface, &admin, channel, "secret.use", params).await;
+                        assert_eq!(frame, FrameType::Response);
+                        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                         assert_eq!(
-                            routed_reply(&surface, &admin, channel, "secret.use", params).await,
-                            (FrameType::Response, refused.clone())
+                            body,
+                            json!({"result":{"error":{
+                                "code":"not_found","class":"permanent","reason":"unknown_name"
+                            }}})
                         );
                     } else {
                         assert_eq!(malformed, (FrameType::Response, refused.clone()));

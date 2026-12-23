@@ -3498,7 +3498,8 @@ The home runs its checks in order and stops at the first refusal:
    basal takes the flow path whose stamp must carry the flow attributes.
 
 The reply is exactly one of: `{status: "sealed", enc, ciphertext}`, the §15
-`approval_required` body (a v2 statement, never material), or a refusal body. `enc` is
+`approval_required` body (a v2 statement, never material), or a refusal body, whose
+`not_found` never has the local call's `reason`. `enc` is
 the 32-byte encapsulation and ciphertext the Auth-sealed plaintext below, both standard
 base64. The plaintext is exactly the §15 `released` object `release()` builds: an API key
 or username, password and optional TOTP. The home seals with Auth-mode HPKE
@@ -5699,19 +5700,20 @@ in the subconscious repository, at the version locked in `Cargo.lock`):
 | `workdir`, `project_id`, `expires_at_ms` | no | as subc defines them | ignored |
 
 Other top-level stamp keys are ignored, as subc's decoder does. A stamp missing any required
-field answers the uniform `not_found`; a stamp whose fields are present but malformed is
+field answers `not_found` with reason `no_fonso`; a stamp whose fields are present but malformed is
 `invalid_params`. Mapping uses only the stamp: a Head or Worker maps to itself; an
 Ephemeral maps to its parent (as a Head) only when `parent.owner` is
 `reserved:prefrontal` (the module's id before its rename, `reserved:prefrontal-core`, maps
 to nothing), `parent_state` is `linked` and `parent.scope_epoch` equals the
-stamp's `scope_epoch`; anything else, and every flow-read scope, maps to nothing (uniform
-`not_found`). A Worker is also served by an `agent_and_workers` grant on Head H when its
+stamp's `scope_epoch`; anything else, and every flow-read scope, maps to nothing
+(`not_found`, reason `no_fonso`). A Worker is also served by an `agent_and_workers` grant on Head H when its
 stamp's parent has H's owner and ref, `parent_state` `linked` and an equal epoch.
 
 **Target rules.** A stored API-key scope matches only scheme `https` on port 443. The
 scheme's grammar is checked first (lowercase letters, digits, `+`, `-`, `.`; anything else
 is `invalid_params`), but another scheme or port is not a grammar error: it can never
-match, so it is answered as the uniform `not_found`. The host is lowercase ASCII
+match, so for a named secret it is answered `not_found` with reason
+`other_destination`. The host is lowercase ASCII
 (IDN as A-labels), with no trailing dot and no IP literal, and must equal the record's host.
 The path starts with `/` and holds only RFC 3986 pchar bytes and `/`. Send the query
 separately as `target.query`, and omit the fragment; a path with `?` or `#` is
@@ -5786,27 +5788,60 @@ In fleet mode, an eligible call with no live grant replies exactly
 `{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
 `expires_at_ms`. The vault files the card itself through `consent.request` as
 `reserved:claustrum`; callers never receive or file a fleet statement. A fleet call
-whose stamp names no agent is refused `not_found`.
+whose stamp names no Fonso is refused `not_found` with reason `no_fonso`.
+
+**Why a use was `not_found`.** The vault that serves the secret adds `reason` beside
+`code` and `class` when it refuses `reserved:aft` or `reserved:cerebellum` with
+`not_found` on a `secret.use` for a Fonso scope. `code` and `class` are the ones a reader
+that ignores `reason` already handles. The list is closed:
+
+| `reason` | Meaning |
+|---|---|
+| `unknown_name` | No saved secret with that name can be used by this caller: there is none, it is a kind this caller never receives (AFT a login, Cerebellum a key), or its record is damaged; the three answer alike, so the caller never learns that such a secret exists. |
+| `other_destination` | The secret exists and is a kind this caller receives, but its approved host, path, origin or local-program target does not cover the target, including a scheme or port that can never match. |
+| `no_fonso` | The stamp cannot be mapped to an asking scope, or in fleet mode names no Fonso. |
+
+<!-- golden:use.result.not_found.other_destination -->
+```json
+{"error":{"code":"not_found","class":"permanent","reason":"other_destination"}}
+```
+
+A request without `name` that selects no secret is `unknown_name` whatever its target,
+because it named no secret whose destination could be wrong. `reason` is absent:
+
+* for every other caller, including a flow run from `reserved:basal`, and for every other
+  operation, `secret.ssh_sign` included; those keep the uniform `not_found`;
+* when `reserved:cerebellum` sends a form only `reserved:aft` may use: a target-only
+  request or a local-program target;
+* when this vault forwarded the call to another computer's vault. The home sends the
+  uniform `not_found` and the asking vault relays it unchanged.
+
+A reader that finds no `reason`, or one it does not know, treats the refusal as the plain
+`not_found`. `ck auth events` keeps the finer refusal details listed under "Refusal
+details" below. The [recorded requests and
+replies](../crates/credentials-module/tests/fixtures/secret-use-reason-v1/README.md) hold
+one case per reason for each of the two callers.
 
 **Ordered checks and refusals.** Checking stops at the first failure.
 
 | Step | Condition | Answer |
 |---|---|---|
 | 1 | caller is not AFT or Cerebellum | uniform `not_found` |
-| 1 (fleet) | a decoded agent-call stamp names no agent | uniform `not_found` |
+| 1 (fleet) | a decoded agent-call stamp names no Fonso | `not_found`, reason `no_fonso` |
 | 2 | name, coverage value or target grammar invalid; unknown or missing key; malformed stamp | `invalid_params` Error frame |
 | 2 | a name or other length over its limit | `limit_exceeded` (`context_overflow`) |
-| 3 | the stamp maps to nothing, or lacks a field the mapping needs | uniform `not_found` |
+| 3 | the stamp maps to nothing, or lacks a field the mapping needs | `not_found`, reason `no_fonso` |
 | 3 | `agent_and_workers` for a mapped scope that is not a Head | `invalid_params` Error frame |
-| 4 | unknown name, `corrupt` record, sealed-scope mismatch, kind not released to this sender, or target mismatch | uniform `not_found` |
+| 4 | unknown name, `corrupt` record, sealed-scope mismatch, or kind not released to this sender | `not_found`, reason `unknown_name` |
+| 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
 | 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
-Steps 1 to 4 create no pending request, and every `not_found` above is byte-identical, so a
-sender cannot tell which check refused. `approval_required` confirms to the trusted sender
-that the name, kind and target it supplied exist; that is the one accepted disclosure.
+Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
+accepted: `approval_required` confirms that the name, kind and target it supplied exist,
+and `other_destination` confirms that the name exists as a kind it receives.
 
 ### Flow secrets: install approval, run-time use and revocation
 
@@ -6046,7 +6081,7 @@ A flow run serving a site login, which carries no `method`:
 The `name` form releases only when a live flow grant for the secret's current incarnation
 matches all four attributes exactly, the target passes the usual scope check, and, for an
 API key, the `method` is in the grant's `methods`. The reply is the same three success shapes
-as a Fonso call, and so is every refusal: `not_found` covers an unknown secret, a wrong
+as a Fonso call. A refusal never has a `reason`: `not_found` covers an unknown secret, a wrong
 kind, no grant, a wrong target and an undeclared method alike. A flow run never creates a
 pending request and never gets `approval_required`; only `secret.request_flow_approval` does.
 
@@ -6279,7 +6314,8 @@ v1-only, so single-computer behaviour is unchanged.
 The asking vault's retry deadline is shorter than the home's 10-minute receipt lifetime.
 A forwarded call that authoritatively fails (unknown secret, wrong target or flow identity,
 unpaired member, missing or stale `secret_use` grant, changed incarnation, gone or expired
-grant) is the uniform `not_found`. A check that cannot be performed keeps its transient
+grant) is the uniform `not_found`, without the `reason` a vault gives for its own secrets.
+A check that cannot be performed keeps its transient
 code and decides nothing: a callosum timeout or `fed_not_ready` at the home answers
 `home_unavailable`, and a home store failure keeps its mapped transient code; neither
 writes a refusal audit. The
@@ -6455,7 +6491,7 @@ the message is fixed text and never echoes the request.
 | Code | Class | Form | Meaning |
 |---|---|---|---|
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
-| `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current |
+| `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current. `secret.use` for a Fonso scope may add [`reason`](#secretuse-the-sender-contract) for AFT and Cerebellum |
 | `statement_outdated` | `permanent` | result error | an admitted delete commit carries a v1 statement, which has no reviewed set, for a name that exists and is synced; nothing changed; the message is fixed text |
 | `sync_conflict_unresolved` | `permanent` | result error | A delete statement request for a synced name whose live versions hold different values; or a delete commit whose reviewed set matches but includes different live values. Resolve before deleting. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
@@ -6847,8 +6883,9 @@ location as “Sign in as {user} with this token”.
 #### Selection without a name
 
 `secret.use` may omit `name` for a web-request target. Only `reserved:aft` in a
-non-flow scope is admitted. Cerebellum, basal, other callers and flow scopes get
-the existing uniform `not_found` result, never an approval card. Explicit empty
+non-flow scope is admitted. Cerebellum, basal and other callers get the uniform
+`not_found` result, and AFT in a flow scope gets `not_found` with reason `no_fonso`;
+none of them gets an approval card. Explicit empty
 or null names remain `invalid_params`, not selection requests.
 
 <!-- golden:use.request.basic_auth_by_target -->
@@ -6863,7 +6900,7 @@ JSON-pointer, login and local-program secrets are never candidates. Coverage,
 not existing grants, decides ambiguity; overlapping rules on one secret count
 as one candidate.
 
-No candidate returns the named path's byte-identical `not_found`. One candidate
+No candidate returns the `not_found` that the named path gives for an unknown name. One candidate
 continues as a named request for that secret, with byte-identical replies,
 pending-card reuse, grant checks, release and audit. More than one returns
 `ambiguous`, class `permanent`, as a result error, without creating a card,
@@ -6871,7 +6908,7 @@ consuming a grant or writing a release audit.
 
 <!-- golden:basic_auth.not_found -->
 ```json
-{"error":{"code":"not_found","class":"permanent"}}
+{"error":{"code":"not_found","class":"permanent","reason":"unknown_name"}}
 ```
 
 <!-- golden:basic_auth.ambiguous -->

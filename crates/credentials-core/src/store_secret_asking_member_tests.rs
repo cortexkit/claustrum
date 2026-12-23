@@ -14,7 +14,7 @@ const PAIRING: &str = "pair-A";
 fn use_from(store: &EncryptedStore, asker: &str) -> Value {
     store
         .secret_use_from(&call(), asker, || NOW)
-        .map_or_else(|e| e.body(), |o| o.reply)
+        .map_or_else(|e| e.error.body(), |o| o.reply)
 }
 
 fn request_from(store: &EncryptedStore, asker: &str) -> Value {

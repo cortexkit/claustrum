@@ -225,13 +225,19 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.fenced_write_approved(approval, |tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            // One-tap approval signs a list on the phone. Turning it off stays possible.
+            if enabled {
+                if let Err(error) = super::agent_policy_migration::refuse_in_grants_mode(tx) {
+                    return Ok(Err(error));
+                }
+            }
             let wanted = if enabled { "true" } else { "false" };
             let old: Option<rusqlite::types::Value> = tx
                 .query_row("SELECT value FROM settings WHERE name=?1", [MANIFEST_ONE_TAP_SETTING], |row| row.get(0))
                 .optional()?;
             if old == Some(rusqlite::types::Value::Text(wanted.into())) {
-                return Ok(false);
+                return Ok(Ok(false));
             }
             tx.execute(
                 "INSERT INTO settings (name,value,updated_at_ms) VALUES (?1,?2,?3) \
@@ -247,7 +253,7 @@ impl EncryptedStore {
                 actor: ctx.actor.to_owned(),
                 alarm: ctx.alarm,
             })?;
-            Ok(true)
+            Ok(Ok(true))
         })
     }
 

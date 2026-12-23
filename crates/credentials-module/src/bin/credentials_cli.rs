@@ -4358,6 +4358,89 @@ mod deposit_cli_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn signing_commands_say_that_a_vault_with_approval_cards_has_nothing_to_sign() {
+        let root = root("nothing-to-sign");
+        open_for_admin(&global(&root), false)
+            .unwrap()
+            .set_authorization_mode_for_test("grants")
+            .unwrap();
+        let file = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let object = file("object.json", "{}");
+        let policy = file(
+            "policy.json",
+            r#"{"bindings":[],"issued_at_unix_secs":1,"root_key_id":"0123456789abcdef","rule_sets":{},"schema":"ck-agent-policy/v1","version":1}"#,
+        );
+        let envelope = file(
+            "envelope.json",
+            r#"{"key_id":"0123456789abcdef","manifest_bytes":"{}","signature":"AA=="}"#,
+        );
+        let out = root.join("derived.json").display().to_string();
+        let sentence =
+            "This computer uses approval cards for bot permissions. There is nothing to sign.";
+        for args in [
+            &["manifest", "sign", "--file", &object, "--approver", "a"][..],
+            &["manifest", "import", "--envelope", &envelope],
+            &["manifest", "one-tap", "on"],
+            &[
+                "policy",
+                "sign",
+                "--file",
+                &policy,
+                "--manifest-version",
+                "1",
+                "--approver",
+                "a",
+            ],
+            &[
+                "policy",
+                "derive",
+                "--manifest-version",
+                "1",
+                "--identities",
+                &object,
+                "--out",
+                &out,
+            ],
+            &["policy", "migrate", "dry-run"],
+            &["policy", "migrate", "start"],
+        ] {
+            let output = invoke(&root, args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line == format!("error: {sentence}")),
+                "{args:?}: {stderr}"
+            );
+        }
+        for args in [
+            &["manifest", "list"][..],
+            &["manifest", "one-tap", "status"],
+            &["manifest", "one-tap", "off"],
+            &["policy", "list"],
+            &["policy", "migrate", "status"],
+        ] {
+            success(&root, args);
+        }
+        // What the running vault answers: the second code to `migrate start` after a move.
+        for code in ["grants_mode/permanent", "already_switched/permanent"] {
+            let error =
+                cli_support::manifest_cli::nothing_to_sign(CliError::RouteRefused(code.into()));
+            assert_eq!(error.to_string(), sentence);
+        }
+        let other = CliError::RouteRefused("policy_frozen/permanent: detail".into());
+        assert!(cli_support::manifest_cli::nothing_to_sign(other)
+            .to_string()
+            .contains("policy_frozen"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Deposits the fleet's legacy root and names it as the policy signing root, as
     /// migration 52 does on a vault that already held it. Minting the id through
     /// `mint-signing-key` alone leaves the root setting unset, so signing refuses.

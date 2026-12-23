@@ -29,8 +29,8 @@ pub use lifecycle::{
     MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 pub(super) use lifecycle::{
-    migration_card_answer, policy_edit_refusal, prune_migration_cards, require_policy_editable,
-    TOMBSTONE_RETENTION_MS,
+    migration_card_answer, policy_edit_refusal, prune_migration_cards, refuse_in_grants_mode,
+    require_policy_editable, TOMBSTONE_RETENTION_MS,
 };
 
 const PREVIEW_GRANT_ID: &str = "00000000000000000000000000000000";
@@ -175,7 +175,8 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
-                let report = build_report(self, &tx, machine, now_ms(), PREVIEW_GRANT_ID)
+                let report = refuse_in_grants_mode(&tx)
+                    .and_then(|()| build_report(self, &tx, machine, now_ms(), PREVIEW_GRANT_ID))
                     .map(|preview| preview.report);
                 tx.commit()?;
                 Ok(report)

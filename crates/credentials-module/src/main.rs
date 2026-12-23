@@ -933,6 +933,8 @@ async fn connect_to_subc(
 }
 
 mod config_gate;
+mod new_vault_mode;
+mod startup_frames;
 
 async fn module_loop<R>(
     read_half: R,
@@ -1131,20 +1133,18 @@ where
         let guard = AbortOnDrop(task);
         // Keep reading config replies, reviews and probes during startup, but do not
         // expose routes or start federation until the first delivery has settled.
-        loop {
-            tokio::select! {
-                _ = &mut ready => break,
-                frame = ingress.recv() => {
-                    let Some(frame) = frame.transpose()? else { return Ok(()); };
-                    if gate.dispatch(&frame).await? { continue; }
-                    if frame.header.channel == 0 && frame.header.ty == FrameType::Goodbye { return Ok(()); }
-                    if frame.header.channel == 0 && (matches!(frame.header.ty, FrameType::Ping | FrameType::Push)
-                        || (frame.header.ty == FrameType::Request && serde_json::from_slice::<serde_json::Value>(&frame.body)
-                            .is_ok_and(|body| body["op"] == MODULE_CONTROL_OP_HEALTH_CHECK))) {
-                        handle_frame(frame, &egress, &surface, &admin, &routes).await?;
-                    } else { deferred.push_back(Ok(frame)); }
-                }
-            }
+        let mut startup = startup_frames::StartupFrames {
+            ingress: &mut ingress,
+            deferred: &mut deferred,
+            control: &daemon_control,
+            gate: Some(&gate),
+            egress: &egress,
+            surface: &surface,
+            admin: &admin,
+            routes: &routes,
+        };
+        if startup.serve_until(&mut ready).await?.is_none() {
+            return Ok(());
         }
         (Some(gate), guard)
     } else {
@@ -1154,6 +1154,21 @@ where
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;
+    // Before any route is served and before the fleet carrier reads the mode.
+    let mut startup = startup_frames::StartupFrames {
+        ingress: &mut ingress,
+        deferred: &mut deferred,
+        control: &daemon_control,
+        gate: gate.as_ref(),
+        egress: &egress,
+        surface: &surface,
+        admin: &admin,
+        routes: &routes,
+    };
+    let settled = new_vault_mode::settle(surface.store(), &daemon_control, &ack.subc_ops);
+    if startup.serve_until(settled).await?.is_none() {
+        return Ok(());
+    }
     let _org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
     // The outbound client: this vault's own connection to subc for calls it makes as a
     // consumer (callosum's pairing and key lookups, a peer vault, insula). Built once,

@@ -266,6 +266,7 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                         browser_login::copy_link,
                     )
                 },
+                || notices_reach_this_computer(commit(AdminOpBody::Status { v: 1 })),
                 |line| println!("{line}"),
             )
         }
@@ -340,6 +341,7 @@ fn run_create(
     mut poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
     pasted: impl FnOnce() -> browser_login::PastedLines,
     mut present: impl FnMut(BrowserAction, &str),
+    notices: impl FnOnce() -> Option<bool>,
     mut emit: impl FnMut(&str),
 ) -> Result<(), CliError> {
     let prepare = || AdminOpBody::GitHubAppManifestPrepare {
@@ -357,7 +359,7 @@ fn run_create(
             if !valid_app_slug(slug) {
                 return Err(bad_reply());
             }
-            return wait_for_install(
+            wait_for_install(
                 &args,
                 slug,
                 matches!(prepared, Prepared::Pending { .. }),
@@ -365,7 +367,11 @@ fn run_create(
                 &mut present,
                 &mut emit,
                 INSTALL_WAIT_LIMIT,
-            );
+            )?;
+            if !args.no_relay {
+                report_missing_notices(slug, notices, emit);
+            }
+            return Ok(());
         }
     };
     let display = display_name(&args.agent)?;
@@ -385,7 +391,8 @@ fn run_create(
             }
         }
     };
-    if relay.is_none() {
+    let has_relay = relay.is_some();
+    if !has_relay {
         emit("Warning: this App has no relay; GitHub webhook events will not reach this vault.");
     }
 
@@ -471,7 +478,45 @@ fn run_create(
         &mut emit,
         INSTALL_WAIT_LIMIT,
     )?;
-    relay_warning.map_or(Ok(()), |warning| Err(CliError::Io(warning)))
+    if let Some(warning) = relay_warning {
+        return Err(CliError::Io(warning));
+    }
+    // Without a relay slot the warning above already said that no notice arrives, and
+    // connecting this computer would not change it.
+    if has_relay {
+        report_missing_notices(&slug, notices, emit);
+    }
+    Ok(())
+}
+
+/// The record `ck account relay connect github-apps` makes. Service Connections reads
+/// GitHub's notices about every bot on this computer with it.
+const NOTICES_RECORD: &str = "relay:github-apps";
+
+/// `None` if the vault gave no usable list: then nothing is claimed about the connection.
+fn notices_reach_this_computer(status: RouteCommit) -> Option<bool> {
+    let RouteCommit::Committed(status) = status else {
+        return None;
+    };
+    let records = status["credentials"].as_array()?;
+    Some(
+        records
+            .iter()
+            .any(|row| row["id"] == NOTICES_RECORD && row["state"] == "active"),
+    )
+}
+
+fn report_missing_notices(
+    slug: &str,
+    notices: impl FnOnce() -> Option<bool>,
+    mut emit: impl FnMut(&str),
+) {
+    if notices() == Some(false) {
+        emit(&format!(
+            "GitHub's notices don't reach this computer yet, so {slug} won't see new comments."
+        ));
+        emit("Connect them once: ck account relay connect github-apps");
+    }
 }
 
 fn report_creation(
@@ -648,6 +693,8 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
                 | "relay_request_refused" | "relay_reply_invalid" | "relay_slot_expired"
                 | "relay_app_mismatch" | "audit_write_failed" | "github_app_install_mismatch") => known.into(),
              "agent_held_elsewhere" => "agent_held_elsewhere: this Fonso now lives on another computer; create or bind its GitHub App there".into(),
+             "fleet_unnamed" => "This computer has no shared list of Fonsos and projects yet, and bot approvals need it. Nothing was created at GitHub. Run `ck projects log enable`, then try again.".into(),
+             "machine_id_missing" => "This computer has no ID from CortexKit yet, and bot approvals need it. Nothing was created at GitHub. Run `ck module restart claustrum`, then try again.".into(),
              "invalid_state" => "invalid_state: wait for the Fonso's move to finish before changing its GitHub App".into(),
             "github_app_rotation_pending" => "github_app_rotation_pending: Run `rotate-webhook-secret` for this App to resume rotation.".into(),
             "github_app_hook_update_failed" => "github_app_hook_update_failed: If the relay accepted the new secret, deliveries using the old secret stop about 10 minutes after acceptance. Rerun `rotate-webhook-secret` now to resume this rotation.".into(),
@@ -883,6 +930,7 @@ mod tests {
                     );
                 }
             },
+            || Some(true),
             |line| {
                 stdout.push_str(line);
                 stdout.push('\n');
@@ -979,6 +1027,138 @@ mod tests {
     }
 
     #[test]
+    fn github_app_create_stops_before_a_slot_or_a_browser_when_a_card_is_impossible() {
+        for (code, remedy) in [
+            (
+                "fleet_unnamed",
+                "Run `ck projects log enable`, then try again.",
+            ),
+            (
+                "machine_id_missing",
+                "Run `ck module restart claustrum`, then try again.",
+            ),
+        ] {
+            let args = create_args(&strings(&["--agent", AGENT])).unwrap();
+            let mut calls = Vec::new();
+            let error = run_create(
+                args,
+                |op| {
+                    calls.push(op.op_name());
+                    RouteCommit::Refused(format!("{code}/permanent: detail"))
+                },
+                |_| panic!("must not read the Fonso's name"),
+                |_, _| panic!("must not ask GitHub about an installation"),
+                || panic!("must not open a callback listener"),
+                |_, _| panic!("must not start a browser"),
+                || panic!("must not look for the notices record"),
+                |line| panic!("nothing happened yet: {line}"),
+            )
+            .unwrap_err();
+            assert_eq!(calls, ["admin.github_app_manifest_prepare"]);
+            let message = error.to_string();
+            assert!(
+                message.contains("Nothing was created at GitHub.") && message.ends_with(remedy),
+                "{message}"
+            );
+        }
+    }
+
+    /// The status reply of a real vault that holds the notices record in `state`.
+    fn status_with_notices_record(state: Option<&str>) -> RouteCommit {
+        use credentials_core::{
+            admin_approval::ApprovalContext,
+            admin_ops,
+            key::MasterKey,
+            record::{CredentialKind, VaultRecord},
+            test_support::TestTempDir,
+            EncryptedStore,
+        };
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = TestTempDir::new(format!(
+            "github-app-notices-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let path = root.join("store.db");
+        let db = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
+            module_id: credentials_core::MODULE_ID.into(),
+            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+            isolation: cortexkit_store::Isolation::Module,
+            backend: cortexkit_store::StorageBackend::Sqlite {
+                path: path.to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap();
+        EncryptedStore::migrate(&db).unwrap();
+        let store = EncryptedStore::open(db, MasterKey::from_bytes([19; 32])).unwrap();
+        let record =
+            || VaultRecord::new_static(CredentialKind::Opaque, "test", b"key".to_vec(), None);
+        store.create("relay:github", &record()).unwrap();
+        if let Some(state) = state {
+            store.create(NOTICES_RECORD, &record()).unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute(
+                    "UPDATE credentials SET state = ?1 WHERE credential_id = ?2",
+                    [state, NOTICES_RECORD],
+                )
+                .unwrap();
+        }
+        RouteCommit::Committed(
+            admin_ops::apply(
+                &store,
+                AdminOpBody::Status { v: 1 },
+                "test",
+                ApprovalContext::Exempt,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn github_app_create_ends_with_the_missing_notices_connection() {
+        let hint = [
+            "GitHub's notices don't reach this computer yet, so saved-app won't see new comments.",
+            "Connect them once: ck account relay connect github-apps",
+        ];
+        let connected = [
+            "GitHub App saved-app is installed.",
+            "GitHub identity is recorded in Agents and Projects.",
+        ];
+        for (status, missing) in [
+            (status_with_notices_record(None), true),
+            (status_with_notices_record(Some("needs_reauth")), true),
+            (status_with_notices_record(Some("retired")), true),
+            (status_with_notices_record(Some("active")), false),
+            // Without a list from the vault the command claims nothing.
+            (RouteCommit::Refused("store_error/transient".into()), false),
+        ] {
+            let args = create_args(&strings(&["--agent", AGENT, "--no-browser"])).unwrap();
+            let mut lines = Vec::new();
+            run_create(
+                args,
+                |_| RouteCommit::Committed(json!({"status": "installed", "slug": "saved-app"})),
+                |_| panic!("a rerun must not read the agent's name"),
+                |_, _| {
+                    Some(RouteCommit::Committed(
+                        json!({"status": "installed", "identity_error": null}),
+                    ))
+                },
+                no_paste,
+                |_, _| {},
+                || notices_reach_this_computer(status),
+                |line| lines.push(line.to_owned()),
+            )
+            .unwrap();
+            let expected: Vec<_> = connected
+                .into_iter()
+                .chain(hint.into_iter().filter(|_| missing))
+                .collect();
+            assert_eq!(lines, expected);
+        }
+    }
+
+    #[test]
     fn github_app_rerun_checks_pending_or_installed_app_without_creating() {
         for status in ["pending", "installed"] {
             let args = create_args(&strings(&["--agent", AGENT, "--no-browser"])).unwrap();
@@ -998,6 +1178,7 @@ mod tests {
                 },
                 || panic!("must not open a manifest callback listener"),
                 |action, url| shown.push((action, url.to_owned())),
+                || Some(true),
                 |line| lines.push(line.to_owned()),
             ).unwrap();
             assert_eq!(polls, 1);

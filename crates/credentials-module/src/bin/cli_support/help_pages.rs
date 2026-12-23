@@ -96,7 +96,10 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
             " <status>",
             "Inspect the login sharing setting. Edit claustrum.jsonc to change it.",
         ),
-        "manifest one-tap on" => ("", "Allow new one-tap approval requests."),
+        "manifest one-tap on" => (
+            "",
+            "Allow new one-tap approval requests.\nOnly for vaults that began before approval cards. A new computer signs nothing:\nyou allow each GitHub bot on an approval card.",
+        ),
         "manifest one-tap off" => (
             "",
             "Block new one-tap approval requests without affecting pending requests.",

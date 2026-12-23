@@ -7310,7 +7310,8 @@ Both operations are declared in the peer-sharing `vault` share.
 
 `manifest.one_tap` applies only to `policy` mode, where it decides whether one
 approval on a phone may replace the signing ceremony. In `grants` mode nothing is
-signed with the policy root, so the setting has no effect:
+signed with the policy root, so the setting has no effect and turning it on is
+refused `grants_mode`:
 see [Proposing a repository in grants mode](#proposing-a-repository-in-grants-mode).
 It is **off by default**. Missing means off; a malformed setting
 is unreadable and treated as off. After the principal check, while the setting is
@@ -7707,6 +7708,7 @@ integers use decimal text.
 | `agent_policy_sign` | One root-key signature; the configured policy root id | Plain policy SHA-256, without field framing |
 | `agent_policy_store` | Stored policy version; `gh-manifest\|<manifest_version>` | Framed `version, manifest_version, source, policy_sha256` |
 | `agent_policy_switch` | Switched to grants mode; `agent-policy-migration\|<policy_version>\|<grant_id>\|<row_count>` | Framed `policy_version, grant_id, row_count` |
+| `agent_policy_switch` | A vault that never held signed bot permissions began in grants mode; `authorization-mode\|grants\|new-vault` | Framed `grants, new-vault` |
 | `broker_action_withdraw` | Pending bot once request withdrawn at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
 | `gh_manifest_activation` | First audited report of a stored `(version, verdict)` per member; `gh-manifest-activation\|<member_id>` | Framed `version, verdict` |
 | `gh_manifest_retire` | Operator retirement; same activation subject | Framed `retired_at_ms` |
@@ -8547,8 +8549,23 @@ The vault advertises `policy-token-mode/v1` in its manifest. The vault selects
 the mode from its `authorization.mode` setting, not from the request. An absent
 setting means `policy`. An unknown mode or a failed mode read gives transient
 `store_error` and no GitHub call; the vault does not fall back to `policy`.
-The migration switch transaction is the only writer of `mode = grants`; no
-standalone mode-setting operation, CLI verb or environment variable sets it.
+Two transactions write `mode = grants`, and nothing writes another mode or removes
+it. No operation, CLI verb or environment variable sets the mode by itself:
+
+- The migration switch, for a vault that holds a signed policy.
+- The start of a vault that never held signed bot permissions. At every start,
+  before any route is served, the vault writes the mode in one transaction if all
+  of these are true: no mode is stored (a damaged value counts as stored); no
+  manifest, policy, binding proposal or migration batch was ever stored, in any
+  state; the vault holds no policy root, active or not; the CortexKit service
+  answers `policy_root.get` with no pin; and every stored GitHub App has a recorded
+  Fonso. If the service does not offer that operation, refuses it or gives no valid
+  answer in time, nothing is written and the next start asks again. An empty pin is
+  not proof that no root was ever pinned: the service gives the same answer when it
+  cannot use the pin it holds.
+
+After either write, `bot_grants.active` answers `mode: "grants"` and a new
+generation; a new vault has no bindings yet.
 
 The manifest also advertises action-pair support as `policy-token-action/v1`.
 `action` names an action ID in the published GitHub vocabulary;
@@ -9303,7 +9320,7 @@ Other migration refusals and their classes:
 | `not_frozen` | permanent | `cancel` with no active frozen batch |
 | `already_switched` | permanent | `start` or `cancel` after the switch |
 | `policy_frozen` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, bot proposal approval or a binding move during the freeze |
-| `grants_mode` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, binding moves, legacy proposal approval or `policy.request_action` for a bot after the switch |
+| `grants_mode` | permanent | Policy sign or derive, migration dry run or start, manifest storage, turning on one-tap approval, recording GitHub App owners, binding moves, legacy proposal approval or `policy.request_action` for a bot on a vault in grants mode. A `start` after a switch keeps `already_switched` |
 
 `start` checks the card capability before freezing. It stores a 24-hour batch
 for this computer in the current fleet, with `issuer:"claustrum"`,
@@ -9535,7 +9552,10 @@ use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webho
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
 followed by 8 or 16 lowercase hexadecimal digits, and `policy_unavailable` if it
-cannot read the governing policy. For a Fonso without an App, it uses the
+cannot read the governing policy. In grants mode, for a Fonso without an App, it
+also refuses what an approval card could not be written without:
+`machine_id_missing` if this computer has no machine id, and `fleet_unnamed` if the
+vault knows no current fleet. For a Fonso without an App, it uses the
 [current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
 policy exists. The CLI checks that the Fonso is live before using its display
 name or the operator's `--name` override. Prepare's `installed` state indicates
@@ -11484,6 +11504,7 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
 2. `Encode` beginning with a recognized `code:` prefix keeps that code and is
    `permanent`. The full prefix list is `federation_requires_daemon`,
    `remote_record`, `invalid_params`, `agent_invalid`, `github_app_agent_exists`,
+   `fleet_unnamed`, `machine_id_missing`,
    `policy_identity_agent_mismatch`, `policy_identity_not_active_github_app`,
    `policy_binding_conflict`, `rules_release_unknown`, `not_found`, `stale_base`
    and `policy_unavailable`.

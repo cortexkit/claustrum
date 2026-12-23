@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::{
+    fleet_records::FleetRecordTransaction,
     policy_token::{authorization_mode, AuthorizationMode},
     store_agent_secrets::secret_home_role_conn,
     EncryptedStore, SecretHomeRole, StoreOpError,
@@ -306,13 +307,14 @@ impl EncryptedStore {
     pub(crate) fn prepare_github_app_manifest(
         &self,
         agent: &str,
+        machine: Option<&str>,
     ) -> Result<serde_json::Value, StoreOpError> {
         if !valid_github_app_agent(agent) {
             return Err(StoreOpError::Encode(
                 "agent_invalid: expected agent_ followed by 8 or 16 lowercase hex digits".into(),
             ));
         }
-        let (app, policy) = self
+        let (app, policy, card_refusal) = self
             .store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
@@ -324,8 +326,13 @@ impl EncryptedStore {
                 } else {
                     head_agent_policy_conn(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?
                 };
+                let card_refusal = if app.is_some() {
+                    None
+                } else {
+                    card_refusal(self, &tx, machine)?
+                };
                 tx.commit()?;
-                Ok((app, policy))
+                Ok((app, policy, card_refusal))
             })
             .map_err(|_| manifest_policy_unavailable())?;
         if let Some(app) = app {
@@ -337,6 +344,9 @@ impl EncryptedStore {
                 "status": if app.pending { "pending" } else { "installed" },
                 "slug": slug,
             }));
+        }
+        if let Some(refusal) = card_refusal {
+            return Err(StoreOpError::Encode(refusal.into()));
         }
         let rules = match policy {
             Some(mut policy) => policy.rule_sets.remove("github"),
@@ -602,6 +612,28 @@ fn read_policy(conn: &Connection, version: i64) -> rusqlite::Result<ActiveAgentP
             })
         },
     )
+}
+
+/// What a bot's approval card still lacks on a vault that uses cards. Without a fleet
+/// name or this computer's id no card can be written, so the new App would stay without
+/// permission. An App that is already saved may still finish its installation.
+fn card_refusal(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    machine: Option<&str>,
+) -> rusqlite::Result<Option<&'static str>> {
+    if authorization_mode(tx)? != Some(AuthorizationMode::Grants) {
+        return Ok(None);
+    }
+    if machine.is_none() {
+        return Ok(Some(
+            "machine_id_missing: this computer has no id for an approval card yet",
+        ));
+    }
+    let unnamed = FleetRecordTransaction::for_read(tx, store)
+        .current_fleet()?
+        .is_empty();
+    Ok(unnamed.then_some("fleet_unnamed: Connected Devices has not named the fleet yet"))
 }
 
 fn manifest_policy_unavailable() -> StoreOpError {

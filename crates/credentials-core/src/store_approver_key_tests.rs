@@ -1074,11 +1074,13 @@ fn approver_text_refuses_an_approval_stored_up_for_later() {
 #[test]
 fn approver_text_reads_a_real_plugin_statement() {
     let rig = Rig::new("approver-real-access");
+    // The vault only files a card when a device exists that can answer it.
     rig.store
         .with_raw_conn(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO settings (name, value, updated_at_ms) VALUES (?1, 'true', 0)",
-                [crate::store::store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING],
+                "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms) \
+                 VALUES ('phone', 'pairing', zeroblob(32), zeroblob(65), 0)",
+                [],
             )
         })
         .unwrap();

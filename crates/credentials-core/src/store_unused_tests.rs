@@ -37,6 +37,9 @@ impl Vault {
         store.ensure_cortexkit_github_record().unwrap();
         store.ensure_fleet_keys(now_ms()).unwrap();
         store.ensure_sync_key().unwrap();
+        store
+            .learn_federation_self_member_if_unset("fed-computer:00112233445566778899aabbccddeeff")
+            .unwrap();
         assert!(store
             .start_with_approval_cards(ServicePolicyRoot::Absent)
             .unwrap());
@@ -106,11 +109,6 @@ fn a_vault_that_held_something_is_not_unused() {
         (
             "actor",
             "UPDATE audit_log SET actor = 'operator' WHERE seq = 1",
-        ),
-        (
-            "creator",
-            "UPDATE credentials SET created_by = 'operator' \
-             WHERE credential_id = 'kem:secret-deposit:1'",
         ),
         (
             "unknown-table",

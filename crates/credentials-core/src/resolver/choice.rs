@@ -104,10 +104,9 @@ pub(super) fn choose(
         let existing = state != StoreKeyState::NeverKeyed
             || match backends(&source).load_slot(data_dir, KeySlot::Current) {
                 Ok(key) => key.is_some(),
-                // The record says that there is a key. That it can't be read now is for
-                // the command that needs it to report.
-                Err(_) if recorded => true,
-                Err(error) => return Err(error),
+                // A record says that there is a key. That it can't be read now, or that a
+                // named key file can't be used, is for the command that needs it to report.
+                Err(_) => recorded,
             };
         return Ok(found(source, existing));
     }
@@ -141,6 +140,32 @@ pub(super) fn choose(
         existing: false,
         refused,
     })
+}
+
+/// Where the vault keeps its key, and whether the key can be read now. `None` for a vault
+/// without one. Changes nothing.
+#[allow(clippy::type_complexity)]
+pub fn key_status(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+) -> Result<Option<(KeySource, Result<(), MasterKeyError>)>, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    let source =
+        source_record::recorded_or_requested_source(data_dir, flag_path, env_path.as_deref())?;
+    let key_id = source_record::store_key_id(data_dir)?;
+    // Only a macOS vault from before the record can be sealed without having one.
+    let Some(source) = source.or(key_id.map(|_| KeySource::Keychain)) else {
+        return Ok(None);
+    };
+    let config = ResolverConfig {
+        data_dir: data_dir.into(),
+        source,
+    };
+    let open = match key_id {
+        Some(key_id) => super::resolve_for_db_read_only(&config, key_id),
+        None => super::resolve_read_only(&config),
+    };
+    Ok(Some((config.source, open.map(drop))))
 }
 
 pub(super) fn sealed_elsewhere(data_dir: &Path, state: StoreKeyState) -> MasterKeyError {

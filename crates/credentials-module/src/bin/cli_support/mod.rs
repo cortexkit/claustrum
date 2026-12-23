@@ -4,6 +4,7 @@ pub mod desktop_confirm_cli;
 pub mod federation_cli;
 pub mod github_bindings_cli;
 pub mod import_detect;
+pub mod make_room;
 pub mod manifest_cli;
 pub mod policy_cli;
 pub mod secret_cli;

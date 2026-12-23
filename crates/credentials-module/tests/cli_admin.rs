@@ -471,7 +471,7 @@ fn failed_colocated_bootstrap_leaves_a_fresh_native_vault() {
         let mut command = cli();
         // `cli()` points the session bus at a missing socket, so the Secret Service is
         // unreachable here even on a desktop. Removing the variable instead would let
-        // zbus fall back to the user's real bus.
+        // zbus fall back to the user's real bus. systemd-creds is missing likewise.
         command.args(["bootstrap", "--data-dir"]).arg(&data_dir);
         if let Some(path) = key_path {
             command.arg("--key-path").arg(path);
@@ -487,14 +487,13 @@ fn failed_colocated_bootstrap_leaves_a_fresh_native_vault() {
     assert!(!colocated.exists());
     assert!(!data_dir.join("key-source").exists());
 
+    // `cli()` leaves neither a keyring nor systemd's credentials, so a password is left.
     let native = run(None);
-    assert!(!native.status.success());
     let error = String::from_utf8_lossy(&native.stderr);
-    assert!(
-        error.contains("secret-service master-key store unavailable:")
-            && error.contains("pass --key-path")
-            && !error.contains("not supported on this platform"),
-        "the never-keyed store must still select Secret Service: {error}"
+    assert_eq!(
+        native.status.code(),
+        Some(50),
+        "the never-keyed store must still count as a new vault: {error}"
     );
     assert!(!data_dir.join("key-source").exists());
 

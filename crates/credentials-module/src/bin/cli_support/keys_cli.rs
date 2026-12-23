@@ -1,19 +1,35 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
 use super::{
-    commit_admin, descriptor, has_flag, open_admin_store, open_sqlite, parse_credential_id,
-    required, resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp,
-    AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, MasterKey,
-    MasterKeyError, StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord,
-    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    commit_admin, descriptor_for, has_flag, key_cli, open_admin_store, open_sqlite,
+    parse_credential_id, required, resolve_data_dir, resolve_store_key, resolver, resolver_config,
+    store_op, store_path, AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair,
+    EncryptedStore, GlobalArgs, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig,
+    StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1,
+    ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
 
-pub(super) fn cmd_bootstrap(global: &GlobalArgs) -> Result<(), CliError> {
+pub(super) fn cmd_bootstrap(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
+    let (data_dir, _) = resolve_data_dir(globals)?;
+    let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
+    // Before the store is opened, which makes the vault's folder: if only a password is
+    // left, nothing may be written.
+    let choice =
+        resolver::choose_key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
+    if options.has_flag("--check") {
+        key_cli::print_choice(&choice, options.has_flag("--json"));
+        return Ok(());
+    }
+    let source = choice.source.ok_or(CliError::PasswordNeeded)?;
+    let config = ResolverConfig { data_dir, source };
     // Bootstrap must also take the lease (the daemon must be stopped) and must not
     // clobber an existing key.
-    let _store = open_sqlite(&descriptor(global)).map_err(|e| match e {
+    let _store = open_sqlite(&descriptor_for(&config.data_dir)).map_err(|e| match e {
         // No admin op bootstraps a vault: there is no daemon to ask yet.
         StoreError::Lease(_) => CliError::DaemonRunning {
             route_path_exists: false,
@@ -35,7 +51,7 @@ pub(super) fn cmd_bootstrap(global: &GlobalArgs) -> Result<(), CliError> {
     // non-zero exit means one does not. The key_id is printed either way, which is what
     // lets an operator tell a fresh provision from a pre-existing vault -- the honest
     // difference between the two cases, rather than an exit code carrying it.
-    match resolver::bootstrap(&resolver_config(global)) {
+    match resolver::bootstrap(&config) {
         Ok(key) => {
             println!(
                 "provisioned a new master key (key_id {})",
@@ -48,7 +64,7 @@ pub(super) fn cmd_bootstrap(global: &GlobalArgs) -> Result<(), CliError> {
             // read fails we still exit 0: `KeyAlreadyProvisioned` already proved a key
             // exists, which is the whole postcondition, and downgrading to a failure here
             // would reintroduce the conflation this arm exists to remove.
-            match resolver::resolve(&resolver_config(global), None) {
+            match resolver::resolve(&config, None) {
                 Ok(key) => println!(
                     "already provisioned (key_id {}); nothing to do",
                     key.key_id().to_hex()

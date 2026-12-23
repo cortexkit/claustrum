@@ -49,6 +49,15 @@ const ENTRIES: [&str; 2] = ["claustrum/store", "claustrum/recovery"];
 const PROMPT: &str = "Recovery words (hidden): ";
 const ROUTE: (u16, u32) = (7, 3);
 
+/// What the person enters, in the order in which it is asked.
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
+enum Answer {
+    Words,
+    /// Whether the vault that is there may move aside.
+    Move(&'static str),
+}
+
 struct Fixture {
     _temp: TestTempDir,
     root: PathBuf,
@@ -105,7 +114,7 @@ impl Fixture {
         }
     }
 
-    fn run(&self, connection: &Path, answer_prompt: bool) -> Output {
+    fn run(&self, connection: &Path, answers: &[Answer]) -> Output {
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
         isolated_cli::isolate(&mut command);
         isolated_cli::assert_isolated(&command);
@@ -121,11 +130,11 @@ impl Fixture {
             .args(["recover", "--from-backup", "--account-file"])
             .arg(&self.account);
 
-        self.run_with_input(command, answer_prompt)
+        self.run_with_input(command, answers)
     }
 
     #[cfg(unix)]
-    fn run_with_input(&self, command: Command, answer_prompt: bool) -> Output {
+    fn run_with_input(&self, command: Command, answers: &[Answer]) -> Output {
         // Keep stdout byte-exact while the PTY drives stdin and captures stderr.
         let stdout = self.root.join("stdout");
         let mut shell = Command::new("/bin/sh");
@@ -147,9 +156,14 @@ impl Fixture {
             shell.current_dir(dir);
         }
         let line = Secret::new(format!("{}\n", self.words.expose()));
-        let answer = [(PROMPT, line.expose().as_bytes(), true)];
-        let steps = if answer_prompt { &answer[..] } else { &[] };
-        let (status, screen) = terminal_cli::run(shell, steps);
+        let steps: Vec<(&str, &[u8], bool)> = answers
+            .iter()
+            .map(|answer| match answer {
+                Answer::Words => (PROMPT, line.expose().as_bytes(), true),
+                Answer::Move(answer) => ("[y/N] ", answer.as_bytes(), false),
+            })
+            .collect();
+        let (status, screen) = terminal_cli::run(shell, &steps);
         Output {
             status,
             stdout: fs::read(stdout).unwrap(),
@@ -158,7 +172,8 @@ impl Fixture {
     }
 
     #[cfg(windows)]
-    fn run_with_input(&self, mut command: Command, provide_input: bool) -> Output {
+    fn run_with_input(&self, mut command: Command, answers: &[Answer]) -> Output {
+        let provide_input = answers.contains(&Answer::Words);
         let mut child = command
             .arg("--recovery-file")
             .arg(self.root.join("recovery-input"))
@@ -679,9 +694,46 @@ fn run_script(
     snapshot: Option<Snapshot>,
     answer_prompt: bool,
 ) -> (Output, Option<PathBuf>) {
+    let answers = if answer_prompt {
+        &[Answer::Words][..]
+    } else {
+        &[]
+    };
+    run_script_answering(fixture, script, snapshot, answers)
+}
+
+/// Windows tests have no terminal, so nothing is asked there.
+#[cfg(unix)]
+const NO_TO_MOVING: &[Answer] = &[Answer::Move("\n")];
+#[cfg(windows)]
+const NO_TO_MOVING: &[Answer] = &[];
+
+fn run_script_answering(
+    fixture: &Fixture,
+    script: Vec<Step>,
+    snapshot: Option<Snapshot>,
+    answers: &[Answer],
+) -> (Output, Option<PathBuf>) {
+    let run = |connection: &Path| fixture.run(connection, answers);
+    run_script_with(
+        fixture,
+        script,
+        snapshot,
+        answers.contains(&Answer::Words),
+        run,
+    )
+}
+
+fn run_script_with(
+    fixture: &Fixture,
+    script: Vec<Step>,
+    snapshot: Option<Snapshot>,
+    answer_prompt: bool,
+    run: impl FnOnce(&Path) -> Output,
+) -> (Output, Option<PathBuf>) {
     let count = script.len();
     let (daemon, observed) = stand_in(fixture, script, snapshot);
-    let output = fixture.run(&daemon.connection, answer_prompt);
+    let output = run(&daemon.connection);
     drop(daemon);
     fixture.assert_no_secrets(&output);
     assert_prompt_count(&output, answer_prompt);
@@ -756,18 +808,18 @@ fn kept_target(fixture: &Fixture, stderr: &str, target: Option<PathBuf>) -> Path
 }
 
 #[test]
-fn store_at_destination_requires_plain_recover() {
+fn an_unreadable_store_at_the_destination_counts_as_a_vault_that_holds_something() {
     let fixture = Fixture::new();
     fs::create_dir(&fixture.data).unwrap();
     let store = fixture.data.join("store.db");
     fs::write(&store, b"existing store").unwrap();
-    let (output, target) = run_script(&fixture, vec![], None, false);
+    let (output, target) = run_script_answering(&fixture, vec![], None, NO_TO_MOVING);
     refusal(
         &output,
         32,
         Some("backup_vault_exists"),
         &format!(
-            "a vault already exists; use ck auth recover --data-dir {}",
+            "There is a vault in {} that holds something. Nothing was changed.",
             quoted(&fixture.data),
         ),
     );
@@ -860,7 +912,7 @@ fn unreachable_daemon_refuses_before_input() {
     // Leave genuine connection information behind, but stop the daemon before invoking the CLI.
     drop(daemon);
     assert!(connection.is_file());
-    let output = fixture.run(&connection, false);
+    let output = fixture.run(&connection, &[]);
     assert_prompt_count(&output, false);
     refusal(
         &output,
@@ -1201,4 +1253,369 @@ fn captured_stdout_stderr_and_logs_do_not_contain_recovery_secrets() {
     );
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();
+}
+
+#[test]
+fn a_key_file_of_another_vault_refuses_before_the_backup_is_published() {
+    let fixture = Fixture::new();
+    let snapshot = Snapshot::new(&fixture);
+    write_private(&fixture.key_path, "62".repeat(32).as_bytes());
+    let mut script = restore(&snapshot);
+    script.push(catalog(false, true));
+    script.push(catalog(false, true));
+    let (output, target) = run_script(&fixture, script, Some(snapshot), true);
+    refusal(
+        &output,
+        20,
+        Some("key_store_occupied"),
+        "is another vault's; name a file that doesn't exist yet",
+    );
+    assert!(!fixture.data.exists());
+    assert_eq!(
+        fs::read_to_string(&fixture.key_path).unwrap(),
+        "62".repeat(32)
+    );
+    assert!(target.unwrap().join("vault/store.db").is_file());
+}
+
+/// A computer that is set up already. Every test does exactly what the messages say, with
+/// a key store of its own: a stand-in for systemd's, so that no real key store is used.
+#[cfg(target_os = "linux")]
+mod on_a_computer_that_is_set_up {
+    use super::*;
+
+    const STAND_IN: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-core/tests/fixtures/systemd-creds-stand-in.sh"
+    );
+
+    fn set_up() -> Fixture {
+        let fixture = Fixture::new();
+        symlink(STAND_IN, fixture.root.join("systemd-creds")).unwrap();
+        let output = ck(&fixture, &["bootstrap", "--data-dir", path(&fixture.data)]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(
+            key_status(&fixture, &fixture.data),
+            "system-credential open"
+        );
+        fixture
+    }
+
+    fn path(path: &Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).replace('\r', "")
+    }
+
+    fn command(fixture: &Fixture, program: &str) -> Command {
+        let mut command = Command::new(program);
+        isolated_cli::isolate_in(&mut command, &fixture.home);
+        command.env(
+            isolated_cli::SYSTEMD_CREDS,
+            fixture.root.join("systemd-creds"),
+        );
+        command
+    }
+
+    fn ck(fixture: &Fixture, args: &[&str]) -> Output {
+        command(fixture, env!("CARGO_BIN_EXE_ck-auth"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn key_status(fixture: &Fixture, vault: &Path) -> String {
+        let output = ck(
+            fixture,
+            &["key", "status", "--json", "--data-dir", path(vault)],
+        );
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let open = if status["open"] == true {
+            "open"
+        } else {
+            "shut"
+        };
+        format!("{} {open}", status["key_source"].as_str().unwrap_or("none"))
+    }
+
+    fn put_something(fixture: &Fixture) {
+        let secret = fixture.root.join("secret");
+        write_private(&secret, b"something of a person");
+        let data = path(&fixture.data);
+        let args = ["put", "--data-dir", data, "--id", "operator:mine"];
+        let output = ck(
+            fixture,
+            &[&args[..], &["--payload-file", path(&secret)]].concat(),
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+
+    fn holds_mine(fixture: &Fixture, vault: &Path) -> bool {
+        let output = ck(fixture, &["list", "--data-dir", path(vault)]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout).contains("operator:mine")
+    }
+
+    /// Run a line that a person pastes into a shell, against the script's daemon.
+    fn paste(
+        fixture: &Fixture,
+        line: &str,
+        script: Vec<Step>,
+        snapshot: Option<Snapshot>,
+        answers: &[Answer],
+    ) -> Output {
+        let words = answers.contains(&Answer::Words);
+        let run = |connection: &Path| {
+            let mut shell = command(fixture, "/bin/sh");
+            let line = line.replace("ck auth", concat!("'", env!("CARGO_BIN_EXE_ck-auth"), "'"));
+            shell.arg("-c").arg(line);
+            shell.env("SUBC_CONNECTION_FILE", connection);
+            fixture.run_with_input(shell, answers)
+        };
+        run_script_with(fixture, script, snapshot, words, run).0
+    }
+
+    fn recover_line(fixture: &Fixture) -> String {
+        format!(
+            "ck auth recover --from-backup --account-file {} --data-dir {}",
+            quoted(&fixture.account),
+            quoted(&fixture.data)
+        )
+    }
+
+    fn restore_all(snapshot: &Snapshot) -> Vec<Step> {
+        let mut script = restore(snapshot);
+        script.extend([catalog(false, true), catalog(false, true)]);
+        script
+    }
+
+    /// The commands a refusal gives, in their order.
+    fn commands(output: &Output) -> Vec<String> {
+        text(&output.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn refused(output: &Output, status: i32, code: &str) {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{stderr}");
+        assert_eq!(
+            stderr.matches(&format!("refused: {code}\n")).count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains("Nothing was changed."), "{stderr}");
+        assert!(!stderr.contains("--key-path"), "{stderr}");
+    }
+
+    fn recovered(output: &Output, snapshot: &Snapshot) {
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("recovered {}\n", snapshot.master_id)
+        );
+    }
+
+    fn aside(fixture: &Fixture) -> PathBuf {
+        let mut found: Vec<PathBuf> = fs::read_dir(&fixture.home)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                name.contains(".aside-") && !name.ends_with("-key")
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+
+    #[test]
+    fn an_empty_vault_gives_way_to_the_backup_by_itself() {
+        let fixture = set_up();
+        let snapshot = Snapshot::new(&fixture);
+        let output = paste(
+            &fixture,
+            &recover_line(&fixture),
+            restore_all(&snapshot),
+            Some(snapshot.clone()),
+            &[Answer::Words],
+        );
+        recovered(&output, &snapshot);
+        let aside = aside(&fixture);
+        let stderr = text(&output.stderr);
+        let line = format!(
+            "The empty vault that was here is now in {}.",
+            quoted(&aside)
+        );
+        assert_eq!(stderr.matches(&line).count(), 1, "{stderr}");
+        for vault in [&fixture.data, &aside] {
+            assert_eq!(key_status(&fixture, vault), "system-credential open");
+        }
+    }
+
+    #[test]
+    fn a_vault_that_holds_something_stays_and_both_named_ways_work() {
+        let fixture = set_up();
+        put_something(&fixture);
+        let snapshot = Snapshot::new(&fixture);
+        let output = paste(
+            &fixture,
+            &recover_line(&fixture),
+            vec![],
+            None,
+            NO_TO_MOVING,
+        );
+        refused(&output, 32, "backup_vault_exists");
+        assert!(holds_mine(&fixture, &fixture.data));
+        let ways = commands(&output);
+        assert_eq!(ways.len(), 2, "{ways:?}");
+
+        let new = fixture.data.with_file_name("new vault's folder-recovered");
+        for (way, recovered_to) in ways.iter().zip([&new, &fixture.data]) {
+            let output = paste(
+                &fixture,
+                way,
+                restore_all(&snapshot),
+                Some(snapshot.clone()),
+                &[Answer::Words],
+            );
+            recovered(&output, &snapshot);
+            assert!(!holds_mine(&fixture, recovered_to));
+        }
+        let aside = aside(&fixture);
+        assert!(holds_mine(&fixture, &aside));
+        assert!(text(&output.stderr).contains(&quoted(&aside)));
+    }
+
+    #[test]
+    fn a_person_can_say_yes_to_moving_the_vault() {
+        let fixture = set_up();
+        put_something(&fixture);
+        let snapshot = Snapshot::new(&fixture);
+        let output = paste(
+            &fixture,
+            &recover_line(&fixture),
+            restore_all(&snapshot),
+            Some(snapshot.clone()),
+            &[Answer::Move("y\n"), Answer::Words],
+        );
+        recovered(&output, &snapshot);
+        assert!(holds_mine(&fixture, &aside(&fixture)));
+    }
+
+    #[test]
+    fn a_vault_moved_away_by_hand_left_its_key_and_both_named_ways_work() {
+        let fixture = set_up();
+        put_something(&fixture);
+        let moved = fixture.home.join("moved by hand");
+        fs::rename(&fixture.data, &moved).unwrap();
+        let snapshot = Snapshot::new(&fixture);
+        // Refused before the daemon is asked for anything, let alone for the backup.
+        let output = paste(&fixture, &recover_line(&fixture), vec![], None, &[]);
+        refused(&output, 20, "key_store_occupied");
+        assert!(!fixture.data.exists());
+        let ways = commands(&output);
+        assert_eq!(ways.len(), 2, "{ways:?}");
+        for way in &ways {
+            let output = paste(
+                &fixture,
+                way,
+                restore_all(&snapshot),
+                Some(snapshot.clone()),
+                &[Answer::Words],
+            );
+            recovered(&output, &snapshot);
+        }
+        // "Put the files of the vault you moved into that folder, and it opens there."
+        let aside = aside(&fixture);
+        for file in fs::read_dir(&moved).unwrap() {
+            let file = file.unwrap();
+            fs::rename(file.path(), aside.join(file.file_name())).unwrap();
+        }
+        assert!(holds_mine(&fixture, &aside));
+    }
+
+    /// The other order: the folder comes back first, and setup runs after it.
+    #[test]
+    fn setup_after_a_restored_folder_makes_no_key_and_names_the_way() {
+        let fixture = Fixture::new();
+        symlink(STAND_IN, fixture.root.join("systemd-creds")).unwrap();
+        let snapshot = Snapshot::new(&fixture);
+        fs::rename(fixture.root.join("source-vault"), &fixture.data).unwrap();
+        for args in [&["bootstrap"][..], &["bootstrap", "--check", "--json"]] {
+            let output = ck(
+                &fixture,
+                &[args, &["--data-dir", path(&fixture.data)]].concat(),
+            );
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(4), "{stderr}");
+            let way = format!("ck auth recover --data-dir {}", quoted(&fixture.data));
+            assert!(stderr.contains(&way), "{stderr}");
+        }
+        assert!(!fixture.home.join("new vault's folder-key").exists());
+        assert!(!fixture.data.join("key-source").exists());
+        let way = format!("ck auth recover --data-dir {}", quoted(&fixture.data));
+        let output = paste(&fixture, &way, vec![], None, &[Answer::Words]);
+        recovered(&output, &snapshot);
+        assert_eq!(
+            key_status(&fixture, &fixture.data),
+            "system-credential open"
+        );
+    }
+
+    #[test]
+    fn a_restored_folder_in_the_place_of_another_vault_has_two_ways() {
+        for chosen in [0, 1] {
+            let fixture = set_up();
+            put_something(&fixture);
+            let moved = fixture.home.join("moved by hand");
+            fs::rename(&fixture.data, &moved).unwrap();
+            let snapshot = Snapshot::new(&fixture);
+            fs::rename(fixture.root.join("source-vault"), &fixture.data).unwrap();
+            let line = format!("ck auth recover --data-dir {}", quoted(&fixture.data));
+            let output = paste(&fixture, &line, vec![], None, &[Answer::Words]);
+            refused(&output, 20, "key_store_occupied");
+            let lines = commands(&output);
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            let way = match chosen {
+                0 => format!("{}\n{}", lines[0], lines[1]),
+                _ => lines[2].clone(),
+            };
+            let output = paste(&fixture, &way, vec![], None, &[Answer::Words]);
+            recovered(&output, &snapshot);
+            if chosen == 1 {
+                assert_eq!(fs::read_dir(aside(&fixture)).unwrap().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_vault_is_never_moved() {
+        let fixture = set_up();
+        let lease = cortexkit_store::acquire_store_lease(&StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: path(&fixture.data.join("store.db")).into(),
+            },
+        })
+        .unwrap();
+        for flag in ["", " --set-aside"] {
+            let line = recover_line(&fixture) + flag;
+            let output = paste(&fixture, &line, vec![], None, &[]);
+            assert_eq!(output.status.code(), Some(3));
+            assert!(text(&output.stderr).contains("ck module stop claustrum"));
+        }
+        drop(lease);
+        assert_eq!(
+            key_status(&fixture, &fixture.data),
+            "system-credential open"
+        );
+    }
 }

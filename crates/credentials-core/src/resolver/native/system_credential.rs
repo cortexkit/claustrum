@@ -32,6 +32,12 @@ pub struct SystemCredential {
 
 impl Default for SystemCredential {
     fn default() -> Self {
+        // Lets a test of the whole `ck-auth` program put a stand-in in place. A release
+        // build has neither this code nor the variable's name in it.
+        #[cfg(all(debug_assertions, feature = "test-support"))]
+        if let Some(program) = std::env::var_os("CK_TEST_SYSTEMD_CREDS") {
+            return Self::with_program(program, LIMIT);
+        }
         Self {
             program: SYSTEMD_CREDS.into(),
             limit: LIMIT,

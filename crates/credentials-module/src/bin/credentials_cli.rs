@@ -73,6 +73,9 @@ use keys_cli::{
     cmd_sign,
 };
 
+#[path = "cli_support/key_cli.rs"]
+mod key_cli;
+
 #[path = "cli_support/command_paths.rs"]
 mod command_paths;
 #[path = "cli_support/credential_cli.rs"]
@@ -292,6 +295,8 @@ enum CliError {
     VaultRestarting(String),
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
+    /// Nothing on this computer keeps a key safe without a password. Nothing was written.
+    PasswordNeeded,
     VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
@@ -479,6 +484,7 @@ impl CliError {
             // code stays 3 — only the message changes to "try again".
             CliError::VaultRestarting(_) => ExitCode::from(3),
             CliError::MasterKey(_) => ExitCode::from(4),
+            CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
@@ -541,6 +547,10 @@ impl std::fmt::Display for CliError {
                  verify --key-path points to an existing operator key file"
             ),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
+            CliError::PasswordNeeded => f.write_str(
+                "this computer can't keep the vault's key safe by itself, so the vault needs \
+                 a password, which `ck setup claustrum` asks you for (nothing was written)",
+            ),
             CliError::VaultInRoaming(path) => write!(
                 f,
                 "the Windows vault is still in the Roaming folder ({}). \
@@ -754,10 +764,15 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     if command == "verify-audit" && options.has_flag("--store") {
         return cmd_verify_audit_store(&globals);
     }
+    if command == "bootstrap" {
+        return cmd_bootstrap(&globals, &options);
+    }
+    if command == "key" {
+        return key_cli::cmd_key(&globals, &args, &options);
+    }
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
-        "bootstrap" => cmd_bootstrap(&global),
         "put" => cmd_put(&global, &args, options),
         "mint-signing-key" => cmd_mint_signing_key(&global, &args),
         "public-key" => keys_cli::cmd_public_key(&global, &args),
@@ -852,6 +867,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
         "recovery-key" => return recovery_cli::flag_spec(subcommand),
         "sync" => return cli_support::sync_cli::flag_spec(subcommand),
+        "key" => return key_cli::flag_spec(subcommand),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -992,7 +1008,8 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "recover" => &["--passkey-secret-stdin", "--from-backup"],
+        "bootstrap" => &["--check", "--json"],
+        "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
         _ => &[],
     };
     (value_flags, bool_flags)
@@ -1269,6 +1286,12 @@ fn scan_verb_args(
             "github" => cli_support::github_bindings_cli::guard_args(&args)?,
             "policy" => cli_support::policy_cli::guard_args(&args)?,
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
+            "key" => key_cli::guard_args(&args)?,
+            "bootstrap" if options.has_flag("--json") && !options.has_flag("--check") => {
+                return Err(CliError::Usage(
+                    "--json requires --check; see `ck auth bootstrap --help`".into(),
+                ));
+            }
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             "sync" => cli_support::sync_cli::guard_args(&args, &options)?,
@@ -1368,6 +1391,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          recover             recover a vault from a local copy or an Engram backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
+       key                 show where the vault keeps its key\n\
      \n\
      See login, put and import help for when new keys ask about voice and media.\n\
      \n\
@@ -1450,6 +1474,9 @@ fn help_verb(verb: &str) -> String {
     }
     if verb == "policy" || verb.starts_with("policy ") {
         return cli_support::policy_cli::help_text(verb.strip_prefix("policy "));
+    }
+    if verb == "key" || verb.starts_with("key ") {
+        return key_cli::help_text(verb).into();
     }
     if verb == "policy-root" || verb.starts_with("policy-root ") {
         return keys_cli::policy_root_help(verb).to_string();
@@ -2412,11 +2439,26 @@ fn help_verb(verb: &str) -> String {
              separately from rows already marked corrupt before rotation."
         }
         "bootstrap" => {
-            "ck auth bootstrap\n\
+            "ck auth bootstrap [--check [--json]]\n\
+             \n\
+             \x20 --check  try how this computer can keep the vault's key; change nothing\n\
+             \x20 --json   print the answer of --check as JSON\n\
              \n\
              NOTES\n\
-             Initialize a new vault: provision the master key and seal the audit key (ALWAYS\n\
-             offline). An existing vault is left unchanged (idempotent)."
+             Set up a new vault: make its master key. Stop the vault first. A vault that\n\
+             has a key is left as it is, so running this again does no harm.\n\
+             \n\
+             The master key never lies on the disk in plain text. On macOS it is in your\n\
+             login keychain, on Windows in Credential Manager. On Linux this command\n\
+             takes the first way that really works:\n\
+             \x20 1. the keyring, if one is open (a desktop you are signed in to)\n\
+             \x20 2. a key file that systemd 256 or newer encrypts for this computer and\n\
+             \x20    your account; it opens by itself after a restart\n\
+             \x20 3. a password. If only that is left, nothing is written and the exit\n\
+             \x20    status is 50.\n\
+             \n\
+             A folder that came back from a backup already has its key: use\n\
+             ck auth recover, not this command."
         }
         "overrides" => return usage_short(),
         _ => return format!("no help for '{verb}'\n\n{}", usage_short()),

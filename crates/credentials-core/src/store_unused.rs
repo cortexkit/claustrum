@@ -96,12 +96,12 @@ fn own_id(id: &str) -> bool {
     .any(|own| own == id)
 }
 
+/// Only by name: a person who replaced one of these left an audit entry of another actor.
 fn own_credentials(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
-    let mut statement = conn.prepare("SELECT credential_id, created_by FROM credentials")?;
+    let mut statement = conn.prepare("SELECT credential_id FROM credentials")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        let creator: Option<String> = row.get(1)?;
-        if !own_id(&row.get::<_, String>(0)?) || creator.as_deref() != Some("vault") {
+        if !own_id(&row.get::<_, String>(0)?) {
             return Ok(false);
         }
     }
@@ -124,8 +124,16 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let (name, value): (String, String) = (row.get(0)?, row.get(1)?);
-        let switch = value == "true" && ACCESS_SWITCHES.iter().any(|(switch, _)| *switch == name);
-        if !switch && (name.as_str(), value.as_str()) != (AUTHORIZATION_MODE_SETTING, "grants") {
+        let own = match (name.as_str(), value.as_str()) {
+            (AUTHORIZATION_MODE_SETTING, "grants") => true,
+            // The vault learns its own name among a person's computers by itself.
+            (crate::federation::SELF_MEMBER_SETTING, _) => true,
+            // Nobody has answered an access request yet.
+            ("access.answers_cursor", "0") => true,
+            (name, "true") => ACCESS_SWITCHES.iter().any(|(switch, _)| *switch == name),
+            _ => false,
+        };
+        if !own {
             return Ok(false);
         }
     }
@@ -141,6 +149,7 @@ fn own_audit(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
         let actor: String = row.get(2)?;
         let is = |known: AuditOp| known.as_str() == op;
         let own = match id.as_deref() {
+            _ if is(AuditOp::FederationSelfSet) => true,
             None => ACCESS_SWITCHES.into_iter().any(|(_, op)| is(op)),
             Some(NEW_VAULT_MODE) => is(AuditOp::AgentPolicySwitch),
             Some(id) if own_id(id) => [

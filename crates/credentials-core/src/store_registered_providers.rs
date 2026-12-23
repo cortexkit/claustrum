@@ -569,14 +569,17 @@ mod tests {
             store.store.with_conn(read_schema_version).unwrap(),
             newest_migration_version()
         );
-        assert_eq!(newest_migration_version(), 83);
+        assert_eq!(newest_migration_version(), 84);
         let mut after = snapshot(&store);
         assert_eq!(
             after.0.len(),
             before.0.len(),
             "no credential rows were added or removed"
         );
-        for (after, before) in after.0.iter().zip(&before.0) {
+        for (after, before) in after.0.iter_mut().zip(&before.0) {
+            for column in ["sign-in time", "MCP granted scopes"] {
+                assert_eq!(after.pop(), Some(rusqlite::types::Value::Null), "{column}");
+            }
             assert_eq!(
                 &after[..before.len()],
                 before,
@@ -962,7 +965,7 @@ mod tests {
         assert!(store.registered_providers().unwrap().is_empty());
         // The migrate above runs to the newest step, so it must cross the descriptor
         // step this module adds. Later steps may follow it.
-        assert_eq!(newest_migration_version(), 83);
+        assert_eq!(newest_migration_version(), 84);
         assert!(newest_migration_version() >= REGISTERED_PROVIDER_DESCRIPTOR_SCHEMA_VERSION);
     }
 

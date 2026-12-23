@@ -14,6 +14,7 @@ use credentials_core::device_flow::{
     DeviceClock, DeviceFlowConfig, DeviceFlowError, DeviceTokens,
 };
 use credentials_core::google_login::{self, GoogleLoginError, GoogleLoginProvider};
+use credentials_core::granted_scopes::MoreAccess;
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::oauth_login::{
     access_token_expiry_ms, account_id_for_adapter, build_authorize_url,
@@ -638,7 +639,8 @@ pub(crate) async fn google_sign_in(
 
 pub(crate) enum McpTarget<'a> {
     Hosted(mcp::Profile),
-    Generic(&'a mcp::Resource),
+    /// The server, and what to add to the existing sign-in if it asks for more.
+    Generic(&'a mcp::Resource, Option<&'a MoreAccess>),
 }
 
 pub(crate) async fn plan_mcp_login_wire(
@@ -656,7 +658,9 @@ pub(crate) async fn plan_mcp_login_wire(
         McpTarget::Hosted(profile) => mcp::register(profile, redirect, http)
             .await
             .map_err(mcp::GenericLoginError::Registration)?,
-        McpTarget::Generic(resource) => mcp::prepare_generic(resource, redirect, http).await?,
+        McpTarget::Generic(resource, more) => {
+            mcp::prepare_generic(resource, more, redirect, http).await?
+        }
     };
     let scope: Vec<_> = registration.scope().into_iter().collect();
     let authorize_url = build_authorize_url(
@@ -1116,6 +1120,7 @@ fn device_oauth_record_with_identity(
         id_token: tokens.id_token,
         account: None,
         organization: None,
+        scope: Default::default(),
     };
     let identity = match wire.device {
         Some(DeviceKind::OpenAi | DeviceKind::Xai) => login_identity(wire.key, &tokens),
@@ -1187,6 +1192,7 @@ fn wire_oauth_record(
     expires_at_ms: Option<i64>,
     identity: RecordIdentity,
 ) -> VaultRecord {
+    let granted_scopes = registration.and_then(|reg| reg.granted_scopes(&tokens.scope));
     let oauth = OAuthCredential {
         access_token: tokens.access_token.into(),
         refresh_token: tokens.refresh_token.into(),
@@ -1214,6 +1220,7 @@ fn wire_oauth_record(
     if matches!(wire.exchange, ExchangeWire::GenericMcp) {
         record.resource = registration.map(|reg| reg.resource().to_owned());
     }
+    record.granted_scopes = granted_scopes;
     record
 }
 
@@ -1326,6 +1333,7 @@ pub(crate) fn store_op(
             record: Box::new(record),
             audit_op,
             clear_identity: false,
+            keep_granted_scopes: None,
         },
         mode => AdminOpBody::Store {
             this_computer_only: None,
@@ -1337,6 +1345,19 @@ pub(crate) fn store_op(
             mode,
         },
     }
+}
+
+/// Make a replacement refuse a sign-in that lost a scope the stored one was granted.
+/// The store compares when it writes, so nothing can change the grant in between.
+pub(crate) fn keep_granted_scopes(mut op: AdminOpBody) -> AdminOpBody {
+    if let AdminOpBody::StoreWithIdentityPolicy {
+        keep_granted_scopes,
+        ..
+    } = &mut op
+    {
+        *keep_granted_scopes = Some(true);
+    }
+    op
 }
 
 pub(crate) enum DepositError<E> {

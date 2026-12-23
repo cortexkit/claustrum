@@ -68,6 +68,7 @@ pub fn parse_fragment_capture(
         id_token: None,
         account: None,
         organization: None,
+        scope: Default::default(),
     })
 }
 

@@ -117,6 +117,8 @@ pub const REMOTE_RESOURCE_SCHEMA_VERSION: u32 = 81;
 const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 82;
 /// One approval card for each GitHub bot, with all the repositories it asks for.
 const BOT_GRANT_CARDS_SCHEMA_VERSION: u32 = 83;
+/// When a person's sign-in was saved, and the scopes an MCP server granted to it.
+const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -584,6 +586,9 @@ pub struct RecordMeta {
     pub resource: Option<String>,
     /// Granted scopes and client-ID fingerprint for OAuth using the operator's own app.
     pub own_client: Option<OwnClientMetadata>,
+    /// The scopes an MCP server granted, readable without a master key; `None` when
+    /// unknown and for every other kind of sign-in.
+    pub mcp_granted_scopes: Option<Vec<String>>,
 }
 
 pub type DetectedPlanListing =
@@ -853,8 +858,11 @@ pub struct ScopedListRow {
     pub provider: Option<String>,
     /// MCP login audience, disclosed only where read or list covers the row.
     pub resource: Option<String>,
-    /// Granted scopes for Google Workspace or Slack, disclosed with read or list coverage.
+    /// Granted scopes, where known, of a Google Workspace, Slack or MCP sign-in; disclosed
+    /// with read or list coverage.
     pub scopes: Option<Vec<String>>,
+    /// When a person's OAuth sign-in was last saved here; disclosed like `scopes`.
+    pub signed_in_at_ms: Option<i64>,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
     pub incarnation: String,
@@ -1028,6 +1036,10 @@ pub enum StoreOpError {
     OwnClientClientMismatch,
     OwnClientAccountChanged,
     OwnClientScopeNotGranted(Vec<String>),
+    /// A sign-in that asked an MCP server for more access lost these granted scopes.
+    /// The message leaves them out, because error texts reach logs; callers that show
+    /// them to the person take them from here.
+    McpScopeNotGranted(Vec<String>),
     OwnClientRefreshTokenMissing,
     OwnClientIdentityMissing,
     /// A CAS overwrite's `expected_payload_hash` did not match the current record.
@@ -1294,6 +1306,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::OwnClientClientMismatch => f.write_str("client_mismatch: use the same OAuth client"),
             StoreOpError::OwnClientAccountChanged => f.write_str("account_changed: use a different credential id for another account"),
             StoreOpError::OwnClientScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
+            StoreOpError::McpScopeNotGranted(_) => write!(f, "scope_not_granted: the new sign-in lacks permissions that the current one has; the current one is unchanged"),
             StoreOpError::OwnClientRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
             StoreOpError::OwnClientIdentityMissing => f.write_str("identity_missing: the provider did not return a usable account identity"),
             StoreOpError::InvalidCredentialId => f.write_str("invalid_credential_id"),
@@ -1457,7 +1470,9 @@ impl StoreOpError {
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
             StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
             StoreOpError::OwnClientAccountChanged => Some("account_changed"),
-            StoreOpError::OwnClientScopeNotGranted(_) => Some("scope_not_granted"),
+            StoreOpError::OwnClientScopeNotGranted(_) | StoreOpError::McpScopeNotGranted(_) => {
+                Some("scope_not_granted")
+            }
             StoreOpError::OwnClientRefreshTokenMissing => Some("refresh_token_missing"),
             StoreOpError::OwnClientIdentityMissing => Some("identity_missing"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),

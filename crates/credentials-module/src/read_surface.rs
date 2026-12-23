@@ -386,9 +386,14 @@ pub struct ListScopedCredential {
     /// Exact OAuth audience of an MCP login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
-    /// Sorted scopes for Google Workspace or Slack, present only with read or list coverage.
+    /// Sorted granted scopes of a Google Workspace, Slack or MCP sign-in, where known;
+    /// present only with read or list coverage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    /// When a person's OAuth sign-in was last saved in this vault. Unlike
+    /// `record_version`, a token refresh doesn't change it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_in_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2591,6 +2596,10 @@ pub(crate) fn list_scoped_view(
             push_string(&mut digest_input, allowance.amount());
             push_string(&mut digest_input, allowance.unit());
         }
+        if let Some(signed_in_at_ms) = credential.signed_in_at_ms {
+            digest_input.push(15);
+            push_string(&mut digest_input, &signed_in_at_ms.to_string());
+        }
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2803,6 +2812,7 @@ fn project_list_scoped_with_providers(
                 hosts,
                 resource: row.resource,
                 scopes: row.scopes,
+                signed_in_at_ms: row.signed_in_at_ms,
                 provider: row.provider,
                 github_app: row.github_app,
                 condition: conditions
@@ -6435,6 +6445,7 @@ mod list_scoped_tests {
     ) -> ScopedListRow {
         ScopedListRow {
             scopes: None,
+            signed_in_at_ms: None,
             resource: None,
             github_app: None,
             org_id: None,
@@ -6519,6 +6530,7 @@ mod list_scoped_tests {
     fn scoped_row_with_adapter(id: &str, adapter: Option<&str>) -> ScopedListRow {
         ScopedListRow {
             scopes: None,
+            signed_in_at_ms: None,
             resource: None,
             github_app: None,
             org_id: None,
@@ -6841,6 +6853,7 @@ mod list_scoped_tests {
         }
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
             scopes: None,
+            signed_in_at_ms: None,
             resource: None,
             github_app: None,
             org_id: None,

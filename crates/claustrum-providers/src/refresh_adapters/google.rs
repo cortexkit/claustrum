@@ -261,6 +261,7 @@ impl RefreshAdapter for GoogleAdapter {
                 .unwrap_or_else(|| cred.refresh_token.clone()),
             expires_at_ms,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

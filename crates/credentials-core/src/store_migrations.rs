@@ -1432,6 +1432,13 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::BOT_GRANT_CARDS_SCHEMA_VERSION,
         statements: include_str!("bot_grant_cards.sql"),
     },
+    // Both stay NULL for existing rows: neither value can be derived from what an
+    // older vault stored.
+    Migration {
+        version: super::SIGN_IN_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN mcp_granted_scopes TEXT; \
+                     ALTER TABLE credentials ADD COLUMN signed_in_at_ms INTEGER;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

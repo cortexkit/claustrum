@@ -31,6 +31,7 @@
 use serde::Deserialize;
 
 use crate::encoding::base64url;
+use crate::granted_scopes::ReportedScope;
 use crate::refresh_adapters::{HttpTransport, RefreshError};
 
 /// A PKCE verifier/challenge pair (RFC 7636, method S256).
@@ -208,6 +209,9 @@ pub struct LoginTokens {
     /// this empty and identity comes from id_token claims instead).
     pub account: Option<ExchangeAccount>,
     pub organization: Option<ExchangeOrganization>,
+    /// What the reply said about the granted scopes. Read on the standard form wire;
+    /// only an MCP sign-in records it.
+    pub scope: ReportedScope,
 }
 
 impl std::fmt::Debug for LoginTokens {
@@ -325,6 +329,8 @@ struct FormExchangeResponseBody {
     expires_in: Option<i64>,
     #[serde(default)]
     id_token: Option<String>,
+    #[serde(default)]
+    scope: ReportedScope,
 }
 
 fn decode_exchange_response<T: serde::de::DeserializeOwned>(
@@ -437,6 +443,7 @@ pub async fn exchange_authorization_code(
             id_token: None,
             account: parsed.account,
             organization: parsed.organization,
+            scope: Default::default(),
         },
         expires_in,
     })
@@ -549,6 +556,7 @@ pub(crate) async fn exchange_authorization_code_form_with_client_auth(
         id_token: parsed.id_token,
         account: None,
         organization: None,
+        scope: parsed.scope,
     })
 }
 
@@ -644,6 +652,7 @@ pub async fn exchange_authorization_code_google(
         id_token: parsed.id_token,
         account: None,
         organization: None,
+        scope: Default::default(),
     })
 }
 
@@ -1677,6 +1686,7 @@ mod tests {
             id_token: None,
             account: None,
             organization: None,
+            scope: Default::default(),
         };
         assert_eq!(
             extract_chatgpt_account_id(&tokens).as_deref(),
@@ -1691,6 +1701,7 @@ mod tests {
             id_token: None,
             account: None,
             organization: None,
+            scope: Default::default(),
         };
         assert_eq!(extract_chatgpt_account_id(&bare), None);
     }

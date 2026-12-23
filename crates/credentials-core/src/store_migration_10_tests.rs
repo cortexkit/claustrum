@@ -1207,22 +1207,17 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(after.remove(table), Some(vec![]));
     }
     for row in after.get_mut("credentials").unwrap() {
+        for column in ["sign-in time", "MCP granted scopes"] {
+            assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
+        }
         assert_eq!(
             row.pop(),
             Some(rusqlite::types::Value::Integer(0)),
             "this-computer-only mark"
         );
-        assert_eq!(
-            row.pop(),
-            Some(rusqlite::types::Value::Null),
-            "own-client fingerprint"
-        );
-        assert_eq!(
-            row.pop(),
-            Some(rusqlite::types::Value::Null),
-            "own-client scopes"
-        );
-        assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "resource");
+        for column in ["own-client fingerprint", "own-client scopes", "resource"] {
+            assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
+        }
         assert_eq!(row.pop(), Some(rusqlite::types::Value::Integer(0)));
         for _ in [
             "github_app_id",
@@ -1400,18 +1395,17 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
+            for column in ["sign-in time", "MCP granted scopes"] {
+                assert_eq!(row.pop(), Some(Value::Null), "{label}: {column}");
+            }
             assert_eq!(
                 row.pop(),
                 Some(Value::Integer(0)),
                 "{label}: this-computer-only mark"
             );
-            assert_eq!(
-                row.pop(),
-                Some(Value::Null),
-                "{label}: own-client fingerprint"
-            );
-            assert_eq!(row.pop(), Some(Value::Null), "{label}: own-client scopes");
-            assert_eq!(row.pop(), Some(Value::Null), "{label}: resource");
+            for column in ["own-client fingerprint", "own-client scopes", "resource"] {
+                assert_eq!(row.pop(), Some(Value::Null), "{label}: {column}");
+            }
             assert_eq!(row.pop(), Some(Value::Integer(0)), "{label}");
             for _ in 0..3 {
                 assert_eq!(row.pop(), Some(Value::Null), "{label}");
@@ -3153,6 +3147,8 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("own_client_scopes", "TEXT", false, None, false),
         column("own_client_fingerprint", "TEXT", false, None, false),
         column("this_computer_only", "INTEGER", true, Some("0"), false),
+        column("mcp_granted_scopes", "TEXT", false, None, false),
+        column("signed_in_at_ms", "INTEGER", false, None, false),
     ]));
     assert!(
         columns_of(&store, "agent_secrets").ends_with(&[column(

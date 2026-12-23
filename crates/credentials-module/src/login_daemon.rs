@@ -25,6 +25,7 @@ use credentials_core::google_login::{self as google_login, GoogleLoginProvider};
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
+use credentials_core::granted_scopes::{self, MoreAccess};
 use credentials_core::own_client::{
     Error as OwnClientError, Provider as OwnClientProvider, SignIn as OwnClientSignIn,
 };
@@ -325,6 +326,8 @@ struct Target {
     items: Option<Vec<credentials_core::store::SyncResolveCandidate>>,
     connect_ref: Option<String>,
     media: Option<bool>,
+    /// Save only a sign-in that still has every scope the stored one was granted.
+    keep_granted_scopes: bool,
     actor: &'static str,
 }
 
@@ -333,9 +336,15 @@ enum Selection {
     Device(&'static LoginProvider, DeviceKind),
     Browser(
         &'static LoginProvider,
-        Option<mcp::Resource>,
+        Option<McpInput>,
         Option<OwnClientInput>,
     ),
+}
+
+struct McpInput {
+    resource: mcp::Resource,
+    /// Scopes to add to the existing sign-in; an ordinary sign-in names none.
+    more_scopes: Option<Vec<String>>,
 }
 
 struct OwnClientInput {
@@ -351,6 +360,7 @@ impl StartParams {
         sessions: &LoginSessions,
     ) -> Result<(Target, Selection), Refusal> {
         let provider = self.provider.as_deref().ok_or(Refusal::InvalidParams)?;
+        let mut more_scopes = None;
         let own_client = if let Some(provider) = OwnClientProvider::parse(provider) {
             let client = match (self.client_id, self.client_secret) {
                 (Some(id), Some(secret))
@@ -371,8 +381,19 @@ impl StartParams {
                 scopes,
             })
         } else {
-            if self.client_id.is_some() || self.client_secret.is_some() || self.scopes.is_some() {
+            if self.client_id.is_some() || self.client_secret.is_some() {
                 return Err(Refusal::InvalidParams);
+            }
+            if let Some(scopes) = self.scopes {
+                // Hosted MCP profiles request a fixed scope, and a first sign-in has
+                // nothing to add to.
+                if provider != mcp::GENERIC_ADAPTER_NAME
+                    || self.replace != Some(true)
+                    || !granted_scopes::valid_request(&scopes)
+                {
+                    return Err(Refusal::InvalidParams);
+                }
+                more_scopes = Some(scopes);
             }
             None
         };
@@ -384,6 +405,7 @@ impl StartParams {
             (mcp::GENERIC_ADAPTER_NAME, None) | (_, Some(_)) => return Err(Refusal::InvalidParams),
             (_, None) => None,
         };
+        let keep_granted_scopes = more_scopes.is_some();
         let google_id = GoogleLoginProvider::parse(provider).map(GoogleLoginProvider::default_id);
         let key = sessions.key_row(provider);
         let proprietary = matches!(provider, "cursor" | "devin" | "snowflake" | "digitalocean");
@@ -435,7 +457,11 @@ impl StartParams {
             if login_shared::uses_device_login(wire, device) {
                 Selection::Device(wire, wire.device.ok_or(Refusal::InvalidParams)?)
             } else {
-                Selection::Browser(wire, resource, own_client)
+                let mcp = resource.map(|resource| McpInput {
+                    resource,
+                    more_scopes,
+                });
+                Selection::Browser(wire, mcp, own_client)
             }
         };
         if self.items.as_deref().is_some_and(|items| {
@@ -452,6 +478,7 @@ impl StartParams {
                 items: self.items,
                 connect_ref: self.connect_ref,
                 media: self.media,
+                keep_granted_scopes,
                 actor,
             },
             selection,
@@ -1488,7 +1515,7 @@ async fn start(
 
     let id = target.id.clone();
     let resource = match &selection {
-        Selection::Browser(_, Some(resource), _) => Some(resource.as_str()),
+        Selection::Browser(_, Some(mcp), _) => Some(mcp.resource.as_str()),
         _ => None,
     };
     let existing = tokio::select! {
@@ -1542,10 +1569,23 @@ async fn start(
             tokio::spawn(expire(Arc::clone(routes), key.clone(), abort, deadline));
             Ok(json!({"session": key.id, "mode": "key"}))
         }
-        Selection::Browser(wire, resource, own_client_input) => {
+        Selection::Browser(wire, mcp, own_client_input) => {
+            let (resource, more_scopes) =
+                mcp.map_or((None, None), |mcp| (Some(mcp.resource), mcp.more_scopes));
+            let more = match (more_scopes, existing.as_ref()) {
+                (Some(added), Some(meta)) => Some(MoreAccess {
+                    granted: meta.mcp_granted_scopes.clone(),
+                    added,
+                }),
+                // The sign-in to add to was removed; answer like signing in again by id.
+                (Some(_), None) => return Err(Refusal::NotFound),
+                (None, _) => None,
+            };
             let mcp_target = match (wire.exchange, resource.as_ref()) {
                 (ExchangeWire::HostedMcp(profile), _) => Some(McpTarget::Hosted(profile)),
-                (ExchangeWire::GenericMcp, Some(resource)) => Some(McpTarget::Generic(resource)),
+                (ExchangeWire::GenericMcp, Some(resource)) => {
+                    Some(McpTarget::Generic(resource, more.as_ref()))
+                }
                 _ => None,
             };
             let (reply, deadline, path) = if let Some(input) = own_client_input {
@@ -2258,6 +2298,7 @@ fn commit_locked(
         items,
         connect_ref,
         media,
+        keep_granted_scopes,
         actor,
     } = target;
     let PreparedRecord {
@@ -2331,6 +2372,11 @@ fn commit_locked(
                 },
                 _ => login_shared::store_op(&id, record, audit, mode),
             };
+            let op = if keep_granted_scopes {
+                login_shared::keep_granted_scopes(op)
+            } else {
+                op
+            };
             let (result, sealed_identity) = apply_unlocked_with_deposit_identity(
                 store,
                 op,
@@ -2383,7 +2429,8 @@ fn commit_locked(
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse,
         ))) => return failure("id_in_use"),
         Err(DepositError::Store(AdminApplyError::Store(
-            StoreOpError::OwnClientScopeNotGranted(missing),
+            StoreOpError::OwnClientScopeNotGranted(missing)
+            | StoreOpError::McpScopeNotGranted(missing),
         ))) => {
             return missing_scope_event(missing);
         }

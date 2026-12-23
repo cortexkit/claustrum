@@ -242,6 +242,38 @@ fn own_client_metadata(
         .transpose()
 }
 
+fn mcp_granted_scopes_column(schema_version: u32) -> &'static str {
+    if schema_version >= SIGN_IN_SCHEMA_VERSION {
+        "mcp_granted_scopes"
+    } else {
+        "NULL"
+    }
+}
+
+pub(super) fn signed_in_at_column(schema_version: u32) -> &'static str {
+    if schema_version >= SIGN_IN_SCHEMA_VERSION {
+        "signed_in_at_ms"
+    } else {
+        "NULL"
+    }
+}
+
+fn mcp_granted_scopes(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<Vec<String>>> {
+    row.get::<_, Option<String>>(index)?
+        .map(|scopes| serde_json::from_str(&scopes))
+        .transpose()
+        .map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })
+}
+
 /// Synchronize the stored deadline after a successful versioned envelope write,
 /// using the incarnation and version of the row just written in this transaction.
 pub(super) fn write_token_end_tx(
@@ -783,10 +815,11 @@ pub(super) fn list_meta_from_conn(
     let install_pending = super::github_app_store::install_pending_column(schema_version);
     let mcp_resource = mcp_resource_column(schema_version);
     let own_client = own_client_columns(schema_version);
+    let mcp_grant = mcp_granted_scopes_column(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client}, {mcp_grant} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -820,6 +853,7 @@ pub(super) fn list_meta_from_conn(
                     gateway: None,
                     resource: row.get(14)?,
                     own_client: own_client_metadata(row, 15)?,
+                    mcp_granted_scopes: mcp_granted_scopes(row, 17)?,
                 },
             ))
         })?
@@ -1007,7 +1041,7 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {} \
+                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {}, {} \
                        FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
@@ -1015,7 +1049,8 @@ impl EncryptedStore {
                        token_ends_at_column(schema_version),
                         super::github_app_store::install_pending_column(schema_version),
                          mcp_resource_column(schema_version),
-                         own_client_columns(schema_version)),
+                         own_client_columns(schema_version),
+                         mcp_granted_scopes_column(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -1036,6 +1071,7 @@ impl EncryptedStore {
                             gateway: None,
                              resource: row.get(11)?,
                              own_client: own_client_metadata(row, 12)?,
+                             mcp_granted_scopes: mcp_granted_scopes(row, 14)?,
                         })
                     },
                 )

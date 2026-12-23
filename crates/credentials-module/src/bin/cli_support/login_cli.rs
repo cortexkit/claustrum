@@ -21,7 +21,9 @@ use credentials_core::catalog::{
     new_sign_in_offered, sign_in_warning, ExchangeWire, SignInWarning,
 };
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
+use credentials_core::granted_scopes::{self, MoreAccess};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
+use credentials_core::store::StoreOpError;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -77,6 +79,61 @@ pub(super) fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
     credentials_core::http::ReqwestTransport::new()
         .map(|http| Box::new(http) as Box<dyn HttpTransport>)
         .map_err(|e| CliError::Io(e.to_string()))
+}
+
+/// The scopes that `--scope` adds to an existing MCP sign-in, or `None` for an ordinary
+/// one.
+fn scopes_to_add(args: &[String], replace: bool) -> Result<Option<Vec<String>>, CliError> {
+    let added = google_login::scope_flags(args);
+    if added.is_empty() {
+        return Ok(None);
+    }
+    if !replace {
+        return Err(CliError::Usage(
+            "--scope adds to an existing MCP sign-in; pass --replace with it".into(),
+        ));
+    }
+    if !granted_scopes::valid_request(&added) {
+        return Err(CliError::Usage(format!(
+            "--scope takes at most {} different OAuth scope names, {} KiB together, \
+             without spaces, quotes or backslashes",
+            granted_scopes::MAX_REQUESTED_SCOPES,
+            granted_scopes::MAX_REQUESTED_SCOPE_BYTES / 1024,
+        )));
+    }
+    Ok(Some(added))
+}
+
+/// Read the recorded grant from non-secret local metadata, so that this also works
+/// while the CortexKit service holds the vault.
+fn more_access(
+    global: &GlobalArgs,
+    id: &str,
+    added: Vec<String>,
+) -> Result<MoreAccess, CliError> {
+    let granted = credentials_core::store::list_meta_read_only(&super::store_path(global))
+        .map_err(CliError::Store)?
+        .into_iter()
+        .find(|(stored_id, _)| stored_id == id)
+        .ok_or(CliError::Store(StoreOpError::NotFound))?
+        .1
+        .mcp_granted_scopes;
+    Ok(MoreAccess { granted, added })
+}
+
+/// Name the lost permissions before the vault is asked to save: its refusal carries no
+/// names. The vault still compares again, against the grant it holds by then.
+fn report_lost_scopes(more: &MoreAccess, record: &VaultRecord) -> Result<(), CliError> {
+    let missing = granted_scopes::missing(
+        more.granted.as_deref().unwrap_or_default(),
+        granted_scopes::for_mcp_record(record).unwrap_or_default(),
+        |scope| scope,
+    );
+    if missing.is_empty() {
+        return Ok(());
+    }
+    println!("missing from the new sign-in: {}", missing.join(" "));
+    Err(CliError::Store(StoreOpError::McpScopeNotGranted(missing)))
 }
 
 fn mcp_login_error(error: mcp::GenericLoginError) -> CliError {
@@ -1300,6 +1357,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     let wire = &browser_login::test_wire(wire);
     let approve_on = browser_login::approve_on(args)?;
     let replace = login_replace(args, interactive.replace);
+    let added_scopes = scopes_to_add(args, replace)?;
     let already_exists_message = if resource.is_some() {
         format!("'{id}' already holds a login for this server. Pass --replace with the same --resource and id, or give a different --id.")
     } else {
@@ -1319,6 +1377,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
         already_exists_message.clone(),
         resource.as_ref().map(mcp::Resource::as_str),
     )?;
+    let more = added_scopes
+        .map(|added| more_access(global, &id, added))
+        .transpose()?;
 
     // Generate the PKCE pair and the random state from the operating system's secure
     // random generator (state is independent of the verifier), pick the wire, build the
@@ -1361,7 +1422,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     let mcp_target = match (wire.exchange, resource.as_ref()) {
         (ExchangeWire::HostedMcp(profile), _) => Some(login_shared::McpTarget::Hosted(profile)),
         (ExchangeWire::GenericMcp, Some(resource)) => {
-            Some(login_shared::McpTarget::Generic(resource))
+            Some(login_shared::McpTarget::Generic(resource, more.as_ref()))
         }
         _ => None,
     };
@@ -1440,17 +1501,21 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
     // handle survives). With `--subc` the commit rides the RUNNING module, so a
     // re-login needs no daemon stop at all (the zero-downtime path).
     if replace {
-        commit_login_admin(
-            global,
-            store_op(
-                &id,
-                record,
-                AdminAuditOp::Login,
-                StoreMode::ReplaceUnconditional,
-            ),
-            preflighted_key,
-            args,
-        )?;
+        if let Some(more) = &more {
+            report_lost_scopes(more, &record)?;
+        }
+        let op = store_op(
+            &id,
+            record,
+            AdminAuditOp::Login,
+            StoreMode::ReplaceUnconditional,
+        );
+        let op = if more.is_some() {
+            login_shared::keep_granted_scopes(op)
+        } else {
+            op
+        };
+        commit_login_admin(global, op, preflighted_key, args)?;
         println!("logged in and replaced {id}");
     } else {
         let result = commit_login_admin(

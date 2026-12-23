@@ -132,6 +132,7 @@ pub async fn exchange_authorization_code(
         id_token: None,
         account: None,
         organization: None,
+        scope: Default::default(),
     })
 }
 
@@ -195,6 +196,7 @@ impl RefreshAdapter for SnowflakeAdapter {
                         Some(parsed.expires_in),
                     ),
                     github_app_permissions: None,
+                    scope: Default::default(),
                 })
             }
             400 | 401 => Err(RefreshError::InvalidGrant(

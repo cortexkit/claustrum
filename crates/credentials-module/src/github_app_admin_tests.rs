@@ -2726,6 +2726,7 @@ impl RefreshAdapter for AppRefresh {
             refresh_token: cred.refresh_token.clone(),
             expires_at_ms: None,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

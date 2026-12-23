@@ -424,6 +424,12 @@ pub struct VaultRecord {
     /// sealed record, never from the inventory projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
+    /// The scopes an MCP server granted, sorted and without duplicates. `None` when
+    /// they are unknown, as for every sign-in sealed before this field existed.
+    /// `oauth.scopes` of such a sign-in is only what was requested. Older decoders
+    /// drop this field when they reseal the record, which makes it unknown again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_scopes: Option<Vec<String>>,
     /// The opaque bytes returned to a consumer verbatim by a `get`. For an OAuth
     /// credential this is typically the serialized form the consumer expects (e.g.
     /// the access token / an auth header value); the vault does not interpret it.
@@ -613,6 +619,7 @@ impl VaultRecord {
             refresh_adapter: Some(refresh_adapter),
             oauth: Some(oauth),
             resource: None,
+            granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
             detected_plan,
@@ -673,6 +680,7 @@ impl VaultRecord {
             refresh_adapter: None,
             oauth: None,
             resource: None,
+            granted_scopes: None,
             payload: payload.into(),
             identity: RecordIdentity::default(),
             detected_plan: None,

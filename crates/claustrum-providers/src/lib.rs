@@ -12,6 +12,7 @@ pub mod encoding;
 mod es256;
 pub mod google_login;
 pub mod google_workspace;
+pub mod granted_scopes;
 pub mod http;
 pub mod list_auth_method;
 pub mod oauth_login;

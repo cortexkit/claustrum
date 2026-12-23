@@ -797,6 +797,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 record: Box::new(record),
                 audit_op: AdminAuditOp::Import,
                 clear_identity,
+                keep_granted_scopes: None,
             },
         )?;
         println!("replaced {id}");

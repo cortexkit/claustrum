@@ -1923,6 +1923,7 @@ impl RefreshAdapter for HeldRefresh {
             refresh_token: credential.refresh_token.clone(),
             expires_at_ms: None,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

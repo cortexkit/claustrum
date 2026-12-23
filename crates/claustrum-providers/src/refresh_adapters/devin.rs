@@ -76,6 +76,7 @@ pub async fn exchange_authorization_code(
         id_token: None,
         account: None,
         organization: None,
+        scope: Default::default(),
     })
 }
 

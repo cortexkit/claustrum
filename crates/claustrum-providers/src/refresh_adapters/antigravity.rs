@@ -243,6 +243,7 @@ impl RefreshAdapter for AntigravityAdapter {
             refresh_token,
             expires_at_ms,
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

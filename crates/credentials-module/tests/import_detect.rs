@@ -803,6 +803,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
             record: Box::new(second_record),
             audit_op: AdminAuditOp::Import,
             clear_identity: false,
+            keep_granted_scopes: None,
         },
         "import-detect-test",
         credentials_core::admin_approval::ApprovalContext::Exempt,

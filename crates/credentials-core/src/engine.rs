@@ -44,6 +44,7 @@ use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
+use crate::granted_scopes::ReportedScope;
 use crate::oauth::OAuthCredential;
 use crate::record::{ClaudeOrgIdentity, VaultRecord};
 use crate::refresh_adapters::{HttpTransport, RefreshAdapter, RefreshError, ValidityOutcome};
@@ -1354,6 +1355,13 @@ fn apply_refreshed(
         scopes: old_oauth.scopes.clone(),
     };
     let mut new_record = record.clone();
+    // A refresh doesn't ask for scopes, so a reply that names none says nothing new
+    // about the grant. One that names them states what the new token may do.
+    if let ReportedScope::Named(scopes) = tokens.scope {
+        if !scopes.is_empty() {
+            new_record.granted_scopes = Some(scopes);
+        }
+    }
     let reported = record.refresh_adapter.as_deref().and_then(|adapter| {
         crate::plan_detection::access_token_plan(adapter, new_oauth.access_token.expose())
     });
@@ -1602,6 +1610,7 @@ mod lock_registry_tests {
                     refresh_token: "new-refresh".to_string().into(),
                     expires_at_ms: Some(i64::MAX),
                     github_app_permissions: None,
+                    scope: Default::default(),
                 })
             }
         }

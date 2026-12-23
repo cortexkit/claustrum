@@ -45,6 +45,7 @@ impl RefreshAdapter for StubAdapter {
             refresh_token: "STAGED-ROTATED-REFRESH".to_string().into(),
             expires_at_ms: Some(i64::MAX),
             github_app_permissions: None,
+            scope: Default::default(),
         })
     }
 }

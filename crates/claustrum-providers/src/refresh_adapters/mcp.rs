@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{
     exchange_authorization_code_form_with_client_auth, login_id_is_valid, relative_expiry_ms,
@@ -288,8 +289,23 @@ impl Registration {
         &self.resource
     }
 
+    /// The scope string this sign-in requests, which isn't what it is granted.
     pub fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
+    }
+
+    /// The grant of a sign-in whose token reply said `reported`. A reply without
+    /// `scope` grants what was requested (RFC 6749 section 5.1). `None` means the
+    /// grant is unknown: nothing was requested either, or the reply is unreadable.
+    pub fn granted_scopes(&self, reported: &ReportedScope) -> Option<Vec<String>> {
+        match reported {
+            ReportedScope::Named(names) => Some(names.clone()),
+            ReportedScope::Omitted => self
+                .scope()
+                .and_then(parse_grant)
+                .filter(|names| !names.is_empty()),
+            ReportedScope::Unreadable => None,
+        }
     }
 
     pub async fn exchange_code(
@@ -406,12 +422,18 @@ impl std::fmt::Display for GenericLoginError {
 
 pub async fn prepare_generic(
     resource: &Resource,
+    more: Option<&MoreAccess>,
     redirect_uri: String,
     http: &dyn HttpTransport,
 ) -> Result<Registration, GenericLoginError> {
-    let (endpoints, client) = discovery::discover(resource, http)
+    let (mut endpoints, client) = discovery::discover(resource, http)
         .await
         .map_err(GenericLoginError::Discovery)?;
+    if let Some(more) = more {
+        // Replace the scope before registering: a server may refuse to authorize a
+        // client for a scope that its registration didn't name.
+        endpoints.scope = Some(more.request(endpoints.scope.as_deref()));
+    }
     let resource = resource.as_str().into();
     match client {
         discovery::ClientSelection::Document => {
@@ -544,6 +566,8 @@ struct TokenReply {
     #[serde(default, deserialize_with = "deserialize_present_refresh_token")]
     refresh_token: Option<SecretString>,
     expires_in: Option<i64>,
+    #[serde(default)]
+    scope: ReportedScope,
 }
 
 // Only an omitted field means no replacement. A supplied value must be a string.
@@ -629,6 +653,7 @@ async fn refresh_exchange(
         access_token,
         refresh_token,
         expires_in,
+        scope,
     } = serde_json::from_slice(&response.body).map_err(|_| unusable_reply())?;
     // RFC 6749 permits a successful refresh without a new refresh token.
     // The engine commits this field as returned, so carry the current token forward.
@@ -641,6 +666,7 @@ async fn refresh_exchange(
         refresh_token,
         expires_at_ms: relative_expiry_ms(chrono::Utc::now().timestamp_millis(), expires_in),
         github_app_permissions: None,
+        scope,
     })
 }
 

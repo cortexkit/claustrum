@@ -6144,6 +6144,7 @@ mod tests {
                 refresh_token: credential.refresh_token.clone(),
                 expires_at_ms: Some(test_now_ms().saturating_add(self.fresh_ttl_ms)),
                 github_app_permissions: None,
+                scope: Default::default(),
             })
         }
     }
@@ -13773,6 +13774,7 @@ mod tests {
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
             scopes: None,
+            signed_in_at_ms: None,
             resource: None,
             org_id: None,
             token_ends_at_ms: None,
@@ -18236,6 +18238,7 @@ mod tests {
                 id.to_string(),
                 RecordMeta {
                     own_client: None,
+                    mcp_granted_scopes: None,
                     resource: None,
                     incarnation: None,
                     plan_tier_observed_at_ms: None,

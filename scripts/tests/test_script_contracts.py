@@ -776,7 +776,7 @@ sys.exit(101)
             target = entry.get('rust_target', '')
             with self.subTest(platform=platform):
                 result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target,
-                                                               TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
+                                                               CARGO_HOME='/cargo-home', TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
                 self.assertEqual(result.returncode, 0, result.stdout)
                 config = ['--config', 'target/release-paths.toml']
                 # Without the static runtime the Windows programs need Microsoft's installed.

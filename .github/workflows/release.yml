@@ -498,6 +498,11 @@ jobs:
           # Every platform builds on its own kind of runner, so the target is the host.
           host=$(rustc -vV | sed -n 's/^host: //p')
           python3 scripts/release-paths.py config "$host" > target/release-paths.toml
+          if [[ "$host" == x86_64-pc-windows-msvc ]]; then
+            # aws-lc removes these folders from its C code itself, except with this
+            # compiler. A leading slash would be rewritten as a path by Git Bash.
+            export CFLAGS="-d1trimfile:$CARGO_HOME"
+          fi
           if [[ "$RUNNER_OS" == Linux ]]; then
             # aws-lc's C code would otherwise use the runner's newer glibc headers.
             cargo zigbuild --config target/release-paths.toml --locked --release --target "$LINUX_RUST_TARGET.2.28" --bin ck-claustrum --bin ck-auth

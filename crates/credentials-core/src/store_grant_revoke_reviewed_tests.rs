@@ -112,7 +112,7 @@ fn fleet_worker_skips_corrupt_candidates_and_finalizes_independent_applications(
         .unwrap();
     sql(
         &store,
-        "UPDATE fleet_secret_off_target_removal_intents SET target_computer_id = 'wrong'
+        "UPDATE fleet_secret_off_target_removal_intents SET grant_id = 'wrong'
                  WHERE record_id = '00000000000000000000000000000001'",
     );
     drop(store);

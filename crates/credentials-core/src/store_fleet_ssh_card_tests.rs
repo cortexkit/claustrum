@@ -258,10 +258,17 @@ fn sign(store: &EncryptedStore) -> Value {
 }
 
 fn sign_with(store: &EncryptedStore, call: &SecretSshSign) -> Value {
+    sign_at(store, call, NOW).unwrap()
+}
+
+fn sign_at(
+    store: &EncryptedStore,
+    call: &SecretSshSign,
+    now: i64,
+) -> Result<Value, agent_secret::SecretError> {
     store
-        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &asking(), || NOW)
-        .unwrap()
-        .reply
+        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &call.scope, || now)
+        .map(|outcome| outcome.reply)
 }
 
 /// The key may sign as `alice` on 127.0.0.1 at ports 22 and 2222.
@@ -474,6 +481,17 @@ fn feed(store: &EncryptedStore, record: Value) {
 
 /// The approver's envelope choosing `duration` for one filed statement.
 fn envelope(id: &str, statement: &[u8], duration: &str, fingerprint: &str) -> Vec<u8> {
+    envelope_issued(id, statement, duration, fingerprint, NOW)
+}
+
+/// [`envelope`] signed when the device's own clock reads `issued`.
+fn envelope_issued(
+    id: &str,
+    statement: &[u8],
+    duration: &str,
+    fingerprint: &str,
+    issued: i64,
+) -> Vec<u8> {
     let length = if duration == "once" {
         600_000
     } else {
@@ -487,9 +505,9 @@ fn envelope(id: &str, statement: &[u8], duration: &str, fingerprint: &str) -> Ve
         }],
         decision: "allow".into(),
         duration: duration.into(),
-        grant_expires_at_ms: (NOW + length) as u64,
+        grant_expires_at_ms: (issued + length) as u64,
         device_fingerprint: fingerprint.into(),
-        issued_at_ms: NOW as u64,
+        issued_at_ms: issued as u64,
     }
     .canonical_bytes()
     .unwrap()
@@ -1074,13 +1092,17 @@ fn seed_secret(
 
 /// The released reply, or `None` while the use needs approval.
 fn use_sudo(store: &EncryptedStore) -> Option<Value> {
+    use_sudo_as(store, &sudo_call())
+}
+
+fn use_sudo_as(store: &EncryptedStore, call: &SecretUse) -> Option<Value> {
     let scope = asking();
     let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
         scope: &scope,
         agent_id: Some("agent-A"),
     };
     match store
-        .fleet_agent_use_for_card(SUDO_MACHINE, stamp, &scope, &sudo_call(), || NOW)
+        .fleet_agent_use_for_card(SUDO_MACHINE, stamp, &scope, call, || NOW)
         .unwrap()
     {
         crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
@@ -1354,19 +1376,29 @@ impl LocalDesktop {
     /// files the statement alone as a `secret_use` card, which is the card these samples
     /// record. (A `sudo` card is filed that way whatever the stamp names.)
     fn use_secret(self, store: &EncryptedStore) -> Option<Value> {
+        self.use_secret_at(store, NOW).unwrap()
+    }
+
+    /// [`Self::use_secret`] at `now`, or the refusal.
+    fn use_secret_at(
+        self,
+        store: &EncryptedStore,
+        now: i64,
+    ) -> Result<Option<Value>, agent_secret::SecretUseRefusal> {
         let scope = asking();
         let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
             scope: &scope,
             agent_id: None,
         };
-        match store
-            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || NOW)
-            .unwrap()
-        {
-            crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
-            crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
-            crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
-        }
+        store
+            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || now)
+            .map(|answer| match answer {
+                crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
+                crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
+                crate::store::FleetAgentUse::ForwardedMode => {
+                    panic!("the vault is in fleet mode")
+                }
+            })
     }
 
     /// File the card the vault's recorded `read` names: ask for the use, give the card the
@@ -1462,7 +1494,7 @@ fn recorded_paired_v4_declines_close_the_card_without_a_grant() {
         assert!(read.get("secret_use_envelope_b64url").is_none());
         assert!(read.get("secret_use_signature_b64url").is_none());
         assert_settlement(&store, SSH_MACHINE, read, None);
-        assert_eq!(set.use_secret(&store), None);
+        assert_eq!(set.use_secret_at(&store, NOW + 60_000), Ok(None));
         assert_ne!(open_card(&store).0, body["dedup_key"].as_str().unwrap());
     }
 }
@@ -1619,9 +1651,14 @@ fn recorded_local_desktop_decline_closes_the_card_without_a_grant() {
         feed_and_settle(&store, SSH_MACHINE, read.clone());
         assert_eq!(grants(&store), 0, "{set:?}");
         assert_eq!(open_cards(&store), 0, "{set:?}");
-        // A card filed without a head's fleet grant leaves no cooldown: the next use files a
-        // new card at once.
-        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        // The decline holds back the next card for 60 seconds, and no longer.
+        assert_eq!(
+            set.use_secret_at(&store, NOW + 59_999),
+            Err(agent_secret::SecretError::PendingLimit.into()),
+            "{set:?}"
+        );
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret_at(&store, NOW + 60_000), Ok(None), "{set:?}");
         assert_eq!(open_cards(&store), 1, "{set:?}");
         assert_ne!(
             open_card(&store).0,
@@ -1660,9 +1697,9 @@ fn signed_record(card_id: &str, envelope: &[u8], signature: &[u8]) -> Value {
 }
 
 /// A `once` envelope for the card and the approver's DER signature over it, chosen so the
-/// signature is 72 bytes long: the longest DER encoding of a P-256 ECDSA signature, and the
-/// answer's signature limit. ECDSA signing here is deterministic, so the search moves the
-/// issue time until both signature integers need a leading zero byte.
+/// signature is 72 bytes long: the longest DER encoding of a P-256 ECDSA signature. ECDSA
+/// signing here is deterministic, so the search moves the issue time until both signature
+/// integers need a leading zero byte.
 fn longest_signed_envelope(id: &str, statement: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (0..64)
         .find_map(|offset| {
@@ -1709,25 +1746,432 @@ fn answer_envelope_accepts_16384_decoded_bytes_and_refuses_16385() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
 }
 
+/// A paired computer's RSA-2048 approval key, which signs 256 bytes.
+fn rsa_device() -> (Vec<u8>, ring::signature::RsaKeyPair) {
+    let public =
+        include_bytes!("../../credentials-module/tests/fixtures/app-approval-rsa/public-key.spki");
+    let key = ring::signature::RsaKeyPair::from_pkcs8(include_bytes!(
+        "../../credentials-module/tests/fixtures/app-approval-rsa/synthetic-signing-key.pkcs8"
+    ))
+    .unwrap();
+    (public.to_vec(), key)
+}
+
+/// The RSA device's signed `once` for the card, with the key book that lists the device.
+fn rsa_answer(
+    store: &EncryptedStore,
+    id: &str,
+    statement: &[u8],
+) -> (FleetKeyBook, Vec<u8>, Vec<u8>) {
+    let (public, key) = rsa_device();
+    let fingerprint = cortexkit_fleet_records::fingerprint(&public);
+    let book = KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![DeviceObservation {
+                device_fingerprint: "0000000000000000000000000000000c".into(),
+                pairing_id: "fixture-pairing".into(),
+                approval_key_fingerprint: fingerprint.clone(),
+                approval_public_key: Some(public),
+                fleet_records: true,
+                fleet_since_ms: 30,
+            }],
+            self_app: None,
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: 40,
+    }
+    .reconcile(store, &FleetRecordGuard::new(SSH_MACHINE.into()))
+    .unwrap();
+    let answer = envelope(id, statement, "once", &fingerprint);
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        &answer,
+        &mut signature,
+    )
+    .unwrap();
+    (book, answer, signature)
+}
+
 #[test]
-fn answer_signature_accepts_72_decoded_bytes_and_refuses_73() {
-    // A signature at the limit passes intake, verifies and grants.
+fn answer_signature_accepts_256_decoded_bytes_and_refuses_257() {
+    // A signature at the limit, from a paired computer's RSA key, passes intake, verifies
+    // and grants.
     let (_root, store, id, statement) = filed_card("fleet-answer-signature-at-limit");
-    let (answer, signature) = longest_signed_envelope(&id, &statement);
+    let (book, answer, signature) = rsa_answer(&store, &id, &statement);
+    assert_eq!(signature.len(), 256);
     feed(&store, signed_record("card-1", &answer, &signature));
     assert!(store.fleet_card_answers_unverified(NOW).unwrap());
-    store
-        .settle_fleet_card_answers(&keys(&store, SSH_MACHINE), NOW)
-        .unwrap();
+    store.settle_fleet_card_answers(&book, NOW).unwrap();
     assert_eq!(once_grants(&store), 1);
 
     // One byte more voids the answer at intake, before any signature check runs.
     let (_root, store, id, statement) = filed_card("fleet-answer-signature-over-limit");
-    let (answer, mut signature) = longest_signed_envelope(&id, &statement);
+    let (_, answer, mut signature) = rsa_answer(&store, &id, &statement);
     signature.push(0);
-    assert_eq!(signature.len(), 73);
     feed(&store, signed_record("card-1", &answer, &signature));
     assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
     assert_eq!(open_cards(&store), 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 0);
+}
+
+#[test]
+fn the_longest_p256_signature_still_grants() {
+    let (_root, store, id, statement) = filed_card("fleet-answer-signature-p256");
+    let (answer, signature) = longest_signed_envelope(&id, &statement);
+    feed(&store, signed_record("card-1", &answer, &signature));
+    store
+        .settle_fleet_card_answers(&keys(&store, SSH_MACHINE), NOW)
+        .unwrap();
+    assert_eq!(once_grants(&store), 1);
+}
+
+#[test]
+fn a_card_answer_from_a_device_120_seconds_behind_counts_and_121_seconds_does_not() {
+    for (behind_ms, counts) in [
+        (1_000, true),
+        (120_000, true),
+        (120_001, false),
+        (121_000, false),
+    ] {
+        // The answer the vault reads from Approvals.
+        let (_root, store, id, statement) = filed_card(&format!("fleet-behind-{behind_ms}"));
+        let answer = envelope_issued(
+            &id,
+            &statement,
+            "once",
+            &approver_fingerprint(),
+            NOW - behind_ms,
+        );
+        feed_and_settle(&store, SSH_MACHINE, allow_record("card-1", &answer));
+        assert_eq!(
+            once_grants(&store),
+            i64::from(counts),
+            "feed, {behind_ms} ms"
+        );
+
+        // The same card named directly in `secret.approve`.
+        let (_root, store, id, statement) = filed_card(&format!("fleet-claim-behind-{behind_ms}"));
+        store
+            .set_secret_desktop_confirm_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+            )
+            .unwrap();
+        let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
+        let claim = envelope_issued(&id, &statement, "once", fingerprint, NOW - behind_ms);
+        let checked = store
+            .check_desktop_approval(DesktopApprovalOp::Secret, claim, None, NOW)
+            .unwrap();
+        assert_eq!(
+            matches!(checked, DesktopApprovalCheck::Confirm(_)),
+            counts,
+            "secret.approve, {behind_ms} ms"
+        );
+    }
+}
+
+#[test]
+fn repeated_ssh_and_sudo_requests_share_one_card_and_another_use_gets_its_own() {
+    let (_root, store) = setup("fleet-ssh-repeat", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    let first = open_card(&store);
+    for _ in 0..9 {
+        assert_eq!(sign(&store), approval_required());
+    }
+    assert_eq!(open_card(&store), first);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 1);
+    // Another port, and then another command, is another review.
+    assert_eq!(
+        sign_with(&store, &ssh_call_to(2222, KEY_SEED)),
+        approval_required()
+    );
+    assert_eq!(open_cards(&store), 2);
+    let mut other = ssh_call();
+    other.local_use = LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
+        "target":{"user":"alice","host":"127.0.0.1","port":22},
+        "command":"ssh alice@127.0.0.1 reboot","workdir":"/home/alice"}))
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(sign_with(&store, &other), approval_required());
+    }
+    assert_eq!(open_cards(&store), 3);
+    // The same request from another Fonso's scope is its own review too.
+    let mut elsewhere = ssh_call();
+    elsewhere.scope.scope_ref = "H2".into();
+    elsewhere.agent_id = Some("agent-B".into());
+    assert_eq!(sign_with(&store, &elsewhere), approval_required());
+    assert_eq!(open_cards(&store), 4);
+
+    let (_root, store) = setup("fleet-sudo-repeat", SUDO_MACHINE);
+    seed_sudo(&store);
+    for _ in 0..10 {
+        assert_eq!(use_sudo(&store), None);
+    }
+    assert_eq!(open_cards(&store), 1);
+    let mut other = sudo_call();
+    other.target = UseTarget::LocalProgram(
+        LocalUse::from_value(&json!({"program":"sudo","use":"sudo_password",
+            "target":{"user":"root"},"command":"reboot","workdir":"/home/alice",
+            "purpose":"update packages","expects":"password prompt","undoable":"no"}))
+        .unwrap(),
+    );
+    assert_eq!(use_sudo_as(&store, &other), None);
+    assert_eq!(open_cards(&store), 2);
+}
+
+#[test]
+fn a_decline_pauses_the_same_agent_and_secret_for_60_seconds() {
+    let (_root, store, id, _) = filed_card("fleet-decline-pause");
+    feed(
+        &store,
+        json!({"state":"answered","kind":"secret_use","elicitation_id":"card-1",
+            "answered_choice_id":"decline"}),
+    );
+    assert_eq!(open_cards(&store), 0);
+    let refused = Err(agent_secret::SecretError::PendingLimit);
+    // Whatever the key would be used for, the person isn't asked again before the pause ends.
+    for call in [ssh_call(), ssh_call_to(2222, KEY_SEED)] {
+        for now in [NOW, NOW + 59_999] {
+            assert_eq!(sign_at(&store, &call, now), refused);
+        }
+    }
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 1);
+    // Another Fonso may ask for the same key at once.
+    let mut other = ssh_call();
+    other.scope.scope_ref = "H2".into();
+    other.agent_id = Some("agent-B".into());
+    assert_eq!(sign_at(&store, &other, NOW), Ok(approval_required()));
+    assert_eq!(open_cards(&store), 1);
+
+    assert_eq!(
+        sign_at(&store, &ssh_call(), NOW + 60_000),
+        Ok(approval_required())
+    );
+    assert_eq!(open_cards(&store), 2);
+    assert_eq!(
+        count(
+            &store,
+            &format!(
+                "SELECT COUNT(*) FROM secret_agent_cards WHERE active=1 AND request_id='{id}'"
+            )
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_day_long_pause_from_an_earlier_version_no_longer_holds_back_a_card() {
+    let (_root, store) = setup("fleet-decline-old-pause", SSH_MACHINE);
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO secret_decline_cooldowns
+                 (computer_id, agent_id, secret_name, incarnation, until_ms)
+             VALUES ('{SSH_MACHINE}', 'agent-A', '{KEY}', '{KEY_INCARNATION}', {})",
+            NOW + 86_400_000
+        ),
+    );
+    assert_eq!(sign(&store), approval_required());
+    assert_eq!(open_cards(&store), 1);
+}
+
+/// Requests of agents `H0`, `H1`, …, each asking for the ports of its key in turn, so that
+/// every one of them needs its own card.
+fn request_from(scope: usize, use_index: usize) -> SecretSshSign {
+    let mut call = ssh_call();
+    call.scope.scope_ref = format!("H{scope}");
+    call.local_use = LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
+        "target":{"user":"alice","host":"127.0.0.1","port":22},
+        "command":format!("ssh alice@127.0.0.1 step-{use_index}"),"workdir":"/home/alice"}))
+    .unwrap();
+    call
+}
+
+#[test]
+fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
+    let refused = Err(agent_secret::SecretError::PendingLimit);
+    let (_root, store) = setup("fleet-card-limits", SSH_MACHINE);
+    for scope in 0..8 {
+        for use_index in 0..8 {
+            assert_eq!(
+                sign_at(&store, &request_from(scope, use_index), NOW),
+                Ok(approval_required())
+            );
+        }
+        // The ninth request of a scope, long before the vault's own limit.
+        assert_eq!(sign_at(&store, &request_from(scope, 8), NOW), refused);
+        assert_eq!(open_cards(&store), 8 * (scope as i64 + 1));
+    }
+    // 64 cards are open; a new scope gets none, and an open request still answers as before.
+    assert_eq!(sign_at(&store, &request_from(8, 0), NOW), refused);
+    assert_eq!(
+        sign_at(&store, &request_from(3, 3), NOW),
+        Ok(approval_required())
+    );
+    assert_eq!(open_cards(&store), 64);
+}
+
+/// A vault holding the agent secret `key`, whose card for a head offers two signed records.
+fn agent_vault(tag: &str) -> (TestTempDir, EncryptedStore) {
+    let (root, store) = setup(tag, SSH_MACHINE);
+    seed_secret(
+        &store,
+        ("key", AGENT_SECRET_INCARNATION),
+        (
+            "agent_api_key",
+            &json!({"host":"api.example.test"}),
+            Some("authorization_bearer"),
+        ),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+    );
+    (root, store)
+}
+
+/// File agent `agent-A`'s card at `now` and return its request id. A card that expired
+/// before `now` is closed first.
+fn file_agent_card_at(store: &EncryptedStore, now: i64) -> String {
+    let scope = asking();
+    let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some("agent-A"),
+    };
+    let call = agent_call(asking(), api_target("/v1/models"));
+    store
+        .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &call, || now)
+        .unwrap();
+    open_card(store).0
+}
+
+fn rows(store: &EncryptedStore, table: &str) -> i64 {
+    count(store, &format!("SELECT COUNT(*) FROM {table}"))
+}
+
+const CARD_TABLES: [&str; 3] = [
+    "secret_agent_cards",
+    "secret_filed_requests",
+    "secret_prepared_records",
+];
+const KEEP_MS: i64 = 30 * 86_400_000;
+const LIFETIME_MS: i64 = agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+
+#[test]
+fn a_closed_card_is_deleted_30_days_after_its_deadline_and_not_before() {
+    let (_root, store) = agent_vault("card-clean-up-age");
+    file_agent_card_at(&store, NOW);
+    let deadline = NOW + LIFETIME_MS;
+    // The signed records of the card have a deadline of their own, a day after the filing.
+    let records = NOW + 86_400_000;
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS - 1, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [1, 1, 2]);
+    // The next daily step comes a day later. A restart runs one at once.
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS, false)
+        .unwrap();
+    assert_eq!(rows(&store, "secret_agent_cards"), 1);
+    store.closed_card_step_done(NOW);
+    store
+        .sweep_agent_card_filings(deadline + KEEP_MS, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 2]);
+    store
+        .sweep_agent_card_filings(records + KEEP_MS + 86_400_000, false)
+        .unwrap();
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 0]);
+    // The next card must not reuse the key of the deleted one.
+    assert_eq!(
+        count(
+            &store,
+            "SELECT generation FROM secret_agent_card_generations"
+        ),
+        1
+    );
+    file_agent_card_at(&store, NOW);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT generation FROM secret_agent_card_generations"
+        ),
+        2
+    );
+}
+
+#[test]
+fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
+    const REQUESTS: i64 = 1_000;
+    let (_root, store) = agent_vault("card-clean-up-thousand");
+    let mut ids = Vec::new();
+    for n in 0..REQUESTS {
+        ids.push(file_agent_card_at(&store, NOW + n * LIFETIME_MS));
+    }
+    let end = NOW + REQUESTS * LIFETIME_MS;
+    assert_eq!(rows(&store, "secret_agent_cards"), REQUESTS);
+    assert_eq!(rows(&store, "secret_prepared_records"), 2 * REQUESTS);
+    let record_of = |id: &str| -> (String, String) {
+        store
+            .store
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT record_id, record_digest FROM secret_prepared_records
+                      WHERE request_id = ?1 ORDER BY record_id LIMIT 1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+    };
+    let [accepted, recovered, waiting] = [&ids[0], &ids[1], &ids[2]].map(|id| record_of(id));
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers,
+                 issued_at_ms, deliver_until_ms, replaces, accepted_at_ms)
+               VALUES ('{}', '{}', 'claustrum', '{FLEET}', '[]', 1, 1, '[]', 1);
+             INSERT INTO settings (name, value, updated_at_ms)
+               VALUES ('fleet.recovered_grants', json_object('{}', '{}'), 0);
+             INSERT INTO fleet_held_records (record_id, record_digest, kind, fleet_id, phase, answer)
+               VALUES ('{}', '{}', '\"fleet-grant/v1\"', '{FLEET}', 'held',
+                       '{{\"state\":\"waiting\",\"reason\":\"signer_unknown\",\"superseded_by\":null}}');
+             INSERT INTO secret_decline_cooldowns
+                 (computer_id, agent_id, secret_name, incarnation, until_ms)
+               VALUES ('{SSH_MACHINE}', 'agent-A', 'key', '{AGENT_SECRET_INCARNATION}', {NOW});",
+            accepted.0, accepted.1, recovered.0, recovered.1, waiting.0, waiting.1
+        ),
+    );
+
+    let later = end + 86_400_000 + KEEP_MS;
+    let mut left = REQUESTS;
+    while left > 0 {
+        store.sweep_agent_card_filings(later, false).unwrap();
+        // No single write deletes more than 200 of them.
+        let now_left = rows(&store, "secret_agent_cards");
+        assert_eq!(now_left, (left - 200).max(0));
+        left = now_left;
+    }
+    // Two records for each request: five more steps, then one that finds nothing.
+    for _ in 0..6 {
+        store.sweep_agent_card_filings(later, false).unwrap();
+    }
+    assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 3]);
+    assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
+    for (id, _) in [accepted, recovered, waiting] {
+        assert_eq!(
+            count(
+                &store,
+                &format!("SELECT COUNT(*) FROM secret_prepared_records WHERE record_id = '{id}'")
+            ),
+            1
+        );
+    }
+    // A late answer to a deleted card changes nothing.
+    feed(
+        &store,
+        json!({"state":"answered","kind":"grant","elicitation_id":"card-1",
+            "answered_choice_id":"decline"}),
+    );
+    assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
 }

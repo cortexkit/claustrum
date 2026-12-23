@@ -200,7 +200,9 @@ impl EncryptedStore {
             return Ok(Err(SecretError::ApprovalInvalid));
         };
         let issued = envelope.issued_at_ms as i64;
-        if envelope.statement_sha256 != p.statement_sha256 || issued < p.created_at_ms {
+        if envelope.statement_sha256 != p.statement_sha256
+            || issued < p.created_at_ms.saturating_sub(SECRET_ISSUE_SKEW_LIMIT_MS)
+        {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
         let Some(manifest) = committed_manifest(tx, &p)? else {

@@ -2,7 +2,7 @@
 //! reports; this module does not expose a wire operation or grant permissions.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{Mutex, MutexGuard},
 };
@@ -127,11 +127,21 @@ struct Evaluation<'a> {
     migration_id: Option<&'a str>,
     /// The record ids of this vault's own secrets switch runs.
     secret_switch_records: BTreeSet<String>,
+    /// Digests by record id of the grants accepted before a recovery and not delivered again.
+    recovered_grants: BTreeMap<String, String>,
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
     secret_action: &'a cingulate_grant::Action,
     secret_catalog: claustrum_providers::catalog::ProviderCatalog<'a>,
+}
+
+impl Evaluation<'_> {
+    /// Whether this vault had accepted exactly this record before a recovery deleted it. Its
+    /// delivery deadline was met then and doesn't end it now.
+    fn accepted_before(&self, key: &RecordKey) -> bool {
+        self.recovered_grants.get(&key.id) == Some(&key.digest)
+    }
 }
 
 enum Step<T> {
@@ -221,6 +231,7 @@ impl FleetRecordGuard {
                         .header
                         .deliver_until_ms
                         .is_some_and(|end| now > end)
+                        && !env.accepted_before(key)
                         && tx.held(key)?.is_none()
                 } else {
                     false
@@ -354,6 +365,7 @@ impl FleetRecordGuard {
                     fleet: &tx.current_fleet()?,
                     migration_id: migration_id.as_deref(),
                     secret_switch_records: tx.secret_switch_record_ids()?,
+                    recovered_grants: tx.recovered_grants()?,
                     now,
                     keys: keys.flatten(),
                     vocabulary: self.vocabulary,

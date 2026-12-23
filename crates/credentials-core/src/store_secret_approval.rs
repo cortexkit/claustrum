@@ -734,7 +734,7 @@ impl EncryptedStore {
             || now >= p.expiry
             || p.digest != item.statement_sha256
             || phone::hex(&payload_hash(&p.bytes)) != p.digest
-            || issued < p.expiry - pending_lifetime
+            || issued < p.expiry - pending_lifetime - SECRET_ISSUE_SKEW_LIMIT_MS
             || issued >= p.expiry
             || now.abs_diff(issued) > SECRET_ISSUE_SKEW_LIMIT_MS as u64
             || member != Some(p.member.as_str())

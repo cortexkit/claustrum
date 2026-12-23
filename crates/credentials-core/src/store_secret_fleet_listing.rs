@@ -191,8 +191,9 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
 }
 
 /// The copies this vault keeps of grants that serve on other computers, by computer and
-/// then by secret name. A copy's state comes from this vault's own removal record or a
-/// fresh report from its target; without either it is `unconfirmed`, never `live`.
+/// then by secret name. A copy's state is what its target last reported, and without a fresh
+/// report it is `unconfirmed`, never `live`. A removed grant is `removed` only once its
+/// target reports that it no longer holds it. That stays true, so such a report doesn't age.
 /// Expired copies and saved-key (credential) rows are left out.
 fn other_computers(
     copies: &[InertSecretCopy],
@@ -209,14 +210,14 @@ fn other_computers(
         if copy.expires_at_ms.is_some_and(|end| end <= now) {
             continue;
         }
-        let report = reports
-            .and_then(|reports| {
-                reports.get(&CopyKey {
-                    computer: copy.target_computer_id.clone(),
-                    key: copy.key.clone(),
-                })
+        let last = reports.and_then(|reports| {
+            reports.get(&CopyKey {
+                computer: copy.target_computer_id.clone(),
+                key: copy.key.clone(),
             })
-            .filter(|report| report.fresh_at(now));
+        });
+        let gone = last.is_some_and(|report| report.state == ReportedGrantState::Absent);
+        let report = last.filter(|report| report.fresh_at(now));
         let member = format!(
             "{}{}",
             crate::federation::MEMBER_ID_PREFIX,
@@ -230,7 +231,7 @@ fn other_computers(
                 continue;
             };
             let expires = copy.expires_at_ms.and_then(|end| u64::try_from(end).ok());
-            let state = if row.removed {
+            let state = if row.removed && gone {
                 "removed"
             } else {
                 match report.map(|report| report.state) {

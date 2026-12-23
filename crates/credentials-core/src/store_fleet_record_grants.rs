@@ -135,6 +135,7 @@ impl FleetRecordTransaction<'_, '_> {
                         encode(&row.resource)?, encode(&row.actions)?, encode(&row.groups)?],
             )?;
         }
+        self.forget_recovered_grant(key)?;
         Ok(true)
     }
 

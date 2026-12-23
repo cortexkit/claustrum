@@ -447,7 +447,8 @@ impl Answers {
         let filed = self.filings();
         let used = self.sample_review_use(stamp, self.now + 1);
         self.pass().await;
-        json!({"card_open":open, "use":used["status"], "fresh_card":self.filings() > filed})
+        let used = used.get("status").unwrap_or(&used["error"]["code"]);
+        json!({"card_open":open, "use":used, "fresh_card":self.filings() > filed})
     }
 }
 
@@ -514,7 +515,7 @@ async fn approvals_feed_answer_reader_samples_from_real_handlers() {
         after,
     ));
 
-    // A decline signs nothing, and the same call files no card until the cooldown ends.
+    // A decline signs nothing, and the same call files no card for 60 seconds.
     let head = fleet_agent_card_head("H6", 1);
     let body = t.file(&head, "scope", t.now).await;
     let answer = json!({"kind":"grant", "state":"answered", "elicitation_id":card_id(&body),
@@ -523,7 +524,7 @@ async fn approvals_feed_answer_reader_samples_from_real_handlers() {
     let after = t.after_answer(&head, &card_id(&body)).await;
     assert_eq!(
         after,
-        json!({"card_open":false, "use":"approval_required", "fresh_card":false})
+        json!({"card_open":false, "use":"pending_limit", "fresh_card":false})
     );
     cases.push(feed_case("decline", &body, &answer, after));
 

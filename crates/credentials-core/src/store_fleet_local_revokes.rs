@@ -1,5 +1,6 @@
 use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record, Revoke};
 use rusqlite::{params, OptionalExtension, Transaction};
+use std::sync::atomic::Ordering;
 
 use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
@@ -26,9 +27,25 @@ pub enum LocalRevokeSubmission {
 }
 
 impl EncryptedStore {
-    /// Wake the signer after a durable grant removal commits fleet queue work.
+    /// Resolves once a commit has queued a fleet revoke since the last call returned.
     pub async fn local_fleet_revoke_ready(&self) {
         self.local_fleet_revoke_ready.notified().await;
+    }
+
+    /// Have the commit of the current write transaction wake the sender. The functions that
+    /// queue a removal call this, so the caller of a removal doesn't have to.
+    pub(in crate::store) fn note_fleet_revoke_queued(&self) {
+        self.fleet_revoke_queued.store(true, Ordering::Relaxed);
+    }
+
+    /// After a commit: wake the sender if a revoke was queued. An earlier write that finishes
+    /// late may take the flag of a transaction still open. That loses nothing, because the
+    /// sender starts with a write of its own, which waits for the open transaction. A
+    /// transaction that rolls back leaves the flag for one needless wake.
+    pub(in crate::store) fn signal_queued_fleet_revoke(&self) {
+        if self.fleet_revoke_queued.swap(false, Ordering::Relaxed) {
+            self.local_fleet_revoke_ready.notify_one();
+        }
     }
 
     /// Build records for intents saved before the machine ID was known.
@@ -42,7 +59,8 @@ impl EncryptedStore {
     /// The next revoke to hand to Connected Devices for signing, after `after` in record id
     /// order. Besides this computer's own queue, this includes every removal this vault
     /// started for another computer's secret grant. Such a removal has no queue state: it is
-    /// handed over again on each pass until its signed revoke comes back and completes it.
+    /// handed over again on each pass until its signed revoke comes back and completes it,
+    /// or until Connected Devices refuses it.
     pub fn next_local_fleet_revoke(
         &self,
         machine: &str,
@@ -115,6 +133,16 @@ impl EncryptedStore {
                  WHERE record_id = ?1 AND state = 'unsent'",
                 params![record_id, state],
             )?;
+            if matches!(result, LocalRevokeSubmission::Refused) {
+                // Connected Devices will never deliver this removal, so it must not keep
+                // counting as started: the page then shows what the other computer reports,
+                // and the person can remove the grant again.
+                tx.execute(
+                    "DELETE FROM fleet_secret_off_target_removal_intents
+                     WHERE record_id = ?1 AND completed_at_ms IS NULL",
+                    [record_id],
+                )?;
+            }
             Ok(())
         })?;
         self.grant_revoke_finalization_ready.notify_one();
@@ -124,23 +152,22 @@ impl EncryptedStore {
 
 fn off_target_record(tx: &Transaction<'_>, rowid: i64, id: &str) -> rusqlite::Result<Vec<u8>> {
     tx.query_row(
-        "SELECT record, record_digest, fleet_id, target_computer_id, grant_id, row_key
+        "SELECT record, record_digest, fleet_id, grant_id, row_key
          FROM fleet_secret_off_target_removal_intents WHERE rowid = ?1",
         [rowid],
         |row| {
             let bytes: Vec<u8> = row.get(0)?;
             let digest: String = row.get(1)?;
             let fleet: String = row.get(2)?;
-            let target: String = row.get(3)?;
             let cancel = Cancel::Grant {
-                grant_id: row.get(4)?,
-                row_key: row.get(5)?,
+                grant_id: row.get(3)?,
+                row_key: row.get(4)?,
                 action_id: None,
             };
             if !record_matches(&bytes, &digest, |revoke| {
                 revoke.id == id
                     && revoke.fleet_id == fleet
-                    && revoke.computers == Computers::Listed(vec![target])
+                    && revoke.computers == Computers::Fleet
                     && revoke.cancels == [cancel]
             }) {
                 return Err(invalid_stored_value());
@@ -173,12 +200,22 @@ impl Intent {
     ) -> rusqlite::Result<Self> {
         let mut random = [0; 16];
         getrandom::getrandom(&mut random).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        Ok(Self {
-            record_id: format!("{:032x}", u128::from_be_bytes(random)),
+        let record_id = format!("{:032x}", u128::from_be_bytes(random));
+        Ok(Self::with_id(&record_id, grant_id, row_key, issued_at_ms))
+    }
+
+    pub(in crate::store) fn with_id(
+        record_id: &str,
+        grant_id: &str,
+        row_key: Option<&str>,
+        issued_at_ms: u64,
+    ) -> Self {
+        Self {
+            record_id: record_id.to_owned(),
             grant_id: grant_id.to_owned(),
             row_key: row_key.map(str::to_owned),
             issued_at_ms,
-        })
+        }
     }
 
     fn build(&self, fleet: &str, machine: &str) -> rusqlite::Result<(Vec<u8>, String)> {
@@ -213,11 +250,12 @@ impl Intent {
     /// transaction.
     fn insert(
         &self,
-        tx: &Transaction<'_>,
+        records: &FleetRecordTransaction<'_, '_>,
         fleet: &str,
         machine: Option<&str>,
         rows: &[String],
     ) -> rusqlite::Result<()> {
+        let tx = records.tx;
         let (state, record, digest) = match machine {
             Some(machine) => {
                 let (record, digest) = self.build(fleet, machine)?;
@@ -249,11 +287,14 @@ impl Intent {
                 params![self.grant_id, row_key],
             )?;
         }
+        records.store.note_fleet_revoke_queued();
         Ok(())
     }
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// Whether this vault asked for exactly this revoke: a removal on this computer that is
+    /// not signed yet, or an open removal of another computer's secret grant.
     pub(crate) fn matches_signable_local_revoke(
         &self,
         record_id: &str,
@@ -261,7 +302,9 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fleet_local_revoke_intents
-             WHERE record_id = ?1 AND state IN ('unsent', 'accepted', 'refused') AND record = ?2)",
+             WHERE record_id = ?1 AND state IN ('unsent', 'accepted', 'refused') AND record = ?2)
+             OR EXISTS(SELECT 1 FROM fleet_secret_off_target_removal_intents
+             WHERE record_id = ?1 AND completed_at_ms IS NULL AND record = ?2)",
             params![record_id, canonical],
             |row| row.get(0),
         )
@@ -368,7 +411,7 @@ impl FleetRecordTransaction<'_, '_> {
                 .map(|_| true);
         }
         let intent = Intent::new(grant_id, cancel_row, now)?;
-        intent.insert(self.tx, fleet, Some(machine), &[row_key.to_owned()])?;
+        intent.insert(self, fleet, Some(machine), &[row_key.to_owned()])?;
         Ok(true)
     }
 
@@ -406,12 +449,7 @@ impl FleetRecordTransaction<'_, '_> {
             params![fleet, grant_id],
             |row| row.get(0),
         )?;
-        let intent = Intent {
-            record_id,
-            grant_id: grant_id.into(),
-            row_key: None,
-            issued_at_ms: now,
-        };
+        let intent = Intent::with_id(&record_id, grant_id, None, now);
         if open {
             for row_key in rows {
                 self.tx.execute(
@@ -421,7 +459,7 @@ impl FleetRecordTransaction<'_, '_> {
             }
             return Ok(());
         }
-        intent.insert(self.tx, fleet, machine, rows)
+        intent.insert(self, fleet, machine, rows)
     }
 
     pub(crate) fn revoke_local_fleet_row(
@@ -437,7 +475,7 @@ impl FleetRecordTransaction<'_, '_> {
                 continue;
             }
             let intent = Intent::new(&pair.key.id, Some(&pair.row.row_key), now)?;
-            intent.insert(self.tx, &fleet, machine, &[pair.row.row_key])?;
+            intent.insert(self, &fleet, machine, &[pair.row.row_key])?;
             removed = true;
         }
         Ok(removed)
@@ -445,6 +483,7 @@ impl FleetRecordTransaction<'_, '_> {
 
     fn prepare_local_revokes(&self, machine: &str) -> rusqlite::Result<()> {
         let fleet = self.current_fleet()?;
+        self.readdress_off_target_removals(&fleet)?;
         let mut stmt = self.tx.prepare(
             "SELECT record_id, grant_id, row_key, issued_at_ms FROM fleet_local_revoke_intents
              WHERE fleet_id = ?1 AND kind = 'local' AND state = 'unbuilt'",

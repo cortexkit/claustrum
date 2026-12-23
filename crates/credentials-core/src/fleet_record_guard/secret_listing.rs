@@ -70,6 +70,7 @@ pub(crate) fn own_secret_grants(
     let surviving = effect::surviving_actions(tx, &fleet, &grants, now)?;
     let mut serving = effect::surviving_actions(tx, &fleet, &grants, now)?;
     effect::subtract_local_removals(tx, &fleet, &mut serving)?;
+    let paused = tx.fleet_is_paused(&fleet)?;
     let mut listed = Vec::new();
     for grant in &grants {
         if !serves_on(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
@@ -93,7 +94,8 @@ pub(crate) fn own_secret_grants(
             }
             let state = if !in_set(&serving) {
                 OwnGrantState::Removed
-            } else if usage.destination_changed
+            } else if paused
+                || usage.destination_changed
                 || !matches_current_secret(tx, &usage.binding_name, incarnation, &usage)?
             {
                 OwnGrantState::Held

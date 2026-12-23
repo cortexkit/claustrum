@@ -2829,6 +2829,13 @@ table), its open refresh intents, and older key versions. Revoke the handles tha
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
 
+After `ck auth recover`, the permissions of your Fonsos, bots and automations come back by
+themselves. They stay on hold until Connected Devices has delivered them and every removal
+again, usually within a few minutes of both programs running. Until then, a program that
+needs one is told to try again shortly. A bot permission you removed on this computer
+shortly before the backup can come back if its removal had not been sent yet, so check the
+list and remove it again if you see it. Permissions that had ended stay ended.
+
 **Other backup tools reach this data too.** On macOS, Time Machine includes
 `~/.local/share/cortexkit/claustrum` unless excluded, and a Time Machine restore of the data
 directory is the same whole-store restore. Handle files and enrollment tokens that consumers

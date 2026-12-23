@@ -130,12 +130,14 @@ pub(super) fn settle_verified(
         }
     }
 
+    let accepted_before = env.accepted_before(key);
     let Some(prepared) = tx.prepared_secret(
         key,
         record_bytes,
         &grant.payload_digest,
         &payload_bytes,
         env.now,
+        accepted_before,
     )?
     else {
         return finalize(tx, key, hash, "not_prepared");
@@ -158,10 +160,13 @@ pub(super) fn settle_verified(
             &prepared.binding_name,
             env.now,
         )?;
-        let matches = match predecessor {
-            Some((_, id)) => payload.replaces() == [id],
-            None => payload.replaces().is_empty(),
-        };
+        // The predecessor was checked when the record was first accepted. After a recovery it
+        // may still be on its way.
+        let matches = accepted_before
+            || match predecessor {
+                Some((_, id)) => payload.replaces() == [id],
+                None => payload.replaces().is_empty(),
+            };
         if !matches
             || tx.connection_holds_fence(
                 &flow,
@@ -193,7 +198,7 @@ pub(super) fn settle_verified(
     };
     let accepted = accepted_grant(header, grant, &payload, env)?;
     let result = applied();
-    if !tx.accept_secret_grant(&accepted, &payload, &hash, &result)? {
+    if !tx.accept_secret_grant(&accepted, &payload, &hash, &result, accepted_before)? {
         return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(result)

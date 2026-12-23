@@ -64,7 +64,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `vault_locked` | transient | the master key could not be resolved |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
-| `grant_revocations_pending` | transient | the vault is applying delayed removals after startup or account change; nothing was released |
+| `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
 | `invalid_service_name` | permanent | an API-key service is empty, contains `-gw-`, or contains a colon, whitespace, control character or `\|` |
 | `service_in_provider_catalog` | permanent | a provider registration names a service already owned by the fixed API-key catalog |
@@ -3662,7 +3662,8 @@ asker's copies don't already hold. A vault without this op (an older build) answ
 
 The asking vault calls this op only while it lists the Secrets page (`secret.list`) in
 fleet mode. It asks each paired computer it holds copies for whose last report is older
-than five minutes, in parallel, and waits at most 2 seconds in total
+than five minutes, and about a removed copy on every listing until its computer reports
+`absent`, in parallel, and waits at most 2 seconds in total
 (`GRANT_STATE_WAIT_LIMIT_MS`). A later answer is kept for the next listing. Reports live
 in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
 after a restart copies list `unconfirmed` until a refresh answers. On the phone route
@@ -5601,14 +5602,17 @@ flow-grant methods, `local_use` a local-program grant's `{program, use, target}`
 `last_use_ms` appears on this computer's own grants after their first served call.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
-waiting: the secret changed incarnation or destination) or `removed` (removal started
+waiting: the secret changed incarnation or destination, or the fleet is
+[paused](#pause-after-recovery-and-adoption)) or `removed` (removal started
 here and the signed revoke hasn't come back). On another computer's grant it is `live` or
 `held` only when that computer said so in a
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
-within the last five minutes for that exact record id and digest, `removed` when this
-vault has a verified revoke for the copy or started its removal (at once, before
-`secret.revoke_grant` returns), and `unconfirmed` otherwise. A copy is never `live` on an
-old or missing report. An `other_computers[].secrets[]` entry carries that computer's
+within the last five minutes for that exact record id and digest. It is `removed` when a
+removal has started (here with `secret.revoke_grant`, or by a verified revoke from
+elsewhere) and that computer has reported `absent` for the record. Everything else is
+`unconfirmed`. So after `secret.revoke_grant` returns, the grant keeps its `live`, `held` or
+`unconfirmed` until its computer reports it gone: that computer keeps serving it until it
+has received the signed revoke. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
 last fresh report about the name: its `sync` member when the name is synced there, or
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
@@ -5698,6 +5702,13 @@ place of the signature. With `secret.desktop_confirm` off, the commit gets the u
 
 Request `{grant_id}`. Unsigned, because it only removes access. Reply `{outcome}`:
 `revoked`, or `not_found` for an unknown or expired grant.
+
+In fleet mode a grant of this computer stops serving before the reply. For a grant of
+another computer `revoked` means that the removal has started: the vault queues one signed
+revoke for the whole fleet, and the other computer stops serving the grant when it receives
+it. `secret.list` shows that. Repeating the call for such a grant answers `revoked` again
+and queues nothing new. If Connected Devices refuses the queued revoke, the removal ends
+without effect and can be started again.
 
 The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
 this phone method.
@@ -5842,7 +5853,21 @@ whatever its path.
 In fleet mode, an eligible call with no live grant replies exactly
 `{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
 `expires_at_ms`. The vault files the card itself through `consent.request` as
-`reserved:claustrum`; callers never receive or file a fleet statement. A fleet call
+`reserved:claustrum`; callers never receive or file a fleet statement. Repeating a call
+while its card is open files no second card. For an SSH signature or `sudo`, that means the
+same use: the same program, target, command and working directory, and for SSH the same key.
+
+When no card can be filed, the call is refused `pending_limit` instead of answering
+`approval_required`: past the limits in step 6 below, and for 60 seconds after the person
+declined a card for the same Fonso and secret (SSH and `sudo` included). After those 60
+seconds a new call files a new card with a new request id; the declined request stays
+declined. The refusal carries no time to wait.
+
+The vault deletes a closed card and its request 30 days after its deadline. It keeps the
+prepared record behind a permission that is still accepted or that a recovery has yet to
+receive again. An answer that arrives later grants nothing.
+
+A fleet call
 whose stamp names no Fonso is refused `not_found` with reason `no_fonso`.
 
 **Why a use was `not_found`.** The vault that serves the secret adds `reason` beside
@@ -5891,7 +5916,7 @@ one case per reason for each of the two callers.
 | 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
-| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total |
+| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
 Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
@@ -6497,9 +6522,10 @@ on every grant it creates and is the `payload_hash` of its audit rows.
 
 Per item, after the whole-envelope checks: the request must be live (unconsumed and
 before its expiry) and of the envelope's kind (approval or delete); `statement_sha256`
-must equal its stored statement digest; `request_expires_at_ms` − pending lifetime ≤
-`issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is 86,400,000 ms
-for flow requests and 600,000 ms for Fonso and delete requests;
+must equal its stored statement digest; `request_expires_at_ms` − pending lifetime −
+120,000 ≤ `issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is
+86,400,000 ms for flow requests and 600,000 ms for Fonso and delete requests, and the
+120,000 ms allow for a device whose clock is behind the vault's;
 |vault now − `issued_at_ms`| ≤ 120,000 (an [exact resend](#secretapprove) of an accepted
 envelope is answered before these checks); the statement's `member_id` must equal the current
 self member id; the duration must be
@@ -6572,8 +6598,8 @@ the message is fixed text and never echoes the request.
 | `policy_identity_agent_mismatch` | `permanent` | result error | `manifest.approve` only (§17): a GitHub App in the successor policy is attested for a different Fonso |
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
-| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total) |
-| `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup or account change; nothing was released |
+| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago |
+| `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
 
@@ -7769,7 +7795,8 @@ these checks in order:
    and a valid signature over the received bytes using the current pairing's
    registered `approval_pub`. Any failure gives `approval_invalid`.
 2. Require a known `proposal_id`, the stored `statement_sha256`, and
-   `issued_at_ms >= created_at_ms`. Re-derive the proposal commitments: the
+   `issued_at_ms >= created_at_ms − 120,000` (the approving device's clock may be up to
+   120 seconds behind). Re-derive the proposal commitments: the
    statement hash matches its bytes; its proposal id, Fonso id, app slug, repo,
    installation permissions and expiry match the stored proposal; its prior
    version/hash identify the stored base; its new version is base + 1 and matches
@@ -10362,7 +10389,12 @@ For a revoke, the first failed check in this table decides the refusal:
 | 2 | `revoke_not_addressed` | `permanent` | `computers` is neither `"fleet"` nor exactly `[this machine id]`. |
 | 3 | `no_current_fleet` / `fleet_mismatch` | `permanent` | There is no named current fleet, or the record names a different fleet, respectively. |
 | 4 | `issued_in_future` | `permanent` | `issued_at_ms` is more than five minutes ahead of the vault's clock. |
-| 5 | `revoke_not_requested` | `permanent` | The issuer is `claustrum` and the vault has no intent with the same record id and byte-identical canonical record in state `unsent`, `accepted` or `refused`. |
+| 5 | `revoke_not_requested` | `permanent` | The issuer is `claustrum` and the vault asked for no such revoke: it has neither an intent with the same record id and byte-identical canonical record in state `unsent`, `accepted` or `refused`, nor an open removal of another computer's secret grant with that id and those bytes. |
+
+The vault addresses the removal of one of its own grants to this computer. It addresses the
+removal of another computer's secret grant to `"fleet"`, because Connected Devices takes a
+revoke only for the fleet or for the computer it runs on; the cancelled grant lists only its
+own computer, so nothing else is touched.
 
 For another issuer, there is no intent or person check: Connected Devices
 admits live guard modules acting as their own issuer, and these records can
@@ -10675,22 +10707,39 @@ keys never authorize grants. Refusals, transport failures and malformed
 snapshots are not empty rosters. Each reply is a separate observation of its own
 roster; the vault reconciles both together only after both replies validate.
 
+A secret or saved-key grant is cancelled only by a revoke that names its record id
+(`grant_id`, alone or with the row and the `use` action) and is addressed either to
+`"fleet"` or to exactly the computers the grant lists. A revoke for other computers, for
+several computers, or that cancels by subject doesn't touch it. The revoke must verify like
+any other: it is signed by a counted approving device or by the vault of a computer that is
+paired now, and names the current fleet. A computer removed from the fleet can't remove
+permissions.
+
 A verified own revoke applies like any other revoke, even with no matching
-intent. If its canonical bytes match an `unsent` or `accepted` intent, delivery
+intent. If it is the revoke of another computer's grant that this vault asked for, delivery
+marks that removal finished. If its canonical bytes match an `unsent` or `accepted` intent, delivery
 sets that intent `signed` and drops the corresponding local removal in the same
 transaction. The verified revoke keeps the row removed. A matching `refused`
 intent is not advanced to `signed` on delivery.
 
 #### Pause after recovery and adoption
 
-Recovery discards held fleet records, local revoke intents and local removals,
-and pauses the named current fleet in the same transaction. If no fleet is
+Recovery discards held and accepted fleet records, local revoke intents and local
+removals, and pauses the named current fleet in the same transaction. It keeps the id and
+digest of every grant that was accepted, so that the permission survives: when Connected
+Devices delivers exactly the same record again, the vault accepts it even after its
+delivery deadline. Its signature is checked again, and it takes effect only after the
+pause. Not kept are grants that had expired, grants with a local removal that no signed
+revoke confirmed yet, and secret grants on hold because the secret's destination changed; a
+grant the vault had not accepted before is refused after its deadline as always. If no fleet is
 named, recovery pauses nothing. An adopt or join that changes the current fleet
 pauses the new fleet in the change transaction, including re-adoption after
 `fleet.drop`. Neither an `adopted: false` reply nor an upgrade alone adds a pause.
 The pause survives restart. Accepted grants on a paused fleet are held and
 listed but are not in effect, so redelivered grants cannot take effect before
-the corresponding revokes are redelivered.
+the corresponding revokes are redelivered. A call that such a secret or saved-key grant
+covers is refused with `grant_revocations_pending` (`transient`) until the pause ends, and
+`secret.list` shows the grant as `held`.
 
 Only `fleet.records_caught_up` naming the current fleet clears its pause. The
 same write records `through` for that fleet without comparing it to earlier
@@ -12084,8 +12133,8 @@ The confirmed route checks in a read first, then repeats the checks in the write
    except an identical resend from a paired device of the deciding envelope on an
    `approved` or `failed` request. The confirmed route also bounds replay by 120 s.
 3. An unknown or pruned request, a `statement_sha256` that is not
-   the stored statement's, or an `issued_at_ms` before the request's creation is
-   `approval_invalid`.
+   the stored statement's, or an `issued_at_ms` more than 120 000 ms before the
+   request's creation is `approval_invalid`.
 4. An identical resend (the same envelope bytes and approver fingerprint) returns
    the stored reply at any time while the request is still stored. The phone
    signature is verified, not compared. Any other envelope that reaches an
@@ -12134,7 +12183,7 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `phone_not_registered` | `permanent` | Paired approver route, the device is not paired or has no approval key. |
 | `approval_key_unproven` | `permanent` | App route, or a phone whose row says `attested_by: "android_key"`: Callosum proof is missing or does not match the stored key. |
 | `secret_home_elsewhere`, `remote_setup_incomplete` | `permanent` | Role refusal, with `remedy_member`. Never in fleet mode, where every vault approves. |
-| `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
+| `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or more than 120 s before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
 | `not_found` | `permanent` | Trusted desktop with `secret.desktop_confirm` off; or the apply's own refusal when the pending enrollment is gone (a failed decision). |

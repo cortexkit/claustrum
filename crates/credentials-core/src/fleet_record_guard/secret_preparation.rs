@@ -357,6 +357,7 @@ impl FleetRecordGuard {
                     &previous.payload_digest,
                     &previous.payload_bytes,
                     now_unsigned,
+                    false,
                 )? {
                     if prepared.subject == pin
                         && prepared.resolved_provider.as_deref() == provider_key

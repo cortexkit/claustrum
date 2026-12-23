@@ -501,6 +501,22 @@ fn paired_mixed_approval_exact_resend_replays_without_writes() {
     assert_eq!(store.read_audit(None).unwrap(), audit);
 }
 
+#[test]
+fn a_saved_key_answer_dated_up_to_120_seconds_before_the_request_counts() {
+    for (behind_ms, now, counts) in [(120_000, NOW, true), (120_001, NOW - 1, false)] {
+        let (_root, store) = setup(&format!("single-entry-behind-{behind_ms}"));
+        let call = call("openai", "/apps");
+        let entry = request(&store, &call, &provider("openai", Some("new-key")));
+        let mut approval = envelope(vec![entry_item(&entry)]);
+        approval.issued_at_ms = (NOW - behind_ms) as u64;
+        assert_eq!(
+            submit_paired_at(&store, &approval, now)["results"][0]["outcome"],
+            if counts { "granted" } else { "refused" },
+            "{behind_ms} ms behind"
+        );
+    }
+}
+
 /// A lone connection request takes its own path through the approval.
 #[test]
 fn single_entry_resend_is_answered_until_the_flow_request_expires() {

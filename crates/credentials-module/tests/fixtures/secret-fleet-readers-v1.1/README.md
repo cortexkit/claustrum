@@ -12,6 +12,10 @@ In the approval, removal and switch recordings, the vault's member remains
 [connect-flow-v2.1](../connect-flow-v2.1/README.md) for the fleet connection cases that
 supersede the fleet v1 connection cases.
 
+In `card-answers.json`, `after.use` is the status of the next `secret.use`, or its refusal
+code. After `decline` that is `pending_limit`: for 60 seconds the vault files no new card
+for the same Fonso and secret.
+
 Regenerate the samples and pin their checksums:
 
 ```sh

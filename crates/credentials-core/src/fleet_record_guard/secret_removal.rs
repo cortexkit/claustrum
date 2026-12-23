@@ -1,8 +1,10 @@
 //! Removing secret grants after this vault's switch to fleet permissions. A removal names a
 //! grant id; it resolves against this computer's accepted secret grants and the inert copies
-//! it keeps for other computers, then narrows at once and queues one signed whole-grant
-//! revoke listing exactly the grant's target computer. Connected Devices signs the revoke
-//! with this vault's key and delivers it; the target applies it when it next connects.
+//! it keeps for other computers, then queues one whole-grant revoke. An own grant stops
+//! serving at once and its revoke lists this computer. The revoke of another computer's grant
+//! is addressed to the whole fleet, the only other scope Connected Devices takes. Connected
+//! Devices has it signed with this vault's key and delivers it; the target applies it when it
+//! next connects, and keeps serving until then.
 
 use std::collections::BTreeSet;
 
@@ -19,8 +21,11 @@ pub(crate) enum SecretRemoval {
     NotFound,
     /// The id names grants of more than one target computer; nothing changed.
     Ambiguous,
-    /// The grant now has no effect here, and its revoke is queued.
+    /// The revoke is queued. An own grant has no effect here from now on.
     Removed,
+    /// The id names another computer's grant whose removal has already started; nothing
+    /// changed.
+    AlreadyStarted,
 }
 
 /// This computer's accepted secret grants that still allow use, each with the row keys
@@ -67,10 +72,10 @@ pub(super) fn live_own_grants(
 
 /// Remove the secret grant `id` as a whole. An own grant stops serving here before this
 /// returns and its revoke joins this computer's revoke queue (built once the box id is
-/// known when `machine` is `None`). Another computer's grant is removed from its inert copy
-/// here at once and queued as an off-target removal listing that computer. Every digest
-/// variant of the id on that target is covered. Nothing changes when the id is unknown or
-/// names grants of two targets.
+/// known when `machine` is `None`). Another computer's grant is queued as an off-target
+/// removal, and serves there until that computer has the signed revoke. Every digest
+/// variant of the id on that target is covered. Nothing changes when the id is unknown,
+/// names grants of two targets, or names a copy whose removal has already started.
 pub(crate) fn remove_secret_grant(
     tx: &FleetRecordTransaction<'_, '_>,
     id: &str,
@@ -84,12 +89,18 @@ pub(crate) fn remove_secret_grant(
     let own = live_own_grants(tx, &fleet, now)?
         .into_iter()
         .find(|(grant, _)| grant.key.id == id);
-    let copy_targets: BTreeSet<String> = list_inert_secret_copies(tx, &fleet)?
+    let (started, open): (Vec<_>, Vec<_>) = list_inert_secret_copies(tx, &fleet)?
         .into_iter()
-        .filter(|copy| copy.key.id == id && !copy.removed)
+        .filter(|copy| copy.key.id == id)
+        .partition(|copy| copy.removed);
+    let copy_targets: BTreeSet<String> = open
+        .into_iter()
         .map(|copy| copy.target_computer_id)
         .collect();
     match (own, copy_targets.len()) {
+        // The page lists such a copy until its computer reports it gone, so a second
+        // removal is expected and succeeds without another record.
+        (None, 0) if !started.is_empty() => Ok(SecretRemoval::AlreadyStarted),
         (None, 0) => Ok(SecretRemoval::NotFound),
         (Some(_), 1..) | (None, 2..) => Ok(SecretRemoval::Ambiguous),
         (Some((grant, rows)), 0) => {

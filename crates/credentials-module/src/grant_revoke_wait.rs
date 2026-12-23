@@ -50,7 +50,8 @@ impl Deadline {
         }
         let mut changes = barrier.subscribe();
         loop {
-            if barrier.is_closed()
+            let closed = barrier.is_closed();
+            if closed
                 && tokio::time::timeout_at(self.0, changes.changed())
                     .await
                     .is_err()
@@ -61,7 +62,9 @@ impl Deadline {
                 return result;
             }
             result = attempt().await;
-            if !pending(&result) {
+            // An open barrier that still leaves the answer pending means the vault waits for
+            // Connected Devices (a paused fleet), which this short wait can't outlast.
+            if !pending(&result) || !closed {
                 return result;
             }
         }

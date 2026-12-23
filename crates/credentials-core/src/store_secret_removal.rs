@@ -1,8 +1,9 @@
 //! Grant removal calls (the phone's revoke, `admin.secret_revoke_grant`, `permissions.revoke`
 //! and `ck auth secret revoke`) share one path. Before this vault's switch to fleet
 //! permissions a removal deletes the local row only, as it always has. After the switch a
-//! secret grant id that names a fleet grant becomes a signed fleet revoke: it stops serving
-//! here before the call returns and Connected Devices delivers it to the grant's computer.
+//! secret grant id that names a fleet grant becomes a signed fleet revoke. A grant of this
+//! computer stops serving before the call returns; another computer's grant stops once
+//! Connected Devices has delivered the revoke there.
 //! Local `once` and `session` grants and connection items keep their local path.
 
 use super::*;
@@ -50,6 +51,7 @@ impl EncryptedStore {
                     )?;
                     return Ok(Ok(json!({"outcome":"revoked"})));
                 }
+                SecretRemoval::AlreadyStarted => return Ok(Ok(json!({"outcome":"revoked"}))),
                 SecretRemoval::Ambiguous => return Ok(Err(SecretError::InvalidParams)),
                 SecretRemoval::NotFound => {}
             }
@@ -87,7 +89,7 @@ impl EncryptedStore {
                 Ok(Some(Ok(json!({"outcome":"revoked"}))))
             }
             SecretRemoval::Ambiguous => Ok(Some(Err(SecretError::InvalidParams))),
-            SecretRemoval::NotFound => Ok(None),
+            SecretRemoval::AlreadyStarted | SecretRemoval::NotFound => Ok(None),
         }
     }
 

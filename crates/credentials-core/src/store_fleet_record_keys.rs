@@ -151,6 +151,7 @@ pub(crate) fn discard_for_recovery(
     restored_at_ms: i64,
 ) -> rusqlite::Result<()> {
     finalize_before_recovery(tx)?;
+    super::recovered_grants::remember_accepted(tx, restored_at_ms)?;
     tx.execute_batch(
         "DELETE FROM fleet_held_records;
          DELETE FROM fleet_accepted_grants;

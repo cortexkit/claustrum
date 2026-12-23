@@ -155,13 +155,17 @@ impl<'a> Delivery<'a> {
             return Err("resource_invalid");
         }
         // Keeping existing permissions is only for what this vault itself asked to keep: its
-        // frozen bot migration, or the records of its own secrets switch.
+        // frozen bot migration, or the records of its own secrets switch. A record accepted
+        // before a recovery was covered then.
         let covered = if is_secret {
             env.secret_switch_records.contains(&grant.id)
         } else {
             env.migration_id == Some(grant.id.as_str())
         };
-        if payload.decision() == Decision::KeepExisting && !covered {
+        if payload.decision() == Decision::KeepExisting
+            && !covered
+            && !env.accepted_before(&self.header.key)
+        {
             return Err("keep_existing_not_covered");
         }
         if is_secret {
@@ -224,6 +228,7 @@ pub(super) fn settle_held(
     let mut verified_candidate = None;
     let mut final_candidate = None;
     let mut secret = secret_delivery::Candidates::default();
+    let accepted_before = env.accepted_before(key);
     let containers = tx.containers(key)?;
     for container in &containers {
         let record =
@@ -246,10 +251,11 @@ pub(super) fn settle_held(
         } else if record.header.fleet_id != env.fleet {
             "fleet_mismatch"
         } else if let Some(keys) = env.keys {
-            let late = record
+            let past_deadline = record
                 .header
                 .deliver_until_ms
                 .is_some_and(|end| env.now > end);
+            let late = past_deadline && !accepted_before;
             let result = records::verify(
                 &container.bytes,
                 &records::Context {
@@ -258,7 +264,7 @@ pub(super) fn settle_held(
                     machine_id: env.machine,
                     now_ms: env.now,
                     keys,
-                    first_apply: record.header.kind == Kind::Grant && !late,
+                    first_apply: record.header.kind == Kind::Grant && !past_deadline,
                 },
             );
             match result {
@@ -347,7 +353,10 @@ pub(super) fn settle_held(
                     },
                 )?
             }
-        } else if let Some(waiting) = secret.waiting.filter(|_| first_late || env.now > deadline) {
+        } else if let Some(waiting) = secret
+            .waiting
+            .filter(|_| first_late || (env.now > deadline && !accepted_before))
+        {
             secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
         } else if let Some((hash, refusal)) = final_candidate {
             tx.finalize(key, hash, &refusal)?;
@@ -439,7 +448,8 @@ pub(super) fn settle_held(
                 if late {
                     tx.refuse_proposal_record(key, env.now)?;
                     tx.end_grant_window(&grant, hash, &verified.signer)?
-                } else if let Some(reason) = grants_mode_refusal(tx, env, &grant)? {
+                } else if let Some(reason) = grants_mode_refusal(tx, env, &grant, accepted_before)?
+                {
                     settled = answer(reason);
                     if reason == "bound_to_other_agent" {
                         tx.refuse_proposal_record(key, env.now)?;
@@ -457,6 +467,9 @@ pub(super) fn settle_held(
                     tx.accept_revoke(&revoke, &key.digest, hash, &verified.signer, &settled)?;
                 if accepted && revoke.issuer == "claustrum" {
                     tx.complete_local_revoke(&key.id, raw)?;
+                    // A removal of another computer's grant is addressed to the whole
+                    // fleet, so its signed revoke comes back as one of this computer's own.
+                    tx.complete_off_target_removal(&header, raw, env.now)?;
                 }
                 accepted
             }
@@ -539,6 +552,7 @@ fn grants_mode_refusal(
     tx: &FleetRecordTransaction<'_, '_>,
     env: &Evaluation<'_>,
     grant: &AcceptedGrant,
+    accepted_before: bool,
 ) -> rusqlite::Result<Option<&'static str>> {
     if !tx.grants_mode()? {
         return Ok(None);
@@ -565,8 +579,11 @@ fn grants_mode_refusal(
             return Ok(Some("bound_to_other_agent"));
         }
     }
+    // This refusal is final. After a recovery the other grant's removal may still be on its
+    // way, so a grant accepted before goes to the ranking of accepted rows, which lets only
+    // one holder have a repository.
     Ok(
-        effect::has_holder_conflict(tx, env.fleet, env.now, &incoming)?
+        (!accepted_before && effect::has_holder_conflict(tx, env.fleet, env.now, &incoming)?)
             .then_some("bound_to_other_agent"),
     )
 }

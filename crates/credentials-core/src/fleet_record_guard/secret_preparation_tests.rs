@@ -88,7 +88,8 @@ pub(super) fn assert_preparation_state(
                     &built.record_bytes,
                     &built.payload_digest,
                     &built.payload_bytes,
-                    now
+                    now,
+                    false
                 )?
                 .is_some(),
                 active,

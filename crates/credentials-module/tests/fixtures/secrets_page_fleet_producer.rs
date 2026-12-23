@@ -424,8 +424,8 @@ async fn record(cases: &mut Map<String, Value>) {
         "unconfirmed"
     );
 
-    // Removed from this computer: `removed` as soon as `secret.revoke_grant` returns, before
-    // the signed revoke reaches the laptop.
+    // Removed from this computer: still `live` while the laptop reports that it serves the
+    // grant, and `removed` once the laptop reports the grant gone.
     let removed = fleet_vault("copy-removed", true);
     let key = copy(&removed, 12, LAPTOP, SECRET, 1_765_000_000_000);
     report(
@@ -441,6 +441,19 @@ async fn record(cases: &mut Map<String, Value>) {
     cases.insert(
         "copy_removed_revoke".into(),
         json!({"phone": {"request": {"method": "secret.revoke_grant", "params": params}, "reply": revoked}}),
+    );
+    let listed = record_list(cases, "copy_removal_pending", &removed).await;
+    assert_eq!(
+        listed["result"]["other_computers"][0]["secrets"][0]["fleet_grants"][0]["state"],
+        "live"
+    );
+    report(
+        &removed,
+        LAPTOP,
+        &key,
+        ReportedGrantState::Absent,
+        None,
+        false,
     );
     let listed = record_list(cases, "copy_removed", &removed).await;
     assert_eq!(

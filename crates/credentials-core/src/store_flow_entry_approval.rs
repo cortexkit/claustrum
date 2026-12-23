@@ -657,7 +657,8 @@ impl EncryptedStore {
         let issued = envelope.issued_at_ms as i64;
         if p.consumed
             || now >= p.expiry
-            || issued < p.expiry - FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS
+            || issued
+                < p.expiry - FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS - SECRET_ISSUE_SKEW_LIMIT_MS
             || issued >= p.expiry
             || now.abs_diff(issued) > SECRET_ISSUE_SKEW_LIMIT_MS as u64
             || envelope.decision != "allow"

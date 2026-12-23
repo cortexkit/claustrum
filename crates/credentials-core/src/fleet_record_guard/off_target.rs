@@ -164,7 +164,9 @@ pub struct InertSecretCopy {
     pub key: RecordKey,
     /// The signed end time of the grant, when it has one.
     pub expires_at_ms: Option<i64>,
-    /// True when no row remains unremoved.
+    /// True when no row remains unremoved. A row counts as removed once this vault started
+    /// its removal or holds a verified revoke of it, which does not say that the target
+    /// computer has applied it.
     pub removed: bool,
     pub rows: Vec<InertSecretCopyRow>,
 }
@@ -187,24 +189,59 @@ struct Selectors {
     row_keys: BTreeSet<String>,
 }
 
-type Revocations = BTreeMap<String, BTreeMap<String, Selectors>>;
+/// Selectors by grant id.
+type ByGrant = BTreeMap<String, Selectors>;
+
+#[derive(Default)]
+struct Revocations {
+    by_target: BTreeMap<String, ByGrant>,
+    /// Verified revokes addressed to the whole fleet, which reach every target.
+    fleet_wide: ByGrant,
+}
+
+impl Revocations {
+    fn removed(&self, target: &str, grant_id: &str, row_key: &str) -> bool {
+        [
+            self.by_target.get(target).and_then(|g| g.get(grant_id)),
+            self.fleet_wide.get(grant_id),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| s.whole_or_action_wide || s.row_keys.contains(row_key))
+    }
+}
+
+fn select(grants: &mut ByGrant, cancels: Vec<Cancel>) {
+    for cancel in cancels {
+        if let Cancel::Grant {
+            grant_id,
+            row_key,
+            action_id,
+        } = cancel
+        {
+            if action_id.as_deref().is_none_or(|action| action == "use") {
+                let selectors = grants.entry(grant_id).or_default();
+                if let Some(row_key) = row_key {
+                    selectors.row_keys.insert(row_key);
+                } else {
+                    selectors.whole_or_action_wide = true;
+                }
+            }
+        }
+    }
+}
 
 fn revocations(tx: &FleetRecordTransaction<'_, '_>, fleet: &str) -> rusqlite::Result<Revocations> {
-    let mut by_target = Revocations::new();
+    let mut found = Revocations::default();
     // A removal this vault started narrows its copy at once, before the signed revoke
-    // returns. It always lists exactly its target and cancels the whole grant or one row.
+    // returns. It always names one grant of its target, as a whole or one row of it.
     for (target, grant_id, row_key) in tx.off_target_removal_intents(fleet)? {
-        let selectors = by_target
-            .entry(target)
-            .or_default()
-            .entry(grant_id)
-            .or_default();
-        match row_key {
-            Some(row_key) => {
-                selectors.row_keys.insert(row_key);
-            }
-            None => selectors.whole_or_action_wide = true,
-        }
+        let cancel = Cancel::Grant {
+            grant_id,
+            row_key,
+            action_id: None,
+        };
+        select(found.by_target.entry(target).or_default(), vec![cancel]);
     }
     for record in tx.off_target_revokes(fleet)? {
         let Ok(Record::Revoke(revoke)) = Record::decode(&record) else {
@@ -216,26 +253,17 @@ fn revocations(tx: &FleetRecordTransaction<'_, '_>, fleet: &str) -> rusqlite::Re
         let [target] = targets.as_slice() else {
             continue;
         };
-        let grants = by_target.entry(target.clone()).or_default();
-        for cancel in revoke.cancels {
-            if let Cancel::Grant {
-                grant_id,
-                row_key,
-                action_id,
-            } = cancel
-            {
-                if action_id.as_deref().is_none_or(|action| action == "use") {
-                    let selectors = grants.entry(grant_id).or_default();
-                    if let Some(row_key) = row_key {
-                        selectors.row_keys.insert(row_key);
-                    } else {
-                        selectors.whole_or_action_wide = true;
-                    }
-                }
-            }
+        select(
+            found.by_target.entry(target.clone()).or_default(),
+            revoke.cancels,
+        );
+    }
+    for removal in tx.removals(fleet)? {
+        if removal.computers == Computers::Fleet {
+            select(&mut found.fleet_wide, removal.cancels);
         }
     }
-    Ok(by_target)
+    Ok(found)
 }
 
 pub(crate) fn list_inert_secret_copies(
@@ -261,18 +289,17 @@ pub(crate) fn list_inert_secret_copies(
                 Some(&copy.payload),
             )
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let selectors = revocations
-                .get(&copy.target_computer_id)
-                .and_then(|grants| grants.get(&copy.key.id));
             let rows: Vec<_> = payload
                 .rows()
                 .iter()
                 .map(|row| {
                     let row_key = row.row_key().to_owned();
                     InertSecretCopyRow {
-                        removed: selectors.is_some_and(|s| {
-                            s.whole_or_action_wide || s.row_keys.contains(&row_key)
-                        }),
+                        removed: revocations.removed(
+                            &copy.target_computer_id,
+                            &copy.key.id,
+                            &row_key,
+                        ),
                         row_key,
                         subject_kind: row.subject().kind,
                         subject_id: row.subject().id.clone(),

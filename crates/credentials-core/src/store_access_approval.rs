@@ -11,7 +11,7 @@ use super::access_request::{
 use super::store_agent_secrets::desktop::{self, ApprovalAuthority, DesktopPreview};
 use super::{append_audit_tx, rusqlite_err, ApplyAuthority, EncryptedStore, StoreOpError};
 use crate::admin_ops::enrollment_approve_result;
-use crate::agent_secret::SecretError;
+use crate::agent_secret::{SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::audit::{AuditOp, AuditRecord};
 use crate::broker_action::BrokerActionEnvelope;
 use crate::enrollment::{is_lower_hex_32, ENROLLMENT_PENDING_TTL_MS};
@@ -215,7 +215,10 @@ impl EncryptedStore {
         };
         let issued = envelope.issued_at_ms as i64;
         if stored.statement_sha256.as_deref() != Some(&envelope.statement_sha256)
-            || issued < stored.created_at_ms
+            || issued
+                < stored
+                    .created_at_ms
+                    .saturating_sub(SECRET_ISSUE_SKEW_LIMIT_MS)
         {
             return Ok(Err(SecretError::ApprovalInvalid));
         }

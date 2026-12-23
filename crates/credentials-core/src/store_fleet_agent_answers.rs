@@ -8,8 +8,8 @@
 //! `secret.use` files a fresh card.
 
 use crate::agent_secret::{
-    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError,
-    SECRET_PENDING_LIFETIME_LIMIT_MS,
+    verify_approval_signature, ApprovalEnvelope, AskingScope, LocalUse, SecretError, SecretUse,
+    RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
 use crate::store::{grant_install_ms, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
@@ -25,8 +25,12 @@ pub(in crate::store) use claims::CardItem;
 
 /// The decoded size limit of a `ck-secret-use-envelope/v1` answer.
 pub const MAX_ANSWER_ENVELOPE_BYTES: usize = 16_384;
-/// The largest DER encoding of a P-256 ECDSA signature.
-pub const MAX_ANSWER_SIGNATURE_BYTES: usize = 72;
+/// The longest signature an approval key makes: 256 bytes for the RSA-2048 key a paired
+/// computer may register. A P-256 signature is shorter.
+pub const MAX_ANSWER_SIGNATURE_BYTES: usize = RSA_APPROVAL_SIGNATURE_BYTES;
+
+/// THRESHOLD: how long after a decline no new card is filed for the same agent and secret.
+pub const DECLINE_PAUSE_LIMIT_MS: i64 = 60_000;
 
 const ONCE_MS: u64 = 600_000;
 const SESSION_MS: u64 = 86_400_000;
@@ -49,6 +53,16 @@ struct Card {
     filing_destination: Option<String>,
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
+}
+
+impl Card {
+    /// Whether an answer signed at `issued` can belong to this card. A device whose clock is
+    /// up to [`SECRET_ISSUE_SKEW_LIMIT_MS`] behind may date its answer before the filing; the
+    /// request id and statement digest still bind the answer to this one request.
+    fn accepts_issue_time(&self, issued: i64) -> bool {
+        let filed = self.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS;
+        issued >= filed - SECRET_ISSUE_SKEW_LIMIT_MS && issued < self.expires_at_ms
+    }
 }
 
 fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
@@ -104,7 +118,7 @@ pub(super) fn commit(
     }
     let choice = record["answered_choice_id"].as_str().unwrap_or_default();
     if choice == "decline" {
-        decline(tx, &card)?;
+        decline(tx, &card, now)?;
         return Ok(Some(card.expires_at_ms));
     }
     let until = match choice.strip_prefix("grant:") {
@@ -123,7 +137,7 @@ pub(super) fn commit(
 /// A void answer grants nothing. Closing the card marks every prepared record of the
 /// request inactive and consumes the request (trigger `secret_agent_card_closed`), so a
 /// head's next call files the next generation and a local-only, worker or sudo caller's
-/// next call files a fresh request, neither with a cooldown.
+/// next call files a fresh request, neither after a pause.
 fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1 AND active = 1",
@@ -136,30 +150,81 @@ fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A decline signs nothing. On a head card it also suppresses new cards for the same
-/// computer, agent, secret and incarnation until the declined records could no longer be
-/// delivered. A local-only card's request just ends, and the next call files a new one.
-fn decline(tx: &Transaction<'_>, card: &Card) -> rusqlite::Result<()> {
-    if let Some(agent) = &card.head_agent_id {
-        let until: Option<i64> = tx.query_row(
-            "SELECT MAX(deliver_until_ms) FROM secret_prepared_records WHERE request_id = ?1",
-            [&card.request_id],
-            |r| r.get(0),
+/// A decline signs nothing and ends this request for good. A new request may ask again, but
+/// the next card for the same computer, agent and secret waits [`DECLINE_PAUSE_LIMIT_MS`], so
+/// a program that retries in a loop can't ring the person's phone without end.
+fn decline(tx: &Transaction<'_>, card: &Card, now: i64) -> rusqlite::Result<()> {
+    let statement: Value = serde_json::from_slice(&card.statement)
+        .map_err(|_| rusqlite_err("filed fleet statement is unreadable"))?;
+    if let Some(agent) = statement["agent_id"].as_str() {
+        tx.execute(
+            "INSERT INTO secret_decline_cooldowns (computer_id, agent_id, secret_name, incarnation, until_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT DO UPDATE SET until_ms = excluded.until_ms",
+            params![
+                card.computer_id,
+                agent,
+                card.secret_name,
+                card.incarnation,
+                now.saturating_add(DECLINE_PAUSE_LIMIT_MS)
+            ],
         )?;
-        if let Some(until) = until {
-            tx.execute(
-                "INSERT INTO secret_decline_cooldowns (computer_id, agent_id, secret_name, incarnation, until_ms)
-                   VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)",
-                params![card.computer_id, agent, card.secret_name, card.incarnation, until],
-            )?;
-        }
     }
     reject(tx, &card.request_id)
 }
 
-/// Whether a head's declined request still holds back new cards.
-pub(super) fn cooling_down(
+/// Whether an open card already asks for exactly this local-program use, `reviewed`, for the
+/// same agent and asking scope. Several different uses can wait side by side, so the stored
+/// statement of each open card is compared.
+pub(super) fn open_local_card(
+    tx: &Transaction<'_>,
+    computer: &str,
+    asking: &AskingScope,
+    call: &SecretUse,
+    incarnation: &str,
+    reviewed: &str,
+) -> rusqlite::Result<bool> {
+    let mut open = tx.prepare(
+        "SELECT request_id FROM secret_agent_cards
+          WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
+            AND incarnation = ?3 AND asking_owner = ?4 AND asking_ref = ?5 AND asking_kind = ?6
+            AND asking_epoch = ?7 AND coverage = ?8",
+    )?;
+    let ids = open
+        .query_map(
+            params![
+                computer,
+                call.name,
+                incarnation,
+                asking.owner,
+                asking.scope_ref,
+                asking.kind,
+                sql_i64(asking.epoch)?,
+                call.coverage
+            ],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let Some(card) = load(tx, &id)? else {
+            continue;
+        };
+        let Ok(statement) = serde_json::from_slice::<Value>(&card.statement) else {
+            continue;
+        };
+        if statement["agent_id"].as_str() == call.agent_id.as_deref()
+            && local_use(&card, &statement).flatten().as_deref() == Some(reviewed)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the person declined this agent and secret so recently that no new card is filed.
+/// Earlier versions stored an end up to a day ahead, and a clock set back can leave one like
+/// it. An end further away than one pause and the allowed clock difference is ignored.
+pub(super) fn declined_just_now(
     tx: &Transaction<'_>,
     computer: &str,
     agent: &str,
@@ -169,8 +234,15 @@ pub(super) fn cooling_down(
 ) -> rusqlite::Result<bool> {
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM secret_decline_cooldowns WHERE computer_id = ?1 AND agent_id = ?2
-            AND secret_name = ?3 AND incarnation = ?4 AND until_ms > ?5)",
-        params![computer, agent, name, incarnation, now],
+            AND secret_name = ?3 AND incarnation = ?4 AND until_ms > ?5 AND until_ms <= ?6)",
+        params![
+            computer,
+            agent,
+            name,
+            incarnation,
+            now,
+            now.saturating_add(DECLINE_PAUSE_LIMIT_MS + SECRET_ISSUE_SKEW_LIMIT_MS)
+        ],
         |r| r.get(0),
     )
 }
@@ -277,8 +349,7 @@ fn matching_envelope(card: &Card, choice: &str, envelope: &[u8]) -> Option<Appro
         && parsed.duration == choice
         && item.request_id == card.request_id
         && item.statement_sha256 == card.statement_sha256
-        && issued >= card.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS
-        && issued < card.expires_at_ms
+        && card.accepts_issue_time(issued)
         && parsed.issued_at_ms.checked_add(length) == Some(parsed.grant_expires_at_ms))
     .then_some(parsed)
 }
@@ -354,7 +425,7 @@ fn local_answer(
 }
 
 /// Close each card whose chosen record ended without being Applied, so the next call files
-/// the next generation without a decline cooldown. Cards whose answer can no longer be
+/// the next generation without the pause a decline starts. Cards whose answer can no longer be
 /// verified are closed when their answer deadline passes, and expired answers are dropped.
 pub(super) fn close_ended_answers(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute(

@@ -377,8 +377,8 @@ fn gh_manifest_approval_invalid_envelopes_precede_state_refusals_and_write_nothi
     e.device_fingerprint = "2".repeat(32);
     cases.push((e, NOW));
     let mut e = valid.clone();
-    e.issued_at_ms = (NOW - 1) as u64;
-    cases.push((e, NOW));
+    e.issued_at_ms = (NOW - SECRET_ISSUE_SKEW_LIMIT_MS - 1) as u64;
+    cases.push((e, NOW - 1));
     let mut e = valid.clone();
     e.issued_at_ms = (NOW + SECRET_ISSUE_SKEW_LIMIT_MS + 1) as u64;
     cases.push((e, NOW));
@@ -438,6 +438,18 @@ fn gh_manifest_approval_invalid_envelopes_precede_state_refusals_and_write_nothi
             } else {
                 SecretError::Expired
             },
+        );
+    }
+}
+
+#[test]
+fn gh_manifest_approval_dated_120_seconds_before_the_proposal_counts() {
+    for behind_ms in [1, SECRET_ISSUE_SKEW_LIMIT_MS] {
+        let (_dir, store, _) = ready(&format!("manifest-behind-{behind_ms}"));
+        let p = propose(&store, "Octo/New", NOW);
+        assert_eq!(
+            run(&store, &approve(&envelope(&p, NOW - behind_ms)), NOW).unwrap()["status"],
+            "approved"
         );
     }
 }

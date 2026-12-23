@@ -448,7 +448,7 @@ async fn fleet_card_answer_refused_by_the_guard_voids_the_choice_and_refiles() {
 }
 
 #[tokio::test]
-async fn fleet_card_decline_cools_down_and_refuses_late_alternatives() {
+async fn fleet_card_decline_pauses_60_seconds_and_refuses_late_alternatives() {
     let mut t = Answers::new().await;
     let head = fleet_agent_card_head("H", 1);
     let body = t.file(&head, "agent_and_workers", t.now).await;
@@ -474,20 +474,28 @@ async fn fleet_card_decline_cools_down_and_refuses_late_alternatives() {
         t.deliver(&container(&body, 0, &t.device)).await,
         refused("not_prepared")
     );
-    let until = t.count("SELECT MAX(deliver_until_ms) FROM secret_prepared_records");
-    assert_eq!(
-        t.count("SELECT until_ms FROM secret_decline_cooldowns"),
-        until
-    );
 
-    // Until the declined records' latest delivery deadline, an identical call files nothing.
+    // For 60 seconds after the decline an identical call files nothing and says so. The feed
+    // pass reads the real clock, so the pause counts from the moment it stored.
+    let until = t.count("SELECT until_ms FROM secret_decline_cooldowns");
+    assert!((t.now + 60_000..=wall_now_ms() + 60_000).contains(&until));
     for at in [t.now + 1, until - 1] {
-        fleet_agent_card_use(&t.f, &head, "scope", at);
+        assert_eq!(
+            t.use_reply(&review_key_params(&head, "scope"), at),
+            json!({"error":{"code":"pending_limit", "class":"transient"}})
+        );
         t.pass().await;
         assert_eq!(t.filings(), 1);
     }
-    t.file(&head, "scope", until).await;
+    let next = t.file(&head, "scope", until).await;
     assert_eq!(t.filings(), 2);
+    assert_ne!(next["dedup_key"], body["dedup_key"]);
+
+    // The declined request stays declined: its records can't apply beside the new card.
+    assert_eq!(
+        t.deliver(&container(&body, 0, &t.device)).await,
+        refused("not_prepared")
+    );
 }
 
 #[tokio::test]

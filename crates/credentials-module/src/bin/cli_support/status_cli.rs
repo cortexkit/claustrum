@@ -1062,22 +1062,11 @@ fn inventory_json_rows(
                 if let Some(metadata) = methods.get(id).filter(|metadata| {
                     metadata.record_version == *version && metadata.incarnation.as_deref() == row["incarnation"].as_str()
                 }) {
-                    use credentials_core::{ListAuthMethod, store::RegisteredProvider};
-                    let provider_id = if metadata.auth_method == Some(ListAuthMethod::Gateway) {
-                        None
-                    } else {
-                        let adapter = match metadata.auth_method {
-                            Some(ListAuthMethod::Chatgpt | ListAuthMethod::Antigravity | ListAuthMethod::Oauth) => metadata.refresh_adapter.as_deref(),
-                            _ => None,
-                        };
-                        let catalog = credentials_core::catalog::inventory_provider(id, adapter);
-                        let extra = (!catalog.catalogued).then(|| RegisteredProvider::for_uncatalogued_id(&registered, id)).flatten();
-                        RegisteredProvider::fusiform_inventory_id(&catalog, extra)
-                    };
+                    let provider_id = inventory_charge_provider_id(id, metadata, &registered);
                     if let Some(basis) = credentials_core::charge_basis::resolve(
                         metadata.incarnation.as_deref().and_then(|incarnation| charge_basis.override_for(id, incarnation)),
                         charge_basis.catalog.as_ref().map(|copy| &copy.timelines),
-                        provider_id, plan_tier, metadata.auth_method, now_ms,
+                        provider_id.as_deref(), plan_tier, metadata.auth_method, now_ms,
                     ) {
                         row["charge_basis"] = serde_json::json!(basis.basis);
                         row["charge_basis_source"] = serde_json::json!(basis.source);
@@ -1121,6 +1110,169 @@ fn inventory_json_rows(
 
 fn charge_basis_now() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
+}
+
+/// The categories whose keys can be billed per call, so an unknown charge basis
+/// leaves their spend uncounted. Connectors (`connector`), data-warehouse and
+/// cloud keys are deliberately absent.
+const METERED_CHARGE_CATEGORIES: [&str; 5] = [
+    "llm-provider",
+    "media-provider",
+    "embedding-provider",
+    "web-search",
+    "llm-gateway",
+];
+
+/// The `fusiform_provider_id` a `list --json` or `list_scoped` row joins catalog
+/// claims with: none for gateways, otherwise the catalog or registered id.
+fn inventory_charge_provider_id(
+    id: &str,
+    metadata: &credentials_core::store::ListedAuth,
+    registered: &[credentials_core::store::RegisteredProvider],
+) -> Option<String> {
+    use credentials_core::{store::RegisteredProvider, ListAuthMethod};
+    if metadata.auth_method == Some(ListAuthMethod::Gateway) {
+        return None;
+    }
+    let adapter = match metadata.auth_method {
+        Some(ListAuthMethod::Chatgpt | ListAuthMethod::Antigravity | ListAuthMethod::Oauth) => {
+            metadata.refresh_adapter.as_deref()
+        }
+        _ => None,
+    };
+    let catalog = credentials_core::catalog::inventory_provider(id, adapter);
+    let extra = (!catalog.catalogued)
+        .then(|| RegisteredProvider::for_uncatalogued_id(registered, id))
+        .flatten();
+    RegisteredProvider::fusiform_inventory_id(&catalog, extra).map(str::to_owned)
+}
+
+fn unknown_charge_basis_note_text(id: &str) -> String {
+    format!(
+        "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet. \
+         If you pay per use: ck auth set-charge-basis --id {id} --basis metered_api. \
+         If a plan covers it: ck auth set-charge-basis --id {id} --basis subscription_included."
+    )
+}
+
+/// The note `put` and API-key `login` print after saving a key whose effective
+/// charge basis is unknown. Returns `None` (stay silent) on any doubt, matching
+/// `created_id_is_already_reachable`.
+///
+/// `admin.status` carries the effective `plan_tier` but not `charge_basis`, so the
+/// basis is resolved the same way `inventory_json_rows` resolves it for `list
+/// --json`: local overrides plus the trusted catalog copy, joined by the list's
+/// provider id, plan tier and auth method.
+fn unknown_charge_basis_note_for_row(
+    status: &serde_json::Value,
+    charge_basis: &credentials_core::store::ChargeBasisInventory,
+    methods: &std::collections::BTreeMap<String, credentials_core::store::ListedAuth>,
+    registered: &[credentials_core::store::RegisteredProvider],
+    id: &str,
+    now_ms: u64,
+) -> Option<String> {
+    use credentials_core::ListAuthMethod;
+
+    // Without a usable catalog copy, every key the catalog would rate looks
+    // unknown. That covers a brand-new vault, a withdrawn or untrusted copy, and a
+    // store schema older than charge basis.
+    charge_basis.catalog.as_ref()?;
+    let row = status
+        .get("credentials")?
+        .as_array()?
+        .iter()
+        .find(|row| row["id"].as_str() == Some(id))?;
+    let categories = row.get("categories")?.as_array()?;
+    if !categories
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .any(|category| METERED_CHARGE_CATEGORIES.contains(&category))
+    {
+        return None;
+    }
+    let metadata = methods.get(id)?;
+    // `set-charge-basis` only accepts local `ApiKey` records and rows with gateway
+    // settings (`charge_basis_target`); `listed_auth_read_only` reports exactly
+    // those as `apikey` and `gateway`. Any other kind costs nothing per call here
+    // or cannot take the suggested override, so say nothing.
+    if !matches!(
+        metadata.auth_method,
+        Some(ListAuthMethod::Apikey | ListAuthMethod::Gateway)
+    ) {
+        return None;
+    }
+    let incarnation = row.get("incarnation")?.as_str()?;
+    if metadata.record_version != row.get("record_version")?.as_u64()?
+        || metadata.incarnation.as_deref() != Some(incarnation)
+    {
+        return None;
+    }
+    let provider_id = inventory_charge_provider_id(id, metadata, registered);
+    let plan_tier = row.get("plan_tier").and_then(serde_json::Value::as_str);
+    if charge_basis
+        .resolve_row(
+            id,
+            incarnation,
+            provider_id.as_deref(),
+            plan_tier,
+            metadata.auth_method,
+            now_ms,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    Some(unknown_charge_basis_note_text(id))
+}
+
+/// Print the unknown-charge-basis note on stderr, if one applies to `id`.
+///
+/// Every failure is silent: this only advises after a save that already succeeded,
+/// and must never change the command's exit code, stdout or JSON output.
+pub(super) fn print_unknown_charge_basis_note(global: &GlobalArgs, id: &str) {
+    let db = store_path(global);
+    // Check the local snapshot before touching the route: with no usable catalog
+    // copy nothing can print, and a needless `admin.status` round-trip would only
+    // add traffic to a running daemon.
+    let Ok(charge_basis) = credentials_core::store::charge_basis_inventory_read_only(&db) else {
+        return;
+    };
+    if charge_basis.catalog.is_none() {
+        return;
+    }
+    let Ok(status) = request_admin_status(global) else {
+        return;
+    };
+    let metered = status["credentials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["id"].as_str() == Some(id))
+        .filter_map(|row| row["categories"].as_array())
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(|category| METERED_CHARGE_CATEGORIES.contains(&category));
+    if !metered {
+        return;
+    }
+    // `inventory_auth` unseals envelopes to derive `auth_method`; run it only for
+    // the metered-category candidate that passed the checks above.
+    let Ok(methods) = inventory_auth(global) else {
+        return;
+    };
+    let Ok(registered) = credentials_core::store::registered_providers_read_only(&db) else {
+        return;
+    };
+    if let Some(note) = unknown_charge_basis_note_for_row(
+        &status,
+        &charge_basis,
+        &methods,
+        &registered,
+        id,
+        charge_basis_now(),
+    ) {
+        eprintln!("{note}");
+    }
 }
 
 /// Map each inventory id to its listed `auth_method`, derived without seeing a
@@ -1660,5 +1812,264 @@ mod tests {
                 "malformed admin status must fail closed: {malformed}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_charge_basis_note_matches_lists_and_fails_open_on_doubt() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            admin_approval::ApprovalContext,
+            admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+            charge_basis::{CatalogClaim, CatalogCopy, CatalogTimelines, ChargeBasis},
+            record::CredentialKind,
+            test_support::TestTempDir,
+            VaultRecord,
+        };
+
+        let root = TestTempDir::new("unknown-charge-basis-note");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(vec![
+            "bootstrap".into(),
+            "--data-dir".into(),
+            data_dir.display().to_string(),
+            "--key-path".into(),
+            key_path.display().to_string(),
+        ])
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+
+        let claim = |provider: &str, key: &str, basis: &str| CatalogClaim {
+            provider_id: provider.into(),
+            key: key.into(),
+            basis: basis.into(),
+            established_at_ms: 1,
+            until_ms: None,
+        };
+        store
+            .save_catalog_copy(&CatalogCopy {
+                rates_version: 3,
+                trust_id: None,
+                fetched_at_ms: 25,
+                timelines: CatalogTimelines::new(
+                    vec![claim("tavily", "plus", "subscription_included")],
+                    vec![claim("openai", "apikey", "metered_api")],
+                )
+                .unwrap(),
+            })
+            .unwrap();
+        let trust_dir = root.join("fusiform");
+        std::fs::create_dir_all(&trust_dir).unwrap();
+        std::fs::write(
+            trust_dir.join("catalog-trust.json"),
+            serde_json::json!({
+                "format": "cortexkit-catalog-trust/v1",
+                "state": "verified",
+                "id": "0123456789abcdef0123456789abcdef",
+                "since_ms": 0,
+                "key_list_seq": 0,
+                "reason": "",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let create = |id: &str, kind: CredentialKind| {
+            store
+                .create(
+                    id,
+                    &VaultRecord::new_static(kind, "test", b"fixture".to_vec(), None),
+                )
+                .unwrap();
+        };
+        create("apikey:openai:method", CredentialKind::ApiKey);
+        create("apikey:tavily:plan", CredentialKind::ApiKey);
+        create("apikey:tavily:override", CredentialKind::ApiKey);
+        create("apikey:tavily:unknown", CredentialKind::ApiKey);
+        create("apikey:pagerduty", CredentialKind::ApiKey);
+        create("opaque:charge-note", CredentialKind::Opaque);
+
+        apply(
+            &store,
+            AdminOpBody::SetPlan {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: "apikey:tavily:plan".into(),
+                plan_tier: Some("plus".into()),
+                since_ms: None,
+                items: None,
+            },
+            "test",
+            ApprovalContext::Exempt,
+        )
+        .unwrap();
+        apply(
+            &store,
+            AdminOpBody::SetChargeBasis {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: "apikey:tavily:override".into(),
+                incarnation: None,
+                charge_basis: Some(ChargeBasis::MeteredApi),
+                allowance: None,
+                items: None,
+            },
+            "test",
+            ApprovalContext::Exempt,
+        )
+        .unwrap();
+        drop(store);
+
+        let db = store_path(&global);
+        let charge_basis = credentials_core::store::charge_basis_inventory_read_only(&db).unwrap();
+        assert!(
+            charge_basis.catalog.is_some(),
+            "trust file permits the saved copy"
+        );
+        let methods = inventory_auth(&global).unwrap();
+        let registered = credentials_core::store::registered_providers_read_only(&db).unwrap();
+        let (status, _) = request_admin_status_with_schema(&global).unwrap();
+        let now = charge_basis_now();
+
+        let note_for = |status: &serde_json::Value, id: &str| {
+            unknown_charge_basis_note_for_row(status, &charge_basis, &methods, &registered, id, now)
+        };
+
+        for known in [
+            "apikey:openai:method",
+            "apikey:tavily:plan",
+            "apikey:tavily:override",
+        ] {
+            assert!(note_for(&status, known).is_none(), "{known} must be known");
+        }
+        assert_eq!(
+            note_for(&status, "apikey:tavily:unknown").unwrap(),
+            concat!(
+                "CortexKit doesn't know how this key is paid, so its calls don't count toward your spending limits yet. ",
+                "If you pay per use: ck auth set-charge-basis --id apikey:tavily:unknown --basis metered_api. ",
+                "If a plan covers it: ck auth set-charge-basis --id apikey:tavily:unknown --basis subscription_included."
+            )
+        );
+
+        // Connector category and non-api_key kinds never prompt, even with a
+        // metered category forced onto the status row.
+        assert!(note_for(&status, "apikey:pagerduty").is_none());
+        assert!(note_for(&status, "opaque:charge-note").is_none());
+        let mut forced_categories = status.clone();
+        for row in forced_categories["credentials"].as_array_mut().unwrap() {
+            row["categories"] = serde_json::json!(["llm-provider"]);
+        }
+        assert!(note_for(&forced_categories, "opaque:charge-note").is_none());
+        assert!(note_for(&forced_categories, "missing-id").is_none());
+
+        // No catalog copy yet: the unknown row stays silent.
+        let no_copy = credentials_core::store::ChargeBasisInventory::default();
+        assert!(unknown_charge_basis_note_for_row(
+            &status,
+            &no_copy,
+            &methods,
+            &registered,
+            "apikey:tavily:unknown",
+            now,
+        )
+        .is_none());
+
+        // If the row's shape or freshness is uncertain, print no note.
+        let unknown_row_index = status["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["id"] == "apikey:tavily:unknown")
+            .unwrap();
+        for (label, kind) in [
+            ("no incarnation", 0_u8),
+            ("version mismatch", 1),
+            ("incarnation mismatch", 2),
+            ("missing categories", 3),
+            ("no listed method", 4),
+        ] {
+            let mut altered = status.clone();
+            let row = &mut altered["credentials"].as_array_mut().unwrap()[unknown_row_index];
+            match kind {
+                0 => {
+                    row.as_object_mut().unwrap().remove("incarnation");
+                }
+                1 => row["record_version"] = serde_json::json!(999),
+                2 => row["incarnation"] = serde_json::json!("f".repeat(32)),
+                3 => {
+                    row.as_object_mut().unwrap().remove("categories");
+                }
+                _ => {}
+            }
+            if kind == 4 {
+                let mut token_methods = inventory_auth(&global).unwrap();
+                token_methods
+                    .get_mut("apikey:tavily:unknown")
+                    .unwrap()
+                    .auth_method = None;
+                assert!(
+                    unknown_charge_basis_note_for_row(
+                        &altered,
+                        &charge_basis,
+                        &token_methods,
+                        &registered,
+                        "apikey:tavily:unknown",
+                        now,
+                    )
+                    .is_none(),
+                    "{label}"
+                );
+                continue;
+            }
+            assert!(
+                note_for(&altered, "apikey:tavily:unknown").is_none(),
+                "{label}"
+            );
+        }
+
+        // A gateway row can take an override: unknown prompts.
+        let mut gateway_methods = inventory_auth(&global).unwrap();
+        {
+            let gw_auth = gateway_methods.get_mut("apikey:tavily:unknown").unwrap();
+            gw_auth.auth_method = Some(credentials_core::ListAuthMethod::Gateway);
+        }
+        assert!(unknown_charge_basis_note_for_row(
+            &status,
+            &charge_basis,
+            &gateway_methods,
+            &registered,
+            "apikey:tavily:unknown",
+            now,
+        )
+        .is_some());
+
+        // An override bound to an older incarnation is not the current key's basis.
+        let mut other_incarnation = status.clone();
+        let override_row_index = status["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["id"] == "apikey:tavily:override")
+            .unwrap();
+        let new_incarnation = "e".repeat(32);
+        other_incarnation["credentials"].as_array_mut().unwrap()[override_row_index]
+            ["incarnation"] = serde_json::json!(new_incarnation);
+        let mut override_methods = inventory_auth(&global).unwrap();
+        override_methods
+            .get_mut("apikey:tavily:override")
+            .unwrap()
+            .incarnation = Some(new_incarnation);
+        assert!(unknown_charge_basis_note_for_row(
+            &other_incarnation,
+            &charge_basis,
+            &override_methods,
+            &registered,
+            "apikey:tavily:override",
+            now,
+        )
+        .is_some());
     }
 }

@@ -9,10 +9,11 @@ use super::{
     api_key_login, browser_login, check_deposit_provider_flags, commit_admin,
     commit_admin_with_key, commit_login_admin, google_login, has_flag, login_listener,
     login_provider, login_shared, optional, parse_credential_id, parse_gateway_header,
-    parse_inventory, preflight_login, preflight_login_with_resource, provider_id_flags,
-    provider_login, put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp,
-    AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity,
-    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    parse_inventory, preflight_login, preflight_login_with_resource,
+    print_unknown_charge_basis_note, provider_id_flags, provider_login, put_prompt,
+    request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody, CliError,
+    CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode, VaultRecord,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -677,6 +678,7 @@ fn cmd_other_api_key_login(
         "logged in and {} {id}",
         if replace { "replaced" } else { "stored" }
     );
+    print_unknown_charge_basis_note(global, id);
     Ok(())
 }
 
@@ -861,6 +863,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliErro
         Some(preflighted_key),
     )?;
     println!("logged in and stored {id}");
+    print_unknown_charge_basis_note(global, &id);
     Ok(())
 }
 
@@ -1153,6 +1156,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             media.print_hint(&id, &result?);
             println!("logged in and stored {id}");
         }
+        print_unknown_charge_basis_note(global, &id);
 
         // No follow-up hint: consumers reach a new key through their category or exact
         // grant, so pointing at `mint-handle` here steered operators to the legacy path.

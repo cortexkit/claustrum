@@ -99,7 +99,7 @@ mod status_cli;
 use status_cli::{
     cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit,
     cmd_verify_audit_store, format_ts_ms, parse_inventory, print_store_behind_note,
-    request_admin_status, request_admin_status_with_schema,
+    print_unknown_charge_basis_note, request_admin_status, request_admin_status_with_schema,
 };
 
 #[cfg(test)]

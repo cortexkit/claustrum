@@ -591,6 +591,7 @@ struct TokenReply {
     access_token: SecretString,
     #[serde(default, deserialize_with = "deserialize_present_refresh_token")]
     refresh_token: Option<SecretString>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
     #[serde(default)]
     scope: ReportedScope,

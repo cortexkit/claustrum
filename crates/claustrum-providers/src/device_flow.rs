@@ -239,7 +239,7 @@ struct DeviceTokenResponse {
     refresh_token: Option<String>,
     #[serde(default)]
     id_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
     expires_in: Option<i64>,
     #[serde(default)]
     error: Option<String>,

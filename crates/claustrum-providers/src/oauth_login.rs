@@ -322,6 +322,8 @@ impl From<RefreshError> for LoginError {
 
 /// Anthropic's authorization-code reply. Both token fields and the integer
 /// lifetime must be present. The refresh token is only used on a fallback grant.
+/// The lifetime is read strictly here, unlike in every other token reply, because it
+/// decides which kind of login is stored; a refused sign-in can simply be repeated.
 #[derive(Deserialize)]
 struct ExchangeResponseBody {
     access_token: String,
@@ -340,7 +342,7 @@ struct ExchangeResponseBody {
 struct FormExchangeResponseBody {
     access_token: String,
     refresh_token: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_expires_in")]
     expires_in: Option<i64>,
     #[serde(default)]
     id_token: Option<String>,
@@ -677,6 +679,31 @@ pub fn states_equal(actual: &str, expected: &str) -> bool {
     bool::from(actual.as_bytes().ct_eq(expected.as_bytes()))
 }
 
+// THRESHOLD: read a lifetime written as a fraction only below 30,000 years. No token
+// lasts that long, and larger values can't be converted to whole seconds exactly.
+const MAX_FRACTIONAL_SECONDS: f64 = 1e12;
+
+/// Read `expires_in` from a token reply as whole seconds. It should be a number, but some
+/// services send a fraction or numeric text. Anything else means that the lifetime is
+/// unknown. It never fails: the tokens beside it work without it, and refusing the reply
+/// would throw away a refresh token that the service has already replaced.
+pub(crate) fn read_expires_in<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    let text = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::String(text) => text,
+        _ => return Ok(None),
+    };
+    let text = text.trim();
+    Ok(text.parse::<i64>().ok().or_else(|| {
+        text.parse::<f64>()
+            .ok()
+            .filter(|seconds| seconds.abs() < MAX_FRACTIONAL_SECONDS)
+            .map(|seconds| seconds.floor() as i64)
+    }))
+}
+
 /// Invalid negative lifetimes are treated as absent, not as already-expired tokens.
 pub(crate) fn relative_expiry_ms(now_ms: i64, seconds: Option<i64>) -> Option<i64> {
     seconds
@@ -851,7 +878,8 @@ mod tests {
                 (400, serde_json::json!({"error":callback.code}), "400"),
                 (
                     200,
-                    serde_json::json!({"access_token":"issued","refresh_token":"renewal","expires_in":verifier}),
+                    // A decoder that named the value it couldn't read would repeat it.
+                    serde_json::json!(format!("{} {verifier}", callback.code)),
                     "decode error",
                 ),
             ] {

@@ -121,7 +121,8 @@ pub fn effective_project_id(packed_refresh: &str) -> Option<String> {
 #[derive(Debug, Deserialize)]
 struct RefreshResponseBody {
     access_token: String,
-    expires_in: i64,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
     #[serde(default)]
     refresh_token: Option<String>,
 }
@@ -227,8 +228,7 @@ impl RefreshAdapter for AntigravityAdapter {
 
         let parsed: RefreshResponseBody =
             serde_json::from_slice(&resp.body).map_err(|e| RefreshError::Decode(e.to_string()))?;
-        let expires_at_ms =
-            crate::oauth_login::relative_expiry_ms(now_ms(), Some(parsed.expires_in));
+        let expires_at_ms = crate::oauth_login::relative_expiry_ms(now_ms(), parsed.expires_in);
         // Re-pack: a rotated refresh token replaces the bare segment; an omitted one
         // reuses the existing bare token. The project tail is always preserved.
         let new_bare = crate::secret::SecretString::new(

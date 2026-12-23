@@ -1288,6 +1288,8 @@ crates/claustrum-providers/src/refresh_adapters/meta/tests.rs INLINE_004 auth.me
 crates/claustrum-providers/src/refresh_adapters/openai.rs AUTHORIZE_URL auth.openai.com
 crates/claustrum-providers/src/refresh_adapters/openai.rs TOKEN_URL auth.openai.com
 crates/claustrum-providers/src/refresh_adapters/snowflake.rs TOKEN_URL_BASE {account}.snowflakecomputing.com
+crates/claustrum-providers/src/refresh_adapters/token_reply_tests.rs INLINE_001 mcp.notion.com
+crates/claustrum-providers/src/refresh_adapters/token_reply_tests.rs INLINE_002 mcp.notion.com
 crates/claustrum-providers/src/refresh_adapters/xai.rs AUTHORIZE_URL auth.x.ai
 crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_CODE_URL auth.x.ai
 crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_TOKEN_URL auth.x.ai

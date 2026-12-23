@@ -80,7 +80,8 @@ pub fn oauth_client_secret() -> String {
 struct RefreshResponseBody {
     access_token: String,
     /// Access-token lifetime in seconds from now.
-    expires_in: i64,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
     #[serde(default)]
     refresh_token: Option<String>,
 }
@@ -249,8 +250,7 @@ impl RefreshAdapter for GoogleAdapter {
                 e.to_string()
             })
         })?;
-        let expires_at_ms =
-            crate::oauth_login::relative_expiry_ms(now_ms(), Some(parsed.expires_in));
+        let expires_at_ms = crate::oauth_login::relative_expiry_ms(now_ms(), parsed.expires_in);
         Ok(RefreshedTokens {
             access_token: parsed.access_token.into(),
             // Preserve a rotated token if supplied; otherwise retain the existing grant.

@@ -27,7 +27,8 @@ struct TokenResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
-    expires_in: i64,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
 }
 
 /// Validate the account spelling before interpolating it into a hostname and id.
@@ -128,7 +129,7 @@ pub async fn exchange_authorization_code(
     Ok(LoginTokens {
         access_token: parsed.access_token,
         refresh_token,
-        expires_at_ms: crate::oauth_login::relative_expiry_ms(now_ms, Some(parsed.expires_in)),
+        expires_at_ms: crate::oauth_login::relative_expiry_ms(now_ms, parsed.expires_in),
         id_token: None,
         account: None,
         organization: None,
@@ -141,7 +142,8 @@ struct RefreshResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
-    expires_in: i64,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -193,7 +195,7 @@ impl RefreshAdapter for SnowflakeAdapter {
                         .unwrap_or_else(|| cred.refresh_token.clone()),
                     expires_at_ms: crate::oauth_login::relative_expiry_ms(
                         now_ms(),
-                        Some(parsed.expires_in),
+                        parsed.expires_in,
                     ),
                     github_app_permissions: None,
                     scope: Default::default(),

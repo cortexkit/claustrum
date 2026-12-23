@@ -76,6 +76,8 @@ pub fn registered_refresh_adapters(
 pub mod fixture;
 #[cfg(test)]
 mod oauth_import_tests;
+#[cfg(test)]
+mod token_reply_tests;
 
 /// The result of a successful token refresh: the new tokens to commit. The
 /// provider may or may not rotate the refresh token (RFC 9700 providers do); the

@@ -2721,6 +2721,58 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
     }
 }
 
+#[tokio::test]
+async fn an_mcp_login_without_a_refresh_token_ends_with_its_token_or_at_a_401() {
+    use crate::store::RecordState;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 75);
+    let record = |expires_at_ms: Option<i64>| {
+        let mut record = stale_oauth_record();
+        record.refresh_adapter = Some("mcp".into());
+        record.resource = Some("https://mcp.example.test/mcp".into());
+        record.expires_at_ms = expires_at_ms;
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.expires_at_ms = expires_at_ms;
+        oauth.refresh_token = String::new().into();
+        record
+    };
+    let (fresh, ended, open) = ("oauth:mcp:fresh", "oauth:mcp:ended", "oauth:mcp:open");
+    store
+        .create(fresh, &record(Some(now_ms() + 3_600_000)))
+        .unwrap();
+    store.create(ended, &record(Some(now_ms()))).unwrap();
+    store.create(open, &record(None)).unwrap();
+    // The login that has ended needs a new sign-in before anything has read it.
+    let health = store.health_snapshot();
+    assert_eq!((health.active, health.needs_reauth), (2, 1));
+    assert_eq!(health.needs_reauth_ids, [ended]);
+    assert_eq!(health.token_ends_soon, 0);
+
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        crate::refresh_adapters::registered_refresh_adapters(Default::default()),
+        Arc::new(NoHttp),
+    )
+    .with_clock(clock_past_report_cooldown());
+    let needs_reauth = |result: Result<VaultRecord, EngineError>| {
+        matches!(result, Err(EngineError::Store(StoreOpError::NeedsReauth)))
+    };
+    assert!(eng.get(fresh, None, true).await.is_ok());
+    assert!(needs_reauth(eng.get(ended, None, false).await));
+    // Without a known end, only the server's refusal ends it.
+    assert!(eng.get(open, Some(i64::MAX), true).await.is_ok());
+    report_stale(eng.store(), open, 1);
+    assert!(needs_reauth(eng.get(open, None, false).await));
+    for (id, state) in [
+        (fresh, RecordState::Active),
+        (ended, RecordState::NeedsReauth),
+        (open, RecordState::NeedsReauth),
+    ] {
+        assert_eq!(eng.store().meta(id).unwrap().state, state, "{id}");
+    }
+}
+
 /// A program may ask for a fresh token at any time. That must not end a login which the
 /// provider still accepts, only because the vault can't renew it.
 #[tokio::test]

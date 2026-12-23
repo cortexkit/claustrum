@@ -16,7 +16,7 @@ pub(crate) fn command_id(id: &str) -> Option<&str> {
 /// `arg` must already be a shell-safe spelling of `id` for the caller's surface.
 pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
     use credentials_core::catalog::{API_KEY_PROVIDERS, LOGIN_PROVIDERS};
-    use credentials_core::refresh_adapters::snowflake;
+    use credentials_core::refresh_adapters::{mcp, snowflake};
 
     let provider = if id.starts_with("apikey:") {
         API_KEY_PROVIDERS
@@ -39,8 +39,14 @@ pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
             })?
             .key
     };
+    // The terminal needs the server's address too, and this line doesn't know it.
+    let resource = if provider == mcp::GENERIC_ADAPTER_NAME {
+        " --resource <server-url>"
+    } else {
+        ""
+    };
     Some(format!(
-        "ck auth login --provider {provider} --id {arg} --replace"
+        "ck auth login --provider {provider}{resource} --id {arg} --replace"
     ))
 }
 

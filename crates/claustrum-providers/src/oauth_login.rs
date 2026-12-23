@@ -489,7 +489,7 @@ pub async fn exchange_authorization_code_form(
     extra_body: &[(&str, &str)],
     now_ms: i64,
 ) -> Result<LoginTokens, LoginError> {
-    exchange_authorization_code_form_with_client_auth(
+    let parsed: FormExchangeResponseBody = exchange_form_response(
         http,
         token_url,
         FormClientAuth::Public(client_id),
@@ -498,9 +498,17 @@ pub async fn exchange_authorization_code_form(
         expected_state,
         verifier,
         extra_body,
-        now_ms,
     )
-    .await
+    .await?;
+    Ok(LoginTokens {
+        access_token: parsed.access_token,
+        refresh_token: parsed.refresh_token,
+        expires_at_ms: relative_expiry_ms(now_ms, parsed.expires_in),
+        id_token: parsed.id_token,
+        account: None,
+        organization: None,
+        scope: parsed.scope,
+    })
 }
 
 pub(crate) enum FormClientAuth<'a> {
@@ -541,40 +549,6 @@ impl<'a> FormClientAuth<'a> {
             Self::Basic(header) => headers.push(("Authorization", header)),
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn exchange_authorization_code_form_with_client_auth(
-    http: &dyn HttpTransport,
-    token_url: &str,
-    client_auth: FormClientAuth<'_>,
-    redirect_uri: &str,
-    callback: &Callback,
-    expected_state: &str,
-    verifier: &str,
-    extra_body: &[(&str, &str)],
-    now_ms: i64,
-) -> Result<LoginTokens, LoginError> {
-    let parsed: FormExchangeResponseBody = exchange_form_response(
-        http,
-        token_url,
-        client_auth,
-        redirect_uri,
-        callback,
-        expected_state,
-        verifier,
-        extra_body,
-    )
-    .await?;
-    Ok(LoginTokens {
-        access_token: parsed.access_token,
-        refresh_token: parsed.refresh_token,
-        expires_at_ms: relative_expiry_ms(now_ms, parsed.expires_in),
-        id_token: parsed.id_token,
-        account: None,
-        organization: None,
-        scope: parsed.scope,
-    })
 }
 
 #[allow(clippy::too_many_arguments)]

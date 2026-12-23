@@ -946,9 +946,10 @@ see below.
 
 - `force_refresh: true` — exchange before serving if the login can be renewed.
   A record with no refresh adapter still serves its stored secret, and so does a login
-  that can't be renewed (Devin, DigitalOcean, a 1-year Claude token). Asking for a
-  fresh token never ends such a login. Once its known end has passed, a read of a Devin
-  or DigitalOcean login answers `needs_reauth`.
+  that can't be renewed (Devin, DigitalOcean, a 1-year Claude token, or an MCP login
+  without a refresh token). Asking for a fresh token never ends such a login. Once its
+  known end has passed, a read answers `needs_reauth`; only a 1-year Claude token is
+  served until a consumer reports a refusal.
 - `min_ttl_ms: <n>` — exchange if the token has less than `n` remaining.
 
 `min_ttl_ms` is evaluated **only when you supply it**. There is no implicit floor, and
@@ -1205,9 +1206,9 @@ or whose trust can't be checked, are treated as absent, so both fields are omitt
 unless there is an override. Watches fire when this changes. `credential.get_scoped`
 is unchanged.
 
-`token_ends_at_ms` is the optional end date of a local long-lived Claude token, as
-a signed integer in Unix milliseconds. It appears only when the vault has an end-date
-row matching the credential's incarnation and record version and the caller may `read`
+`token_ends_at_ms` is the optional end date of a local long-lived Claude token, or of a
+local generic MCP login whose server gave no refresh token, as a signed integer in Unix
+milliseconds. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
 and refreshing logins omit the field rather than returning `null`. Migration 59 adds the
 end-date table without a backfill, so pre-existing long-lived records may omit the field
@@ -2473,7 +2474,10 @@ metric for them. `admin.status` reports the same `status`, without naming the lo
 
 An active local row with a current token end date counts as ending soon when the end is
 within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
-sign-in-again group. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+sign-in-again group. A generic MCP login without a refresh token never counts as ending
+soon, because its token may last only hours; when its end has passed, it counts as
+`needs_reauth` in the health report and in `admin.status`, even if its row still says
+`active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.
@@ -11746,7 +11750,7 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-long-lived token with a current end-date row. The same result carries `token_ends_soon`
+long-lived token, or an MCP login without a refresh token, with a current end-date row. The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the
@@ -12647,8 +12651,15 @@ secret. Refresh uses that recorded endpoint and resource without rediscovery.
 `invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
 client was registered for this login alone, so a server that has forgotten it won't
 accept it again. The same applies to the hosted MCP providers. Other refusals and
-transport errors are transient. The
-token's only receiving host is the server URL's host, not the authorization host.
+transport errors are transient.
+
+A generic MCP server may leave out the refresh token. The login is stored without one
+and isn't renewed. With `expires_in` it has a known end (`token_ends_at_ms`), after which
+it needs a new sign-in. Without `expires_in` it has no known end and works until a
+consumer reports that the server refused the token. A hosted MCP provider that leaves
+out the refresh token ends the sign-in as `provider_error`.
+
+The token's only receiving host is the server URL's host, not the authorization host.
 
 | Generic MCP start refusal | Class | Meaning |
 |---|---|---|

@@ -8,8 +8,8 @@ use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, Refresh
 use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{
-    exchange_authorization_code_form_with_client_auth, login_id_is_valid, relative_expiry_ms,
-    states_equal, Callback, FormClientAuth, LoginError, LoginTokens,
+    exchange_form_response, login_id_is_valid, relative_expiry_ms, states_equal, Callback,
+    FormClientAuth, LoginError, LoginTokens,
 };
 use crate::secret::SecretString;
 
@@ -340,7 +340,7 @@ impl Registration {
             .client_auth
             .token_auth(&self.client_id, self.client_secret())
             .map_err(|_| LoginError::Decode("MCP client registration missing secret".into()))?;
-        exchange_authorization_code_form_with_client_auth(
+        let reply: SignInReply = exchange_form_response(
             http,
             &self.token_url,
             auth.form(&self.client_id),
@@ -349,9 +349,20 @@ impl Registration {
             state,
             verifier,
             &[("resource", self.resource())],
-            now_ms,
         )
-        .await
+        .await?;
+        Ok(LoginTokens {
+            access_token: reply.access_token,
+            refresh_token: reply
+                .refresh_token
+                .filter(|token| !token.trim().is_empty())
+                .unwrap_or_default(),
+            expires_at_ms: relative_expiry_ms(now_ms, reply.expires_in),
+            id_token: None,
+            account: None,
+            organization: None,
+            scope: reply.scope,
+        })
     }
 }
 
@@ -586,6 +597,19 @@ async fn register_client(
     })
 }
 
+/// The reply to a first sign-in. OAuth lets a server leave out the refresh token; the
+/// caller decides whether the login may be stored without one.
+#[derive(Deserialize)]
+struct SignInReply {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default, deserialize_with = "crate::oauth_login::read_expires_in")]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    scope: ReportedScope,
+}
+
 #[derive(Deserialize)]
 struct TokenReply {
     access_token: SecretString,
@@ -741,6 +765,11 @@ pub struct GenericMcpAdapter;
 impl RefreshAdapter for GenericMcpAdapter {
     fn name(&self) -> &str {
         GENERIC_ADAPTER_NAME
+    }
+
+    /// Some servers give no refresh token. Such a login works until its token ends.
+    fn can_refresh_credential(&self, cred: &OAuthCredential) -> bool {
+        !cred.refresh_token.expose().trim().is_empty()
     }
 
     async fn refresh(

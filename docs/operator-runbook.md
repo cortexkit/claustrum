@@ -1216,6 +1216,10 @@ missing, the sign-in is saved. Without `--scope`, a repeated sign-in may end wit
 permissions. This works while the CortexKit service is running. `--scope` isn't
 available for the built-in connectors above, which request fixed permissions.
 
+Some servers give no way to renew a login. It then works until its token ends, which may
+be after an hour or a day; `ck auth list` shows the date when the server names one.
+After that, sign in again with `--replace`.
+
 If a server no longer knows the client that it registered for your login, for example
 because it was set up anew, the login can't be renewed any more and needs a new sign-in.
 

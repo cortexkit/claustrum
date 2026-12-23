@@ -219,11 +219,18 @@ impl VaultHealth {
         let cutoff = token_end_cutoff(now_ms);
         let mut ending_soon = Vec::new();
         for (id, meta) in metas {
-            accumulator.add_record(Some(id), meta.state);
-            if let Some(end) = meta
+            // An MCP login that can't be renewed needs a new sign-in once it has ended.
+            // Its server decides how long it lasts, so there is no warning in advance.
+            let end = meta
                 .token_ends_at_ms
-                .filter(|&end| meta.state == RecordState::Active && end <= cutoff)
-            {
+                .filter(|_| meta.state == RecordState::Active);
+            let mcp = meta.resource.is_some();
+            if mcp && end.is_some_and(|end| end <= now_ms) {
+                accumulator.add_record(Some(id), RecordState::NeedsReauth);
+                continue;
+            }
+            accumulator.add_record(Some(id), meta.state);
+            if let Some(end) = end.filter(|&end| !mcp && end <= cutoff) {
                 ending_soon.push((end, id));
             }
         }
@@ -419,6 +426,22 @@ mod tests {
         // And it NAMES which credential, so the alert is actionable in one read.
         assert_eq!(h.needs_reauth_ids, vec!["oauth:google".to_string()]);
         assert!(h.corrupt_ids.is_empty());
+    }
+
+    #[test]
+    fn an_mcp_login_without_renewal_needs_a_sign_in_when_it_has_ended_and_not_before() {
+        const END: i64 = 1_924_992_000_000;
+        let (id, mut row) = meta_id("oauth:mcp:mcp.example.test", RecordState::Active);
+        row.token_ends_at_ms = Some(END);
+        row.resource = Some("https://mcp.example.test/mcp".into());
+        let metas = [(id.clone(), row)];
+        let before = VaultHealth::summarize_at(&metas, 0, false, END - 1);
+        assert_eq!(before.status, VaultHealthStatus::Ok);
+        assert_eq!((before.active, before.token_ends_soon), (1, 0));
+        let ended = VaultHealth::summarize_at(&metas, 0, false, END);
+        assert_eq!(ended.status, VaultHealthStatus::Degraded);
+        assert_eq!((ended.active, ended.token_ends_soon), (0, 0));
+        assert_eq!(ended.needs_reauth_ids, [id]);
     }
 
     #[test]

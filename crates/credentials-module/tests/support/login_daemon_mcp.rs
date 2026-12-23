@@ -346,6 +346,93 @@ async fn generic_mcp_document_start_and_refresh_use_the_public_document_client()
     assert_eq!(refresh["refresh_token"], refresh_token);
 }
 
+/// OAuth lets a server leave out the refresh token. The login then works until its token
+/// ends, and asking for a fresh one doesn't end it earlier.
+#[tokio::test]
+async fn generic_mcp_sign_in_without_a_refresh_token_lasts_until_its_token_ends() {
+    let credential_id = "oauth:mcp:mcp.example.test";
+    for (refresh_token, expires_in) in [
+        (None, Some(json!(3600))),
+        (Some(""), Some(json!("3600"))),
+        (None, None),
+    ] {
+        let mut reply = json!({"access_token": "fixture-access"});
+        if let Some(refresh_token) = refresh_token {
+            reply["refresh_token"] = json!(refresh_token);
+        }
+        if let Some(expires_in) = &expires_in {
+            reply["expires_in"] = expires_in.clone();
+        }
+        let http =
+            document_transport([Ok(client_document_reply()), Ok(provider_reply(200, reply))]);
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        sign_in(
+            &rig,
+            json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+            credential_id,
+        )
+        .await;
+        let engine = RefreshEngine::new(
+            rig.store.clone(),
+            registered_refresh_adapters(Default::default()),
+            http.clone(),
+        );
+        let served = engine.get(credential_id, None, true).await.unwrap();
+        assert_eq!(served.payload.expose(), b"fixture-access");
+        let oauth = served.oauth.unwrap();
+        assert!(oauth.refresh_token.expose().is_empty());
+        assert_eq!(oauth.expires_at_ms.is_some(), expires_in.is_some());
+        let meta = rig.store.meta(credential_id).unwrap();
+        assert_eq!(meta.state, credentials_core::store::RecordState::Active);
+        assert_eq!(meta.token_ends_at_ms, oauth.expires_at_ms);
+        assert_eq!(
+            http.requests().len(),
+            5,
+            "nothing was asked for a new token"
+        );
+    }
+}
+
+/// The built-in connectors promise a login that renews itself.
+#[tokio::test]
+async fn hosted_mcp_sign_in_still_needs_a_refresh_token() {
+    let [metadata, registration, _] = sign_in_replies("https://mcp.notion.com", "client", "");
+    let token = provider_reply(200, json!({"access_token": "inert", "expires_in": 3600}));
+    let http = Arc::new(FixtureTransport::new(
+        [metadata, registration, token].map(Ok).into(),
+    ));
+    let rig = rig(TestHooks {
+        transport: Some(http),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"notion", "replace":false}),
+    )
+    .await;
+    let session = id(&start);
+    let mut watch = watch_waiting(&rig, session, 43).await;
+    browser_callback(
+        browser_port(&rig, session),
+        "/callback",
+        &format!("code=mcp-test-code&state={}", browser_state(&start)),
+    )
+    .await;
+    watch_event(
+        &mut watch,
+        43,
+        json!({"event": "failed", "reason": "provider_error"}),
+    )
+    .await;
+    assert!(rig.store.get("oauth:notion").is_err());
+}
+
 /// The page the person approved on belongs to another service. The vault must neither
 /// send that service's code to the server nor store anything.
 #[tokio::test]

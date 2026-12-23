@@ -1107,10 +1107,28 @@ where
         }
     }));
 
+    // A vault whose password nobody has entered since the computer started stays up and
+    // answers, without opening the store. Exiting would only make the supervisor start it
+    // again in a loop, and a clean exit would leave it stopped.
+    let data_dir = storage_data_dir(&ack)?.1;
+    init_fleet_log(&config.module_id, &data_dir);
+    if let Some(unlocked) = startup_frames::locked(&data_dir) {
+        tracing::warn!(target: "claustrum", "the vault is locked and waits for its password");
+        let mut locked = startup_frames::LockedFrames {
+            ingress: &mut ingress,
+            control: &daemon_control,
+            egress: &egress,
+        };
+        if !locked.serve_until(unlocked).await? {
+            return Ok(());
+        }
+        tracing::info!(target: "claustrum", "the vault is unlocked and starts");
+    }
+
     // Boot gate: build the vault from the resolved descriptor, then reconcile any
     // dangling refresh intents BEFORE accepting any request.
     let (surface, admin, login_sharing, (org_learner, plan_reader)) =
-        build_surface(&ack, &config.module_id, config_path.clone()).await?;
+        build_surface(&ack, config_path.clone()).await?;
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
@@ -1512,12 +1530,23 @@ impl Drop for CloseClaimsOnDrop {
     }
 }
 
+/// The store that the supervisor assigned to this vault, and the folder it lies in.
+fn storage_data_dir(ack: &ModuleHelloAckBody) -> Result<(StorageDescriptor, PathBuf), ModuleError> {
+    let descriptor_value = ack
+        .storage
+        .as_ref()
+        .ok_or_else(|| ModuleError::Message("HELLO_ACK carried no storage descriptor".into()))?;
+    let descriptor: StorageDescriptor = serde_json::from_value(descriptor_value.clone())
+        .map_err(|e| ModuleError::Message(format!("decoding storage descriptor: {e}")))?;
+    let data_dir = sqlite_data_dir(&descriptor)?;
+    Ok((descriptor, data_dir))
+}
+
 /// Build the read surface from the HELLO_ACK's storage descriptor: resolve the
 /// master key, open + migrate the encrypted store, build the refresh engine with
 /// the registered adapters, then reconcile persisted refresh state before exposing reads.
 async fn build_surface(
     ack: &ModuleHelloAckBody,
-    module_id: &str,
     config_path: PathBuf,
 ) -> Result<
     (
@@ -1528,15 +1557,7 @@ async fn build_surface(
     ),
     ModuleError,
 > {
-    let descriptor_value = ack
-        .storage
-        .as_ref()
-        .ok_or_else(|| ModuleError::Message("HELLO_ACK carried no storage descriptor".into()))?;
-    let descriptor: StorageDescriptor = serde_json::from_value(descriptor_value.clone())
-        .map_err(|e| ModuleError::Message(format!("decoding storage descriptor: {e}")))?;
-
-    let data_dir = sqlite_data_dir(&descriptor)?;
-    init_fleet_log(module_id, &data_dir);
+    let (descriptor, data_dir) = storage_data_dir(ack)?;
     // Derive the vault identity before the data_dir is moved into the resolver config;
     // it binds the admin-op transcript to THIS vault.
     let vault_id = credentials_core::vault_id_for(&data_dir)
@@ -11477,10 +11498,7 @@ mod tests {
             ("invalid-config", false),
         ] {
             std::fs::write(&path, bytes).unwrap();
-            let (surface, admin, poll, _) =
-                build_surface(&ack, credentials_core::MODULE_ID, path.clone())
-                    .await
-                    .unwrap();
+            let (surface, admin, poll, _) = build_surface(&ack, path.clone()).await.unwrap();
             assert!(surface.store().grant_revoke_barrier().is_closed());
             assert_eq!(surface.store().login_sharing().unwrap(), enabled);
             let wanted = [credentials_core::federation::VaultSharingMember {
@@ -11529,13 +11547,9 @@ mod tests {
         .unwrap();
         let mut first_envelope = None;
         for _ in 0..2 {
-            let (surface, admin, poll, _) = build_surface(
-                &ack,
-                credentials_core::MODULE_ID,
-                root.join("claustrum.jsonc"),
-            )
-            .await
-            .expect("daemon start");
+            let (surface, admin, poll, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .expect("daemon start");
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             let (state, blob): (String, Vec<u8>) = conn.query_row(
                 "SELECT state, envelope FROM credentials WHERE credential_id = 'kem:secret-deposit:1'", [],

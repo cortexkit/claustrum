@@ -50,13 +50,8 @@ impl Vault {
         }
     }
 
-    /// What a restart of the computer does to the kernel's key memory.
     fn restart_computer(&self) {
-        let service = KeychainCli::service_for(&self.dir).unwrap();
-        let file = read_file(&self.dir).unwrap().unwrap();
-        key_memory::system()
-            .forget(&file.kdf.memory_name(&service).unwrap())
-            .unwrap();
+        PasswordStore::system().restart_computer_for_test(&self.dir);
     }
 
     fn opens_with(&self, text: &str, key: &MasterKey) -> bool {

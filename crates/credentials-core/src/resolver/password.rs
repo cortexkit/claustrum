@@ -210,6 +210,16 @@ impl PasswordStore {
         self.remember(&file.kdf.memory_name(&service)?, &wrapping)
     }
 
+    /// What a restart of the computer does to an open vault: its wrapping key is gone.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn restart_computer_for_test(&self, data_dir: &Path) {
+        let service = KeychainCli::service_for(data_dir).unwrap();
+        let file = read_file(data_dir).unwrap().unwrap();
+        self.memory
+            .forget(&file.kdf.memory_name(&service).unwrap())
+            .unwrap();
+    }
+
     /// Store a wrapping key and read it back, so a key memory that keeps nothing is
     /// noticed before a file depends on it.
     fn remember(&self, name: &str, wrapping: &WrappingKey) -> Result<(), MasterKeyError> {

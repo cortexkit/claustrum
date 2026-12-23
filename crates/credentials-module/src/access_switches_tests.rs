@@ -95,13 +95,9 @@ fn vault_audits(db: &Path) -> i64 {
 /// One start of the daemon up to the point where it could serve its first route. Returns
 /// the gates admission reads from memory.
 async fn start(ack: &ModuleHelloAckBody, root: &TestTempDir) -> Option<(bool, Option<bool>)> {
-    let started = crate::build_surface(
-        ack,
-        credentials_core::MODULE_ID,
-        root.join("claustrum.jsonc"),
-    )
-    .await
-    .expect("the vault starts");
+    let started = crate::build_surface(ack, root.join("claustrum.jsonc"))
+        .await
+        .expect("the vault starts");
     started.0.store().cached_mapping_gates()
 }
 

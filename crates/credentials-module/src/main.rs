@@ -24437,6 +24437,7 @@ mod tests {
     ///             once per bind, never the phone-identifying route label or fingerprint
     ///   warn!     engram-catalog.json could not be written: fixed text and the io error
     ///             KIND only (never its message, which can carry a path)
+    ///   warn/info! the vault waits for its password, and no longer does: fixed text only
     ///   info!     switches for the person's own devices turned on at start: a count only
     ///   warn!     those switches could not be stored at start: the store's own error text,
     ///             raised before any connection is served, so it can carry no request bytes
@@ -24641,7 +24642,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 63, 0),
+            (3, 4, 1, 65, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

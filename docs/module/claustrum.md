@@ -58,6 +58,7 @@ What you turn off stays off, also after an update. Run the same command with `on
   - Linux: Secret Service (GNOME Keyring or KWallet). The keyring must already be unlocked; the vault never prompts.
   - Windows: Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too; use a key file to keep it on one computer.
   - Any platform: a key file kept outside the vault's data folder, for headless machines.
+  - Linux server without a desktop: a password that you choose. After each restart of the computer the vault is locked until you run `ck auth unlock` once. The password is stored nowhere; if you forget it, only your recovery key helps. Run `loginctl enable-linger` once, or the vault asks again after you log out.
 - **Process hardening** on all three systems blocks the usual ways another program running as you could attach to the vault and read its memory. An administrator account can still get past it.
 - **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
@@ -122,6 +123,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 |---|---|---|
 | `login` | Sign in to a provider, or replace a login or API key | `ck auth login --provider openai` |
 | `logout` | Stop serving a credential, reversibly | `ck auth logout --id oauth:xai` |
+| `unlock` | Open a vault with its password after a restart (Linux) | `ck auth unlock` |
+| `key password` | Set or change the vault's password (Linux) | `ck auth key password` |
 | `status` | Vault health and every credential, without secrets | `ck auth status` |
 | `list` | Every credential with its state and version | `ck auth list --json` |
 | `put` | Store a key, connection string, cookie or secret; replace a key in place with `--replace` | `ck auth put` |
@@ -140,6 +143,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 **Health.** `ck auth status` and the vault's health line show one of:
 
 - `ok`: the store is readable and every credential is working or signed out on purpose.
+- `degraded` with "Locked": the vault waits for its password. Run `ck auth unlock`.
 - `degraded`: still serving, but a credential needs signing in again or can't be read, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
 - `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
 
@@ -148,6 +152,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 **Common problems:**
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
+- *"Locked. Enter the vault's password with `ck auth unlock`."* The computer was restarted. Run the command there once. Modules and Fonsos that need the vault wait until then and go on by themselves.
 - *The master key can't be found (exit code 4).* Unlock your keychain, keyring or Credential Manager, or check the key file's path and permissions. Never create a new master key: the store can't be read without the original.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
 - *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.

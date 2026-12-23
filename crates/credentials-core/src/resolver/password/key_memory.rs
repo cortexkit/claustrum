@@ -2,8 +2,11 @@
 //! computer restarts, so an update of the vault doesn't ask for the password again. On
 //! Linux it is the kernel's key memory; the key is never written to a disk.
 
-use super::{WrappingKey, WRAPPING_KEY_BYTES};
+use super::WrappingKey;
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
+use super::WRAPPING_KEY_BYTES;
 use crate::resolver::MasterKeyError;
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
 pub(super) trait KeyMemory: Send + Sync {
@@ -17,6 +20,7 @@ pub(super) trait KeyMemory: Send + Sync {
 
 /// Accept only a value of the right length. Any other value can't be a wrapping key, and
 /// counts as none, so the next unlock replaces it.
+#[cfg(any(target_os = "linux", test, feature = "test-support"))]
 fn wrapping_key(bytes: &[u8]) -> Option<WrappingKey> {
     let mut key = Zeroizing::new([0; WRAPPING_KEY_BYTES]);
     if bytes.len() != key.len() {

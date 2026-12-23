@@ -167,6 +167,7 @@ impl AuthenticatedRecovery {
                 tx.append_audit(RecoveryAudit::Used)?;
                 tx.discard_pending()?;
                 tx.reset_fleet_records(crate::store::now_ms())?;
+                tx.discard_approver_key()?;
                 if adoption.is_some() {
                     let change = self
                         .matching_pending_change

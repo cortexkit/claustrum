@@ -118,6 +118,83 @@ pub(crate) trait OperatorConfirmation: Send + Sync {
         &self,
         request: OperatorConfirmRequest,
     ) -> Result<OperatorConfirmReply, ConfirmFailure>;
+
+    /// Send a question that only this computer may answer, and return the reply as it
+    /// came: [`confirm_here`] must see a member that the protocol crate doesn't know.
+    /// A service that hasn't announced [`ANSWER_AT_CAPABILITY`] must not be asked.
+    async fn confirm_here(&self, _request: Value) -> Result<Value, ConfirmFailure> {
+        Err(ConfirmFailure::Unavailable("unsupported_platform"))
+    }
+}
+
+// The pinned protocol crate has no names yet for a question that only this computer may
+// answer, nor for a person's answer to it. This is the only place that knows them.
+
+/// Announced by a service that keeps such a question at this computer. An older one ignores
+/// the member and would ask the person's phones, too.
+pub(crate) const ANSWER_AT_CAPABILITY: &str = "operator-confirm-answer-at/v1";
+
+/// Ask the service to put the question to the person at this computer only.
+fn here_request(request: &OperatorConfirmRequest) -> Option<Value> {
+    let mut request = serde_json::to_value(request).ok()?;
+    request["answer_at"] = json!("this_computer");
+    Some(request)
+}
+
+/// Whether the service says that a person confirmed at this computer. A phone's answer, a
+/// confirmation without a person, and any reply that leaves one of them open are a no.
+fn answered_here(reply: &Value) -> bool {
+    *reply
+        == json!({
+            "op": "operator.confirm",
+            "outcome": "confirmed",
+            "answered_at": "this_computer",
+            "interactive": true,
+        })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HereRefusal {
+    Declined,
+    /// The person's account has no password, so "Verify it's you" can't check anything.
+    PasswordMissing,
+    Unavailable,
+}
+
+/// "Verify it's you", answered by a person at this computer and nowhere else.
+pub(crate) async fn confirm_here(
+    daemon: Option<&dyn OperatorConfirmation>,
+    request: OperatorConfirmRequest,
+    method: &str,
+) -> Result<(), HereRefusal> {
+    let result = match (daemon, here_request(&request)) {
+        (Some(daemon), Some(request)) => daemon.confirm_here(request).await,
+        _ => Err(ConfirmFailure::Unavailable("unsupported_platform")),
+    };
+    let result = match result {
+        Ok(reply) if answered_here(&reply) => Ok(()),
+        Ok(_) => Err(HereRefusal::Unavailable),
+        Err(failure) => Err(match confirmation_refusal(method, failure) {
+            DesktopConfirmRefusal::Declined { .. } => HereRefusal::Declined,
+            DesktopConfirmRefusal::Unavailable(reason) if reason == "account_without_password" => {
+                HereRefusal::PasswordMissing
+            }
+            DesktopConfirmRefusal::Unavailable(_) | DesktopConfirmRefusal::Store => {
+                HereRefusal::Unavailable
+            }
+        }),
+    };
+    log_outcome(method, result.is_ok());
+    result
+}
+
+fn log_outcome(method: &str, confirmed: bool) {
+    let outcome = if confirmed {
+        "confirmed"
+    } else {
+        "not_confirmed"
+    };
+    tracing::info!(target: "approvals", operation = method, outcome);
 }
 
 pub(crate) fn operation(method: &str, params: &Value) -> Option<DesktopApprovalOp> {
@@ -280,12 +357,7 @@ pub(crate) async fn confirm_desktop(
         Ok(_) => Err(DesktopConfirmRefusal::Unavailable("provider_error".into())),
         Err(error) => Err(confirmation_refusal(method, error)),
     };
-    let outcome = if result.is_ok() {
-        "confirmed"
-    } else {
-        "not_confirmed"
-    };
-    tracing::info!(target: "approvals", operation = method, outcome);
+    log_outcome(method, result.is_ok());
     result
 }
 

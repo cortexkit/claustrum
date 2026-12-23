@@ -244,6 +244,8 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             [
                 "agent_move_refs",
                 "agent_moves",
+                "approver_key",
+                "approver_key_withdrawals",
                 "bot_grant_declined_repos",
                 "bot_grant_proposal_repos",
                 "first_verified_fleet",

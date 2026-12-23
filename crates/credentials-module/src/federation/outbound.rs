@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use credentials_core::store::ServicePolicyRoot;
+use serde::Deserialize as _;
 use serde_json::{json, Value};
 use subc_client_rs::registration::{ClaimError, ClaimMinter};
 use subc_control::{
@@ -85,6 +86,8 @@ struct RegistrationClaimsInner {
     closed: Notify,
     // Config delivery uses the low correlation range on this same control lane.
     next_corr: std::sync::atomic::AtomicU64,
+    /// Whether the service can keep a question at this computer.
+    asks_here: AtomicBool,
 }
 
 struct ClaimSession {
@@ -101,7 +104,40 @@ impl RegistrationClaims {
             }),
             closed: Notify::new(),
             next_corr: std::sync::atomic::AtomicU64::new(1 << 63),
+            asks_here: AtomicBool::new(false),
         }))
+    }
+
+    /// Take over what the service announced when it accepted this connection.
+    pub fn note_capabilities(&self, announced: &[String]) {
+        let asks_here = announced
+            .iter()
+            .any(|capability| capability == crate::desktop_confirm::ANSWER_AT_CAPABILITY);
+        self.0.asks_here.store(asks_here, Ordering::Relaxed);
+    }
+
+    /// Put one `operator.confirm` request to the service. Dropping the future withdraws
+    /// the question.
+    async fn ask_operator(
+        &self,
+        request: Value,
+    ) -> Result<Value, crate::desktop_confirm::ConfirmFailure> {
+        use crate::desktop_confirm::ConfirmFailure;
+        // Match the SDK's deadline for the daemon prompt, including queueing the request.
+        let reply = tokio::time::timeout(
+            crate::desktop_confirm::OPERATOR_CONFIRM_DEADLINE,
+            self.control_call(&request, true),
+        )
+        .await
+        .map_err(|_| ConfirmFailure::Unavailable("timeout"))?
+        .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        if reply.header.ty == FrameType::Error {
+            let refused = serde_json::from_slice::<ErrorBody>(&reply.body)
+                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+            return Err(ConfirmFailure::Refused(refused));
+        }
+        serde_json::from_slice(&reply.body)
+            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))
     }
 
     /// The SDK keeps a process-wide reference. Release egress and wake pending
@@ -279,28 +315,27 @@ impl crate::desktop_confirm::OperatorConfirmation for RegistrationClaims {
     ) -> Result<subc_protocol::session::OperatorConfirmReply, crate::desktop_confirm::ConfirmFailure>
     {
         use crate::desktop_confirm::ConfirmFailure;
-        // Match the SDK's deadline for the daemon prompt, including queueing the request.
         let body = serde_json::to_value(request)
             .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        let reply = tokio::time::timeout(
-            crate::desktop_confirm::OPERATOR_CONFIRM_DEADLINE,
-            self.control_call(&body, true),
-        )
-        .await
-        .map_err(|_| ConfirmFailure::Unavailable("timeout"))?
-        .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        if reply.header.ty == FrameType::Error {
-            let refused = serde_json::from_slice::<ErrorBody>(&reply.body)
-                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-            return Err(ConfirmFailure::Refused(refused));
-        }
-        let parsed: subc_protocol::session::OperatorConfirmReply =
-            serde_json::from_slice(&reply.body)
-                .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        if serde_json::from_slice::<Value>(&reply.body).ok() != serde_json::to_value(&parsed).ok() {
+        let reply = self.ask_operator(body).await?;
+        let parsed = subc_protocol::session::OperatorConfirmReply::deserialize(&reply)
+            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
+        if Some(reply) != serde_json::to_value(&parsed).ok() {
             return Err(ConfirmFailure::Unavailable("provider_error"));
         }
         Ok(parsed)
+    }
+
+    async fn confirm_here(
+        &self,
+        request: Value,
+    ) -> Result<Value, crate::desktop_confirm::ConfirmFailure> {
+        if !self.0.asks_here.load(Ordering::Relaxed) {
+            return Err(crate::desktop_confirm::ConfirmFailure::Unavailable(
+                "unsupported_service",
+            ));
+        }
+        self.ask_operator(request).await
     }
 }
 

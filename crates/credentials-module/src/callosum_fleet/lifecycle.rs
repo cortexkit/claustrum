@@ -53,7 +53,7 @@ pub(crate) struct Carrier {
     /// True from `start` until its first KeyBook attempt has ended, successfully or not.
     first_attempt_pending: watch::Sender<bool>,
     #[cfg(test)]
-    pub(super) stub: std::sync::OnceLock<Stub>,
+    pub(crate) stub: std::sync::OnceLock<Stub>,
     #[cfg(test)]
     pub(super) revoke_pass_completed: Notify,
 }
@@ -62,10 +62,10 @@ pub(crate) struct Carrier {
 type StubReply =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, OutboundError>> + Send>>;
 #[cfg(test)]
-pub(super) type Stub = Arc<dyn Fn(RouteCall) -> StubReply + Send + Sync>;
+pub(crate) type Stub = Arc<dyn Fn(RouteCall) -> StubReply + Send + Sync>;
 
 #[derive(Clone)]
-pub(super) struct Callosum {
+pub(crate) struct Callosum {
     client: Option<OutboundClient>,
     #[cfg(test)]
     stub: Option<Stub>,
@@ -76,7 +76,11 @@ impl Callosum {
         self.request(method, params).await.ok()
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
+    pub(crate) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, OutboundError> {
         let call = RouteCall {
             target: management_surface("callosum"),
             prelude: None,
@@ -219,7 +223,7 @@ impl Carrier {
             .await;
     }
 
-    fn callosum(&self, client: Option<&OutboundClient>) -> Callosum {
+    pub(crate) fn callosum(&self, client: Option<&OutboundClient>) -> Callosum {
         Callosum {
             client: client.cloned(),
             #[cfg(test)]
@@ -303,7 +307,7 @@ impl Carrier {
         .await
     }
 
-    pub(super) async fn change_desktop_key(
+    pub(crate) async fn change_desktop_key(
         &self,
         surface: &Arc<ReadSurface>,
         client: Option<&OutboundClient>,

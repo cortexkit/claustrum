@@ -1439,6 +1439,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE credentials ADD COLUMN mcp_granted_scopes TEXT; \
                      ALTER TABLE credentials ADD COLUMN signed_in_at_ms INTEGER;",
     },
+    Migration {
+        version: super::APPROVER_KEY_SCHEMA_VERSION,
+        statements: include_str!("approver_key.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

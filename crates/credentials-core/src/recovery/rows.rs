@@ -313,6 +313,10 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         })
     }
 
+    pub(crate) fn discard_approver_key(&self) -> Result<(), RecoveryRowError> {
+        Ok(crate::store::approver_key::discard_for_recovery(self.tx)?)
+    }
+
     /// Stage a create, replace or import before publishing its master-key wrap.
     pub fn stage_pending(
         &self,

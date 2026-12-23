@@ -614,6 +614,82 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 3);
 }
 
+/// The whole way of a saved-secret answer signed by the key this vault keeps: the card's
+/// own statement is read, the envelope is signed, and the answer passes the same check of
+/// the fleet key book as a phone's.
+#[test]
+fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
+    use crate::store::{
+        approver_key::{ApprovalText, NewApproverKey, Reader},
+        fleet_records::{DesktopKeyChange, LocalDeviceObservation},
+    };
+    let (_root, store) = setup("fleet-ssh-vault-key", SSH_MACHINE);
+    let held = store
+        .keep_approver_key(
+            SSH_MACHINE,
+            NewApproverKey::from_scalar_for_test(&[0x21; 32]),
+        )
+        .unwrap();
+    let snapshot = || KeyBookSnapshot {
+        devices: DeviceSnapshot {
+            devices: vec![],
+            self_app: Some(LocalDeviceObservation {
+                approval_key_fingerprint: held.fingerprint.clone(),
+                fleet_since_ms: 1,
+            }),
+        },
+        paired_boxes: Default::default(),
+        peer_versions: vec![],
+        observed_at_ms: 20,
+    };
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
+    let (proved, keys) = snapshot()
+        .change_desktop_key(
+            &store,
+            Some(&guard),
+            DesktopKeyChange::Register(&held.public_key),
+            || 20,
+        )
+        .unwrap();
+    assert!(proved);
+
+    assert_eq!(sign(&store), approval_required());
+    let (request, statement) = open_card(&store);
+    file_with_approvals(&store, &request, "card-1");
+    let answer = envelope(&request, &statement, "once", &held.fingerprint);
+    let text = store
+        .read_approver_text(
+            &Reader {
+                machine: SSH_MACHINE,
+                fingerprint: &held.fingerprint,
+                now_ms: NOW as u64,
+                local_time: &crate::test_support::approver_texts::local_time,
+                fonso_name: &|_| None,
+            },
+            &ApprovalText {
+                input: answer.clone(),
+                statements: vec![statement],
+                ..ApprovalText::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        text.question()
+            .contains(" to sign in to alice@127.0.0.1 port 22 with the SSH key "),
+        "{}",
+        text.question()
+    );
+    let signature = store
+        .sign_approver_text(SSH_MACHINE, text)
+        .unwrap()
+        .unwrap();
+    feed(&store, signed_record("card-1", &answer, &signature));
+    store.settle_fleet_card_answers(&keys, NOW).unwrap();
+    assert_eq!(once_grants(&store), 1);
+    assert_signed(&sign(&store));
+}
+
 #[test]
 fn fleet_ssh_without_a_member_refuses_to_file() {
     let (_root, store) = setup("fleet-ssh-no-member", SSH_MACHINE);

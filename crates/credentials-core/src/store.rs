@@ -122,6 +122,8 @@ const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 82;
 const BOT_GRANT_CARDS_SCHEMA_VERSION: u32 = 83;
 /// When a person's sign-in was saved, and the scopes an MCP server granted to it.
 const SIGN_IN_SCHEMA_VERSION: u32 = 84;
+/// The approval key kept for a computer that can't keep one itself.
+const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2193,6 +2195,9 @@ pub use bot_grant_proposals::{
     BotGrantRepositoryStatus, InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
 };
 
+#[path = "store_approver_key.rs"]
+pub mod approver_key;
+
 #[path = "store_bot_names.rs"]
 mod bot_names;
 pub use bot_names::MAX_SUBJECT_NAME_SCALARS;
@@ -2779,6 +2784,7 @@ impl EncryptedStore {
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
                 agent_moves::rotate_staging_tx(tx, old_key, &new_key)?;
+                approver_key::rotate_tx(tx, old_key, &new_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
                 recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
                     .map_err(|error| rusqlite_err(&error.to_string()))?;

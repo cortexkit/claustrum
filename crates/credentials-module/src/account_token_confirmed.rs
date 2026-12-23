@@ -87,6 +87,14 @@ pub(crate) struct Pending {
     cancelled: watch::Receiver<bool>,
 }
 
+impl Pending {
+    /// Resolves once the caller has cancelled the request or closed its route.
+    pub(crate) async fn cancelled(&mut self) {
+        // `wait_for` returns a lock guard, which must not be held any longer.
+        drop(self.cancelled.wait_for(|cancelled| *cancelled).await);
+    }
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         self.requests
@@ -125,9 +133,7 @@ pub(crate) fn serve<'a>(
             biased;
             // Dropping operator.confirm withdraws the prompt through its control
             // client. The exchange is not detached, so this also drops pending HTTP.
-            // Map the result away: `wait_for` returns a lock guard that must not be
-            // held across the sends below.
-            _ = async { drop(pending.cancelled.wait_for(|cancelled| *cancelled).await) } => None,
+            () = pending.cancelled() => None,
             result = confirm_and_mint(surface, admin, caller, &params, header) => Some(result),
         };
         // The caller may use the correlation again as soon as it has the last frame, so

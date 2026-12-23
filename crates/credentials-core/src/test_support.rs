@@ -1,5 +1,6 @@
 pub use claustrum_providers::test_support::TestTempDir;
 
+pub mod approver_texts;
 pub mod fleet_records;
 pub mod secret_page;
 

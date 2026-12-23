@@ -34,6 +34,7 @@ mod admin_surface;
 #[cfg(test)]
 #[path = "../tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
+mod approver_key;
 mod broker_action;
 mod callosum_fleet;
 mod catalog_copy;
@@ -84,6 +85,7 @@ mod manifest_active_report;
 mod manifest_identity;
 mod manifest_propose;
 mod module_secret;
+mod operation_titles;
 mod operator_admission;
 #[cfg(test)]
 #[path = "../tests/support/operator_confirmation.rs"]
@@ -229,212 +231,6 @@ const OP_ENROLL_ROTATE: &str = "auth.enroll_rotate";
 const OP_ADMIN_CHALLENGE: &str = "admin.challenge";
 const OP_ADMIN_OP: &str = "admin.op";
 const OP_OPERATOR_OP: &str = "operator.op";
-
-// The phone and desktop show these titles when a person chooses a device's operations.
-const OPERATION_TITLES: &[(&str, &str)] = &[
-    ("secret.phone_keys_register", "Register a phone's keys"),
-    ("secret.deposit_keys", "Show deposit keys"),
-    ("secret.deposit", "Save a secret"),
-    ("key.deposit", "Save a key from the phone"),
-    ("connect.describe", "Describe service connections"),
-    ("secret.approve", "Approve a secret request"),
-    (
-        desktop_confirm::BATCH_OP,
-        "Approve a batch of vault permissions",
-    ),
-    ("access.approve", "Approve a plugin's access"),
-    ("manifest.approve", "Approve bot permissions"),
-    ("secret.list", "List secrets"),
-    ("secret.delete", "Delete a secret"),
-    ("secret.revoke_grant", "Stop a Fonso from using a secret"),
-    ("secret.home", "Show where secrets are kept"),
-    ("secret.use", "Use a secret"),
-    ("secret.ssh_sign", "Sign with an SSH key"),
-    ("manifest.propose_binding", "Propose bot repository changes"),
-    (
-        manifest_propose::bindings::OP,
-        "Ask to approve a bot's repositories",
-    ),
-    ("manifest.latest", "Show the bot command list"),
-    ("manifest.watch", "Watch the bot command list"),
-    (
-        "manifest.report_active",
-        "Report the active bot command list",
-    ),
-    ("manifest.active_status", "Show the active bot command list"),
-    ("policy.active", "Show bot GitHub permissions"),
-    ("policy.watch", "Watch bot GitHub permissions"),
-    ("bot_grants.active", "Show bot GitHub repository access"),
-    ("bot_grants.watch", "Watch bot GitHub repository access"),
-    ("credential.policy_token", "Create a GitHub access token"),
-    (
-        "credential.installation_repositories",
-        "List GitHub App repositories",
-    ),
-    (github_app_present::OP, "Check whether a GitHub App is here"),
-    (github_installations::TOKEN, "Create a GitHub clone token"),
-    ("policy.request_action", "Request approval for a bot action"),
-    ("policy.approve_action", "Approve a bot action"),
-    (
-        "federation.manifest_latest",
-        "Show another computer's command list",
-    ),
-    (
-        "federation.manifest_watch",
-        "Watch another computer's command list",
-    ),
-    (
-        "secret.request_flow_approval",
-        "Request approval for an automation",
-    ),
-    (
-        "secret.revoke_flow_grants",
-        "Stop an automation's use of secrets",
-    ),
-    (
-        "secret.flow_install_status",
-        "Check an automation's secret approvals",
-    ),
-    ("permissions.list", "List who can use sign-ins and keys"),
-    ("connectors.list", "Show sign-ins and keys"),
-    (
-        github_installations::INSTALLATIONS,
-        "List GitHub installations",
-    ),
-    (
-        github_installations::REPOSITORIES,
-        "List GitHub repositories",
-    ),
-    ("enrollment.list", "List plugins"),
-    ("login.providers", "Show sign-in providers"),
-    ("gateway.create", "Add a company AI gateway key"),
-    ("apikey.create", "Add a named API key"),
-    ("key.create", "Add or replace a token key"),
-    ("connectors.watch", "Watch sign-ins and keys"),
-    ("permissions.revoke", "Remove access"),
-    ("credential.account_token", "Get a CortexKit account token"),
-    ("account.identity", "Show this computer's CortexKit account"),
-    ("admin.challenge", "Start a change from the terminal"),
-    ("admin.op", "Make a change from the terminal"),
-    ("operator.op", "Make a change from the desktop app"),
-    ("operator.request", "Ask to approve a plugin's access"),
-    ("operator.request_status", "Check a plugin approval"),
-    ("credential.deposit_cookie", "Save a browser session"),
-    ("module_secret.put", "Save a module secret"),
-    ("module_secret.get", "Read a module secret"),
-    ("module_secret.delete", "Delete a module secret"),
-    ("module_secret.list", "List module secrets"),
-    ("recovery.derived_key", "Get Engram's recovery-copy key"),
-    (
-        recovery_passkey_route::PREPARE,
-        "Prepare a passkey recovery file",
-    ),
-    (recovery_passkey_route::SEAL, "Make a passkey recovery file"),
-    (
-        secret_phone::OP_PASSKEY_SEAL_PHONE,
-        "Make a phone passkey recovery file",
-    ),
-    (recovery_create_route::PREPARE, "Prepare a recovery key"),
-    (recovery_create_route::CONFIRM, "Keep a recovery key"),
-    (
-        recovery_file_route::PASSWORD_FILE_CREATE,
-        "Make a password recovery file",
-    ),
-    (recovery_import_route::IMPORT, "Import a recovery key"),
-    (recovery_status_route::STATUS, "Show recovery key status"),
-    (
-        federation::sync_resolve::OP,
-        "Keep one copy of a synced key",
-    ),
-    (
-        recovery_status_route::DISCARD,
-        "Discard unfinished recovery key change",
-    ),
-    ("auth.enroll_propose", "Ask to connect a plugin"),
-    ("auth.enroll_poll", "Check a plugin connection"),
-    ("auth.enroll_rotate", "Replace a plugin's access key"),
-    ("credential.get", "Read a sign-in or key"),
-    ("fleet.epoch_seal", "Protect data for your computers"),
-    ("fleet.epoch_open", "Open data protected for your computers"),
-    ("fleet.epoch_seal_batch", "Protect items for your computers"),
-    (
-        "fleet.epoch_open_batch",
-        "Open items protected for your computers",
-    ),
-    ("fleet.epoch_status", "Show your computers' key status"),
-    ("fleet.epoch_mint", "Prepare a new key for your computers"),
-    (
-        "fleet.epoch_commit",
-        "Use a prepared key for your computers",
-    ),
-    (
-        "fleet.epoch_discard",
-        "Discard your computers' prepared key",
-    ),
-    ("fleet.epoch_import", "Import a key for your computers"),
-    ("fleet.epoch_wrap_for", "Share your computers' keys"),
-    ("fleet.name_current", "Name your computer group"),
-    ("fleet.list", "List groups of your computers"),
-    ("fleet.adopt", "Use a saved group of your computers"),
-    ("fleet.drop", "Remove a saved group of your computers"),
-    (
-        "fleet.record_sign",
-        "Sign this computer's permission results",
-    ),
-    ("fleet.record_deliver", "Receive a shared permission change"),
-    ("fleet.records_held", "List held permission changes"),
-    (
-        "fleet.records_caught_up",
-        "Mark permission changes as caught up",
-    ),
-    ("credential.get_scoped", "Read an allowed sign-in or key"),
-    ("usage.report_scoped", "Report usage limits"),
-    ("credential.list_scoped", "List sign-ins and keys"),
-    ("auth.watch_scoped", "Watch allowed sign-ins and keys"),
-    ("credential.get_many", "Read multiple sign-ins and keys"),
-    ("credential.status", "Check a sign-in or key"),
-    ("credential.sign", "Sign data with a saved key"),
-    ("credential.public_key", "Show a public key"),
-    ("credential.open", "Open protected data"),
-    ("credential.seal", "Protect data for a recipient"),
-    (
-        "credential.report_auth_failure",
-        "Report a rejected sign-in",
-    ),
-    ("credential.report_condition", "Report a sign-in problem"),
-    ("credential.clear_condition", "Clear a sign-in problem"),
-    ("federation.remote_token", "Provide a sign-in token"),
-    (
-        "federation.report_auth_failure",
-        "Report a shared sign-in rejection",
-    ),
-    (
-        "federation.report_condition",
-        "Report a shared sign-in problem",
-    ),
-    (
-        "federation.clear_condition",
-        "Clear a shared sign-in problem",
-    ),
-    ("federation.transfer_deliver", "Receive a transferred key"),
-    ("federation.secret_use", "Share a secret with a computer"),
-    (
-        "federation.secret_ssh_sign",
-        "Sign an SSH login for a computer",
-    ),
-    (
-        "federation.secret_request_flow_approval",
-        "Request secret approval for a computer",
-    ),
-    (
-        "federation.secret_revoke_flow_grants",
-        "Stop a paired computer's task",
-    ),
-    (
-        "federation.secret_grant_states",
-        "Report permission states to a computer",
-    ),
-];
 
 pub(crate) fn wrap_result<T: serde::Serialize>(value: T) -> serde_json::Value {
     json!({ "result": value })
@@ -1075,6 +871,7 @@ where
         return serve_roaming_refusal(read_half, &egress.control, roaming, local).await;
     }
     let daemon_control = federation::outbound::RegistrationClaims::new(egress.control.clone());
+    daemon_control.note_capabilities(&ack.subc_capabilities);
     let claims = config
         .registration
         .is_channel()
@@ -1229,6 +1026,11 @@ where
     .ok_or_else(|| ModuleError::Message("fleet guard startup re-evaluation failed".into()))?;
     let _fleet_guard = AbortOnDrop(tokio::spawn(fleet_carrier));
     let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
+        Arc::clone(&surface),
+        Some(outbound.clone()),
+        callosum_fleet::RETRY_INTERVAL,
+    )));
+    let _approver_withdrawals = AbortOnDrop(tokio::spawn(approver_key::run_withdrawals(
         Arc::clone(&surface),
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
@@ -1992,6 +1794,7 @@ async fn handle_frame(
             let mut request = RouteRequest::decode(frame);
             if request.body.as_ref().is_ok_and(|body| {
                 read_surface::confirmed_account_token::is_request(&body.method, &body.params)
+                    || body.method == approver_key::SIGN
             }) {
                 request.confirmed_token = routes.confirmed_tokens().register(request.header);
                 if request.confirmed_token.is_none() {
@@ -2315,6 +2118,7 @@ async fn handle_control_request(
     send(writer, response).await?;
     if callosum_route_up {
         surface.fleet_carrier.revoke_wake.notify_one();
+        surface.approver_key.wake();
     }
     Ok(())
 }
@@ -2389,6 +2193,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
                 | federation::sync_resolve::OP
+                | approver_key::SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -2448,6 +2253,7 @@ fn secret_carrier(
 ) -> SecretCarrier {
     if !request.body.as_ref().is_ok_and(|body| {
         callosum_fleet::DesktopKeyOp::parse(&body.method).is_some()
+            || approver_key::Op::parse(&body.method).is_some()
             || matches!(
                 body.method.as_str(),
                 secret_phone::HOME_OP
@@ -2494,6 +2300,17 @@ async fn dispatch_request(
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
+    let approver_op = decoded
+        .body
+        .as_ref()
+        .ok()
+        .and_then(|request| approver_key::Op::parse(&request.method));
+    if let Some(op) = approver_op {
+        let SecretCarrier::Desktop(bind) = &secret_carrier else {
+            return send_route_result(writer, header, uniform_not_found()).await;
+        };
+        return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
+    }
     let method = decoded.body.as_ref().ok();
     if !matches!(&caller, federation::RouteCaller::Principal(_))
         && method.is_some_and(|request| {
@@ -4596,6 +4413,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             },
             ManagementOperation { name: "operator.request".into(), description: Some("Send an approval card for a plugin or for added access.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "operator.request_status".into(), description: Some("Check whether a plugin approval card has been answered.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "approver.key_status".into(), description: Some("Show whether this vault keeps this computer's approval key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "approver.key_create".into(), description: Some("Make an approval key for a computer that has no other safe place for one.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.sign".into(), description: Some("Sign one approval after the person at this computer has confirmed it.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.key_delete".into(), description: Some("Delete the approval key this vault keeps for this computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Save an approved browser session in this vault.".to_string()),
@@ -4874,7 +4695,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     // pass through this line.
     .consumes(Vec::new());
 
-    for &(name, title) in OPERATION_TITLES.iter().chain(&manage_phone::TITLES) {
+    for &(name, title) in operation_titles::ALL.iter().chain(&manage_phone::TITLES) {
         builder = builder
             .operation_title(name, title)
             .expect("operation titles are valid literals for declared operations");
@@ -5537,6 +5358,10 @@ mod tests {
             ("operator.op", "Make a change from the desktop app"),
             ("operator.request", "Ask to approve a plugin's access"),
             ("operator.request_status", "Check a plugin approval"),
+            ("approver.key_status", "Show this computer's approval key"),
+            ("approver.key_create", "Make this computer's approval key"),
+            ("approver.sign", "Sign an approval after Verify it's you"),
+            ("approver.key_delete", "Delete this computer's approval key"),
             ("credential.deposit_cookie", "Save a browser session"),
             ("module_secret.put", "Save a module secret"),
             ("module_secret.get", "Read a module secret"),

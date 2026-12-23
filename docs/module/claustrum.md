@@ -73,6 +73,8 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Approvals.** Fonso secrets are released only after you approve, in the Alfonso app on this computer or on a paired phone. Both ask you to verify it's you. New plugins and added access for a module or plugin also need your approval, at the terminal, in the Alfonso app or on your phone.
 
+**Approval key.** On a computer without a keyring or Windows Hello, the vault keeps the Alfonso app's approval key. Such a key is weaker than one in a security chip: the vault keeps it in software, so a program that runs as you and can open the vault could copy it.
+
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
 
 **What your paired computers get.** For a shared login, a paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:

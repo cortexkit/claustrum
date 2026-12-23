@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.0
+
+- `ListedCredential` carries `signed_in_at_ms`: when a person's sign-in was last saved.
+  A token renewal keeps it, so a changed value means that the person signed in again.
+  `None` when unknown, which includes copies, keys and older vaults. Code that builds
+  the struct field by field must now set it.
+- `scopes` also describes MCP sign-ins: what the server granted, not what was
+  requested. `None` means unknown, never "nothing".
+
 ## 0.23.1
 
 - Handshake I/O errors, timeouts and early EOF now report `Transport` with the

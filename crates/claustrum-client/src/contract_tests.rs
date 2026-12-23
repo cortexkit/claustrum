@@ -654,6 +654,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    signed_in_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("google".into()),
@@ -689,6 +690,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    signed_in_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openrouter".into()),
@@ -741,6 +743,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    signed_in_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openai".into()),
@@ -773,6 +776,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    signed_in_at_ms: None,
                     condition: None,
                     github_app: Some(ListedGitHubApp {
                         app_id: "4617236".into(),
@@ -811,6 +815,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    signed_in_at_ms: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("anthropic".into()),
@@ -1164,6 +1169,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
                 token_ends_at_ms: None,
+                signed_in_at_ms: None,
                 condition: None,
                 github_app: None,
                 fusiform_provider_id: Some("anthropic".into()),
@@ -1221,6 +1227,48 @@ fn producer_list_scoped_decodes_optional_token_end_dates() {
             ("oauth:anthropic:refreshing", None),
         ]
     );
+}
+
+#[test]
+fn producer_list_scoped_decodes_mcp_grants_and_sign_in_times() {
+    let samples: Value = serde_json::from_slice(include_bytes!(
+        "../../credentials-module/tests/fixtures/mcp-more-access-v1/cases.json"
+    ))
+    .unwrap();
+    let rows = |case: &str, when: &str| {
+        let response =
+            json!({"result": samples["cases"][case][when]["credential.list_scoped"].clone()});
+        let listing = decode_list_scoped_reply(response).unwrap();
+        assert!(listing.undecodable_credentials.is_empty());
+        listing
+            .credentials
+            .into_iter()
+            .map(|row| (row.scopes, row.signed_in_at_ms))
+            .collect::<Vec<_>>()
+    };
+    let granted = |names: &[&str]| Some(names.iter().map(|name| (*name).to_owned()).collect());
+    assert_eq!(
+        rows("more_access_added", "listings_before"),
+        [(
+            granted(&["account:read", "user:read"]),
+            Some(1_755_000_000_000)
+        )]
+    );
+    assert_eq!(
+        rows("more_access_added", "listings_after"),
+        [(
+            granted(&["account:read", "user:read", "workers:write"]),
+            Some(1_755_000_060_000)
+        )]
+    );
+    assert_eq!(rows("old_record", "listings_after"), [(None, None)]);
+
+    let mut odd =
+        samples["cases"]["more_access_added"]["listings_after"]["credential.list_scoped"].clone();
+    odd["credentials"][0]["signed_in_at_ms"] = json!("yesterday");
+    let listing = decode_list_scoped_reply(json!({"result": odd})).unwrap();
+    assert!(listing.credentials.is_empty());
+    assert_eq!(listing.undecodable_credentials.len(), 1);
 }
 
 #[test]

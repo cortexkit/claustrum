@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.3
+
+- `listScoped` rows carry optional `signedInAtMs`: when a person's sign-in was last
+  saved. A token renewal keeps it, so a changed value means that the person signed in
+  again. Absent when unknown, which includes copies, keys and older vaults.
+- `scopes` also describes MCP sign-ins: what the server granted, not what was requested.
+  Absent means unknown, never "nothing".
+
 ## 0.27.2
 
 - `ScopedInventoryRow` and `ServedCredential` carry optional `personId`: for a

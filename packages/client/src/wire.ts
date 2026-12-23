@@ -857,6 +857,10 @@ export interface ScopedInventoryRow {
   /** End of a local long-lived token in Unix milliseconds, when known and visible.
    * Values outside JavaScript's safe integer range may be rounded. */
   readonly tokenEndsAtMs?: number
+  /** When a person's sign-in was last saved on the vault's computer, in Unix milliseconds.
+   * A token renewal keeps it, so a changed value means that the person signed in again.
+   * Absent when unknown, which includes copies, keys and older vaults. */
+  readonly signedInAtMs?: number
   /** A provider condition separate from state. Future reasons are open strings. */
   readonly condition?: { readonly reason: string; readonly sinceMs: number }
   /** Recorded GitHub App identity. The decimal App ID stays a string to preserve precision. */
@@ -1033,6 +1037,10 @@ export function decodeScopedInventory(
     if (tokenEndsAtMs !== undefined && (typeof tokenEndsAtMs !== 'number' || !Number.isInteger(tokenEndsAtMs))) {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    const signedInAtMs = row.signed_in_at_ms
+    if (signedInAtMs !== undefined && (typeof signedInAtMs !== 'number' || !Number.isInteger(signedInAtMs))) {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
     const rawCondition = row.condition
     let condition: ScopedInventoryRow['condition']
     if (rawCondition !== undefined) {
@@ -1108,6 +1116,7 @@ export function decodeScopedInventory(
       planTierObservedAtMs,
       planTierSinceMs,
       ...(tokenEndsAtMs === undefined ? {} : { tokenEndsAtMs }),
+      ...(signedInAtMs === undefined ? {} : { signedInAtMs }),
       ...(condition === undefined ? {} : { condition }),
       ...(githubApp === undefined ? {} : { githubApp }),
       categories: strings(row.categories),

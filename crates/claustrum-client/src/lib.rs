@@ -386,7 +386,7 @@ pub struct ScopedCredentialListing {
 /// One vault row as `credential.list_scoped` describes it. The vault fills in
 /// `account_id`, `refresh_adapter`, the plan tier and the condition only for rows
 /// the caller may list or read. Learned `org_id` and the token end date have the
-/// same visibility.
+/// same visibility, and so does the sign-in time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedCredential {
     /// Catalog service key, distinct from routing provider ids.
@@ -405,6 +405,10 @@ pub struct ListedCredential {
     pub plan_tier_since_ms: Option<u64>,
     /// End of a local long-lived token, in Unix milliseconds, when known and visible.
     pub token_ends_at_ms: Option<i64>,
+    /// When a person's sign-in was last saved on the vault's computer, in Unix
+    /// milliseconds. A token renewal keeps it, so a changed value means that the person
+    /// signed in again. `None` when unknown, which includes copies, keys and older vaults.
+    pub signed_in_at_ms: Option<i64>,
     /// The vault credential ID, returned verbatim (for example `oauth:anthropic:team`).
     pub id: String,
     pub categories: Vec<String>,
@@ -2133,6 +2137,14 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
                 value
                     .as_i64()
                     .ok_or_else(|| "token_ends_at_ms is not an integer".to_string())
+            })
+            .transpose()?,
+        signed_in_at_ms: row
+            .get("signed_in_at_ms")
+            .map(|value| {
+                value
+                    .as_i64()
+                    .ok_or_else(|| "signed_in_at_ms is not an integer".to_string())
             })
             .transpose()?,
         id: listing_string(row, "id")?,

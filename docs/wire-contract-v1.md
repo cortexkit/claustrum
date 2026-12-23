@@ -1314,7 +1314,8 @@ failed sign-in and `ck auth reactivate` keep it, although some of them raise
 `record_version`. So a changed value means that the person signed in again, even if
 the scopes are the same. The member is absent on sign-ins older than itself, on
 copies, on keys, and after `ck auth import` or an accepted transfer stored the
-tokens, also when that replaced a sign-in.
+tokens, also when that replaced a sign-in. The Rust client reads it as
+`signed_in_at_ms`, the TypeScript client as `signedInAtMs`.
 
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the

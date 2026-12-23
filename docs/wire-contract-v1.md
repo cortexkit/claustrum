@@ -8895,8 +8895,13 @@ is required: the listing is used to discover repositories before binding.
 
 Success is `{repository_selection, total_count, repositories}`.
 `repository_selection` is GitHub's `"all"` or `"selected"`; `total_count` is the
-number of returned repositories. Each entry is exactly `{full_name, private}`,
-with GitHub's `owner/name` string and a boolean. The vault uses an internal
+number of returned repositories. Each entry is exactly `{full_name, private, archived}`:
+GitHub's `owner/name` string and two booleans, both as GitHub reports them.
+`archived` is `true` for a repository GitHub has made read-only; the listing includes
+those, so a caller that must skip them filters on it. If GitHub omits either boolean or
+sends another type, the whole listing is `github_unavailable`. The
+[recorded requests and replies](../crates/credentials-module/tests/fixtures/installation-repositories-v1.1/README.md)
+hold both values. Replies from vaults released before `archived` was added omit it. The vault uses an internal
 installation token requested with only `metadata: read` and no repository list.
 It fetches pages of 100 even for `"all"` installations, with a cap of 1,000
 repositories (inclusive) and ten pages. GitHub may omit selection on a page;

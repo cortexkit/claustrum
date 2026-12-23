@@ -127,12 +127,21 @@ fn page(total: usize, repositories: Vec<Value>) -> Upstream {
 }
 
 fn repo(name: &str, private: bool) -> Value {
-    json!({"full_name":format!("example-org/{name}"),"private":private})
+    json!({"full_name":format!("example-org/{name}"),"private":private,"archived":false})
+}
+
+fn archived_repo(name: &str, private: bool) -> Value {
+    let mut entry = repo(name, private);
+    entry["archived"] = json!(true);
+    entry
 }
 
 fn numbered_repos(range: std::ops::Range<usize>) -> Vec<Value> {
     range
-        .map(|i| repo(&format!("repo-{i:04}"), i % 2 == 0))
+        .map(|i| {
+            let entry = if i % 3 == 0 { archived_repo } else { repo };
+            entry(&format!("repo-{i:04}"), i % 2 == 0)
+        })
         .collect()
 }
 
@@ -390,6 +399,37 @@ async fn installation_repositories_refuses_incomplete_changed_and_malformed_page
 }
 
 #[tokio::test]
+async fn installation_repositories_pass_on_whether_github_archived_each_one() {
+    let mut rig = listing_rig(true);
+    let mut entries = vec![
+        json!({"full_name":"example-org/live","private":true,"archived":false}),
+        json!({"full_name":"example-org/shelved","private":false,"archived":true}),
+    ];
+    GithubListing::new("selected", [page(2, entries.clone())]).install(&rig);
+    let reply = rig.call("plexus", OP, listing_params(SAMPLE_APP)).await;
+    assert_eq!(reply["repositories"], json!(entries));
+
+    // A caller that skips archived repositories must not be handed a guess.
+    for field in ["archived", "private"] {
+        for unusable in [None, Some(Value::Null), Some(json!("true")), Some(json!(1))] {
+            let shelved = entries[1].as_object_mut().unwrap();
+            let kept = shelved.remove(field).unwrap();
+            if let Some(value) = unusable {
+                shelved.insert(field.into(), value);
+            }
+            GithubListing::new("selected", [page(2, entries.clone())]).install(&rig);
+            assert_eq!(
+                rig.call("plexus", OP, listing_params(SAMPLE_APP)).await,
+                refusal("github_unavailable", "transient"),
+                "{field} {}",
+                entries[1]
+            );
+            entries[1][field] = kept;
+        }
+    }
+}
+
+#[tokio::test]
 async fn installation_repositories_rechecks_the_grant_before_release() {
     let mut rig = listing_rig(true);
     let github = GithubListing::new("selected", [page(1, vec![repo("alpha", true)])]).install(&rig);
@@ -440,7 +480,7 @@ async fn installation_repositories_rejects_changed_total_even_when_final_count_m
 #[tokio::test]
 async fn installation_repositories_rejects_repeated_name_with_unchanged_total() {
     let mut rig = listing_rig(true);
-    let repeated = json!({"full_name":"Example-Org/Repo-0000","private":true});
+    let repeated = json!({"full_name":"Example-Org/Repo-0000","private":true,"archived":true});
     let github = GithubListing::new(
         "all",
         [page(101, numbered_repos(0..100)), page(101, vec![repeated])],
@@ -478,7 +518,7 @@ async fn installation_repositories_accepts_only_the_closed_request_shape() {
 async fn installation_repositories_pins_producer_samples() {
     let rig = listing_rig(true);
     let audit_before = rig.store.read_audit(None).unwrap().len();
-    let selected = vec![repo("alpha", true), repo("beta", false)];
+    let selected = vec![archived_repo("alpha", true), repo("beta", false)];
     let mut first_page = numbered_repos(0..100);
     let mut all = first_page.clone();
     let last_page = vec![repo("last", false)];
@@ -558,13 +598,35 @@ async fn installation_repositories_pins_producer_samples() {
     }
     assert_eq!(sample_first_uses(&rig), 1);
     assert_eq!(rig.store.read_audit(None).unwrap().len(), audit_before);
-    pin_samples(&samples);
+    pin_samples("installation-repositories-v1.1", &samples);
+    pin_samples(
+        "installation-repositories-v1",
+        &as_published_before_archived(samples),
+    );
 }
 
-fn pin_samples(samples: &[Value]) {
+/// The v1 samples are published, so they keep the reply shape they were recorded with.
+fn as_published_before_archived(mut samples: Vec<Value>) -> Vec<Value> {
+    for sample in &mut samples {
+        let Some(entries) = sample
+            .pointer_mut("/response/result/repositories")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for entry in entries {
+            let archived = entry.as_object_mut().unwrap().remove("archived");
+            assert!(archived.is_some_and(|value| value.is_boolean()));
+        }
+    }
+    samples
+}
+
+fn pin_samples(set: &str, samples: &[Value]) {
     use std::{fs, path::Path};
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/installation-repositories-v1");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(set);
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
         .as_ref()

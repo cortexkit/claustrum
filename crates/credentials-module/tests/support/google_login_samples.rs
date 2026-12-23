@@ -551,7 +551,7 @@ async fn google_desktop_wire_samples() {
     );
     bind_desktop(&rig).await;
     let providers = call(&rig, "login.providers", json!({})).await;
-    let rows: Vec<Value> = providers["providers"]
+    let mut rows: Vec<Value> = providers["providers"]
         .as_array()
         .unwrap()
         .iter()
@@ -559,6 +559,7 @@ async fn google_desktop_wire_samples() {
         .filter(|row| row["mode"] == "browser")
         .cloned()
         .collect();
+    crate::login_daemon::as_published_before_plan_warnings(&mut rows);
     assert_eq!(rows.len(), 2);
     let cases = json!({
         "login_providers_rows": rows,

@@ -3051,14 +3051,6 @@
             },
             {
               "account_id": "none",
-              "device_option": false,
-              "display_name": "Gemini",
-              "id": "oauth:google",
-              "mode": "browser",
-              "provider": "google"
-            },
-            {
-              "account_id": "none",
               "client": "own",
               "device_option": false,
               "display_name": "Google Workspace",
@@ -6230,14 +6222,6 @@
               "id": "oauth:figma",
               "mode": "browser",
               "provider": "figma"
-            },
-            {
-              "account_id": "none",
-              "device_option": false,
-              "display_name": "Gemini",
-              "id": "oauth:google",
-              "mode": "browser",
-              "provider": "google"
             },
             {
               "account_id": "none",

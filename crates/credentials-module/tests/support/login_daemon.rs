@@ -1756,6 +1756,12 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             expected.push("client");
             expected.sort_unstable();
         }
+        if matches!(
+            row["id"].as_str(),
+            Some("oauth:anthropic" | "antigravity:google")
+        ) {
+            expected.push("warning");
+        }
         assert_eq!(keys, expected);
     }
     let own_client: Vec<&str> = rows

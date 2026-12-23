@@ -15,6 +15,9 @@ fn published_v1_rows(mut reply: Value) -> Value {
         marked += usize::from(row.as_object_mut().unwrap().remove("client").is_some());
     }
     assert_eq!(marked, 2, "google-workspace and slack carry the mark");
+    crate::login_daemon::as_published_before_plan_warnings(
+        reply["body"]["result"]["providers"].as_array_mut().unwrap(),
+    );
     reply
 }
 

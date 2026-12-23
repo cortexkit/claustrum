@@ -1385,6 +1385,24 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     })
 }
 
+/// The sample sets published before plan warnings keep their bytes: this takes the
+/// `warning` member out of a live list and puts the withdrawn Gemini CLI row back as it was
+/// published. The live list has its own tests and the newer `login-warning-v1` sample.
+#[cfg(test)]
+pub(crate) fn as_published_before_plan_warnings(rows: &mut Vec<Value>) {
+    let mut warned = 0;
+    for row in rows.iter_mut() {
+        warned += usize::from(row.as_object_mut().unwrap().remove("warning").is_some());
+    }
+    assert!(warned > 0, "a live list carries plan warnings");
+    assert!(rows.iter().all(|row| row["id"] != "oauth:google"));
+    rows.push(json!({
+        "id": "oauth:google", "provider": "google", "display_name": "Gemini",
+        "mode": "browser", "device_option": false, "account_id": "none",
+    }));
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+}
+
 fn mcp_start_refusal(error: mcp::GenericLoginError) -> Refusal {
     match error {
         mcp::GenericLoginError::Discovery(error) => Refusal::McpDiscovery(error),

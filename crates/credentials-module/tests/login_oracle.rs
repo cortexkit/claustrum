@@ -30,7 +30,7 @@ impl Vault {
             .arg(self.data_dir())
             .arg("--key-path")
             .arg(self.root.join("master.key"))
-            .args(["login", "--provider", &case.provider])
+            .args(["login", "--provider", &case.provider, "--sign-in-anyway"])
             .env("CK_AUTH_TEST_LOGIN_WALL_MS", wall_ms.to_string())
             .env("CK_AUTH_TEST_LOGIN_REPLIES", replies)
             .env_remove("CORTEXKIT_TEST_BYPASS_VALIDATION");

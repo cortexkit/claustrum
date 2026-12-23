@@ -1794,6 +1794,9 @@ async fn login_cases(s: &mut Samples) -> Value {
     for row in historical["providers"].as_array_mut().unwrap() {
         row.as_object_mut().unwrap().remove("client");
     }
+    crate::login_daemon::as_published_before_plan_warnings(
+        historical["providers"].as_array_mut().unwrap(),
+    );
     let catalog_with_gateway = s.cases.last().unwrap().clone();
     let historical = &mut s.cases.last_mut().unwrap()["body"]["result"];
     historical

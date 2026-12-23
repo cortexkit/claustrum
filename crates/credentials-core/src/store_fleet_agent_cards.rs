@@ -117,9 +117,11 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests. Only a head's card, which never
 /// asks for a local program, reads `stamp`.
-/// A pending card can be reused until it expires. Keep its filed bytes intact: direct approval
-/// can refuse an old issuer with `wrong_computer`, while feed settlement still checks the
-/// answer against the original statement digest.
+/// A pending card for the same request is reused until it expires. At the pending limits, and
+/// for a minute after the person declined, no card is filed and the answer is `pending_limit`,
+/// so `approval_required` never stands for a card nobody can see. Keep a pending card's filed
+/// bytes intact: direct approval can refuse an old issuer with `wrong_computer`, while feed
+/// settlement still checks the answer against the original statement digest.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
@@ -132,9 +134,9 @@ pub(super) fn prepare(
     now: i64,
 ) -> rusqlite::Result<Result<(), SecretError>> {
     // Admission may have read forwarded mode just before the vault switched to fleet.
-    if call.agent_id.is_none() {
+    let Some(agent) = call.agent_id.as_deref() else {
         return Ok(Err(SecretError::NotFound));
-    }
+    };
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
         return Ok(Ok(()));
@@ -210,13 +212,11 @@ pub(super) fn prepare(
         params![asking.owner, asking.scope_ref, asking.kind],
         |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
     )?;
-    if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
-        return Ok(Ok(()));
-    }
-    if let Some(head) = head {
-        if answers::cooling_down(tx, machine, head, &call.name, incarnation, now)? {
-            return Ok(Ok(()));
-        }
+    if total >= MAX_SECRET_PENDING_TOTAL
+        || scope_count >= MAX_SECRET_PENDING_PER_SCOPE
+        || answers::declined_just_now(tx, machine, agent, &call.name, incarnation, now)?
+    {
+        return Ok(Err(SecretError::PendingLimit));
     }
 
     let member = match phone::self_member(tx) {

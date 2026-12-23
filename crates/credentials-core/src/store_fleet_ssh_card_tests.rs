@@ -1376,19 +1376,29 @@ impl LocalDesktop {
     /// files the statement alone as a `secret_use` card, which is the card these samples
     /// record. (A `sudo` card is filed that way whatever the stamp names.)
     fn use_secret(self, store: &EncryptedStore) -> Option<Value> {
+        self.use_secret_at(store, NOW).unwrap()
+    }
+
+    /// [`Self::use_secret`] at `now`, or the refusal.
+    fn use_secret_at(
+        self,
+        store: &EncryptedStore,
+        now: i64,
+    ) -> Result<Option<Value>, agent_secret::SecretUseRefusal> {
         let scope = asking();
         let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
             scope: &scope,
             agent_id: None,
         };
-        match store
-            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || NOW)
-            .unwrap()
-        {
-            crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
-            crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
-            crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
-        }
+        store
+            .fleet_agent_use_for_card(SSH_MACHINE, stamp, &scope, &self.call(), || now)
+            .map(|answer| match answer {
+                crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
+                crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
+                crate::store::FleetAgentUse::ForwardedMode => {
+                    panic!("the vault is in fleet mode")
+                }
+            })
     }
 
     /// File the card the vault's recorded `read` names: ask for the use, give the card the
@@ -1484,7 +1494,7 @@ fn recorded_paired_v4_declines_close_the_card_without_a_grant() {
         assert!(read.get("secret_use_envelope_b64url").is_none());
         assert!(read.get("secret_use_signature_b64url").is_none());
         assert_settlement(&store, SSH_MACHINE, read, None);
-        assert_eq!(set.use_secret(&store), None);
+        assert_eq!(set.use_secret_at(&store, NOW + 60_000), Ok(None));
         assert_ne!(open_card(&store).0, body["dedup_key"].as_str().unwrap());
     }
 }
@@ -1641,9 +1651,14 @@ fn recorded_local_desktop_decline_closes_the_card_without_a_grant() {
         feed_and_settle(&store, SSH_MACHINE, read.clone());
         assert_eq!(grants(&store), 0, "{set:?}");
         assert_eq!(open_cards(&store), 0, "{set:?}");
-        // A card filed without a head's fleet grant leaves no cooldown: the next use files a
-        // new card at once.
-        assert_eq!(set.use_secret(&store), None, "{set:?}");
+        // The decline holds back the next card for 60 seconds, and no longer.
+        assert_eq!(
+            set.use_secret_at(&store, NOW + 59_999),
+            Err(agent_secret::SecretError::PendingLimit.into()),
+            "{set:?}"
+        );
+        assert_eq!(open_cards(&store), 0, "{set:?}");
+        assert_eq!(set.use_secret_at(&store, NOW + 60_000), Ok(None), "{set:?}");
         assert_eq!(open_cards(&store), 1, "{set:?}");
         assert_ne!(
             open_card(&store).0,
@@ -1905,4 +1920,96 @@ fn repeated_ssh_and_sudo_requests_share_one_card_and_another_use_gets_its_own() 
     );
     assert_eq!(use_sudo_as(&store, &other), None);
     assert_eq!(open_cards(&store), 2);
+}
+
+#[test]
+fn a_decline_pauses_the_same_agent_and_secret_for_60_seconds() {
+    let (_root, store, id, _) = filed_card("fleet-decline-pause");
+    feed(
+        &store,
+        json!({"state":"answered","kind":"secret_use","elicitation_id":"card-1",
+            "answered_choice_id":"decline"}),
+    );
+    assert_eq!(open_cards(&store), 0);
+    let refused = Err(agent_secret::SecretError::PendingLimit);
+    // Whatever the key would be used for, the person isn't asked again before the pause ends.
+    for call in [ssh_call(), ssh_call_to(2222, KEY_SEED)] {
+        for now in [NOW, NOW + 59_999] {
+            assert_eq!(sign_at(&store, &call, now), refused);
+        }
+    }
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 1);
+    // Another Fonso may ask for the same key at once.
+    let mut other = ssh_call();
+    other.scope.scope_ref = "H2".into();
+    other.agent_id = Some("agent-B".into());
+    assert_eq!(sign_at(&store, &other, NOW), Ok(approval_required()));
+    assert_eq!(open_cards(&store), 1);
+
+    assert_eq!(
+        sign_at(&store, &ssh_call(), NOW + 60_000),
+        Ok(approval_required())
+    );
+    assert_eq!(open_cards(&store), 2);
+    assert_eq!(
+        count(
+            &store,
+            &format!(
+                "SELECT COUNT(*) FROM secret_agent_cards WHERE active=1 AND request_id='{id}'"
+            )
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_day_long_pause_from_an_earlier_version_no_longer_holds_back_a_card() {
+    let (_root, store) = setup("fleet-decline-old-pause", SSH_MACHINE);
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO secret_decline_cooldowns
+                 (computer_id, agent_id, secret_name, incarnation, until_ms)
+             VALUES ('{SSH_MACHINE}', 'agent-A', '{KEY}', '{KEY_INCARNATION}', {})",
+            NOW + 86_400_000
+        ),
+    );
+    assert_eq!(sign(&store), approval_required());
+    assert_eq!(open_cards(&store), 1);
+}
+
+/// Requests of agents `H0`, `H1`, …, each asking for the ports of its key in turn, so that
+/// every one of them needs its own card.
+fn request_from(scope: usize, use_index: usize) -> SecretSshSign {
+    let mut call = ssh_call();
+    call.scope.scope_ref = format!("H{scope}");
+    call.local_use = LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
+        "target":{"user":"alice","host":"127.0.0.1","port":22},
+        "command":format!("ssh alice@127.0.0.1 step-{use_index}"),"workdir":"/home/alice"}))
+    .unwrap();
+    call
+}
+
+#[test]
+fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
+    let refused = Err(agent_secret::SecretError::PendingLimit);
+    let (_root, store) = setup("fleet-card-limits", SSH_MACHINE);
+    for scope in 0..8 {
+        for use_index in 0..8 {
+            assert_eq!(
+                sign_at(&store, &request_from(scope, use_index), NOW),
+                Ok(approval_required())
+            );
+        }
+        // The ninth request of a scope, long before the vault's own limit.
+        assert_eq!(sign_at(&store, &request_from(scope, 8), NOW), refused);
+        assert_eq!(open_cards(&store), 8 * (scope as i64 + 1));
+    }
+    // 64 cards are open; a new scope gets none, and an open request still answers as before.
+    assert_eq!(sign_at(&store, &request_from(8, 0), NOW), refused);
+    assert_eq!(
+        sign_at(&store, &request_from(3, 3), NOW),
+        Ok(approval_required())
+    );
+    assert_eq!(open_cards(&store), 64);
 }

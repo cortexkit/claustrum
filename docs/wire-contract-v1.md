@@ -5838,6 +5838,12 @@ In fleet mode, an eligible call with no live grant replies exactly
 while its card is open files no second card. For an SSH signature or `sudo`, that means the
 same use: the same program, target, command and working directory, and for SSH the same key.
 
+When no card can be filed, the call is refused `pending_limit` instead of answering
+`approval_required`: past the limits in step 6 below, and for 60 seconds after the person
+declined a card for the same Fonso and secret (SSH and `sudo` included). After those 60
+seconds a new call files a new card with a new request id; the declined request stays
+declined. The refusal carries no time to wait.
+
 A fleet call
 whose stamp names no Fonso is refused `not_found` with reason `no_fonso`.
 
@@ -5887,7 +5893,7 @@ one case per reason for each of the two callers.
 | 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
-| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total |
+| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
 Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
@@ -6569,7 +6575,7 @@ the message is fixed text and never echoes the request.
 | `policy_identity_agent_mismatch` | `permanent` | result error | `manifest.approve` only (§17): a GitHub App in the successor policy is attested for a different Fonso |
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
-| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total) |
+| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup or account change; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |

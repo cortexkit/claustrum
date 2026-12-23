@@ -449,7 +449,25 @@ async fn a_new_vault_serves_the_desktop_a_phone_and_a_paired_computer_without_a_
     first_read.release(Reply::Ok(paired));
     let sql = rusqlite::Connection::open(&db).unwrap();
     let count = |query: &str| -> i64 { sql.query_row(query, [], |row| row.get(0)).unwrap() };
-    wait_until(|| count("SELECT count(*) FROM member_grants") == 3).await;
+    // The sharing switch writes a computer's grants in one transaction.
+    wait_until(|| count("SELECT count(*) FROM member_grants") > 0).await;
+    let mut statement = sql
+        .prepare("SELECT operation || ' ' || selector FROM member_grants ORDER BY 1")
+        .unwrap();
+    let member_grants: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        member_grants,
+        [
+            "remote_read connector",
+            "remote_read llm-provider",
+            "secret_use ",
+            "transfer_deliver ",
+        ]
+    );
 
     let own: String = sql
         .query_row(

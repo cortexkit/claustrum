@@ -177,15 +177,10 @@ fn secret_switch_help(path: &str) -> Option<String> {
         "secret multi-host" => "new secrets with several hosts or sites, or a wildcard",
         "secret basic-auth" => "new secrets for HTTP Basic sign-in",
         "secret local-programs" => "secrets for programs on this computer, such as sudo",
-        "secret dev-desktop-approvals" => "unsigned approvals from trusted desktop builds",
         "secret desktop-confirm" => "approvals in the Alfonso app on this computer",
         _ => return None,
     };
-    let default = if path_without_action == "secret dev-desktop-approvals" {
-        "This is off unless you turn it on."
-    } else {
-        "This is on unless you turn it off."
-    };
+    let default = "This is on unless you turn it off.";
     let (usage, detail) = match path.strip_prefix(path_without_action)? {
         "" => (
             " <on|off|status>",

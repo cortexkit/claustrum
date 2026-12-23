@@ -344,8 +344,8 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
     sql(
         &store,
         &format!(
-            "INSERT OR REPLACE INTO settings (name,value,updated_at_ms) VALUES
-             ('{DESKTOP_CONFIRM_SETTING}','true',0), ('{DEV_DESKTOP_APPROVALS_SETTING}','true',0)"
+            "INSERT OR REPLACE INTO settings (name,value,updated_at_ms)
+             VALUES ('{DESKTOP_CONFIRM_SETTING}','true',0)"
         ),
     );
     let confirm_reply = |store: &EncryptedStore, bytes: Vec<u8>| match store
@@ -359,10 +359,6 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
     assert_eq!(
         confirm_reply(&store, b"{}".to_vec()).ok(),
         Some(elsewhere())
-    );
-    assert_eq!(
-        store.access_dev_desktop_approval(b"", || NOW),
-        Ok(elsewhere())
     );
 
     set_mode(&store, "fleet");
@@ -384,33 +380,13 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
     };
     let reply = store.commit_desktop_approval(plan, || NOW).unwrap();
     assert_eq!(reply["state"], "approved", "{reply}");
-    let development = filed(
-        store
-            .request_access(
-                "fleet-page-desktop-development",
-                &access_op(&store, "development-plugin"),
-                || NOW,
-            )
-            .unwrap(),
-    );
-    let reply = store
-        .access_dev_desktop_approval(
-            &access_envelope(&development, super::super::desktop::DEV_DESKTOP_FINGERPRINT),
-            || NOW,
-        )
-        .unwrap();
-    assert_eq!(reply["state"], "approved", "{reply}");
-    assert_eq!(count(&store, "enrolled_consumers"), 2);
+    assert_eq!(count(&store, "enrolled_consumers"), 1);
 
     set_mode(&store, "forwarded");
     assert_eq!(store.secret_desktop_list(|| NOW), Ok(elsewhere()));
     assert_eq!(
         confirm_reply(&store, b"{}".to_vec()).ok(),
         Some(elsewhere())
-    );
-    assert_eq!(
-        store.access_dev_desktop_approval(b"", || NOW),
-        Ok(elsewhere())
     );
 }
 

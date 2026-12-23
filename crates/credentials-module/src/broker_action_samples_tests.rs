@@ -609,14 +609,6 @@ async fn desktop_cases(samples: &mut Samples, request: &BrokerActionRequestReply
     samples
         .desktop("approve_desktop_disabled", params.clone(), "not_found")
         .await;
-    samples
-        .rig
-        .store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
     samples.rig.admin.record_bind_at(
         77,
         1,
@@ -643,65 +635,60 @@ async fn desktop_cases(samples: &mut Samples, request: &BrokerActionRequestReply
             "operator_carrier_required",
         )
         .await;
-    samples.rig.admin.record_connector_bind(
-        77,
-        1,
-        Principal::Direct,
-        "",
-        Some("alfonso-desktop".into()),
-        None,
-        None,
-        None,
-    );
-    samples
-        .desktop(
-            "approve_desktop_signature_present",
-            changed(params.clone(), "signature_b64url", Value::Null),
-            "invalid_params",
-        )
-        .await;
-    let canonical_statement = String::from_utf8(
-        BASE64_URL_SAFE_NO_PAD
-            .decode(&request.statement_b64url)
-            .unwrap(),
-    )
-    .unwrap();
-    samples
-        .desktop(
-            "approve_desktop_unknown_member",
-            changed(params.clone(), "statement", json!(canonical_statement)),
-            "invalid_params",
-        )
-        .await;
-    let wrong = serde_json::to_vec(&envelope(request, APPROVING_PHONE, NOW)).unwrap();
-    samples
-        .desktop(
-            "approve_desktop_wrong_fingerprint",
-            changed(
-                params.clone(),
-                "envelope_b64url",
-                json!(BASE64_URL_SAFE_NO_PAD.encode(wrong)),
-            ),
-            "approval_invalid",
-        )
-        .await;
-    samples.rig.sql("CREATE TRIGGER fail_sample_approval BEFORE INSERT ON audit_log WHEN NEW.op = 'broker_action_approve'
-                     BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END;");
-    samples
-        .desktop(
-            "approve_desktop_store_error",
-            params.clone(),
-            "approval_invalid",
-        )
-        .await;
-    samples.rig.sql("DROP TRIGGER fail_sample_approval");
-    let approved = samples.desktop("approve_desktop", params.clone(), "").await;
-    assert_eq!(approved, approval_reply(request));
+    // An older vault took these from the trusted desktop without a device key. Nothing serves
+    // them now, so the published entries are copied and only their content is checked.
+    let published: Value =
+        serde_json::from_slice(include_bytes!("../tests/vectors/broker-action/cases.json"))
+            .unwrap();
+    let mut digest = Sha256::new();
+    digest.update(b"[");
+    for (index, name) in RETIRED_DESKTOP_CASES.into_iter().enumerate() {
+        let mut case = published["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not published"))
+            .clone();
+        samples.cases.push(case.clone());
+        case.sort_all_objects();
+        if index > 0 {
+            digest.update(b",");
+        }
+        digest.update(serde_json::to_vec(&case).unwrap());
+    }
+    digest.update(b"]");
     assert_eq!(
-        samples.desktop("approve_desktop_replay", params, "").await,
-        approved
+        format!("{:x}", digest.finalize()),
+        RETIRED_DESKTOP_CASES_SHA256,
+        "a published approval without a device key changed"
     );
+    // The token cases need this request approved, which only a paired device can do.
+    let key = SigningKey::from_slice(&[51; 32]).unwrap();
+    let signed = serde_json::to_vec(&envelope(request, APPROVING_PHONE, NOW)).unwrap();
+    let approved = samples
+        .phone(
+            "unrecorded",
+            phone_approval_params(&signed, &key),
+            "production",
+            Some("pair-A"),
+            "",
+        )
+        .await;
+    assert_eq!(approved, approval_reply(request));
+    samples.cases.pop();
 }
+
+const RETIRED_DESKTOP_CASES: [&str; 6] = [
+    "approve_desktop_signature_present",
+    "approve_desktop_unknown_member",
+    "approve_desktop_wrong_fingerprint",
+    "approve_desktop_store_error",
+    "approve_desktop",
+    "approve_desktop_replay",
+];
+const RETIRED_DESKTOP_CASES_SHA256: &str =
+    "b613eceb1807dde074b8e8c7431b534dde803183d80aad38e06c42ec280cf3f8";
 
 async fn token_cases(
     samples: &mut Samples,
@@ -1264,15 +1251,11 @@ fn broker_action_samples_canary() {
             generate().await
         });
     let logs = capture.0.lock().unwrap();
-    for expected in [
-        "broker action blocking log probe",
-        "admitted development desktop approval",
-    ] {
-        assert!(
-            logs.iter().any(|line| line.contains(expected)),
-            "missing log capture for {expected}"
-        );
-    }
+    let probe = "broker action blocking log probe";
+    assert!(
+        logs.iter().any(|line| line.contains(probe)),
+        "missing log capture for {probe}"
+    );
     let audit = samples.rig.store.read_audit(None).unwrap();
     for (op, count) in [
         ("broker_action_request", 3),

@@ -1302,9 +1302,9 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
     ];
     for enabled in [false, true] {
         rig.store
-            .set_secret_dev_desktop_approvals_audited(
+            .set_secret_desktop_confirm_audited(
                 enabled,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
         let audit = rig.store.read_audit(None).unwrap();

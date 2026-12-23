@@ -25,6 +25,7 @@ const FIXTURE_SEED: u8 = 239;
 const CONFIRM_EPOCH: u32 = 17;
 const NOW: i64 = 1_700_000_000_000;
 const COMPUTER_FP: &str = "00000000000000000000000000000011";
+/// The fingerprint that older vaults took from a desktop approving without a device key.
 const DEV_FP: &str = "00000000000000000000000000000000";
 const NAME: &str = "operations-key";
 const AGENT: &str = "agent_4444444444444444";
@@ -736,12 +737,7 @@ async fn desktop_confirm_without_a_self_member_refuses_without_prompting() {
 #[tokio::test]
 async fn desktop_confirm_wrong_fingerprint_is_refused_before_prompting() {
     let (rig, stand) = setup(true, true, confirmed()).await;
-    rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
+    rig.store_old_unsigned_approval_setting();
     seed_api(&rig, NAME, 1);
     let now = sc_now_ms();
     let item = secret_item(&rig, NAME, Some(AGENT), 1, now);
@@ -818,58 +814,106 @@ async fn desktop_confirm_switch_off_and_unstamped_refusals_do_not_prompt() {
     }
 }
 
+/// Every approval method of the trusted desktop, with an unsigned envelope that names this
+/// computer.
+fn unsigned_approvals(rig: &Rig, item: &Value) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "secret.approve",
+            use_params(std::slice::from_ref(item), COMPUTER_FP, NOW, "hour"),
+        ),
+        (
+            "manifest.approve",
+            manifest_params(&manifest_proposal(rig)),
+        ),
+        (
+            secret_phone::OP_ACCESS_APPROVE,
+            access_params(rig, &added_access(), "old-setting-key-01", 2),
+        ),
+        (
+            secret_phone::DELETE_OP,
+            delete_params(std::slice::from_ref(item), NOW + 600_000),
+        ),
+        (
+            secret_phone::OP_APPROVE_ACTION,
+            params(json!({"v":"ck-broker-action-envelope/v1","request_id":item["request_id"],
+                "statement_sha256":item["statement_sha256"],"decision":"allow",
+                "device_fingerprint":COMPUTER_FP,"issued_at_ms":NOW})),
+        ),
+    ]
+}
+
+fn naming_fingerprint(submitted: &Value, fingerprint: &str) -> Value {
+    let bytes = sc_unb64(submitted["envelope_b64url"].as_str().unwrap());
+    let mut envelope: Value = serde_json::from_slice(&bytes).unwrap();
+    envelope["device_fingerprint"] = json!(fingerprint);
+    params(envelope)
+}
+
+/// Older vaults could store `secret.dev_desktop_approvals = true` and then took an approval
+/// from the trusted desktop with no signature and no question. The stored value must do
+/// nothing: without the confirmation switch every method answers its plain refusal, and with
+/// it nothing is granted until the person has answered.
 #[tokio::test]
-async fn desktop_confirm_switch_off_falls_back_to_development_approval() {
-    let (rig, stand) = setup(
-        true,
-        false,
-        refused("operator_summary_invalid", Value::Null),
-    )
-    .await;
-    rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
+async fn a_stored_unsigned_approval_setting_never_grants_silently() {
+    let (rig, stand) = setup(true, false, confirmed()).await;
+    rig.store_old_unsigned_approval_setting();
+    // An access request is filed only where somebody could approve it.
+    seed_phone(&rig);
     seed_api(&rig, NAME, 1);
-    let now = sc_now_ms();
-    let item = secret_item(&rig, NAME, Some(AGENT), 1, now);
-    let submitted = use_params(&[item], DEV_FP, now, "hour");
-    let reply = route(&rig, "secret.approve", submitted).await;
-    assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    for (method, submitted) in unsigned_approvals(&rig, &item) {
+        let before = snapshot(&rig);
+        for request in [
+            naming_fingerprint(&submitted, DEV_FP),
+            submitted,
+            json!({"envelope_b64url":"not-base64!"}),
+        ] {
+            let reply = route(&rig, method, request).await;
+            assert_eq!(
+                std::str::from_utf8(&reply.body).unwrap(),
+                r#"{"result":{"error":{"class":"permanent","code":"not_found"}}}"#,
+                "{method}"
+            );
+        }
+        assert_eq!(snapshot(&rig), before, "{method}");
+    }
     no_prompt(&stand);
-    let actor: String = db(&rig)
-        .query_row(
-            "SELECT actor FROM audit_log WHERE op='secret_grant_create'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(actor, "desktop-development");
+
+    let declined = refused("operator_declined", json!({"reason":"person"}));
+    let (rig, stand) = setup(true, true, declined).await;
+    rig.store_old_unsigned_approval_setting();
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let before = snapshot(&rig);
+    let approve = |fingerprint| use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
+    let reply = route(&rig, "secret.approve", approve(DEV_FP)).await;
+    assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+    no_prompt(&stand);
+    let reply = route(&rig, "secret.approve", approve(COMPUTER_FP)).await;
+    assert_eq!(result(&reply)["error"]["code"], "approval_declined");
+    one_summary(&stand);
+    assert_eq!(snapshot(&rig), before);
 }
 
 #[tokio::test]
 async fn desktop_confirm_secret_home_fingerprint_matches_approval_admission() {
-    for (mode, confirm_enabled, development_enabled, expected_fp) in [
-        ("confirm", true, true, Some(COMPUTER_FP)),
-        ("development", false, true, Some(DEV_FP)),
-        ("off", false, false, None),
-    ] {
+    for (mode, confirm_enabled, expected_fp) in
+        [("confirm", true, Some(COMPUTER_FP)), ("off", false, None)]
+    {
         let (rig, stand) = setup(true, confirm_enabled, confirmed()).await;
-        rig.set_desktop_approval_switches(confirm_enabled, development_enabled);
+        rig.store_old_unsigned_approval_setting();
         let home = route(&rig, secret_phone::HOME_OP, json!({})).await;
         let approval = &result(&home)["desktop_approval"];
         assert_eq!(approval, &json!({"mode":mode,"device_fingerprint":expected_fp}));
         let reported_fp = approval["device_fingerprint"].as_str();
 
         seed_api(&rig, NAME, 1);
-        let now = if confirm_enabled { NOW } else { sc_now_ms() };
-        let item = secret_item(&rig, NAME, Some(AGENT), 1, now);
+        let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
         let before = snapshot(&rig);
         for fingerprint in [COMPUTER_FP, DEV_FP] {
             if Some(fingerprint) != reported_fp {
-                let submitted = use_params(std::slice::from_ref(&item), fingerprint, now, "hour");
+                let submitted = use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
                 let reply = route(&rig, "secret.approve", submitted).await;
                 let expected_code = if reported_fp.is_some() { "approval_invalid" } else { "not_found" };
                 assert_eq!(result(&reply)["error"]["code"], expected_code, "{mode}");
@@ -878,7 +922,7 @@ async fn desktop_confirm_secret_home_fingerprint_matches_approval_admission() {
             }
         }
         if let Some(fingerprint) = reported_fp {
-            let submitted = use_params(std::slice::from_ref(&item), fingerprint, now, "hour");
+            let submitted = use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
             let reply = route(&rig, "secret.approve", submitted).await;
             assert_eq!(
                 result(&reply),
@@ -1108,7 +1152,7 @@ async fn desktop_approval_batch_compares_grammar_before_ordered_single_checks() 
 #[tokio::test]
 async fn desktop_approval_batch_off_and_declined_write_nothing() {
     let (rig, stand) = setup(true, false, confirmed()).await;
-    rig.store.set_secret_dev_desktop_approvals_audited(true, AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)).unwrap();
+    rig.store_old_unsigned_approval_setting();
     let items = [json!({"bogus":"not parsed"})];
     let before = snapshot(&rig);
     let reply = batch(&rig, &items).await;

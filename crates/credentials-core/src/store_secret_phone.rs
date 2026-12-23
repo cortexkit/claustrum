@@ -7,7 +7,6 @@ pub const PHONE_MAPPING_SETTING: &str = "secret.phone_mapping";
 pub const MULTI_HOST_SETTING: &str = "secret.multi_host";
 pub const BASIC_AUTH_SETTING: &str = "secret.basic_auth";
 pub const LOCAL_PROGRAMS_SETTING: &str = "secret.local_programs";
-pub const DEV_DESKTOP_APPROVALS_SETTING: &str = "secret.dev_desktop_approvals";
 pub const DESKTOP_CONFIRM_SETTING: &str = "secret.desktop_confirm";
 
 #[cfg(test)]
@@ -318,11 +317,7 @@ impl EncryptedStore {
                 return Ok(false);
             }
             // The daemon turns on every unset access switch when it starts, so turning one off
-            // must store "false" even when it was never set. The development switch is not one
-            // of those: unset already means off for good, and there is nothing to record.
-            if name == DEV_DESKTOP_APPROVALS_SETTING && old.is_none() && !enabled {
-                return Ok(false);
-            }
+            // must store "false" even when it was never set.
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at_ms=excluded.updated_at_ms",
                 rusqlite::params![name, wanted, now_ms()],

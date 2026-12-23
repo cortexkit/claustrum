@@ -588,9 +588,9 @@ async fn refuses_every_unadmitted_login_before_decoding_or_reserving() {
     ];
     for enabled in [false, true] {
         rig.store
-            .set_secret_dev_desktop_approvals_audited(
+            .set_secret_desktop_confirm_audited(
                 enabled,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
         let audit = rig.store.read_audit(None).unwrap();

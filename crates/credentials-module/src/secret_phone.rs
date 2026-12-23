@@ -375,62 +375,6 @@ pub async fn serve_trusted_desktop_with_page(
     )
 }
 
-/// Development-only unsigned approvals share the phone's transaction checks, not
-/// its pairing or signature authority. Off by default; kept in alpha releases until
-/// signed desktop approvals ship, then removed.
-pub async fn serve_dev_desktop(
-    store: Arc<EncryptedStore>,
-    method: &str,
-    params: &Value,
-) -> PhoneAnswer {
-    match store.secret_dev_desktop_approvals_enabled() {
-        Ok(true) => {}
-        Ok(false) => return answer(Err(SecretError::NotFound)),
-        Err(error) => return answer_for_method(method, Err(error)),
-    }
-    tracing::info!(target: "approvals", "admitted development desktop approval");
-    let access = method == OP_ACCESS_APPROVE;
-    let delete = method == DELETE_OP;
-    let parsed = (|| {
-        keys(
-            params,
-            &["envelope_b64url"],
-            if access || delete { &[] } else { &["card_ref"] },
-        )?;
-        let envelope = base64(text(params, "envelope_b64url")?)?;
-        let card_ref = card_ref(params)?.map(str::to_owned);
-        Ok((envelope, card_ref))
-    })();
-    let (envelope, card_ref) = match parsed {
-        Ok(parsed) => parsed,
-        Err(error) => return answer(Err(error)),
-    };
-    let manifest = method == "manifest.approve";
-    let broker_action = method == OP_APPROVE_ACTION;
-    let broker_clock = broker_action_clock();
-    answer_for_method(
-        method,
-        tokio::task::spawn_blocking(move || {
-            if broker_action {
-                store.broker_action_dev_desktop_approval(&envelope, broker_clock)
-            } else if access {
-                store.access_dev_desktop_approval(&envelope, broker_clock)
-            } else if delete {
-                store.secret_dev_desktop_delete(&envelope, broker_clock)
-            } else {
-                store.secret_dev_desktop_approval(
-                    &envelope,
-                    card_ref.as_deref(),
-                    manifest,
-                    wall_now_ms,
-                )
-            }
-        })
-        .await
-        .unwrap_or(Err(SecretError::StoreError)),
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(crate) async fn serve_with_lookup(

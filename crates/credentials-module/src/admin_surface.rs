@@ -770,19 +770,6 @@ impl AdminSurface {
     pub(crate) fn grant_states(&self) -> &crate::federation::secret_grant_states::GrantStateCache {
         &self.grant_states
     }
-    pub async fn serve_dev_desktop_approval(
-        &self,
-        channel: u16,
-        epoch: u32,
-        method: &str,
-        params: &serde_json::Value,
-    ) -> Option<crate::secret_phone::PhoneAnswer> {
-        self.capture_operator_bind(channel, epoch)?;
-        Some(
-            crate::secret_phone::serve_dev_desktop(Arc::clone(self.engine.store()), method, params)
-                .await,
-        )
-    }
 
     pub fn new(
         engine: Arc<RefreshEngine>,

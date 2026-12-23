@@ -37,8 +37,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "multi-host" => multi_host(global, rest),
         "basic-auth" => basic_auth(global, rest),
         "local-programs" => local_programs(global, rest),
-        "dev-desktop-approvals" => super::dev_desktop_cli::setting(global, rest),
-        "desktop-confirm" => super::dev_desktop_cli::confirm_setting(global, rest),
+        "desktop-confirm" => super::desktop_confirm_cli::setting(global, rest),
         "put" => put(global, rest),
         "list" => list(global, rest),
         "grants" => grants(global, rest),
@@ -93,12 +92,9 @@ pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
 
 pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
     Some(match verb {
-        "phone-gate"
-        | "multi-host"
-        | "basic-auth"
-        | "local-programs"
-        | "dev-desktop-approvals"
-        | "desktop-confirm" => (&[], true),
+        "phone-gate" | "multi-host" | "basic-auth" | "local-programs" | "desktop-confirm" => {
+            (&[], true)
+        }
         "delete" => (DELETE_FLAGS, true),
         "this-computer-only" => (THIS_COMPUTER_ONLY_FLAGS, false),
         "put" => (put_flags(), true),
@@ -221,10 +217,6 @@ pub fn help_text() -> &'static str {
       \x20                                such as sudo\n\
       \x20 basic-auth on|off|status       create secrets for HTTP Basic sign-in, at\n\
       \x20                                the location authorization_basic:<user>\n\
-      This one is off unless you turn it on. It is only for developing Alfonso.\n\
-      \x20 dev-desktop-approvals on|off|status\n\
-      \x20                                accept unsigned approvals from Alfonso\n\
-      \x20                                desktop builds the daemon trusts\n\
       \n\
       NOTES\n\
       put --this-computer-only creates a secret that never syncs. On a synced\n\

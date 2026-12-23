@@ -14,6 +14,11 @@
 //! The Cingulate replies the stand-in serves are written from Cingulate's requester
 //! contract and published as labelled contract fixtures, not as recordings.
 //!
+//! The published set also holds approvals an older vault took from the trusted desktop
+//! without a device key (route `alfonso-desktop (development approvals on)`). No route
+//! serves them now, so [`Samples::retired`] copies those entries from the published file in
+//! their place, and [`RETIRED_SHA256`] keeps their content as published.
+//!
 //! Regenerate with `CK_EMIT_SECRET_VECTORS=1`.
 
 use super::*;
@@ -49,7 +54,6 @@ const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
 const ENROLLMENT_HOLD: i64 = 15 * MINUTE;
 const PHONE: &str = "11111111111111111111111111111111";
-const DEVELOPMENT: &str = "00000000000000000000000000000000";
 const MEMBER: &str = "fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const HOME: &str = "fed-computer:22222222222222222222222222222222";
 const SIGNER_SEED: [u8; 32] = [7; 32];
@@ -61,7 +65,8 @@ const ANSWERS: &str = "consent.answers";
 const ACK: &str = "consent.ack";
 const WITHDRAW: &str = "consent.withdraw";
 const DESKTOP_ROUTE: &str = "alfonso-desktop";
-const DEVELOPMENT_ROUTE: &str = "alfonso-desktop (development approvals on)";
+/// The digest of every entry [`Samples::retired`] copies, in the order they are copied.
+const RETIRED_SHA256: &str = "a119fdfd30c6cb5bc7bc22094154b3e43454709c96724956748f69c4cb49707b";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -144,12 +149,10 @@ fn enrolled(rig: &Rig, name: &str, approved_at_ms: i64, last_used_ms: Option<i64
         .unwrap();
 }
 
-fn set_dev(rig: &Rig, enabled: bool) {
+/// Let the trusted desktop approve after "Verify it's you", so the vault has an approver.
+fn enable_desktop_confirm(rig: &Rig) {
     rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            enabled,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
 }
 
@@ -203,10 +206,6 @@ fn phone_params(envelope: Value, key: &SigningKey) -> Value {
     let signature: Signature = key.sign(&bytes);
     json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(&bytes),
         "signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes())})
-}
-
-fn desktop_params(envelope: Value) -> Value {
-    json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(canonical(envelope))})
 }
 
 /// A Cingulate requester record for a `vault_access` card, as `consent.answers`,
@@ -332,6 +331,7 @@ struct Samples {
     statements: Vec<Value>,
     outgoing: Vec<Value>,
     fixtures: Vec<Value>,
+    retired: Vec<Value>,
 }
 
 impl Samples {
@@ -387,13 +387,8 @@ impl Samples {
         params: Value,
         expect: Expect,
     ) -> Value {
-        let route = if method == APPROVE {
-            DEVELOPMENT_ROUTE
-        } else {
-            DESKTOP_ROUTE
-        };
         let frame = wait_for_signal(vault.request(method, params.clone())).await;
-        self.record(name, method, route, params, frame, expect)
+        self.record(name, method, DESKTOP_ROUTE, params, frame, expect)
     }
 
     async fn phone(
@@ -444,6 +439,47 @@ impl Samples {
             expect,
         )
         .await
+    }
+
+    /// An approval that later cases depend on, but that the published set does not hold.
+    async fn approve_unrecorded(&mut self, rig: &Rig, required: &Value) {
+        let params = phone_params(envelope(required, PHONE, NOW), &signer());
+        let reply = self.approve(rig, "unrecorded", params, Expect::Ok).await;
+        assert_eq!(reply["state"], "approved");
+        self.cases.pop();
+    }
+
+    /// Copy a published entry of `list` ("cases" or "statements") that no route can produce.
+    fn retired(&mut self, list: &str, name: &str) -> Value {
+        let published: Value = serde_json::from_slice(include_bytes!(
+            "../tests/vectors/vault-access-approval-vectors-v1/cases.json"
+        ))
+        .unwrap();
+        let entry = published[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not published"))
+            .clone();
+        self.retired.push(entry.clone());
+        entry
+    }
+
+    fn retired_case(&mut self, name: &str) {
+        let case = self.retired("cases", name);
+        self.cases.push(case);
+    }
+
+    /// A statement the vault still mints, published with an envelope it no longer accepts.
+    fn statement_with_retired_envelope(&mut self, name: &str, required: &Value) {
+        self.statement(name, required, None);
+        let minted = self.statements.pop().unwrap();
+        let published = self.retired("statements", name);
+        for (member, value) in minted.as_object().unwrap() {
+            assert_eq!(&published[member], value, "{name}: {member}");
+        }
+        self.statements.push(published);
     }
 
     /// Record a statement and, when given, the envelope approving it.
@@ -760,7 +796,7 @@ async fn request_cases(s: &mut Samples, v: &Vault) -> HashMap<&'static str, Valu
     cards
 }
 
-/// `access.approve` on the phone and development routes.
+/// `access.approve` on the phone route.
 async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Value>) {
     let rig = &v.rig;
     let invalid = Expect::Refused("approval_invalid", "permanent");
@@ -931,35 +967,16 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
         );
     }
 
-    // The development route approves with the all-zero fingerprint and no signature.
     let unusual = &cards["unusual"];
-    let development = desktop_params(envelope(unusual, DEVELOPMENT, NOW));
-    s.desktop(
-        rig,
+    for name in [
         "approve_development_card_ref",
-        APPROVE,
-        changed(development.clone(), "card_ref", json!("desktop-card")),
-        Expect::InvalidParams,
-    )
-    .await;
-    s.desktop(
-        rig,
         "approve_development_phone_fingerprint",
-        APPROVE,
-        desktop_params(envelope(unusual, PHONE, NOW)),
-        invalid,
-    )
-    .await;
-    let development_approved = s
-        .desktop(
-            rig,
-            "approve_development_route",
-            APPROVE,
-            development.clone(),
-            Expect::Ok,
-        )
-        .await;
-    s.statement("grant_unusual_strings", unusual, Some(&development));
+        "approve_development_route",
+    ] {
+        s.retired_case(name);
+    }
+    s.approve_unrecorded(rig, unusual).await;
+    s.statement_with_retired_envelope("grant_unusual_strings", unusual);
 
     s.at(NOW + 10 * MINUTE);
     let resend = s
@@ -971,16 +988,7 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
         )
         .await;
     assert_eq!(resend, approved);
-    let resend = s
-        .desktop(
-            rig,
-            "approve_development_identical_resend_after_window",
-            APPROVE,
-            development,
-            Expect::Ok,
-        )
-        .await;
-    assert_eq!(resend, development_approved);
+    s.retired_case("approve_development_identical_resend_after_window");
     s.at(NOW);
 }
 
@@ -1476,7 +1484,7 @@ async fn grant_created_before_approval(s: &mut Samples, v: &Vault) {
 /// A vault with no recorded member id: the statement carries no `computer`.
 async fn no_computer_cases(s: &mut Samples) {
     let v = Vault::new("nomember").await;
-    set_dev(&v.rig, true);
+    enable_desktop_confirm(&v.rig);
     let required = s
         .desktop(
             &v.rig,
@@ -1496,16 +1504,10 @@ async fn no_computer_cases(s: &mut Samples) {
         )
         .await["approval_required"]
         .clone();
-    let params = desktop_params(envelope(&required, DEVELOPMENT, NOW));
-    s.desktop(
-        &v.rig,
-        "approve_development_without_computer",
-        APPROVE,
-        params.clone(),
-        Expect::Ok,
-    )
-    .await;
-    s.statement("grant_without_computer", &required, Some(&params));
+    s.retired_case("approve_development_without_computer");
+    register_phone(&v.rig);
+    s.approve_unrecorded(&v.rig, &required).await;
+    s.statement_with_retired_envelope("grant_without_computer", &required);
 }
 
 async fn desktop_rig() -> Rig {
@@ -1517,7 +1519,7 @@ async fn desktop_rig() -> Rig {
 /// Requests and approvals on a vault that is not the secrets home.
 async fn role_cases(s: &mut Samples) {
     let rig = desktop_rig().await;
-    set_dev(&rig, true);
+    enable_desktop_confirm(&rig);
     register_phone(&rig);
     set_member(&rig, "fed-computer:33333333333333333333333333333333");
     rig.store
@@ -1558,14 +1560,7 @@ async fn role_cases(s: &mut Samples) {
             refused,
         )
         .await;
-        s.desktop(
-            &rig,
-            &format!("approve_development_{code}"),
-            APPROVE,
-            desktop_params(envelope(&required, DEVELOPMENT, NOW)),
-            refused,
-        )
-        .await;
+        s.retired_case(&format!("approve_development_{code}"));
     }
 }
 
@@ -1589,7 +1584,7 @@ async fn limit_cases(s: &mut Samples) {
         Expect::Refused("no_approver", "transient"),
     )
     .await;
-    set_dev(&rig, true);
+    enable_desktop_confirm(&rig);
     // This vault has no outbound client, so every card filing fails; the request
     // stays stored.
     s.desktop(
@@ -1622,7 +1617,7 @@ async fn limit_cases(s: &mut Samples) {
 async fn plugins_cases(s: &mut Samples) {
     let v = Vault::new("plugins").await;
     let rig = &v.rig;
-    set_dev(rig, true);
+    enable_desktop_confirm(rig);
     let grants = [
         requested(
             RequestedGrantSelector::Exact("apikey:openweathermap".into()),
@@ -1894,7 +1889,7 @@ async fn generate() -> (Samples, Value, Value) {
     s.at(NOW);
     let main = Vault::new("main").await;
     set_member(&main.rig, MEMBER);
-    set_dev(&main.rig, true);
+    enable_desktop_confirm(&main.rig);
     register_phone(&main.rig);
     let cards = request_cases(&mut s, &main).await;
     for card in cards.values() {
@@ -1965,6 +1960,11 @@ fn vault_access_approval_samples_regenerate_byte_for_byte() {
 
 async fn record_vault_access_approval_samples() {
     let (samples, synthetic, catalog_with_gateway) = generate().await;
+    assert_eq!(
+        sha256_hex(&canonical(json!(samples.retired))),
+        RETIRED_SHA256,
+        "a published approval without a device key changed"
+    );
     let public_key = signer()
         .verifying_key()
         .to_encoded_point(false)

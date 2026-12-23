@@ -155,7 +155,7 @@ fn nonempty_text(value: Value) -> Option<String> {
 }
 
 impl EncryptedStore {
-    /// Runs inside the write transaction after admitting a phone or the development desktop.
+    /// Runs inside the write transaction after admitting the paired device that signed.
     pub(super) fn broker_action_approval_tx(
         &self,
         tx: &Transaction<'_>,

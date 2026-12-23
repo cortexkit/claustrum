@@ -24,6 +24,7 @@ const STAMP_CANARY: &str = "uniquely-sensitive-scope-ref";
 const COMMENT: &str = "add_issue_comment";
 const CLOSE: &str = "close_issue";
 const APPROVING_PHONE: &str = "11111111111111111111111111111111";
+/// The fingerprint that older vaults took from a desktop approving without a device key.
 const DEVELOPMENT_DESKTOP: &str = "00000000000000000000000000000000";
 
 fn setup_actions() -> (Rig, Arc<Github>, String) {
@@ -1269,7 +1270,7 @@ async fn approve_on_route(rig: &Rig, params: Value) -> (FrameType, Value) {
 }
 
 #[tokio::test]
-async fn broker_action_approval_route_requires_production_phone_or_enabled_development_desktop() {
+async fn broker_action_approval_route_requires_a_production_phone() {
     let (rig, _, _) = setup_actions();
     let created = approval_now();
     let request = mint_at(&rig, created).unwrap();
@@ -1290,12 +1291,16 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
     let not_found = (FrameType::Response, crate::uniform_not_found());
     assert_eq!(approve_on_route(&rig, params.clone()).await, not_found);
 
+    // Neither desktop switch admits the trusted desktop here: not the confirmation, and not
+    // a value an older vault stored for approvals without a device key.
     rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
+    rig.sql(
+        "INSERT INTO settings (name, value, updated_at_ms)
+         VALUES ('secret.dev_desktop_approvals', 'true', 0)",
+    );
+    assert_eq!(approve_on_route(&rig, params.clone()).await, not_found);
     rig.store
         .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
         .unwrap();
@@ -1380,48 +1385,17 @@ async fn broker_action_approval_route_requires_production_phone_or_enabled_devel
         None,
     );
     for signature in [Value::Null, json!(""), json!("AA")] {
-        let (kind, body) =
-            approve_on_route(&rig, changed(params.clone(), "signature_b64url", signature)).await;
-        assert_eq!(kind, FrameType::Error);
-        assert_eq!(body["code"], "invalid_params");
+        let signed = changed(params.clone(), "signature_b64url", signature);
+        assert_eq!(approve_on_route(&rig, signed).await, not_found);
     }
-    let wrong = serde_json::to_vec(&envelope(&request, APPROVING_PHONE, created)).unwrap();
-    assert_eq!(
-        approve_on_route(
-            &rig,
-            changed(
-                params.clone(),
-                "envelope_b64url",
-                json!(BASE64_URL_SAFE_NO_PAD.encode(wrong))
-            )
-        )
-        .await,
-        (
-            FrameType::Response,
-            json!({"result":SecretError::ApprovalInvalid.body()})
-        )
-    );
+    for request in [Value::Null, params] {
+        assert_eq!(approve_on_route(&rig, request).await, not_found);
+    }
     assert_eq!(approval_snapshot(&rig), before);
-
-    let approved = (
-        FrameType::Response,
-        json!({"result":approval_reply(&request)}),
-    );
-    assert_eq!(approve_on_route(&rig, params.clone()).await, approved);
-    let recorded = approval_snapshot(&rig);
-    assert_eq!(approve_on_route(&rig, params).await, approved);
-    assert_eq!(approval_snapshot(&rig), recorded);
-    assert_recorded_approval(
-        &rig,
-        &request,
-        DEVELOPMENT_DESKTOP,
-        &bytes,
-        "desktop-development",
-    );
 }
 
 #[test]
-fn broker_action_request_and_desktop_approval_work_on_a_non_home_fleet_vault() {
+fn broker_action_request_works_on_a_non_home_fleet_vault() {
     let (rig, _, _) = setup_actions();
     use_remote_home(&rig);
     assert!(matches!(
@@ -1429,54 +1403,38 @@ fn broker_action_request_and_desktop_approval_work_on_a_non_home_fleet_vault() {
         Err(BrokerActionRequestError::NotFound)
     ));
     rig.sql("UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1");
-    rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
-    let request = mint_at(&rig, NOW).unwrap();
-    let bytes = serde_json::to_vec(&envelope(&request, DEVELOPMENT_DESKTOP, NOW)).unwrap();
-    assert_eq!(
-        rig.store
-            .broker_action_dev_desktop_approval(&bytes, || NOW)
-            .unwrap(),
-        approval_reply(&request)
-    );
+    mint_at(&rig, NOW).unwrap();
 }
 
-#[test]
-fn broker_action_approval_is_rolled_back_if_the_audit_append_fails() {
+#[tokio::test]
+async fn broker_action_approval_is_rolled_back_if_the_audit_append_fails() {
     let (rig, _, _) = setup_actions();
-    rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
+    let key = SigningKey::from_slice(&[51; 32]).unwrap();
+    register_approver(&rig, &key);
     let request = mint_at(&rig, NOW).unwrap();
-    let bytes = serde_json::to_vec(&envelope(&request, DEVELOPMENT_DESKTOP, NOW)).unwrap();
+    let bytes = serde_json::to_vec(&envelope(&request, APPROVING_PHONE, NOW)).unwrap();
     let before = approval_snapshot(&rig);
     rig.sql("CREATE TRIGGER reject_approval BEFORE INSERT ON audit_log
         WHEN NEW.op = 'broker_action_approve' BEGIN SELECT RAISE(ABORT, 'blocked test insert'); END;");
-    assert_eq!(
-        rig.store.broker_action_dev_desktop_approval(&bytes, || NOW),
-        Err(SecretError::ApprovalInvalid)
-    );
+    let approve = || async {
+        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+        let answer = approve_on_phone(&rig, phone_approval_params(&bytes, &key), "pair-A").await;
+        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(None);
+        match answer {
+            crate::secret_phone::PhoneAnswer::Reply(reply) => reply,
+            _ => panic!("expected a broker action approval result"),
+        }
+    };
+    assert_eq!(approve().await, SecretError::ApprovalInvalid.body());
     assert_eq!(approval_snapshot(&rig), before);
     rig.sql("DROP TRIGGER reject_approval");
-    assert_eq!(
-        rig.store
-            .broker_action_dev_desktop_approval(&bytes, || NOW)
-            .unwrap(),
-        approval_reply(&request)
-    );
+    assert_eq!(approve().await, approval_reply(&request));
     assert_recorded_approval(
         &rig,
         &request,
-        DEVELOPMENT_DESKTOP,
+        APPROVING_PHONE,
         &bytes,
-        "desktop-development",
+        &format!("fed-phone:{APPROVING_PHONE}/approver:fed-phone:{APPROVING_PHONE}"),
     );
 }
 

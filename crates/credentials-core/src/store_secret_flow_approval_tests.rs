@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::{DesktopApprovalCheck, DesktopApprovalOp};
 use agent_secret::{flow_approval_statement, ApprovalEnvelope, FlowIdentity, ValidationError};
 
 const API: &str = "01HF7YAT000000000000000001";
@@ -295,66 +296,52 @@ fn flow_setup(
 }
 
 #[test]
-fn desktop_dev_agent_and_flow_approvals_share_phone_grants_and_emit_vectors() {
+fn confirmed_desktop_agent_and_flow_approvals_share_phone_grants() {
     for (label, is_flow, duration) in [("agent", false, "hour"), ("flow", true, "version")] {
-        let (_root, store, _) = approval_setup("desktop-dev-grants");
+        let (_root, store, _) = approval_setup("desktop-grants");
         sql(&store, "DELETE FROM secret_pending_requests");
         let request = pending(&store, API, "key", &scope(), is_flow);
+        let computer = MEMBER.strip_prefix("fed-computer:").unwrap();
         let mut e = envelope(vec![item(&request)], duration, NOW);
-        e["device_fingerprint"] = json!("00000000000000000000000000000000");
-        let bytes = serde_json::to_vec(&e).unwrap();
-        let before = store.audit_tip().unwrap();
-        assert_eq!(
-            store.secret_dev_desktop_approval(&bytes, Some("card-1"), false, || NOW),
-            Err(SecretError::NotFound)
-        );
-        assert_eq!(store.audit_tip().unwrap(), before);
-        assert!(!store
-            .set_secret_dev_desktop_approvals_audited(
-                false,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)
+        e["device_fingerprint"] = json!(computer);
+        let check = |e: &Value| {
+            store.check_desktop_approval(
+                DesktopApprovalOp::Secret,
+                serde_json::to_vec(e).unwrap(),
+                Some("card-1".into()),
+                NOW,
             )
-            .unwrap());
+        };
+        let before = store.audit_tip().unwrap();
+        assert!(matches!(check(&e), Err(SecretError::NotFound)));
+        assert_eq!(store.audit_tip().unwrap(), before);
         store
-            .set_secret_dev_desktop_approvals_audited(
+            .set_secret_desktop_confirm_audited(
                 true,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
         let before = store.audit_tip().unwrap();
-        assert!(!store
-            .set_secret_dev_desktop_approvals_audited(
-                true,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)
-            )
-            .unwrap());
-        let mut wrong = e.clone();
-        wrong["device_fingerprint"] = json!(FP);
-        assert_eq!(
-            store.secret_dev_desktop_approval(
-                &serde_json::to_vec(&wrong).unwrap(),
-                None,
-                false,
-                || NOW
-            ),
-            Err(SecretError::ApprovalInvalid)
-        );
+        for fingerprint in [FP, "00000000000000000000000000000000"] {
+            let mut wrong = e.clone();
+            wrong["device_fingerprint"] = json!(fingerprint);
+            assert!(matches!(check(&wrong), Err(SecretError::ApprovalInvalid)));
+        }
+        let DesktopApprovalCheck::Confirm(checked) = check(&e).unwrap() else {
+            panic!("a pending request must ask for confirmation");
+        };
         assert_eq!(store.audit_tip().unwrap(), before);
         assert_eq!(
             count(&store, "SELECT count(*) FROM secret_approval_replies"),
             0
         );
-        let reply = store
-            .secret_dev_desktop_approval(&bytes, Some("card-1"), false, || NOW)
-            .unwrap();
+        let reply = store.commit_desktop_approval(checked, || NOW).unwrap();
         assert_eq!(reply, json!({"results":[granted(&request)]}));
-        assert_eq!(
-            store
-                .secret_dev_desktop_approval(&bytes, Some("card-1"), false, || NOW)
-                .unwrap(),
-            reply
-        );
-        assert_eq!(count(&store, "SELECT count(*) FROM audit_log WHERE op='secret_grant_create' AND actor='desktop-development'"), 1);
+        let DesktopApprovalCheck::Reply(resent) = check(&e).unwrap() else {
+            panic!("an identical resend must not ask again");
+        };
+        assert_eq!(resent, reply);
+        assert_eq!(count(&store, &format!("SELECT count(*) FROM audit_log WHERE op='secret_grant_create' AND actor='desktop_confirmed:{MEMBER}'")), 1);
         let table = if is_flow {
             "secret_flow_grants"
         } else {
@@ -395,19 +382,24 @@ fn desktop_dev_agent_and_flow_approvals_share_phone_grants_and_emit_vectors() {
                         conn.query_row(&format!("SELECT {column} FROM {table}"), [], |r| {
                             r.get::<_, rusqlite::types::Value>(0)
                         })?;
-                    assert_eq!(&actual, expected, "phone and development {column}");
+                    assert_eq!(&actual, expected, "phone and desktop {column}");
                 }
                 Ok(())
             })
             .unwrap();
-        crate::test_support::desktop_dev_vector(
-            &format!("{label}.json"),
-            &json!({
-                "now_ms":NOW, "statement":request, "envelope":e,
-                "request":{"method":"secret.approve","params":{"envelope_b64url":URL_SAFE_NO_PAD.encode(&bytes),"card_ref":"card-1"}},
-                "reply":reply, "audit_actor":"desktop-development"
-            }),
-        );
+        // The published samples were approved without a device key, but the vault still builds
+        // the same statement and gives the same reply for the same request.
+        let sample: Value = serde_json::from_slice(
+            &std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/vectors/desktop-dev-approval-vectors-v1")
+                    .join(format!("{label}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sample["statement"], request, "{label}");
+        assert_eq!(sample["reply"], reply, "{label}");
     }
 }
 

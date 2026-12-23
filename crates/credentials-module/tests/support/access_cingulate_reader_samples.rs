@@ -559,7 +559,9 @@ fn phone_key() -> SigningKey {
 /// names, and the phone's registered key. `home` names another computer as the secrets
 /// home; `None` is a single computer.
 async fn removal_vault(f: &Fixture, home: Option<&str>) {
+    use crate::operator_confirmation::{confirmed, StandIn};
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
+    StandIn::attach(&f.rig.admin, Ok(confirmed()), None);
     f.rig
         .store
         .set_federation_self_member_audited(
@@ -707,12 +709,13 @@ async fn removal_calls(f: &Fixture, grants: &[String; 3]) -> Vec<Value> {
     calls.push(json!({"call":"phone-delete", "steps":steps}));
 
     // The Desktop's Secrets-page delete: the same statement, committed unsigned by the
-    // vault's own trusted Desktop.
+    // vault's own trusted Desktop after the person confirms.
+    let computer = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
     let params = json!({"name":DELETED[1]});
     let request = desktop(f, crate::secret_phone::DELETE_OP, params.clone()).await;
     let mut steps = vec![call(crate::secret_phone::DELETE_OP, &params, &request)];
     if request.get("statement_b64url").is_some() {
-        let params = json!({"envelope_b64url":b64(&delete_envelope(&request, &"0".repeat(32)))});
+        let params = json!({"envelope_b64url":b64(&delete_envelope(&request, computer))});
         let reply = desktop(f, crate::secret_phone::DELETE_OP, params.clone()).await;
         steps.push(call(crate::secret_phone::DELETE_OP, &params, &reply));
     }

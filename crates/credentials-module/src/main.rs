@@ -2733,33 +2733,6 @@ async fn dispatch_request(
                     return send_phone_answer(writer, header, answer).await;
                 }
             }
-            if let Some(request) = method.as_ref().filter(|request| {
-                trusted_desktop_secrets
-                    && (matches!(
-                        request.method.as_str(),
-                        "secret.approve"
-                            | "manifest.approve"
-                            | secret_phone::OP_APPROVE_ACTION
-                            | secret_phone::OP_ACCESS_APPROVE
-                    ) || (delete_commit && request.params.get("signature_b64url").is_none()))
-            }) {
-                return match admin
-                    .serve_dev_desktop_approval(
-                        header.channel,
-                        header.epoch,
-                        &request.method,
-                        &request.params,
-                    )
-                    .await
-                {
-                    // A desktop bind can retire after the frame is accepted. Keep that
-                    // refusal uniform, as well as an unexpected permissions answer.
-                    None | Some(secret_phone::PhoneAnswer::PermissionsOperatorRequired) => {
-                        send_route_result(writer, header, uniform_not_found()).await
-                    }
-                    Some(answer) => send_phone_answer(writer, header, answer).await,
-                };
-            }
             if method.as_ref().is_some_and(|request| {
                 federation::is_federation_op(&request.method)
                     || secret_phone::is_phone_route_op(&request.method)
@@ -24408,8 +24381,6 @@ mod tests {
     ///   warn!     obsolete recovery wraps could not be pruned: fixed text only
     ///   warn!     permanent account exchange failure: fixed text only, never the JWT,
     ///             challenge, upstream body or signer material
-    ///   info!     admitted development desktop approval (including `policy.approve_action`):
-    ///             fixed text only, no ids
     ///   warn!     a plugin's last-use time could not be recorded: fixed text only, never
     ///             the enrollment token, consumer name or store error
     ///   warn/debug! hub login reconciliation: fixed text and home/row ids only,
@@ -24480,9 +24451,8 @@ mod tests {
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
     ///
-    /// `policy.request_action` and `credential.policy_token` have no log sites. Phone
-    /// approvals have no operation-specific logs; `policy.approve_action` uses the
-    /// same fixed admission message as other approvals on the development desktop.
+    /// `policy.request_action` and `credential.policy_token` have no log sites. Approvals
+    /// signed by a paired device have no operation-specific logs.
     /// GitHub repository access warns on a malformed outbound request (code and
     /// status only) or a rejected clone token (code, installation id, validated
     /// repository name only). Neither site includes the relay body or token.
@@ -24607,7 +24577,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 64, 0),
+            (3, 4, 1, 63, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24683,6 +24653,7 @@ mod tests {
         for (source, marker) in [
             (login_shared, "fn probe_api_key("),
             (operator_admission, "fn execute_operator_op("),
+            (sources[6], "fn serve_trusted_desktop("),
         ] {
             assert!(
                 source.contains(marker),
@@ -24706,13 +24677,6 @@ mod tests {
                 "info".into(),
                 "target: \"federation\", generation, \"new hub id recorded; queued vault re-seed\""
                     .into()
-            )]
-        );
-        assert_eq!(
-            output_site_arguments(sources[6], &shapes),
-            vec![(
-                "info".into(),
-                "target: \"approvals\", \"admitted development desktop approval\"".into()
             )]
         );
         for (source, op) in [

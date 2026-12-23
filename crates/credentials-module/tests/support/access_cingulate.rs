@@ -75,9 +75,9 @@ impl Fixture {
         fixture
             .rig
             .store
-            .set_secret_dev_desktop_approvals_audited(
+            .set_secret_desktop_confirm_audited(
                 true,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+                AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             )
             .unwrap();
         fixture.rig.bind_desktop().await;

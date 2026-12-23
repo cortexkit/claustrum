@@ -373,7 +373,7 @@ impl Login {
         self.until("/authorize?");
         self.output
             .lines()
-            .find(|line| line.starts_with("  http://"))
+            .find(|line| line.starts_with("  http"))
             .unwrap()
             .trim()
             .to_string()
@@ -598,46 +598,40 @@ fn a_browser_sign_in_lets_go_of_the_terminal() {
     assert_eq!(&line[..read], b"the next question's answer\n");
 }
 
+/// The person said no in the browser, so waiting for another answer can't help.
 #[test]
-fn provider_denial_keeps_cli_listener_and_paste_live() {
-    const PARSE_MESSAGE: &str =
-        "Could not parse the login callback. Paste the complete callback URL or code and state.";
-    let fixture = Fixture::new();
-    let server = fixture.exchange(true);
-    let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
-    let mut login = Login::start(command);
-    let url = login.authorize_url();
-    let state = param(&url, "state");
-
-    login.paste(&format!("error=access_denied&state={state}"));
-    login.until(PARSE_MESSAGE);
-
-    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
-    write!(
-        browser,
-        "GET /callback?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    )
-    .unwrap();
-    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
-    let mut page = String::new();
-    browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("400 Bad Request"));
-    assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
-    assert!(page.contains("Go back to CortexKit and start the sign-in again."));
-
-    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
-    write!(
-        browser,
-        "GET /callback?code=after-denial&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    )
-    .unwrap();
-    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
-    let mut page = String::new();
-    browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("<h1>You can close this tab</h1>"));
-    let output = login.finish(true);
-    assert_eq!(output.matches(PARSE_MESSAGE).count(), 2);
-    assert_eq!(server.join().unwrap()["code"], "after-denial");
+fn provider_denial_ends_the_sign_in_from_the_browser_or_a_paste() {
+    const DECLINED: &str = "You declined the sign-in. Nothing was saved.";
+    let options = ["--approve-on", "this", "--browser", "show"];
+    // Snowflake has its own driver. Its account goes in the authorize URL.
+    let snowflake = [&["--account", "org-account"], &options[..]].concat();
+    for (provider, options) in [("xai", &options[..]), ("snowflake", &snowflake)] {
+        for paste in [false, true] {
+            let fixture = Fixture::new();
+            let mut login = Login::start(fixture.command(provider, options));
+            let url = login.authorize_url();
+            let state = param(&url, "state");
+            if paste {
+                login.paste(&format!("error=access_denied&state={state}"));
+            } else {
+                let redirect = param(&url, "redirect_uri");
+                let path = redirect.splitn(4, '/').nth(3).unwrap();
+                let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+                write!(
+                    browser,
+                    "GET /{path}?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                )
+                .unwrap();
+                browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
+                let mut page = String::new();
+                browser.read_to_string(&mut page).unwrap();
+                assert!(page.contains("400 Bad Request"));
+                assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
+            }
+            let output = login.finish(false);
+            assert!(output.contains(DECLINED), "{provider} {paste}: {output}");
+        }
+    }
 }
 
 #[test]
@@ -1096,6 +1090,8 @@ fn digitalocean_busy_callback_port_refuses_without_authorization_url() {
     ));
     login.until("paste it here:");
     login.paste("invalid-fragment");
+    login.until("Could not read the login callback.");
+    login.stdin = None;
     let output = login.finish(false);
     assert!(output.contains("response_type=token"), "{output}");
 }
@@ -1147,7 +1143,10 @@ fn proprietary_browser_flow_uses_the_action_choice_instead_of_auto_opening() {
     command.stdin(Stdio::piped());
     let mut login = Login::start(command);
     login.until("paste it here:");
+    // A paste that doesn't fit is asked for again, as for every other sign-in.
     login.paste("invalid-fragment");
+    login.until("Could not read the login callback.");
+    login.stdin = None;
     login.finish(false);
     assert!(!helpers.exists());
 }

@@ -5,7 +5,7 @@
 //! DigitalOcean needs an explicit fragment-capture listener.
 
 use credentials_core::oauth::OAuthCredential;
-use credentials_core::oauth_login::{generate_pkce, generate_state, parse_callback};
+use credentials_core::oauth_login::{generate_pkce, generate_state, Callback};
 use credentials_core::record::VaultRecord;
 use credentials_core::refresh_adapters::{cursor, devin, digitalocean, snowflake};
 use credentials_core::ReqwestTransport;
@@ -138,17 +138,14 @@ fn run_devin(
         login_listener::loopback_bind_addr(devin::LOGIN_REDIRECT_URI)
             .and_then(|addr| login_listener::capture_callback(&addr))
     };
-    let callback = open_and_capture(
+    let callback = open_and_read_callback(
         args,
-        super::browser_login::ApproveOn::This,
         &authorize_url,
         listener,
         devin::LOGIN_REDIRECT_URI,
         &state,
         "After approving Devin, copy the full callback URL from the browser and paste it here:",
     )?;
-    let callback = parse_callback(&callback)
-        .ok_or_else(|| CliError::Io("could not parse Devin callback".into()))?;
     let http = ReqwestTransport::new().map_err(|e| CliError::Io(format!("http: {e}")))?;
     let tokens = block_on(devin::exchange_authorization_code(
         &http,
@@ -233,17 +230,14 @@ fn run_snowflake(
     } else {
         Some(reserved)
     };
-    let callback = open_and_capture(
+    let callback = open_and_read_callback(
         args,
-        super::browser_login::ApproveOn::This,
         &authorize_url,
         listener,
         &redirect_uri,
         &state,
         "After approving Snowflake, copy the full callback URL from the browser and paste it here:",
     )?;
-    let callback = parse_callback(&callback)
-        .ok_or_else(|| CliError::Io("could not parse Snowflake callback".into()))?;
     let token_url = snowflake::token_url(&account).map_err(CliError::Io)?;
     let http = ReqwestTransport::new().map_err(|e| CliError::Io(format!("http: {e}")))?;
     let tokens = block_on(snowflake::exchange_authorization_code(
@@ -303,7 +297,7 @@ fn run_digitalocean(
     } else {
         Some(
             login_listener::loopback_bind_addr(digitalocean::REDIRECT_URI)
-                .and_then(|addr| login_listener::capture_fragment_callback(&addr))
+                .and_then(|addr| login_listener::capture_callback(&addr))
                 .ok_or_else(|| {
                     CliError::Io(login_listener::port_in_use_message(
                         digitalocean::REDIRECT_URI,
@@ -311,18 +305,13 @@ fn run_digitalocean(
                 })?,
         )
     };
-    let raw = open_and_capture(
-        args,
-        approve_on,
-        &authorize_url,
+    super::browser_login::choose_and_present(args, approve_on, &authorize_url, None)?;
+    let tokens = block_on(super::browser_login::read_fragment(
         listener,
         digitalocean::REDIRECT_URI,
-        &state,
         "After approving DigitalOcean, copy the full callback URL (including the #fragment) and paste it here:",
-    )?;
-    let tokens =
-        digitalocean::parse_fragment_capture(&raw, &state, chrono::Utc::now().timestamp_millis())
-            .map_err(CliError::Io)?;
+        &state,
+    ))?;
     let oauth = OAuthCredential {
         access_token: tokens.access_token.clone().into(),
         refresh_token: tokens.refresh_token.into(),
@@ -347,28 +336,22 @@ fn run_digitalocean(
     })
 }
 
-fn open_and_capture(
+fn open_and_read_callback(
     args: &[String],
-    approve_on: super::browser_login::ApproveOn,
     authorize_url: &str,
     listener: Option<login_listener::CallbackListener>,
     redirect_uri: &str,
     expected_state: &str,
     paste_prompt: &str,
-) -> Result<String, CliError> {
+) -> Result<Callback, CliError> {
+    let approve_on = super::browser_login::ApproveOn::This;
     super::browser_login::choose_and_present(args, approve_on, authorize_url, None)?;
-    let captured = match listener {
-        Some(listener) => {
-            println!("Approve in a browser on this machine — if it can reach this listener, the login completes here automatically.");
-            listener.wait(redirect_uri, expected_state)
-        }
-        None => None,
-    };
-    if let Some(captured) = captured {
-        return Ok(captured);
-    }
-    super::browser_login::read_pasted_callback(paste_prompt)
-        .map_err(|e| CliError::Io(format!("reading callback: {e}")))
+    block_on(super::browser_login::read_callback(
+        listener,
+        redirect_uri,
+        paste_prompt,
+        expected_state,
+    ))
 }
 
 fn account_usage(error: String) -> CliError {

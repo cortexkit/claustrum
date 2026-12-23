@@ -3,8 +3,9 @@
 use std::io::{IsTerminal, Write};
 use std::process::{Command, Stdio};
 
-use credentials_core::oauth_login::Callback;
+use credentials_core::oauth_login::{Callback, LoginTokens};
 
+use super::login_listener::CallbackRefusal;
 use crate::{has_flag, login_listener, no_local_display, optional, CliError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,12 +459,6 @@ fn read_pasted_line() -> std::io::Result<Option<String>> {
     Ok((stdin.read_line(&mut line)? != 0).then_some(line))
 }
 
-pub(super) fn read_pasted_callback(prompt: &str) -> std::io::Result<String> {
-    let _hidden = HiddenPaste::begin()?;
-    println!("{prompt}");
-    read_pasted_line().map(Option::unwrap_or_default)
-}
-
 pub async fn read_callback(
     listener: Option<login_listener::CallbackListener>,
     redirect_uri: &str,
@@ -483,6 +478,50 @@ pub(super) async fn read_callback_with(
     expected_state: &str,
     print: impl Fn(&str),
 ) -> Result<Callback, CliError> {
+    let path = login_listener::callback_path(redirect_uri);
+    read_answer(
+        listener,
+        prompt,
+        async |listener: &tokio::net::TcpListener| {
+            login_listener::receive_code(listener, path, expected_state).await
+        },
+        |raw| login_listener::validated_callback(raw, expected_state),
+        print,
+    )
+    .await
+}
+
+/// As [`read_callback`], for a service that puts its tokens in the URL fragment.
+pub(super) async fn read_fragment(
+    listener: Option<login_listener::CallbackListener>,
+    redirect_uri: &str,
+    prompt: &str,
+    expected_state: &str,
+) -> Result<LoginTokens, CliError> {
+    let path = login_listener::callback_path(redirect_uri);
+    let now_ms = || chrono::Utc::now().timestamp_millis();
+    read_answer(
+        listener,
+        prompt,
+        async |listener: &tokio::net::TcpListener| {
+            login_listener::receive_fragment(listener, path, expected_state, now_ms()).await
+        },
+        |raw| login_listener::validated_fragment(raw, expected_state, now_ms()),
+        |line| println!("{line}"),
+    )
+    .await
+}
+
+/// Wait for the browser and for a paste at the same time. An answer that says no ends
+/// the sign-in; anything else that doesn't fit is explained, and the wait goes on.
+async fn read_answer<T>(
+    listener: Option<login_listener::CallbackListener>,
+    prompt: &str,
+    receive: impl AsyncFn(&tokio::net::TcpListener) -> Result<Option<T>, CallbackRefusal>,
+    accept: impl Fn(&str) -> Result<T, CallbackRefusal>,
+    print: impl Fn(&str),
+) -> Result<T, CliError> {
+    let declined = || CliError::Usage("You declined the sign-in. Nothing was saved.".into());
     let listener = listener
         .map(login_listener::CallbackListener::into_async)
         .transpose()
@@ -499,7 +538,6 @@ pub(super) async fn read_callback_with(
     let _hidden =
         HiddenPaste::begin().map_err(|e| CliError::Io(format!("hiding callback input: {e}")))?;
     print(&prompt);
-    let path = login_listener::callback_path(redirect_uri);
     let mut listening = listener.is_some();
     // Keep the browser future alive across rejected pastes. A bad line must not
     // cancel an HTTP callback that is still arriving in several TCP packets.
@@ -507,10 +545,13 @@ pub(super) async fn read_callback_with(
         let listener = listener?;
         tokio::time::timeout(login_listener::LISTEN_TIMEOUT, async {
             loop {
-                match login_listener::receive_code(&listener, path, expected_state).await {
-                    Ok(Some(callback)) => return callback,
+                match receive(&listener).await {
+                    Ok(Some(answer)) => return Ok(answer),
                     Ok(None) => (),
-                    Err(reason) => print(&format!("{reason}\n{prompt}")),
+                    Err(CallbackRefusal::Declined) => return Err(declined()),
+                    Err(CallbackRefusal::Unusable(reason)) => {
+                        print(&format!("{reason}\n{prompt}"));
+                    }
                 }
             }
         })
@@ -533,8 +574,8 @@ pub(super) async fn read_callback_with(
                 }
             },
             callback = &mut browser, if listening => {
-                if let Some(callback) = callback {
-                    return Ok(callback);
+                if let Some(answer) = callback {
+                    return answer;
                 }
                 listening = false;
                 if stdin_closed {
@@ -544,9 +585,10 @@ pub(super) async fn read_callback_with(
                 continue;
             }
         };
-        match login_listener::validated_callback(&raw, expected_state) {
-            Ok(callback) => return Ok(callback),
-            Err(reason) => print(reason),
+        match accept(&raw) {
+            Ok(answer) => return Ok(answer),
+            Err(CallbackRefusal::Declined) => return Err(declined()),
+            Err(CallbackRefusal::Unusable(reason)) => print(reason),
         }
         print(&prompt);
     }

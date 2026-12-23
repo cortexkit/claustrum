@@ -258,10 +258,17 @@ fn sign(store: &EncryptedStore) -> Value {
 }
 
 fn sign_with(store: &EncryptedStore, call: &SecretSshSign) -> Value {
+    sign_at(store, call, NOW).unwrap()
+}
+
+fn sign_at(
+    store: &EncryptedStore,
+    call: &SecretSshSign,
+    now: i64,
+) -> Result<Value, agent_secret::SecretError> {
     store
-        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &asking(), || NOW)
-        .unwrap()
-        .reply
+        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &call.scope, || now)
+        .map(|outcome| outcome.reply)
 }
 
 /// The key may sign as `alice` on 127.0.0.1 at ports 22 and 2222.
@@ -1085,13 +1092,17 @@ fn seed_secret(
 
 /// The released reply, or `None` while the use needs approval.
 fn use_sudo(store: &EncryptedStore) -> Option<Value> {
+    use_sudo_as(store, &sudo_call())
+}
+
+fn use_sudo_as(store: &EncryptedStore, call: &SecretUse) -> Option<Value> {
     let scope = asking();
     let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
         scope: &scope,
         agent_id: Some("agent-A"),
     };
     match store
-        .fleet_agent_use_for_card(SUDO_MACHINE, stamp, &scope, &sudo_call(), || NOW)
+        .fleet_agent_use_for_card(SUDO_MACHINE, stamp, &scope, call, || NOW)
         .unwrap()
     {
         crate::store::FleetAgentUse::Released(outcome) => Some(outcome.reply),
@@ -1845,4 +1856,53 @@ fn a_card_answer_from_a_device_120_seconds_behind_counts_and_121_seconds_does_no
             "secret.approve, {behind_ms} ms"
         );
     }
+}
+
+#[test]
+fn repeated_ssh_and_sudo_requests_share_one_card_and_another_use_gets_its_own() {
+    let (_root, store) = setup("fleet-ssh-repeat", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    let first = open_card(&store);
+    for _ in 0..9 {
+        assert_eq!(sign(&store), approval_required());
+    }
+    assert_eq!(open_card(&store), first);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 1);
+    // Another port, and then another command, is another review.
+    assert_eq!(
+        sign_with(&store, &ssh_call_to(2222, KEY_SEED)),
+        approval_required()
+    );
+    assert_eq!(open_cards(&store), 2);
+    let mut other = ssh_call();
+    other.local_use = LocalUse::from_value(&json!({"program":"ssh","use":"ssh_sign",
+        "target":{"user":"alice","host":"127.0.0.1","port":22},
+        "command":"ssh alice@127.0.0.1 reboot","workdir":"/home/alice"}))
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(sign_with(&store, &other), approval_required());
+    }
+    assert_eq!(open_cards(&store), 3);
+    // The same request from another Fonso's scope is its own review too.
+    let mut elsewhere = ssh_call();
+    elsewhere.scope.scope_ref = "H2".into();
+    elsewhere.agent_id = Some("agent-B".into());
+    assert_eq!(sign_with(&store, &elsewhere), approval_required());
+    assert_eq!(open_cards(&store), 4);
+
+    let (_root, store) = setup("fleet-sudo-repeat", SUDO_MACHINE);
+    seed_sudo(&store);
+    for _ in 0..10 {
+        assert_eq!(use_sudo(&store), None);
+    }
+    assert_eq!(open_cards(&store), 1);
+    let mut other = sudo_call();
+    other.target = UseTarget::LocalProgram(
+        LocalUse::from_value(&json!({"program":"sudo","use":"sudo_password",
+            "target":{"user":"root"},"command":"reboot","workdir":"/home/alice",
+            "purpose":"update packages","expects":"password prompt","undoable":"no"}))
+        .unwrap(),
+    );
+    assert_eq!(use_sudo_as(&store, &other), None);
+    assert_eq!(open_cards(&store), 2);
 }

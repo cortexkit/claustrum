@@ -80,6 +80,14 @@ impl CardSubject<'_> {
         }
     }
 
+    /// The local-program use as a grant for this subject stores it.
+    fn stored_local_use(&self, name: &str, local: &LocalUse) -> String {
+        match self {
+            Self::Secret(_) => local.members().to_string(),
+            Self::SshKey { fingerprint, .. } => ssh_local_use(local, name, fingerprint),
+        }
+    }
+
     /// The destination a local answer's grant is bound to: the secret's use fields, or the
     /// key's id, incarnation and fingerprint, which signing recomputes from the enrolled key.
     fn filing_destination(&self, name: &str) -> String {
@@ -174,7 +182,12 @@ pub(super) fn prepare(
             fleet
         ],
     )?;
-    if !local_program {
+    if let UseTarget::LocalProgram(local) = &call.target {
+        let reviewed = subject.stored_local_use(&call.name, local);
+        if answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)? {
+            return Ok(Ok(()));
+        }
+    } else {
         let prior: Option<(String, bool)> = tx.query_row(
             "SELECT request_id, asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
                                 AND asking_epoch=?8 AND coverage=?9

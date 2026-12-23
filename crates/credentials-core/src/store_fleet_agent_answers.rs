@@ -8,7 +8,7 @@
 //! `secret.use` files a fresh card.
 
 use crate::agent_secret::{
-    verify_approval_signature, ApprovalEnvelope, LocalUse, SecretError,
+    verify_approval_signature, ApprovalEnvelope, AskingScope, LocalUse, SecretError, SecretUse,
     RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
@@ -167,6 +167,54 @@ fn decline(tx: &Transaction<'_>, card: &Card) -> rusqlite::Result<()> {
         }
     }
     reject(tx, &card.request_id)
+}
+
+/// Whether an open card already asks for exactly this local-program use, `reviewed`, for the
+/// same agent and asking scope. Several different uses can wait side by side, so the stored
+/// statement of each open card is compared.
+pub(super) fn open_local_card(
+    tx: &Transaction<'_>,
+    computer: &str,
+    asking: &AskingScope,
+    call: &SecretUse,
+    incarnation: &str,
+    reviewed: &str,
+) -> rusqlite::Result<bool> {
+    let mut open = tx.prepare(
+        "SELECT request_id FROM secret_agent_cards
+          WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
+            AND incarnation = ?3 AND asking_owner = ?4 AND asking_ref = ?5 AND asking_kind = ?6
+            AND asking_epoch = ?7 AND coverage = ?8",
+    )?;
+    let ids = open
+        .query_map(
+            params![
+                computer,
+                call.name,
+                incarnation,
+                asking.owner,
+                asking.scope_ref,
+                asking.kind,
+                sql_i64(asking.epoch)?,
+                call.coverage
+            ],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let Some(card) = load(tx, &id)? else {
+            continue;
+        };
+        let Ok(statement) = serde_json::from_slice::<Value>(&card.statement) else {
+            continue;
+        };
+        if statement["agent_id"].as_str() == call.agent_id.as_deref()
+            && local_use(&card, &statement).flatten().as_deref() == Some(reviewed)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a head's declined request still holds back new cards.

@@ -5834,7 +5834,11 @@ whatever its path.
 In fleet mode, an eligible call with no live grant replies exactly
 `{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
 `expires_at_ms`. The vault files the card itself through `consent.request` as
-`reserved:claustrum`; callers never receive or file a fleet statement. A fleet call
+`reserved:claustrum`; callers never receive or file a fleet statement. Repeating a call
+while its card is open files no second card. For an SSH signature or `sudo`, that means the
+same use: the same program, target, command and working directory, and for SSH the same key.
+
+A fleet call
 whose stamp names no Fonso is refused `not_found` with reason `no_fonso`.
 
 **Why a use was `not_found`.** The vault that serves the secret adds `reason` beside

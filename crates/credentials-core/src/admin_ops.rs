@@ -4692,6 +4692,33 @@ mod tests {
     }
 
     #[test]
+    fn replacement_bytes_without_the_grant_check_stay_what_older_clients_send() {
+        let legacy = br#"{"op":"admin.store_with_identity_policy","v":1,"id":"apikey:x","record":{"schema_version":1,"kind":"api_key","source":"t","record_version":1,"expires_at_ms":null,"refresh_adapter":null,"oauth":null,"payload":[107]},"audit_op":"login","clear_identity":false}"#;
+        let mut op: AdminOpBody = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(op.to_bytes().unwrap(), legacy);
+        let AdminOpBody::StoreWithIdentityPolicy {
+            keep_granted_scopes,
+            ..
+        } = &mut op
+        else {
+            panic!("decoded as another op");
+        };
+        assert_eq!(*keep_granted_scopes, None);
+        *keep_granted_scopes = Some(true);
+        let mut asked: serde_json::Value = serde_json::from_slice(&op.to_bytes().unwrap()).unwrap();
+        let member = asked
+            .as_object_mut()
+            .unwrap()
+            .remove("keep_granted_scopes");
+        assert_eq!(member, Some(serde_json::json!(true)));
+        assert_eq!(
+            asked,
+            serde_json::from_slice::<serde_json::Value>(legacy).unwrap()
+        );
+        assert!(op.has_valid_schema_version());
+    }
+
+    #[test]
     fn op_discriminator_is_present_in_bytes() {
         let op = AdminOpBody::Invalidate {
             v: 1,

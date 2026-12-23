@@ -253,6 +253,7 @@ async fn slack_desktop_wire_samples_and_refresh() {
     );
     assert!(before_refresh.expires_at_ms.is_some());
 
+    rig.forget_sign_in_times();
     let connectors = call(&rig, "connectors.list", json!({})).await;
     let mut row = connectors["rows"]
         .as_array()

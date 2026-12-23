@@ -934,4 +934,83 @@ mod tests {
             }
         }
     }
+
+    /// An authorization server that doesn't accept the CortexKit client document gets a
+    /// client registered for this one sign-in. That registration must name every scope
+    /// that the sign-in then asks for.
+    #[tokio::test]
+    async fn generic_mcp_registers_the_client_for_the_added_scopes_too() {
+        let resource = Resource::parse("https://server.example.test/mcp".into()).unwrap();
+        let reply = |status, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let more = MoreAccess {
+            granted: Some(vec!["account:read".into(), "user:read".into()]),
+            added: vec!["workers:write".into()],
+        };
+        for (more, wanted) in [
+            (None, "user:read"),
+            (Some(&more), "account:read user:read workers:write"),
+        ] {
+            let http = FixtureTransport::new(vec![
+                reply(401, Value::Null),
+                reply(
+                    200,
+                    json!({"resource": resource.as_str(), "scopes_supported": ["user:read"],
+                           "authorization_servers": ["https://server.example.test"]}),
+                ),
+                reply(
+                    200,
+                    json!({"issuer": "https://server.example.test",
+                           "authorization_endpoint": "https://server.example.test/authorize",
+                           "token_endpoint": "https://server.example.test/token",
+                           "registration_endpoint": "https://server.example.test/register",
+                           "code_challenge_methods_supported": ["S256"]}),
+                ),
+                reply(201, json!({"client_id": "public-test-client"})),
+            ]);
+            let redirect = "http://127.0.0.1:54545/callback".to_owned();
+            let registration = prepare_generic(&resource, more, redirect, &http)
+                .await
+                .unwrap();
+            assert_eq!(registration.scope(), Some(wanted));
+            let sent: Value = serde_json::from_slice(&http.requests()[3].body).unwrap();
+            assert_eq!(sent["scope"], wanted);
+        }
+    }
+
+    #[test]
+    fn granted_scopes_are_the_request_only_when_the_reply_leaves_them_out() {
+        let registration = |scope: Option<&str>| Registration {
+            authorize_url: String::new(),
+            token_url: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            client_auth: ClientAuth::Public,
+            client_secret: None,
+            resource: String::new(),
+            scope: scope.map(str::to_owned),
+        };
+        let names = |names: &[&str]| Some(names.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let requested = registration(Some("write read write"));
+        assert_eq!(
+            requested.granted_scopes(&ReportedScope::Omitted),
+            names(&["read", "write"])
+        );
+        let less = ReportedScope::Named(vec!["read".into()]);
+        assert_eq!(requested.granted_scopes(&less), names(&["read"]));
+        assert_eq!(
+            requested.granted_scopes(&ReportedScope::Named(vec![])),
+            names(&[])
+        );
+        assert_eq!(requested.granted_scopes(&ReportedScope::Unreadable), None);
+        for nothing in [None, Some("")] {
+            let registration = registration(nothing);
+            assert_eq!(registration.granted_scopes(&ReportedScope::Omitted), None);
+            assert_eq!(registration.granted_scopes(&less), names(&["read"]));
+        }
+    }
 }

@@ -27,6 +27,9 @@
 //! - `last_github_app_permissions` (plaintext) — the most recent canonical GitHub App
 //!   installation grant. It is diagnostic metadata, not a token claim, and is only
 //!   updated after a successful GitHub App mint.
+//! - `mcp_granted_scopes` (plaintext) — a copy of the sealed grant of an MCP sign-in,
+//!   for a terminal without the master key.
+//! - `signed_in_at_ms` — when a person's OAuth sign-in was saved; NULL if unknown.
 //!
 //! ## Fail-closed, never-panic
 //!
@@ -1988,6 +1991,10 @@ impl<'a> AuthEventPrincipal<'a> {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_sign_in_tests.rs"]
+mod sign_in_tests;
 
 #[cfg(test)]
 #[path = "store_secret_permission_schema_tests.rs"]

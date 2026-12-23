@@ -7,7 +7,10 @@ use credentials_core::refresh_adapters::{fixture::FixtureTransport, registered_r
 use credentials_core::store::{GrantOperation, SelectorKind};
 use subc_protocol::peer::RouteBindPeer;
 
-use super::mcp_tests::{client_document_reply, document_discovery_replies, provider_reply};
+use super::mcp_tests::{
+    client_document_reply, document_discovery_replies, provider_reply, sign_in_replies,
+};
+use super::workspace_samples::Logs;
 use super::*;
 use crate::operator_op_tests::desktop_samples::sample;
 
@@ -305,6 +308,21 @@ fn assert_row(listings: &Value, scopes: Option<&[&str]>, signed_in: bool) -> Val
     connector.clone()
 }
 
+/// Watchers wake when these digests change.
+fn assert_digests(before: &Value, after: &Value, what: &str, changed: bool) {
+    for (listing, digest) in [
+        ("connectors.list", "version"),
+        ("credential.list_scoped", "view"),
+    ] {
+        assert!(before[listing][digest].is_string());
+        assert_eq!(
+            before[listing][digest] != after[listing][digest],
+            changed,
+            "{listing} after {what}"
+        );
+    }
+}
+
 async fn record_grants(cases: &mut serde_json::Map<String, Value>) {
     // The server names less, and something else, than was requested.
     let case = Case::new(vec![
@@ -350,6 +368,7 @@ async fn record_grants(cases: &mut serde_json::Map<String, Value>) {
     case.pin_signed_in(2);
     let without_new = case.listings().await;
     assert_row(&without_new, Some(&all), true);
+    assert_digests(&added, &without_new, "a new sign-in with the same scopes", true);
     sample["token_reply_scope"] = json!("account:read user:read workers:write");
     sample["listings_before"] = added;
     sample["listings_after"] = without_new.clone();
@@ -375,6 +394,7 @@ async fn record_grants(cases: &mut serde_json::Map<String, Value>) {
     case.refresh(None).await;
     let renewed = case.listings().await;
     assert_row(&renewed, Some(&all), true);
+    assert_digests(&without_new, &renewed, "a renewal", false);
     cases.insert(
         "refresh_without_scope".into(),
         json!({"listings_before": without_new, "listings_after": renewed}),
@@ -507,4 +527,135 @@ async fn mcp_more_access_samples_are_producer_generated_and_pinned() {
             ("cases.json", bytes.as_bytes()),
         ],
     );
+}
+
+/// The comparison uses the grant stored when the sign-in is saved, not the one from
+/// which the request was built.
+#[tokio::test]
+async fn mcp_more_access_keeps_a_scope_granted_while_the_browser_was_open() {
+    let case = Case::new(vec![
+        sign_in(Some("read")),
+        sign_in(Some("read workers:write")),
+    ])
+    .await;
+    case.capture(first(), Some(DISCOVERED), done()).await;
+    let started = call(&case.rig, "login.start", more(&["workers:write"])).await;
+    case.refresh(Some("read zones:read")).await;
+    let stored = case.stored();
+
+    let session = id(&started);
+    let mut watch = request(&case.rig, 41, "login.watch", json!({"session": session})).await;
+    watch_event(&mut watch, 41, json!({"event": "waiting"})).await;
+    let callback = format!("{CODE}#{}", browser_state(&started));
+    call(
+        &case.rig,
+        "login.complete",
+        json!({"session": session, "callback": callback}),
+    )
+    .await;
+    watch_event(&mut watch, 41, lost(&["zones:read"])).await;
+    watch_end(&mut watch, 41).await;
+    assert_eq!(case.stored(), stored);
+}
+
+#[tokio::test]
+async fn hosted_mcp_sign_in_serves_the_grant_and_not_the_request() {
+    const LINEAR: &str = "https://mcp.linear.app";
+    for (scope, served) in [
+        (Some("read"), json!(["read"])),
+        (None, json!(["read", "write"])),
+    ] {
+        let [metadata, registration, _] = sign_in_replies(LINEAR, "public-linear", REFRESH);
+        let http = FixtureTransport::new(vec![
+            Ok(metadata),
+            Ok(registration),
+            Ok(token_reply(scope)),
+        ]);
+        let rig = rig(TestHooks {
+            transport: Some(Arc::new(http)),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        let started = call(
+            &rig,
+            "login.start",
+            json!({"provider": "linear", "replace": false}),
+        )
+        .await;
+        assert!(started["url"].as_str().unwrap().contains("scope=read+write"));
+        let session = id(&started);
+        let mut watch = request(&rig, 41, "login.watch", json!({"session": session})).await;
+        watch_event(&mut watch, 41, json!({"event": "waiting"})).await;
+        let callback = format!("{CODE}#{}", browser_state(&started));
+        call(
+            &rig,
+            "login.complete",
+            json!({"session": session, "callback": callback}),
+        )
+        .await;
+        let done = json!({"event": "done", "id": "oauth:linear", "identity": {}, "notes": []});
+        watch_event(&mut watch, 41, done).await;
+        let listed = call(&rig, "connectors.list", json!({})).await;
+        let row = listed["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "oauth:linear")
+            .unwrap();
+        assert_eq!(row["scopes"], served);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mcp_scopes_reach_no_log_line_and_no_error_text() {
+    const ASKED: &str = "needle:asked";
+    const GRANTED: &str = "needle:granted";
+    let logs = Logs::default();
+    let _logs = tracing::subscriber::set_default(logs.clone());
+    tracing::callsite::rebuild_interest_cache();
+    tracing::info!("MCP scope log capture control");
+
+    let case = Case::new(vec![
+        sign_in(Some(GRANTED)),
+        sign_in(Some(ASKED)),
+        // A malformed member beside usable tokens.
+        sign_in(Some("needle:granted\n")),
+    ])
+    .await;
+    let mut create = more(&[ASKED]);
+    create["replace"] = json!(false);
+    for params in [more(&[ASKED, ASKED]), more(&["needle:\"quoted"]), create] {
+        let refusal = case.refuse(params, "invalid_params").await;
+        assert!(!refusal["reply"].to_string().contains("needle"));
+    }
+    case.capture(first(), Some(DISCOVERED), done()).await;
+    case.capture(
+        more(&[ASKED]),
+        Some("needle:asked needle:granted"),
+        lost(&[GRANTED]),
+    )
+    .await;
+    case.capture(
+        more(&[ASKED]),
+        Some("needle:asked needle:granted"),
+        lost(&[GRANTED]),
+    )
+    .await;
+    case.refresh(Some("needle:granted needle:asked")).await;
+    let error = StoreOpError::McpScopeNotGranted(vec![GRANTED.into()]);
+    let request = ReadRequest {
+        method: "login.start".into(),
+        params: more(&[ASKED]),
+    };
+    let audit = case.rig.store.read_audit(None).unwrap();
+    let captured = logs.0.lock().unwrap().join("\n");
+    assert!(captured.contains("MCP scope log capture control"));
+    for text in [
+        captured,
+        error.to_string(),
+        format!("{request:?}"),
+        format!("{audit:?}"),
+    ] {
+        assert!(!text.contains("needle"), "{text}");
+    }
 }

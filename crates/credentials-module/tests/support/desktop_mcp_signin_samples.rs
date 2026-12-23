@@ -165,6 +165,16 @@ async fn capture_connectors(rig: &Rig) -> [(String, Value); 2] {
         .execute("UPDATE credentials SET created_at_ms = 1755000000000", [])
         .unwrap();
 
+    // This set was published before the vault recorded grants and sign-in times. Turn
+    // the two sign-ins into records from then, so that the rows and their digest keep
+    // the published bytes.
+    rig.forget_sign_in_times();
+    for id in [DEFAULT_ID, EXPLICIT_ID] {
+        let mut record = rig.store.get(id).unwrap();
+        assert!(record.granted_scopes.take().is_some());
+        rig.store.replace_envelope_for_test(id, record);
+    }
+
     let mut watch = request(rig, 42, "connectors.watch", json!({})).await;
     let notice_frame = next_reply(&mut watch, "first connector notice").await;
     assert_eq!(notice_frame.header.ty, FrameType::StreamData);

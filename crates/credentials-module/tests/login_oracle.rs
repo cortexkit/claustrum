@@ -214,6 +214,113 @@ fn mcp_cli_refuses_a_changed_client_document_and_names_its_digest() {
         .contains(AUTHORIZE));
 }
 
+#[test]
+fn mcp_cli_scope_adds_to_the_recorded_grant_and_keeps_it_when_the_server_grants_less() {
+    const RESOURCE: &str = "https://server.example.test/team/mcp";
+    const ISSUER: &str = "https://issuer.example.test";
+    const AUTHORIZE: &str = "https://issuer.example.test/authorize";
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("mcp-cli-more-access", &inputs);
+    let case = |granted: &str| {
+        Case {
+            name: "more access".into(),
+            provider: "mcp".into(),
+            id: "oauth:mcp:server.example.test".into(),
+            device: false,
+            browser: None,
+            key: None,
+            account_id: None,
+            replies: vec![
+                json!({"method":"POST","url":RESOURCE,"status":401,"body":null}),
+                json!({"method":"GET","url":"https://server.example.test/.well-known/oauth-protected-resource/team/mcp","status":200,
+                       "body":{"resource":RESOURCE,"authorization_servers":[ISSUER],"scopes_supported":["user:read"]}}),
+                json!({"method":"GET","url":format!("{ISSUER}/.well-known/oauth-authorization-server"),"status":200,"body":{
+                    "issuer":ISSUER,"authorization_endpoint":AUTHORIZE,"token_endpoint":format!("{ISSUER}/token"),
+                    "registration_endpoint":format!("{ISSUER}/register"),"code_challenge_methods_supported":["S256"]}}),
+                json!({"method":"POST","url":format!("{ISSUER}/register"),"status":201,"body":{"client_id":"public-client"}}),
+                json!({"method":"POST","url":format!("{ISSUER}/token"),"status":200,"body":{
+                    "access_token":format!("inert access for {granted}"),"refresh_token":"inert-refresh","scope":granted}}),
+            ],
+        }
+    };
+    let run = |granted: &str, args: &[&str]| {
+        let mut command = vault.login_command(&case(granted), inputs.wall_ms);
+        command.args(["--resource", RESOURCE]).args(args);
+        let output = run_pasted_browser(command, AUTHORIZE, "fixture-code");
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (ok, stdout, stderr) = run("user:read account:read", &[]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("scope=user%3Aread&"), "{stdout}");
+
+    let more = ["--replace", "--scope", "workers:write", "--scope", "zones:read"];
+    let asked = "scope=account%3Aread+user%3Aread+workers%3Awrite+zones%3Aread&";
+    let (ok, stdout, stderr) = run("workers:write user:read", &more);
+    assert!(!ok);
+    assert!(stdout.contains(asked), "{stdout}");
+    assert!(
+        stdout.ends_with("missing from the new sign-in: account:read\n"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("scope_not_granted"), "{stderr}");
+    assert!(!stderr.contains("account:read"), "{stderr}");
+    let rows = |vault: &Vault| {
+        credentials_core::store::list_meta_read_only(&vault.data_dir().join("store.db")).unwrap()
+    };
+    let kept = rows(&vault);
+    assert_eq!(kept[0].1.record_version, 1);
+    assert_eq!(
+        kept[0].1.mcp_granted_scopes.as_deref().unwrap(),
+        ["account:read", "user:read"]
+    );
+
+    // One of the two added names is missing, which is not a loss.
+    let (ok, stdout, stderr) = run("workers:write user:read account:read", &more);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains(asked), "{stdout}");
+    assert_eq!(
+        rows(&vault)[0].1.mcp_granted_scopes.as_deref().unwrap(),
+        ["account:read", "user:read", "workers:write"]
+    );
+
+    // Refused before any prompt or request.
+    for (provider, args, text) in [
+        ("mcp", vec!["--scope", "zones:read"], "pass --replace"),
+        (
+            "mcp",
+            vec!["--replace", "--scope", "two names"],
+            "OAuth scope names",
+        ),
+        (
+            "notion",
+            vec!["--replace", "--scope", "zones:read"],
+            "--scope requires --provider",
+        ),
+        (
+            "mcp",
+            vec!["--replace", "--client-id", "own"],
+            "--client-secret-file require",
+        ),
+    ] {
+        let mut case = case("");
+        case.provider = provider.into();
+        let mut command = vault.login_command(&case, inputs.wall_ms);
+        if provider == "mcp" {
+            command.args(["--resource", RESOURCE]);
+        }
+        let output = command.args(&args).output().expect("run ck-auth login");
+        assert!(!output.status.success(), "{args:?}");
+        let text_seen = [output.stdout, output.stderr].concat();
+        let text_seen = String::from_utf8(text_seen).unwrap();
+        assert!(text_seen.contains(text), "{args:?}: {text_seen}");
+    }
+    assert_eq!(rows(&vault)[0].1.record_version, 2);
+}
+
 fn pin_own_client_samples(directory: &str, human: &[u8], success: &[u8], refusal: &[u8]) {
     use sha2::{Digest, Sha256};
 

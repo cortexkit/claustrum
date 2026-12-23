@@ -209,8 +209,8 @@ pub struct LoginTokens {
     /// this empty and identity comes from id_token claims instead).
     pub account: Option<ExchangeAccount>,
     pub organization: Option<ExchangeOrganization>,
-    /// What the reply said about the granted scopes. Read on the standard form wire;
-    /// only an MCP sign-in records it.
+    /// What the token reply said about the granted scopes. Read in the exchange that
+    /// follows RFC 6749, but only an MCP sign-in records it.
     pub scope: ReportedScope,
 }
 

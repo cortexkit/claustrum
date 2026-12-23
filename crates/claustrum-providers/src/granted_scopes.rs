@@ -150,3 +150,101 @@ pub fn for_mcp_record(record: &VaultRecord) -> Option<&[String]> {
     .then_some(record.granted_scopes.as_deref())
     .flatten()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// `count` different names of `len` bytes each.
+    fn many(count: usize, len: usize) -> Vec<String> {
+        (0..count).map(|n| format!("{n:0>len$}")).collect()
+    }
+
+    #[test]
+    fn requested_scopes_accept_512_names_and_16_kib_and_refuse_one_more() {
+        assert!(!valid_request(&[]));
+        assert!(valid_request(&many(1, 4)));
+        assert!(valid_request(&many(512, 4)));
+        assert!(!valid_request(&many(513, 4)));
+        assert!(valid_request(&many(512, 32)));
+        let mut long = many(512, 32);
+        long[0].push('x');
+        assert!(!valid_request(&long));
+    }
+
+    #[test]
+    fn requested_scopes_are_scope_tokens_without_repetition() {
+        assert!(valid_request(&owned(&["!", "#", "[", "]", "~", "a:b/c?d=e,f"])));
+        for bad in ["", " ", "a b", "a\tb", "a\"b", "a\\b", "a\u{7f}", "é"] {
+            assert!(!valid_request(&owned(&["ok", bad])), "{bad:?}");
+        }
+        assert!(!valid_request(&owned(&["same", "other", "same"])));
+        assert!(valid_request(&owned(&["same", "Same"])));
+    }
+
+    #[test]
+    fn granted_scopes_accept_1024_names_and_32_kib_and_refuse_one_more() {
+        let grant = |names: Vec<String>| parse_grant(&names.join(" ")).map(|names| names.len());
+        assert_eq!(grant(many(1024, 4)), Some(1024));
+        assert_eq!(grant(many(1025, 4)), None);
+        assert_eq!(grant(many(1024, 32)), Some(1024));
+        let mut long = many(1024, 32);
+        long[0].push('x');
+        assert_eq!(grant(long), None);
+        // A repeated name counts once.
+        assert_eq!(grant([many(1024, 4), many(1024, 4)].concat()), Some(1024));
+    }
+
+    #[test]
+    fn reported_scope_reads_every_reply_without_failing_or_printing_names() {
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            scope: ReportedScope,
+        }
+        for (raw, expected) in [
+            ("{}", ReportedScope::Omitted),
+            (r#"{"scope":null}"#, ReportedScope::Omitted),
+            (r#"{"scope":""}"#, ReportedScope::Named(vec![])),
+            (
+                r#"{"scope":" write read  write "}"#,
+                ReportedScope::Named(owned(&["read", "write"])),
+            ),
+            (r#"{"scope":["read"]}"#, ReportedScope::Unreadable),
+            (r#"{"scope":7}"#, ReportedScope::Unreadable),
+            (r#"{"scope":"read\nwrite"}"#, ReportedScope::Unreadable),
+        ] {
+            let body: Body = serde_json::from_str(raw).unwrap();
+            assert!(body.scope == expected, "{raw}: {:?}", body.scope);
+            assert!(!format!("{:?}", body.scope).contains("write"));
+        }
+    }
+
+    #[test]
+    fn more_access_requests_the_whole_recorded_grant() {
+        let more = |granted: Option<&[&str]>| MoreAccess {
+            granted: granted.map(owned),
+            added: owned(&["new", "b"]),
+        };
+        // The recorded grant replaces the discovered scope, which may name less or more.
+        assert_eq!(more(Some(&["z", "b"])).request(Some("found")), "b new z");
+        assert_eq!(more(Some(&[])).request(Some("found")), "b new");
+        assert_eq!(more(None).request(Some("found also")), "also b found new");
+        assert_eq!(more(None).request(None), "b new");
+    }
+
+    #[test]
+    fn missing_names_are_the_required_ones_that_were_not_granted() {
+        let (required, granted) = (owned(&["write", "read", "mail"]), owned(&["e-mail"]));
+        let lost = missing(&required, &granted, |scope| match scope {
+            "e-mail" => "mail",
+            scope => scope,
+        });
+        assert_eq!(lost, ["read", "write"]);
+        assert!(missing(&[], &[], |scope| scope).is_empty());
+    }
+}

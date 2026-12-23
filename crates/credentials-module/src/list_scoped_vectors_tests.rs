@@ -1086,6 +1086,9 @@ async fn chatgpt_person_identity_v1_samples() {
     const INCARNATION: &str = "10000000000000000000000000000001";
     const SECOND_INCARNATION: &str = "20000000000000000000000000000002";
     const READER: &str = "chatgpt-person-reader";
+    // This set was published before rows carried `signed_in_at_ms`. An import stores the
+    // same record without that time, which keeps the rows and their digests.
+    let without_sign_in_time = AuditCtx::admin(AuditOp::Import);
 
     let mut rig = Rig::new();
     rig.store.create(ID, &chatgpt_person_record(None)).unwrap();
@@ -1115,7 +1118,7 @@ async fn chatgpt_person_identity_v1_samples() {
         .overwrite_unconditional_audited(
             ID,
             &chatgpt_person_record(Some(PERSON)),
-            AuditCtx::admin(AuditOp::Login),
+            without_sign_in_time,
         )
         .unwrap();
     let established_watch = chatgpt_watch_sample("established_watch_scoped", rig.next().await, 2);
@@ -1159,7 +1162,7 @@ async fn chatgpt_person_identity_v1_samples() {
         .overwrite_unconditional_audited(
             ID,
             &chatgpt_person_record(Some(RELOGIN_PERSON)),
-            AuditCtx::admin(AuditOp::Login),
+            without_sign_in_time,
         )
         .unwrap();
     let relogin_watch = chatgpt_watch_sample("relogin_watch_scoped", rig.next().await, 4);

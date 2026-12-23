@@ -264,6 +264,7 @@ async fn workspace_scoped_identity_samples() {
     }
     rig.bind(EPOCH, reserved(reader), None, None).await;
     let params = json!({});
+    rig.forget_sign_in_times();
     let frame = raw_reply(&rig, "credential.list_scoped", params.clone()).await;
     assert_eq!(frame.header.ty, FrameType::Response);
     let reply = sample(&frame);
@@ -407,6 +408,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
             == REFRESH
     );
 
+    rig.forget_sign_in_times();
     let connectors = call(&rig, "connectors.list", json!({})).await;
     let mut connector = connectors["rows"]
         .as_array()

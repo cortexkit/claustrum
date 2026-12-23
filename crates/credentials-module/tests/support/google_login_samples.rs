@@ -370,6 +370,7 @@ async fn second_account_flow() -> Value {
             )
             .unwrap();
     }
+    rig.forget_sign_in_times();
     let listing = sample(&raw_reply(&rig, "connectors.list", json!({})).await);
     let rows = listing["body"]["result"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{listing}");

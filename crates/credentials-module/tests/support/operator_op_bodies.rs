@@ -164,7 +164,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("secret_multi_host_set", json!({"enabled":true})),
         ("secret_basic_auth_set", json!({"enabled":true})),
         ("secret_local_programs_set", json!({"enabled":true})),
-        ("secret_dev_desktop_approvals_set", json!({"enabled":true})),
         ("secret_desktop_confirm_set", json!({"enabled":true})),
         ("secret_delete", json!({"name":"fixture"})),
         ("module_secret_list", json!({})),

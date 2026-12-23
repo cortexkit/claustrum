@@ -370,9 +370,8 @@ impl EncryptedStore {
             && (fleet_signature.is_some()
                 || matches!(authority, super::desktop::ApprovalAuthority::Paired { .. }));
         // An exact resend answers with the first reply: its requests are consumed,
-        // so re-running the items would hide grants that already exist. The phone
-        // signature, or the separately gated development admission, was checked
-        // before consulting replies. A fleet device's envelope is only parsed so far;
+        // so re-running the items would hide grants that already exist. A paired
+        // device's signature was checked before consulting replies. A fleet device's envelope is only parsed so far;
         // its resend still reads back only a reply committed for the same envelope bytes
         // and the same authenticated route, before any mode check, so an outcome
         // committed before the switch stays readable. Replies retain the route's

@@ -2,7 +2,10 @@ use super::*;
 use crate::gh_manifest::MANIFEST_BINDING_ENVELOPE_V1_TAG;
 use crate::record::{CredentialKind, VaultRecord};
 use crate::store::GH_MANIFEST_ROOT_KEY_ID;
-use crate::store::{taxonomy_tests, GhManifestProposalInput, PhoneOperation};
+use crate::store::{
+    taxonomy_tests, DesktopApproval, DesktopApprovalCheck, DesktopApprovalOp,
+    GhManifestProposalInput, PhoneOperation,
+};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use ring::signature::KeyPair as _;
 use std::collections::BTreeMap;
@@ -10,6 +13,8 @@ use std::collections::BTreeMap;
 const NOW: i64 = 1_794_355_300_123;
 const FP: &str = "11111111111111111111111111111111";
 const MEMBER: &str = "fed-computer:22222222222222222222222222222222";
+/// The fingerprint in [`MEMBER`], which this computer's confirmed desktop names.
+const COMPUTER_FINGERPRINT: &str = "22222222222222222222222222222222";
 const V28: &[u8] = include_bytes!("../tests/fixtures/gh-manifest-v28.json");
 const SEED: u8 = 197;
 
@@ -148,15 +153,41 @@ fn approve(e: &ManifestBindingEnvelope) -> PhoneOperation {
     signed_bytes(e.canonical_bytes().unwrap(), &signer())
 }
 
-#[test]
-fn desktop_dev_manifest_approval_uses_shared_commitments_and_emits_vector() {
-    let (_root, store, _) = ready("desktop-dev-manifest");
+fn enable_desktop_confirm(store: &EncryptedStore) {
     store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
+}
+
+fn check_desktop(
+    store: &EncryptedStore,
+    envelope: &ManifestBindingEnvelope,
+    now: i64,
+) -> Result<DesktopApprovalCheck, SecretError> {
+    store.check_desktop_approval(
+        DesktopApprovalOp::Manifest,
+        envelope.canonical_bytes().unwrap(),
+        None,
+        now,
+    )
+}
+
+/// The checked approval that "Verify it's you" asks the person about.
+fn confirmable(
+    store: &EncryptedStore,
+    envelope: &ManifestBindingEnvelope,
+    now: i64,
+) -> DesktopApproval {
+    match check_desktop(store, envelope, now).unwrap() {
+        DesktopApprovalCheck::Confirm(checked) => checked,
+        DesktopApprovalCheck::Reply(reply) => panic!("expected a confirmation, got {reply}"),
+    }
+}
+
+#[test]
+fn confirmed_desktop_manifest_approval_uses_shared_commitments() {
+    let (_root, store, _) = ready("desktop-manifest");
+    enable_desktop_confirm(&store);
     let mut p = propose(&store, "Octo/New", NOW);
     let old_id = p.proposal_id.clone();
     p.proposal_id = "01HF7YAT000000000000000004".into();
@@ -167,20 +198,19 @@ fn desktop_dev_manifest_approval_uses_shared_commitments_and_emits_vector() {
     store.with_raw_conn(|conn| conn.execute("UPDATE gh_manifest_proposals SET proposal_id=?2,statement_bytes=?3,statement_sha256=?4 WHERE proposal_id=?1",
         params![old_id,p.proposal_id,p.statement_bytes,p.statement_sha256])).unwrap();
     let mut e = envelope(&p, NOW + 10);
-    e.device_fingerprint = "00000000000000000000000000000000".into();
-    let bytes = e.canonical_bytes().unwrap();
+    e.device_fingerprint = COMPUTER_FINGERPRINT.into();
     let before = snapshot(&store);
-    let mut wrong = e.clone();
-    wrong.device_fingerprint = FP.into();
-    assert_eq!(
-        store.secret_dev_desktop_approval(&wrong.canonical_bytes().unwrap(), None, true, || NOW
-            + 10),
-        Err(SecretError::ApprovalInvalid)
-    );
+    for fingerprint in [FP, "00000000000000000000000000000000"] {
+        let mut wrong = e.clone();
+        wrong.device_fingerprint = fingerprint.into();
+        assert!(matches!(
+            check_desktop(&store, &wrong, NOW + 10),
+            Err(SecretError::ApprovalInvalid)
+        ));
+    }
+    let checked = confirmable(&store, &e, NOW + 10);
     assert_eq!(snapshot(&store), before);
-    let reply = store
-        .secret_dev_desktop_approval(&bytes, None, true, || NOW + 10)
-        .unwrap();
+    let reply = store.commit_desktop_approval(checked, || NOW + 10).unwrap();
     assert_eq!(
         reply,
         json!({"status":"approved","proposal_id":p.proposal_id,"version":29,"manifest_sha256":p.manifest_sha256})
@@ -192,18 +222,21 @@ fn desktop_dev_manifest_approval_uses_shared_commitments_and_emits_vector() {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(actor, "desktop-development");
+            assert_eq!(actor, format!("desktop_confirmed:{MEMBER}"));
             Ok(())
         })
         .unwrap();
-    crate::test_support::desktop_dev_vector(
-        "manifest.json",
-        &json!({
-            "now_ms":NOW + 10,"statement_b64url":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&p.statement_bytes),"envelope":e,
-            "request":{"method":"manifest.approve","params":{"envelope_b64url":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes)}},
-            "reply":reply,"audit_actor":"desktop-development"
-        }),
+    // The published sample was approved without a device key, but the vault still builds the
+    // same statement and gives the same reply for the same proposal.
+    let sample: Value = serde_json::from_slice(include_bytes!(
+        "../tests/vectors/desktop-dev-approval-vectors-v1/manifest.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        sample["statement_b64url"],
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&p.statement_bytes)
     );
+    assert_eq!(sample["reply"], reply);
 }
 
 fn snapshot(store: &EncryptedStore) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
@@ -447,16 +480,11 @@ fn gh_manifest_approval_expiry_checks_now_and_issue_time_at_the_exact_boundary()
 #[test]
 fn desktop_manifest_approval_samples_expiry_with_the_writer_held() {
     let (root, store, _) = ready("desktop-approval-expiry");
-    store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
+    enable_desktop_confirm(&store);
     let proposal = propose(&store, "Octo/New", NOW);
     let mut e = envelope(&proposal, proposal.expires_at_ms - 1);
-    e.device_fingerprint =
-        crate::store::store_agent_secrets::desktop::DEV_DESKTOP_FINGERPRINT.into();
+    e.device_fingerprint = COMPUTER_FINGERPRINT.into();
+    let checked = confirmable(&store, &e, proposal.expires_at_ms - 1);
     let before = snapshot(&store);
     let mut probe = rusqlite::Connection::open(root.join("store.db")).unwrap();
     probe.busy_timeout(std::time::Duration::ZERO).unwrap();
@@ -472,7 +500,7 @@ fn desktop_manifest_approval_samples_expiry_with_the_writer_held() {
         Err(error) => panic!("writer probe: {error}"),
     };
     assert_eq!(
-        store.secret_dev_desktop_approval(&e.canonical_bytes().unwrap(), None, true, clock),
+        store.commit_desktop_approval(checked, clock),
         Err(SecretError::Expired)
     );
     assert_eq!(snapshot(&store), before);

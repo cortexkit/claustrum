@@ -24,12 +24,8 @@ fn set_setting(store: &EncryptedStore, name: &str, value: &str) {
         .unwrap();
 }
 
-fn enable_dev(store: &EncryptedStore) {
-    set_setting(
-        store,
-        store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING,
-        "true",
-    );
+fn enable_desktop_confirm(store: &EncryptedStore) {
+    set_setting(store, store_agent_secrets::DESKTOP_CONFIRM_SETTING, "true");
 }
 
 fn grant(selector: &str) -> AdminOpBody {
@@ -120,7 +116,7 @@ fn assert_replay(store: &EncryptedStore, op: &AdminOpBody, now: i64, expected: V
 #[test]
 fn access_feed_is_needed_for_live_requests_and_unclosed_cards() {
     let (_root, store) = rig("card-feed-needed", 9);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     assert!(!store.access_feed_needed(|| NOW).unwrap());
 
     let filing = request(&store, KEY, &grant("test-key"), NOW);
@@ -149,7 +145,7 @@ fn access_feed_is_needed_for_live_requests_and_unclosed_cards() {
 fn filing_rechecks_liveness_and_role_including_both_remote_roles() {
     for (role_setting, self_member) in [("self", None), (HOME, Some(MEMBER)), (HOME, None)] {
         let (_root, store) = rig("card-filing-role", 9);
-        enable_dev(&store);
+        enable_desktop_confirm(&store);
         let filing = request(&store, KEY, &grant("test-key"), NOW);
         let id = &filing.request_id;
         let candidates = store.access_filing_candidates(|| NOW).unwrap();
@@ -180,7 +176,7 @@ fn filing_rechecks_liveness_and_role_including_both_remote_roles() {
     }
 
     let (_root, store) = rig("card-filing-expiry", 10);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let filing = request(&store, KEY, &grant("test-key"), NOW);
     let id = &filing.request_id;
     assert!(store
@@ -196,7 +192,7 @@ fn filing_rechecks_liveness_and_role_including_both_remote_roles() {
 #[test]
 fn a_failed_role_resolution_leaves_filing_and_feed_unrecorded() {
     let (_root, store) = rig("card-role-fault", 11);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let filing = request(&store, KEY, &grant("test-key"), NOW);
     let id = &filing.request_id;
     // A blob in the text-valued role setting makes the SQLite read fail.
@@ -235,7 +231,7 @@ fn a_failed_role_resolution_leaves_filing_and_feed_unrecorded() {
 fn an_answer_and_a_refile_can_complete_in_either_order() {
     for feed_first in [false, true] {
         let (_root, store) = rig("card-racing-replies", 12);
-        enable_dev(&store);
+        enable_desktop_confirm(&store);
         let filing = request(&store, KEY, &grant("test-key"), NOW);
         let id = &filing.request_id;
         let bytes = statement(&filing);
@@ -279,7 +275,7 @@ fn an_answer_and_a_refile_can_complete_in_either_order() {
 #[test]
 fn a_decline_on_an_extra_card_ends_the_request_and_withdrawals_close_only_their_ids() {
     let (_root, store) = rig("card-id-scoped-withdraw", 13);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let filing = request(&store, KEY, &grant("test-key"), NOW);
     let id = &filing.request_id;
     store.record_access_filing(id, "card-B", || NOW).unwrap();
@@ -317,7 +313,7 @@ fn a_decline_on_an_extra_card_ends_the_request_and_withdrawals_close_only_their_
 fn sweep_queues_live_open_cards_on_both_remote_roles_without_ending_the_requests() {
     for member in [None, Some(MEMBER)] {
         let (_root, store) = rig("card-remote-sweep", 14);
-        enable_dev(&store);
+        enable_desktop_confirm(&store);
         let filing = request(&store, KEY, &grant("test-key"), NOW);
         let id = &filing.request_id;
         store.record_access_filing(id, "card-A", || NOW).unwrap();
@@ -333,7 +329,7 @@ fn sweep_queues_live_open_cards_on_both_remote_roles_without_ending_the_requests
 #[test]
 fn feed_matches_digest_then_tombstones_by_id_and_skips_non_live_decisions() {
     let (_root, store) = rig("card-feed-matching", 15);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let live = request(&store, KEY, &grant("test-live"), NOW + 1);
     let expired = request(&store, OTHER_KEY, &grant("test-expired"), NOW);
     store
@@ -414,7 +410,7 @@ fn feed_matches_digest_then_tombstones_by_id_and_skips_non_live_decisions() {
 #[test]
 fn a_failed_page_cursor_write_rolls_back_outcomes_then_the_same_page_can_commit() {
     let (_root, store) = rig("card-feed-atomic", 16);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let first = request(&store, KEY, &grant("test-first"), NOW);
     let second = request(&store, OTHER_KEY, &grant("test-second"), NOW);
     let a = statement(&first);
@@ -527,7 +523,7 @@ fn enrollment_expiry(store: &EncryptedStore, request_id: &str) -> Option<i64> {
 #[test]
 fn sweep_expires_open_and_unfiled_requests_without_shortening_the_enrollment_hold() {
     let (_root, store) = rig("card-expiry-sweep", 17);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let (enrollment_id, enrollment_op) = enrollment_request(&store);
     let unfiled = request(&store, KEY, &enrollment_op, NOW);
     let open = request(&store, OTHER_KEY, &grant("test-key"), NOW);
@@ -564,7 +560,7 @@ fn sweep_expires_open_and_unfiled_requests_without_shortening_the_enrollment_hol
 #[test]
 fn terminal_access_requests_and_extra_cards_are_pruned_at_twenty_four_hours() {
     let (_root, store) = rig("card-retention", 18);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let (enrollment_id, op) = enrollment_request(&store);
     let filing = request(&store, KEY, &op, NOW + 1);
     let bytes = statement(&filing);

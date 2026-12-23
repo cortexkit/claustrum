@@ -741,11 +741,21 @@ fn a_device_repaired_after_filing_is_pairing_revoked_for_good() {
     );
     assert!(!card_active(&store, &second));
     // The request is not settled by any later answer, even the trusted Desktop's.
-    enable_dev_desktop(&store);
-    assert_eq!(
-        dev_desktop(&store, &[&second], "once"),
-        refused(&[&second], "approval_invalid")
-    );
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let answer = store
+        .check_desktop_approval(
+            DesktopApprovalOp::Secret,
+            envelope(vec![item(&second)], "once", MACHINE),
+            Some("desktop-card".into()),
+            NOW,
+        )
+        .unwrap();
+    let DesktopApprovalCheck::Reply(reply) = answer else {
+        panic!("a settled request must not ask for confirmation");
+    };
+    assert_eq!(reply, refused(&[&second], "approval_invalid"));
     assert_eq!(grants(&store), 0);
 }
 
@@ -905,27 +915,6 @@ fn secret_deletes_and_grant_removals_run_on_a_non_home_vault_only_after_the_swit
         store.secret_desktop_delete_request("key", || NOW),
         Err(SecretError::NotFound)
     );
-}
-
-fn enable_dev_desktop(store: &EncryptedStore) {
-    store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
-        .unwrap();
-}
-
-fn dev_desktop(store: &EncryptedStore, requests: &[&Value], duration: &str) -> Value {
-    let items = requests.iter().map(|request| item(request)).collect();
-    let bytes = envelope(
-        items,
-        duration,
-        crate::store::store_agent_secrets::desktop::DEV_DESKTOP_FINGERPRINT,
-    );
-    store
-        .secret_dev_desktop_approval(&bytes, Some("desktop-card"), false, || NOW)
-        .unwrap()
 }
 
 #[test]

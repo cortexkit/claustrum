@@ -141,10 +141,7 @@ async fn the_plugins_list_shows_a_pending_request_and_no_secret() {
         .propose_enrollment("plugin-b", &enrollment_secret_hash(&secret).unwrap())
         .unwrap();
     rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
     let op = json!({"op":"admin.enroll_approve","v":credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
         "request_id":pending.request_id,"final_name":"plugin-b"});

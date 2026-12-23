@@ -64,6 +64,9 @@ pub enum AuditOp {
     SecretMultiHostSet,
     SecretBasicAuthSet,
     SecretLocalProgramsSet,
+    /// Earlier versions wrote this when the operator allowed or refused desktop approvals
+    /// sent without a device key. Nothing writes it now; it stays here because stored rows
+    /// carry the name and the runbook has to explain it.
     SecretDevDesktopApprovalsSet,
     SecretDesktopConfirmSet,
     SshKeyAgentAllow,
@@ -212,7 +215,7 @@ pub enum AuditOp {
     GrantRevoke,
     /// The desktop requested an enrollment or grant approval.
     AccessRequest,
-    /// A phone or the development desktop approved an enrollment or grant request.
+    /// A paired device or the confirmed desktop approved an enrollment or grant request.
     AccessApproval,
     /// A module's last-seen declaration changed; payload_hash is SHA-256 of grants_json.
     DeclarationSeen,
@@ -1315,6 +1318,11 @@ mod vocabulary_documentation_tests {
         ] {
             assert_documented(section, "audit_log.op", value(op));
         }
+        assert_documented(
+            section,
+            "audit_log.op",
+            value(AuditOp::SecretDevDesktopApprovalsSet),
+        );
         assert_documented(section, "audit_log.op", value(AuditOp::SecretLocalRelease));
         assert_documented(section, "audit_log.op", value(AuditOp::SecretSshSign));
         assert_documented(section, "audit_log.op", value(AuditOp::Import));

@@ -1,6 +1,6 @@
 pub mod backup_account_file;
 pub mod backup_recover;
-pub mod dev_desktop_cli;
+pub mod desktop_confirm_cli;
 pub mod federation_cli;
 pub mod github_bindings_cli;
 pub mod import_detect;

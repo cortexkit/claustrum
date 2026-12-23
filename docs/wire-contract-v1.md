@@ -4380,9 +4380,8 @@ The paired-device operations include `secret.phone_keys_register`, `secret.depos
 `secret.deposit` and `key.deposit` remain phone-only; an app route gets NF on those
 two writes, even with both keys registered. `secret.deposit_keys` is a shared read.
 `policy.approve_action` follows the same routing matrix,
-but also requires the exact `production` build mark on a phone route and admits a
-trusted desktop on the development path only while its switch is on (see
-[Approve a broker action](#approve-a-broker-action)).
+but also requires the exact `production` build mark on a phone route, and the trusted
+desktop gets NF (see [Approve a broker action](#approve-a-broker-action)).
 For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
 `access.approve`, `policy.approve_action` and `connect.describe`, a non-approver route
 without the trusted desktop stamp gets the operator-carrier refusal (OCR) instead
@@ -4870,14 +4869,14 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
   copies it to the others;
 - the trusted desktop's `secret.list`;
 - plugin access: `access.approve` on paired approver routes, on the confirmed desktop
-  (single envelopes and batch `access` items) and on the development route, and the
+  (single envelopes and batch `access` items), and the
   access request cards behind it (`operator.request` files them, keeps them open and
   resends them on this vault);
 - deletes and grant removals: the `secret.delete` statement and commit (phone and
   desktop) and `secret.revoke_grant`.
 
 On a remote-role vault the other operations still refuse with the role refusal in fleet
-mode: `secret.approve` (phone, confirmed desktop and development route),
+mode: `secret.approve` (phone and confirmed desktop),
 `manifest.approve`, `policy.approve_action` (as `approval_invalid`),
 `recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
 the same transaction as its work. A vault still in forwarded mode answers exactly as the
@@ -4915,16 +4914,15 @@ Phone reply `{home, home_member_id}` per the role table above:
 ```
 
 Only the trusted desktop reply adds `desktop_approval`, an object with `mode` and
-`device_fingerprint`. The two switches and the vault's own federation member ID are
-read from one snapshot:
+`device_fingerprint`. The confirmation switch and the vault's own federation member ID
+are read from one snapshot:
 
 | `mode` | When reported | `device_fingerprint` |
 | --- | --- | --- |
 | `confirm` | `secret.desktop_confirm` is on and the vault has a usable self member | The 32 hex characters after `fed-computer:` in `federation.self_member` |
-| `development` | `secret.desktop_confirm` is off and `secret.dev_desktop_approvals` is on | `00000000000000000000000000000000` |
-| `off` | Both switches are off, or `secret.desktop_confirm` is on without a usable self member | `null` |
+| `off` | `secret.desktop_confirm` is off, or on without a usable self member | `null` |
 
-The all-zero fingerprint is reserved for development and cannot identify a confirmed
+The all-zero fingerprint is reserved and cannot identify a confirmed
 desktop. The reported mode describes the queried vault even when `home` is `false`;
 an approval sent there on an enabled path still gets `secret_home_elsewhere`, unless
 the vault is in fleet mode and the approval is one that fleet mode serves (see above).
@@ -5627,7 +5625,7 @@ issued or stored: the person chooses a version first. This holds on every route 
 asks for the statement, the phone's and the trusted desktop's alike.
 
 The trusted desktop route may request this same statement without pairing or phone keys.
-Step 1 does not delete the secret and is available even when development approvals are off.
+Step 1 does not delete the secret and is available even when desktop confirmation is off.
 Other direct routes get the uniform `not_found`.
 
 <!-- golden:delete.request.name -->
@@ -5672,12 +5670,11 @@ the secret's incarnation changed.
 A phone that reads only v1 refuses the unknown tag and fields before signing,
 so it cannot delete a synced secret until it is updated.
 
-On the trusted desktop without confirmation, the [development form](#development-desktop-approvals) is:
-`{envelope_b64url}` with the same canonical delete envelope and the all-zero device
-fingerprint. The same statement, timing and replay checks apply, except for signature
-verification. An identical resend gets the original reply for as long as the
-[phone's would](#secretapprove). A signed commit or a commit with the development setting off gets the uniform
-`not_found` on this path. Unstamped direct routes get the desktop carrier refusal.
+On the trusted desktop, step 2 is a [desktop-confirmed answer](#desktop-confirmed-answers):
+`{envelope_b64url}` with the same canonical delete envelope, naming this computer. The
+same statement, timing and replay checks apply, and the person's confirmation takes the
+place of the signature. With `secret.desktop_confirm` off, the commit gets the uniform
+`not_found`. Unstamped direct routes get the desktop carrier refusal.
 
 <!-- golden:delete.request.signed -->
 ```json
@@ -9175,17 +9172,14 @@ or its audit row.
 `policy.approve_action` is a Mutate operation. It admits an authenticated
 `fed-phone:` route marked `peer_build: "production"` or an authenticated
 `fed-app:` route with current approval-key proof on a Single or Home vault.
-The trusted desktop, while its development approval switch is on, may also
-approve on a vault that has completed the secrets switch to fleet mode.
-A caller without one of these carriers gets the desktop carrier refusal
-(§ 20). A paired approver must have a current pairing and a registered
+The trusted desktop gets the uniform `not_found`. Any other caller gets the desktop
+carrier refusal (§ 20). A paired approver must have a current pairing and a registered
 approval key for that pairing.
 
 The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
 values are strict and unpadded. If present, `card_ref` is 1–64 ASCII graphic bytes;
-the vault validates it but does not use or store it. On the development route the
-signature member must be absent (even `null` is refused), and the device
-fingerprint is 32 zeroes. A malformed body returns transport `invalid_params`.
+the vault validates it but does not use or store it. A malformed body returns
+transport `invalid_params`.
 
 The decoded envelope is exact RFC 8785 JSON, with only these members:
 `{v, request_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
@@ -11852,8 +11846,9 @@ unchanged by this section.
 `operator.request` and `operator.request_status` use the desktop admission gate
 of § 20. `operator.op` still refuses `admin.enroll_approve` and
 `admin.grant_create_v2` with `operator_op_not_allowed`: the desktop widens access
-only through a signed approval. `access.approve` is served on paired approver routes and
-on the development route (below).
+only through an approval that a paired device signed or the person confirmed.
+`access.approve` is served on paired approver routes and on the confirmed desktop route
+(below).
 
 The management manifest declares `operator.request` and `access.approve` as
 `Mutate`, and `operator.request_status`, `enrollment.list` (§ 16a) and
@@ -12017,7 +12012,7 @@ a valid card must be drawable:
 
 ### The envelope: `ck-vault-access-envelope/v1`
 
-The app signs the canonical bytes of:
+A paired app signs these canonical bytes; the confirmed desktop sends them unsigned:
 
 | Field | Value |
 |---|---|
@@ -12025,7 +12020,7 @@ The app signs the canonical bytes of:
 | `request_id` | The statement's `request_id`. |
 | `statement_sha256` | Lowercase hex SHA-256 of the statement bytes. |
 | `decision` | `allow`. |
-| `device_fingerprint` | The approving phone's 32-hex fingerprint; `00000000000000000000000000000000` on the development route. |
+| `device_fingerprint` | The 32-hex fingerprint of the approving device, or of the vault's own computer on the confirmed desktop route. |
 | `issued_at_ms` | The app's time of approval, at most `9007199254740991`. |
 
 The vault refuses with `approval_invalid` a non-canonical or malformed envelope,
@@ -12054,27 +12049,18 @@ The same proof check applies to a phone whose row says `attested_by: "android_ke
 **Daemon-confirmed desktop route.** With `secret.desktop_confirm` on, the stamped
 `alfonso-desktop` route serves `access.approve` with exactly `{envelope_b64url}`
 and the local computer fingerprint, without a phone key. See "Desktop-confirmed
-answers" below for the read, prompt and commit sequence.
+answers" below for the read, prompt and commit sequence. With the switch off the route
+gets the uniform `not_found` on every role, also for an approval already queued when the
+switch turns off.
 
-**Development route.** With desktop confirmation off and
-`secret.dev_desktop_approvals` on, the stamped
-`alfonso-desktop` route also serves `access.approve` with params exactly
-`{envelope_b64url}`; `signature_b64url`, `card_ref` or any other key is the same
-transport `invalid_params` `Error`. On the trusted desktop, the switch off gets
-the uniform `not_found` on every role, also for an approval already queued when
-the switch turns off. Then come the role
-refusal and the envelope checks with the all-zero fingerprint, no key lookup, no
-pairing and no signature. It works with no phone key registered. See also
-"Development desktop approvals".
-
-The phone and development routes run the following in one transaction.
+The paired approver route runs the following in one transaction.
 The confirmed route checks in a read first, then repeats the checks in the write:
 
 1. The envelope checks above, including the phone signature, run before the
    vault looks up the request by `request_id`.
 2. The vault checks the issue-time window before processing the lookup result:
    `|now − issued_at_ms|` over 120 000 ms is `approval_invalid` for every envelope
-   except an identical phone or development resend of the deciding envelope on an
+   except an identical resend from a paired device of the deciding envelope on an
    `approved` or `failed` request. The confirmed route also bounds replay by 120 s.
 3. An unknown or pruned request, a `statement_sha256` that is not
    the stored statement's, or an `issued_at_ms` before the request's creation is
@@ -12116,7 +12102,7 @@ second audit row. Every decision stores the envelope's SHA-256, the fingerprint,
 the decision time and the reply.
 
 On a paired approver route the reply travels as the paired operations' `Response` under
-`result`; on the development route it is wrapped the same way. Refusals are
+`result`; on the confirmed desktop route it is wrapped the same way. Refusals are
 `Response` frames except the transport `invalid_params` `Error`:
 
 | Code | Class | When |
@@ -12130,14 +12116,14 @@ On a paired approver route the reply travels as the paired operations' `Response
 | `approval_invalid` | `permanent` | Steps 1, 2 and 4 (wrong signature, wrong tag, `decision` not `allow`, digest mismatch, issue time outside 120 s or before the request, `request_id` grammar, unknown request, issued at or after expiry). |
 | `expired` | `permanent` | The request is past its hour. |
 | `already_decided` | `permanent` | Another envelope for a decided request, or any envelope for a declined one. |
-| `not_found` | `permanent` | Development route with the switch off; or the apply's own refusal when the pending enrollment is gone (a failed decision). |
+| `not_found` | `permanent` | Trusted desktop with `secret.desktop_confirm` off; or the apply's own refusal when the pending enrollment is gone (a failed decision). |
 | `enrollment_name_in_use`, `enrollment_name_has_grants`, `principal_not_enrolled`, `statement_changed` | `permanent` | Failed decision (step 5). |
 | the apply's grant codes | as the store maps them | Failed decision. |
 | `store_error` | `transient` | The store failed; the request stays pending. |
 
 **Actors and audit.** The requester is `operator_app:alfonso-desktop`. The approver
 is `fed-phone:<fingerprint>` or `fed-app:<fingerprint>` on paired-device routes,
-and `desktop-development` on the development route. An approval writes an `access_approval` audit row (credential id
+and `desktop_confirmed:fed-computer:<32 hex>` on the confirmed desktop route. An approval writes an `access_approval` audit row (credential id
 = the request id) with the approver as actor; the op's own audit rows and the
 `approved_by` value of the new enrollment carry the same approver. A failed
 decision writes no `access_approval` row.
@@ -12273,7 +12259,8 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/` holds
 `cases.json`, `contract-fixtures.json`, `decoder-only.json` and their `SHA256SUMS`;
 its `README.md` explains the layout and groups the cases. `cases.json` is recorded from the vault's real
-handlers through the desktop, phone and development routes:
+handlers through the desktop and phone routes, plus the retired
+[unsigned desktop approvals](#unsigned-desktop-samples):
 
 - the statement and envelope as literal bytes with their SHA-256, with and without
   `computer`, plus the phone's DER signature and public key;
@@ -12957,58 +12944,35 @@ The [vault safety settings samples](../crates/credentials-module/tests/fixtures/
 record `login.providers` at both settings and both media choices at `"ask"`
 through `login.watch` and `apikey.create`.
 
-## Development desktop approvals
+## Unsigned desktop samples
 
-A development path kept in alpha releases, switched off by default. It lets the
-trusted desktop approve pending work without a device-key signature. The daemon
-must still trust the app and stamp its route (§ 20).
+Every approval from the trusted desktop asks "Verify it's you"
+([Desktop-confirmed answers](#desktop-confirmed-answers)). A paired desktop signs with
+its device key. The vault takes no approval without one of the two: with
+`secret.desktop_confirm` off, `secret.approve`, `manifest.approve`, `access.approve` and
+the `secret.delete` commit answer the uniform `not_found` on the trusted desktop route,
+before any write or parameter diagnosis. `policy.approve_action` always does.
 
-The persisted `secret.dev_desktop_approvals` switch defaults to off. The operator
-changes it through `ck auth secret dev-desktop-approvals on|off|status`; writes use
-`admin.secret_dev_desktop_approvals_set` with `{v:2, enabled:true|false}` on the
-existing authenticated admin path. Changes are audited as
-`secret_dev_desktop_approvals_set`; repeating the current value writes nothing.
+These published sets also hold approvals that an earlier vault took from the trusted
+desktop with an all-zero `device_fingerprint` and neither of the two. They keep their
+bytes, but no vault answers that way any more:
 
-With the switch on, `secret.approve` and `manifest.approve` accept
-`{envelope_b64url, card_ref?}` on the trusted desktop route.
-There is no signature field: `signature_b64url`, even empty, is `invalid_params`.
-`card_ref` has the same optional display-reference grammar as phone secret
-approvals; it is not used for manifest approvals.
+- `crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v1/` and `-v2/`: all
+  approvals, and in `refusals.json` the `signature-present` and `wrong-fingerprint` cases.
+  The other refusals still stand;
+- `crates/credentials-module/tests/vectors/desktop-secrets-v1/delete.commit.development.json`
+  and `crates/credentials-module/tests/vectors/secret-home-desktop-v1/home.development.json`;
+- the `approve_development_*` cases of
+  `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`, and the
+  envelopes of its `grant_unusual_strings` and `grant_without_computer` statements;
+- the `approve_desktop*` cases of `crates/credentials-module/tests/vectors/broker-action/`
+  that are not refused with `not_found` or `operator_carrier_required`.
 
-The switch also opens `access.approve` (desktop access approvals, § 20a). Its
-params are exactly `{envelope_b64url}` (no `card_ref`), its envelope is
-`ck-vault-access-envelope/v1` with the all-zero fingerprint, and it works with no
-phone key registered. Approvals name `desktop-development`. The broker action
-path uses the same switch; see [Approve a broker action](#approve-a-broker-action).
+An audit row from such a vault names the approver `desktop-development`, or the operation
+`secret_dev_desktop_approvals_set` for the switch that allowed it. Both stay readable, and
+the audit chain still verifies over them.
 
-The switch also opens step 2 of `secret.delete`, and only on a trusted desktop bind
-captured when the frame arrives. The request is exactly `{envelope_b64url}` and the
-canonical `ck-secret-use-envelope/v1` uses decision `delete`, duration `none`, and the
-all-zero fingerprint. A signed commit gets `not_found` even with the switch on. A
-successful commit and its audit use the same transaction as the phone; the actor is
-`desktop-development`.
-
-Decode `envelope_b64url` to the exact canonical phone envelope bytes:
-`ck-secret-use-envelope/v1` for Fonso, flow and delete requests, or
-`ck-manifest-binding-envelope/v1` for a manifest proposal. Set
-`device_fingerprint` to `00000000000000000000000000000000` (32 zeros). The vault
-uses the existing approval transactions and all their canonical-form, statement
-hash, item, duration, issue-time, expiry and request/proposal-state checks, skipping
-only signature verification. Responses and stored grant columns are the phone's;
-approval audit rows name `desktop-development` rather than a phone. Each admitted
-request emits one INFO line with fixed development-admission text and no ids or
-envelope data. Disabling the switch does not revoke already-issued grants.
-
-On a trusted desktop route, the switch off still yields the uniform `not_found`
-before any write or parameter diagnosis. With it on, a wrong fingerprint is
-`approval_invalid`; other envelope and proposal refusals retain the phone's
-existing error precedence. The phone's pairing, production-build and signature
-requirements are unchanged, even while this switch is on.
-
-Vault-generated request/reply samples, including refusals, are in
-`crates/credentials-core/tests/vectors/desktop-dev-approval-vectors-v2/`.
-The published v1 set is unchanged.
-The trusted desktop Secrets page samples (list, put, revoke, both delete steps and
+The trusted desktop Secrets page samples (list, put, revoke, the delete statement and
 refusals) are in `crates/credentials-module/tests/vectors/desktop-secrets-v1/`.
 Regenerate them through the real routes with `CK_EMIT_SECRET_VECTORS=1` and the
 `desktop_secrets` test filter.
@@ -13035,15 +12999,13 @@ commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 
-With the switch off, the stamped route falls through to the existing
-development route (an unsigned approval if that switch admits the method,
-otherwise `not_found`). Signed phone answers keep their existing behavior.
+With the switch off, the stamped route gets the uniform `not_found`. Signed phone answers keep their existing behavior.
 `policy.approve_action` is not a desktop-confirmed answer.
 
 Read `desktop_approval` from `secret.home` on the home vault before offering an
 approval. If its `mode` is `off`, do not submit a desktop approval. Otherwise,
 send exactly one request per press with its `device_fingerprint`; do not retry
-with the other fingerprint.
+with another fingerprint.
 
 The vault reads and checks the pending request(s), then asks the daemon on
 channel 0 to `operator.confirm` with `summary`, `route_channel` and
@@ -13084,7 +13046,7 @@ delete items, list names in envelope order without duplicates. The prompts are:
 Daemon refusals write nothing; the card stays answerable. Existing grant rows
 are tied to the audit row that names the approval authority through the envelope
 hash. The audit actor is `desktop_confirmed:fed-computer:<32 hex>`, distinct
-from both the phone and development actors. Logs omit the summary, names and
+from the paired-device actors. Logs omit the summary, names and
 envelope.
 
 ### `secret.approve_batch`
@@ -13093,7 +13055,7 @@ A trusted desktop route with `secret.desktop_confirm` on may submit
 `{"items":[…]}` containing 1–32 items. Each is
 `{"kind":"flow","envelope_b64url":"…","card_ref":"…"}` (the `card_ref` is optional)
 or `{"kind":"access","envelope_b64url":"…"}`. No other keys are accepted. With the
-switch off or on any other route, including phone and development routes, this
+switch off or on any other route, including phone routes, this
 operation gives uniform `not_found` before parameter validation.
 
 Each flow item has one canonical approval envelope with `decision:"allow"`,

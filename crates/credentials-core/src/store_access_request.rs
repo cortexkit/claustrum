@@ -438,12 +438,6 @@ fn has_approver(conn: &Connection) -> rusqlite::Result<bool> {
         |row| row.get(0),
     )?;
     Ok(has_key
-        || federation_store::read_setting(
-            conn,
-            store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING,
-        )?
-        .as_deref()
-            == Some("true")
         || federation_store::read_setting(conn, store_agent_secrets::DESKTOP_CONFIRM_SETTING)?
             .as_deref()
             == Some("true"))

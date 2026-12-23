@@ -2281,16 +2281,13 @@ const ROLLOUT_AGENT: &str = "agent_1b2869a7c0239401";
 fn approve_added_rollout_binding(rig: &Rig, repo: &str) -> (i64, String) {
     use credentials_core::{
         gh_manifest::{ManifestBindingEnvelope, MANIFEST_BINDING_ENVELOPE_V1_TAG},
-        store::GhManifestProposalInput,
+        store::{DesktopApprovalCheck, DesktopApprovalOp, GhManifestProposalInput},
     };
     rig.store
         .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
         .unwrap();
     rig.store
-        .set_secret_dev_desktop_approvals_audited(
-            true,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        )
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
         .unwrap();
     let prepared = rig
         .store
@@ -2312,15 +2309,19 @@ fn approve_added_rollout_binding(rig: &Rig, repo: &str) -> (i64, String) {
         proposal_id: proposal.proposal_id,
         statement_sha256: proposal.statement_sha256,
         decision: "allow".into(),
-        device_fingerprint: "00000000000000000000000000000000".into(),
+        device_fingerprint: SELF.strip_prefix("fed-computer:").unwrap().into(),
         issued_at_ms: now as u64,
     }
     .canonical_bytes()
     .unwrap();
-    let approved = rig
+    let DesktopApprovalCheck::Confirm(checked) = rig
         .store
-        .secret_dev_desktop_approval(&envelope, None, true, || now)
-        .unwrap();
+        .check_desktop_approval(DesktopApprovalOp::Manifest, envelope, None, now)
+        .unwrap()
+    else {
+        panic!("a pending proposal must ask for confirmation");
+    };
+    let approved = rig.store.commit_desktop_approval(checked, || now).unwrap();
     (
         approved["version"].as_i64().unwrap(),
         approved["manifest_sha256"].as_str().unwrap().into(),

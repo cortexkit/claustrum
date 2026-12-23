@@ -4,7 +4,8 @@ use crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS;
 use crate::enrollment::{RequestedGrant, RequestedGrantSelector};
 use crate::federation::SELF_MEMBER_SETTING;
 use crate::store::store_agent_secrets::{
-    PhoneOperation, DEV_DESKTOP_APPROVALS_SETTING, SECRET_HOME_SETTING,
+    DesktopApprovalCheck, DesktopApprovalOp, PhoneOperation, DESKTOP_CONFIRM_SETTING,
+    SECRET_HOME_SETTING,
 };
 use crate::store::taxonomy_tests::rig;
 use crate::store::{AccessRequestFiling, AccessRequestOutcome, GrantOperation, SelectorKind};
@@ -29,8 +30,37 @@ fn set_setting(store: &EncryptedStore, name: &str, value: &str) {
         .unwrap();
 }
 
-fn enable_dev(store: &EncryptedStore) {
-    set_setting(store, DEV_DESKTOP_APPROVALS_SETTING, "true");
+fn signer() -> SigningKey {
+    SigningKey::from_bytes((&[7u8; 32]).into()).unwrap()
+}
+
+/// Register the phone whose signed approvals [`approve`] sends.
+fn enable_phone(store: &EncryptedStore) {
+    register_key(store, &signer());
+}
+
+/// Answer with a correctly signed envelope from the registered phone.
+fn approve(
+    store: &EncryptedStore,
+    envelope: &[u8],
+    clock: impl FnOnce() -> i64,
+) -> Result<Value, SecretError> {
+    store.secret_phone_operation(
+        FP,
+        Some(PAIRING),
+        NOW,
+        &signed(envelope.to_vec(), &signer()),
+        || true,
+        clock,
+    )
+}
+
+/// The trusted desktop's answer before "Verify it's you" is asked.
+fn desktop_refusal(store: &EncryptedStore, envelope: &[u8]) -> Result<Value, SecretError> {
+    match store.check_desktop_approval(DesktopApprovalOp::Access, envelope.to_vec(), None, NOW)? {
+        DesktopApprovalCheck::Reply(reply) => Ok(reply),
+        DesktopApprovalCheck::Confirm(_) => panic!("the envelope reached the confirmation"),
+    }
 }
 
 fn enroll_op(
@@ -106,8 +136,8 @@ fn bytes(mut envelope: Value) -> Vec<u8> {
     serde_json::to_vec(&envelope).unwrap()
 }
 
-fn dev_envelope(filing: &AccessRequestFiling, issued_at_ms: i64) -> Vec<u8> {
-    bytes(envelope(filing, DEV_DESKTOP_FINGERPRINT, issued_at_ms))
+fn phone_envelope(filing: &AccessRequestFiling, issued_at_ms: i64) -> Vec<u8> {
+    bytes(envelope(filing, FP, issued_at_ms))
 }
 
 fn register_key(store: &EncryptedStore, signer: &SigningKey) {
@@ -223,30 +253,24 @@ fn approval_prefix_preserves_pairing_and_all_role_refusals_without_observing_the
             phone(&store, Some(PAIRING), true, &malformed),
             Ok(expected.clone())
         );
-        set_setting(&store, DEV_DESKTOP_APPROVALS_SETTING, "false");
-        assert_eq!(
-            store.access_dev_desktop_approval(b"", || NOW),
-            Err(SecretError::NotFound)
-        );
-        enable_dev(&store);
-        assert_eq!(store.access_dev_desktop_approval(b"", || NOW), Ok(expected));
+        set_setting(&store, DESKTOP_CONFIRM_SETTING, "false");
+        assert_eq!(desktop_refusal(&store, b""), Err(SecretError::NotFound));
+        set_setting(&store, DESKTOP_CONFIRM_SETTING, "true");
+        assert_eq!(desktop_refusal(&store, b""), Ok(expected));
     }
     set_setting(&store, SECRET_HOME_SETTING, "invalid-role-setting");
     assert_eq!(
         phone(&store, Some(PAIRING), true, &malformed),
         Err(SecretError::StoreError)
     );
-    assert_eq!(
-        store.access_dev_desktop_approval(b"", || NOW),
-        Err(SecretError::StoreError)
-    );
+    assert_eq!(desktop_refusal(&store, b""), Err(SecretError::StoreError));
     set_setting(&store, SECRET_HOME_SETTING, "self");
     assert_eq!(
         phone(&store, Some(PAIRING), true, &malformed),
         Err(SecretError::PhoneNotRegistered)
     );
     assert_eq!(
-        store.access_dev_desktop_approval(b"", || NOW),
+        desktop_refusal(&store, b""),
         Err(SecretError::ApprovalInvalid)
     );
     assert_no_observations(&store);
@@ -392,11 +416,11 @@ fn phone_approval_replays_identical_envelope_after_issue_window() {
 #[test]
 fn stale_envelope_cannot_make_a_first_decision() {
     let (_root, store) = rig("access-first-stale", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let request = request(&store, &grant_op("reserved", "agent"), "first-stale-key1");
     let later = NOW + TEN_MINUTES_MS;
     assert_eq!(
-        store.access_dev_desktop_approval(&dev_envelope(&request, NOW), || later),
+        approve(&store, &phone_envelope(&request, NOW), || later),
         Err(SecretError::ApprovalInvalid)
     );
     assert_eq!(
@@ -407,33 +431,38 @@ fn stale_envelope_cannot_make_a_first_decision() {
 }
 
 #[test]
-fn development_approval_without_phone_keys_extends_the_token_window() {
-    let (_root, store) = rig("access-dev-enroll", 165);
-    enable_dev(&store);
+fn confirmed_desktop_approval_without_phone_keys_extends_the_token_window() {
+    let (_root, store) = rig("access-desktop-enroll", 165);
+    set_setting(&store, DESKTOP_CONFIRM_SETTING, "true");
+    set_setting(&store, SELF_MEMBER_SETTING, HOME);
+    let computer_fingerprint = HOME.strip_prefix("fed-computer:").unwrap();
     let op = enroll_op(&store, "waiting", "approved", &[]);
     let request = request(&store, &op, "desktop-enroll-1");
     let now = request.expires_at_ms - 1;
-    let wrong_fingerprint = bytes(envelope(&request, FP, now));
-    assert_eq!(
-        store.access_dev_desktop_approval(&wrong_fingerprint, || now),
-        Err(SecretError::ApprovalInvalid)
-    );
-    let envelope = dev_envelope(&request, now);
-    set_setting(&store, DEV_DESKTOP_APPROVALS_SETTING, "false");
-    assert_eq!(
-        store.access_dev_desktop_approval(&envelope, || now),
-        Err(SecretError::NotFound)
-    );
-    enable_dev(&store);
-    let actual = store
-        .access_dev_desktop_approval(&envelope, || now)
-        .unwrap();
+    let check = |envelope: &[u8]| {
+        store.check_desktop_approval(DesktopApprovalOp::Access, envelope.to_vec(), None, now)
+    };
+    for wrong in [FP, "00000000000000000000000000000000"] {
+        assert!(matches!(
+            check(&bytes(envelope(&request, wrong, now))),
+            Err(SecretError::ApprovalInvalid)
+        ));
+    }
+    let envelope = bytes(envelope(&request, computer_fingerprint, now));
+    set_setting(&store, DESKTOP_CONFIRM_SETTING, "false");
+    assert!(matches!(check(&envelope), Err(SecretError::NotFound)));
+    set_setting(&store, DESKTOP_CONFIRM_SETTING, "true");
+    let DesktopApprovalCheck::Confirm(checked) = check(&envelope).unwrap() else {
+        panic!("a pending request must ask for confirmation");
+    };
+    assert_no_apply(&store);
+    let actual = store.commit_desktop_approval(checked, || now).unwrap();
     assert_eq!(actual["state"], "approved");
     assert_recorded(
         &store,
         &request,
         ("approved", "closed"),
-        DEV_DESKTOP_FINGERPRINT,
+        computer_fingerprint,
         &envelope,
         now,
         &actual,
@@ -443,16 +472,17 @@ fn development_approval_without_phone_keys_extends_the_token_window() {
         scalar::<i64>(&store, "SELECT expires_at_ms FROM pending_enrollments"),
         extended
     );
+    let actor = format!("desktop_confirmed:{HOME}");
     assert_eq!(
         scalar::<String>(&store, "SELECT approved_by FROM pending_enrollments"),
-        "desktop-development"
+        actor
     );
     assert_eq!(
         scalar::<String>(
             &store,
             "SELECT actor FROM audit_log WHERE op = 'access_approval'"
         ),
-        "desktop-development"
+        actor
     );
     assert_eq!(
         scalar::<i64>(&store, "SELECT COUNT(*) FROM secret_phone_keys"),
@@ -463,9 +493,9 @@ fn development_approval_without_phone_keys_extends_the_token_window() {
 #[test]
 fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
     let (_root, store) = rig("access-invalid-envelope", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let request = request(&store, &grant_op("reserved", "agent"), "mismatch-grant-1");
-    let valid = envelope(&request, DEV_DESKTOP_FINGERPRINT, NOW);
+    let valid = envelope(&request, FP, NOW);
     for (field, invalid) in [
         ("v", json!("ck-broker-action-envelope/v1")),
         ("request_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
@@ -478,7 +508,7 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
         let mut changed = valid.clone();
         changed[field] = invalid;
         assert_eq!(
-            store.access_dev_desktop_approval(&bytes(changed), || NOW),
+            approve(&store, &bytes(changed), || NOW),
             Err(SecretError::ApprovalInvalid),
             "field {field}"
         );
@@ -486,7 +516,7 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
     let mut noncanonical = bytes(valid);
     noncanonical.push(b' ');
     assert_eq!(
-        store.access_dev_desktop_approval(&noncanonical, || NOW),
+        approve(&store, &noncanonical, || NOW),
         Err(SecretError::ApprovalInvalid)
     );
     assert_eq!(
@@ -494,12 +524,10 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
         "pending"
     );
     assert_no_apply(&store);
-    let reply = store
-        .access_dev_desktop_approval(&dev_envelope(&request, NOW), || NOW)
-        .unwrap();
+    let reply = approve(&store, &phone_envelope(&request, NOW), || NOW).unwrap();
     assert_eq!(reply["result"], json!({"grant_created":true}));
     assert_eq!(
-        store.access_dev_desktop_approval(&dev_envelope(&request, NOW + 1), || NOW + 1),
+        approve(&store, &phone_envelope(&request, NOW + 1), || NOW + 1),
         Err(SecretError::AlreadyDecided)
     );
 }
@@ -507,7 +535,7 @@ fn envelope_and_request_mismatches_do_not_change_a_pending_request() {
 #[test]
 fn status_reads_expired_at_the_boundary_before_approval_persists_it() {
     let (_root, store) = rig("access-expire", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let request = request(&store, &grant_op("reserved", "agent"), "expired-grant-01");
     sql(
         &store,
@@ -518,9 +546,9 @@ fn status_reads_expired_at_the_boundary_before_approval_persists_it() {
         store.access_request_status(&request.request_id, || expiry - 1),
         Ok(json!({"state":"pending", "expires_at_ms":expiry}))
     );
-    let early_envelope = dev_envelope(&request, expiry);
+    let early_envelope = phone_envelope(&request, expiry);
     assert_eq!(
-        store.access_dev_desktop_approval(&early_envelope, || expiry - 1),
+        approve(&store, &early_envelope, || expiry - 1),
         Err(SecretError::ApprovalInvalid)
     );
     let status = json!({"state":"expired", "expires_at_ms":expiry});
@@ -533,11 +561,11 @@ fn status_reads_expired_at_the_boundary_before_approval_persists_it() {
         "pending"
     );
     assert_eq!(
-        store.access_dev_desktop_approval(&early_envelope, || expiry),
+        approve(&store, &early_envelope, || expiry),
         Err(SecretError::Expired)
     );
     assert_eq!(
-        store.access_dev_desktop_approval(&early_envelope, || expiry + 1),
+        approve(&store, &early_envelope, || expiry + 1),
         Err(SecretError::Expired)
     );
     assert_eq!(
@@ -562,7 +590,7 @@ fn status_reads_expired_at_the_boundary_before_approval_persists_it() {
         Err(SecretError::NotFound)
     );
     assert_eq!(
-        store.access_dev_desktop_approval(&early_envelope, || expiry + 1),
+        approve(&store, &early_envelope, || expiry + 1),
         Err(SecretError::ApprovalInvalid)
     );
     assert_no_apply(&store);
@@ -571,7 +599,7 @@ fn status_reads_expired_at_the_boundary_before_approval_persists_it() {
 #[test]
 fn declined_request_and_no_card_success_keep_their_distinct_status() {
     let (_root, store) = rig("access-ended-status", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let op = grant_op("reserved", "agent");
     let declined = request(&store, &op, "declined-grant-01");
     sql(
@@ -579,7 +607,7 @@ fn declined_request_and_no_card_success_keep_their_distinct_status() {
         "UPDATE access_requests SET state = 'refused', card_state = 'closed'",
     );
     assert_eq!(
-        store.access_dev_desktop_approval(&dev_envelope(&declined, NOW), || NOW),
+        approve(&store, &phone_envelope(&declined, NOW), || NOW),
         Err(SecretError::AlreadyDecided)
     );
     assert_eq!(
@@ -618,31 +646,25 @@ fn declined_request_and_no_card_success_keep_their_distinct_status() {
 }
 
 fn assert_failed_decision(store: &EncryptedStore, request: &AccessRequestFiling, code: &str) {
-    let envelope = dev_envelope(request, NOW);
+    let envelope = phone_envelope(request, NOW);
     let reply = json!({"error":{"code":code,"class":"permanent"}});
-    assert_eq!(
-        store.access_dev_desktop_approval(&envelope, || NOW),
-        Ok(reply.clone())
-    );
+    assert_eq!(approve(store, &envelope, || NOW), Ok(reply.clone()));
     assert_recorded(
         store,
         request,
         ("failed", "closed"),
-        DEV_DESKTOP_FINGERPRINT,
+        FP,
         &envelope,
         NOW,
         &reply,
     );
+    assert_eq!(approve(store, &envelope, || NOW + 1), Ok(reply.clone()));
     assert_eq!(
-        store.access_dev_desktop_approval(&envelope, || NOW + 1),
-        Ok(reply.clone())
-    );
-    assert_eq!(
-        store.access_dev_desktop_approval(&envelope, || NOW + TEN_MINUTES_MS),
+        approve(store, &envelope, || NOW + TEN_MINUTES_MS),
         Ok(reply)
     );
     assert_eq!(
-        store.access_dev_desktop_approval(&dev_envelope(request, NOW + 1), || NOW + 1),
+        approve(store, &phone_envelope(request, NOW + 1), || NOW + 1),
         Err(SecretError::AlreadyDecided)
     );
     assert_eq!(
@@ -678,7 +700,7 @@ fn enroll_from_terminal(store: &EncryptedStore, proposed: &str, name: &str) -> S
 #[test]
 fn grant_approval_refuses_a_revoked_consumer_without_retargeting_a_reenrolled_name() {
     let (_root, store) = rig("access-consumer-incarnation", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     enroll_from_terminal(&store, "first", "plugin");
     let op = grant_op("enrolled", "plugin");
     let revoked = request(&store, &op, "revoked-grant-01");
@@ -696,7 +718,7 @@ fn grant_approval_refuses_a_revoked_consumer_without_retargeting_a_reenrolled_na
 #[test]
 fn approval_rebuilds_the_statement_from_current_valid_requested_grants() {
     let (_root, store) = rig("access-snapshot-grants", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let op = enroll_op(
         &store,
         "proposed",
@@ -727,7 +749,7 @@ fn approval_rebuilds_the_statement_from_current_valid_requested_grants() {
 #[test]
 fn op_refusal_rolls_back_the_provisional_approval_before_recording_failure() {
     let (_root, store) = rig("access-refused-apply", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let op = enroll_op(
         &store,
         "proposed",
@@ -756,7 +778,7 @@ fn op_refusal_rolls_back_the_provisional_approval_before_recording_failure() {
 #[test]
 fn store_fault_after_first_apply_write_rolls_back_enrollment_and_grant_decisions() {
     let (_root, store) = rig("access-apply-fault", 165);
-    enable_dev(&store);
+    enable_phone(&store);
     let enroll = enroll_op(
         &store,
         "proposed",
@@ -776,7 +798,7 @@ fn store_fault_after_first_apply_write_rolls_back_enrollment_and_grant_decisions
     );
     for request in [&enrollment, &grant] {
         assert_eq!(
-            store.access_dev_desktop_approval(&dev_envelope(request, NOW), || NOW),
+            approve(&store, &phone_envelope(request, NOW), || NOW),
             Err(SecretError::StoreError)
         );
         assert_eq!(
@@ -800,9 +822,7 @@ fn store_fault_after_first_apply_write_rolls_back_enrollment_and_grant_decisions
     );
     for request in [&enrollment, &grant] {
         assert_eq!(
-            store
-                .access_dev_desktop_approval(&dev_envelope(request, NOW), || NOW)
-                .unwrap()["state"],
+            approve(&store, &phone_envelope(request, NOW), || NOW).unwrap()["state"],
             "approved"
         );
     }

@@ -44,7 +44,6 @@ pub fn children(path: &str) -> &'static [&'static str] {
             "multi-host",
             "basic-auth",
             "local-programs",
-            "dev-desktop-approvals",
             "desktop-confirm",
             "switch",
             "this-computer-only",
@@ -56,7 +55,6 @@ pub fn children(path: &str) -> &'static [&'static str] {
         | "secret multi-host"
         | "secret basic-auth"
         | "secret local-programs"
-        | "secret dev-desktop-approvals"
         | "secret desktop-confirm" => &["on", "off", "status"],
         _ => &[],
     }

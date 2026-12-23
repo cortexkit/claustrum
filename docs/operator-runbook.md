@@ -1413,7 +1413,7 @@ an SSH key only.
 |---|---|
 | Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets, retiring a manifest machine and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, initializing the policy root, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
 | Always | Creating a grant, approving or reissuing enrollment, minting a handle, importing or signing a manifest, signing a Fonso policy, pushing a signing approval, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
-| When a switch changes | Turning on one-tap approvals, multi-host secrets, Basic sign-in, local-program secrets, developer desktop approvals or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
+| When a switch changes | Turning on one-tap approvals, multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; committing a GitHub binding change other than removal; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
@@ -1725,8 +1725,8 @@ Limits to know:
   naming the home (`remote_setup_incomplete` while that setup is unfinished),
   because the phone's approval key is registered only on the home. Approve a plugin
   that enrolls on such a computer with `ck auth enroll approve` there.
-- **An approver must exist**: a paired phone approval key, or one of the desktop
-  approval switches below. Without one, the desktop gets `no_approver` and nothing
+- **An approver must exist**: a paired phone approval key, or the
+  [desktop confirmation](#desktop-confirmation) switch. Without one, the desktop gets `no_approver` and nothing
   is stored.
 - A request stays open **one hour**. A decline in the app refuses it; an unanswered
   one expires. At most 16 requests are pending at a time. Approving an enrollment
@@ -1734,9 +1734,8 @@ Limits to know:
 
 Every request writes an `access_request` audit row with the actor
 `operator_app:alfonso-desktop`. Every approval writes an `access_approval` row whose
-actor is the approver: `fed-phone:<fingerprint>` for a paired phone,
-`desktop_confirmed:fed-computer:<32 hex>` for local daemon confirmation, or
-`desktop-development` for the development route. The enrollment or grant audit row
+actor is the approver: `fed-phone:<fingerprint>` for a paired phone, or
+`desktop_confirmed:fed-computer:<32 hex>` for a confirmation on this computer. The enrollment or grant audit row
 and the new enrollment's `approved_by` carry the same actor.
 `ck auth enroll list`, `ck auth grants` and `ck auth audit` show the result as for a
 terminal approval.
@@ -2255,7 +2254,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `grant_create` | Create a principal-scoped exact or category operation grant. |
 | `grant_revoke` | Revoke a principal-scoped exact or category operation grant. |
 | `access_request` | Store a desktop access request (`operator.request`): a plugin enrollment or a `read`/`list` grant awaiting a signed approval, or an already-live grant answered at once. The target is the vault-minted request id and the actor is `operator_app:alfonso-desktop`. Nothing is granted. |
-| `access_approval` | Record the approval of a desktop access request (`access.approve`). The target is the request id and the actor is the approver, `fed-phone:<fingerprint>`, `desktop_confirmed:fed-computer:<32 hex>` or `desktop-development`; the op's own `enroll_approve` or `grant_create` audit rows, and the new enrollment's `approved_by`, carry the same actor. A refused or failed decision, an identical resend and a decline add no row. |
+| `access_approval` | Record the approval of a desktop access request (`access.approve`). The target is the request id and the actor is the approver, `fed-phone:<fingerprint>` or `desktop_confirmed:fed-computer:<32 hex>` (`desktop-development` in rows an older vault wrote for an approval without a device key); the op's own `enroll_approve` or `grant_create` audit rows, and the new enrollment's `approved_by`, carry the same actor. A refused or failed decision, an identical resend and a decline add no row. |
 | `declaration_seen` | Replace a module's last-seen declaration; `payload_hash` is lowercase-hex SHA-256 of the stored `grants_json` bytes. |
 | `settings_refs_seen` | Replace a module's last-seen settings revision or reference list; `payload_hash` is lowercase-hex SHA-256 of the stored `refs_json` bytes. |
 | `enroll.approve` | Approve a pending enrolled-consumer incarnation. |
@@ -2267,7 +2266,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `category.migrate` | Record migration 10's audited category backfill. |
 | `approval` | Record an approver's approval of the exact artifact bytes identified by a hash. |
 | `broker_action_request` | Mint one pending broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is `reserved:aft` or `reserved:plexus`, and `payload_hash` is the SHA-256 of the exact canonical statement bytes. No alarm, field value, context or stamp is recorded in the row. |
-| `broker_action_approve` | Record the first approval of a broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), and `payload_hash` is the SHA-256 of the exact decoded envelope. The actor is `fed-phone:<fingerprint>/approver:fed-phone:<fingerprint>` or `desktop-development`, with no alarm. A retry does not append a row. |
+| `broker_action_approve` | Record the first approval of a broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), and `payload_hash` is the SHA-256 of the exact decoded envelope. The actor is `fed-phone:<fingerprint>/approver:fed-phone:<fingerprint>`, with no alarm; rows an older vault wrote can name `desktop-development`. A retry does not append a row. |
 | `broker_action_issue` | Release one approved leg of a broker action. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is the minting module (`reserved:aft` or `reserved:plexus`), and `payload_hash` is the leg's request SHA-256. The row and the leg's consumed state commit together, and the row's `alarm` column is empty. A refusal does not append a row or consume a leg. |
 | `seal` | Record one `credential.seal` (auth-mode HPKE under a vault-held KEM key) before its ciphertext is returned; `payload_hash` is a keyed fingerprint of the plaintext. |
 | `remote_issue` | The home issued an access token to a member; durable dedup bounds this to one row per member, credential, home version and encrypted material. |
@@ -2295,6 +2294,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
+| `secret_dev_desktop_approvals_set` | Not written any more. An older vault recorded here that its operator allowed or refused desktop approvals without a device key; no target, payload fields: enabled (`true`/`false`). |
 | `secret_basic_auth_set` | Operator changes the Basic sign-in creation gate; no target, payload fields: enabled (`true`/`false`). Repeating the stored setting writes no audit row. |
 | `ssh_key_agent_allow` | Operator replaces the destinations where Fonsos can use a signing key for SSH; target is the credential id, payload is the keyed fingerprint of the resulting enrollment JSON. |
 | `ssh_key_agent_deny` | Operator clears SSH enrollment for Fonsos; target is the credential id, payload is the keyed fingerprint of JSON `null`. |
@@ -3459,46 +3459,9 @@ through the usual authenticated admin path and is audited as
 `secret_desktop_confirm_set`; `status` takes no writer lease and repeating the
 stored state writes nothing. Turning the switch off stops new confirmations
 and prevents an open prompt from committing while the switch is off. It does not
-revoke grants. If the development switch is also on, a new answer falls through
-to that route's existing behavior when desktop confirmation is off. Leave the
-development switch off on a production vault.
+revoke grants. While it is off, the app on this computer cannot approve anything:
+every answer is refused with `not_found`.
 
 Approval audit rows use `desktop_confirmed:fed-computer:<32 hex>` as the actor.
 For secret grants, the grant row keeps the same approval-envelope hash as the
 audit row that names the approver. No prompt text is logged.
-
-## Development desktop approvals
-
-A development route with no device key or person prompt. Keep the switch
-off except while approving cards from the development desktop:
-
-```sh
-ck auth secret dev-desktop-approvals status
-ck auth secret dev-desktop-approvals on
-ck auth secret dev-desktop-approvals off
-```
-
-The switch is persisted, defaults to off, and changes are audited through the
-normal operator admin path: a master-key message authentication code when the
-daemon is running, or the exclusive database writer lease when it is stopped.
-A same-value
-repeat writes nothing. `status` reads the store without taking the writer lease.
-
-While enabled, an Alfonso desktop build the daemon trusts can approve cards for Fonso
-secrets, flow secrets and bot-repository manifests without a device-key signature or
-desktop-key registration. The daemon must stamp the route `alfonso-desktop`.
-An ordinary local route, scoped call or forwarded route cannot use the switch.
-The development desktop sends the phone's canonical envelope with a 32-zero
-`device_fingerprint`, in `{envelope_b64url, card_ref?}`; it must omit
-`signature_b64url`. All other envelope and pending-request checks still apply.
-These approvals are audited as `desktop-development`. Turning the switch off
-stops new development approvals; existing grants retain their original expiry.
-The phone path remains paired, production-attested and signed.
-
-The switch also lets the development desktop approve desktop access requests
-(see "Approving from the Alfonso desktop"), but only from a route the daemon
-stamped as the Alfonso desktop, with params exactly `{envelope_b64url}`. It counts
-as an approver, so `operator.request` does not answer `no_approver` while it is on.
-The `access_approval` row and the new enrollment's `approved_by` name
-`desktop-development`. Turning the switch off also stops an approval that is
-already waiting for the vault.

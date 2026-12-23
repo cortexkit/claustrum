@@ -195,8 +195,8 @@ enum Change<'a> {
 
 fn classify(op: &AdminOpBody) -> Classification<'_> {
     use super::store_agent_secrets::phone::{
-        BASIC_AUTH_SETTING, DESKTOP_CONFIRM_SETTING, DEV_DESKTOP_APPROVALS_SETTING,
-        LOCAL_PROGRAMS_SETTING, MULTI_HOST_SETTING, PHONE_MAPPING_SETTING,
+        BASIC_AUTH_SETTING, DESKTOP_CONFIRM_SETTING, LOCAL_PROGRAMS_SETTING, MULTI_HOST_SETTING,
+        PHONE_MAPPING_SETTING,
     };
     use super::MANIFEST_ONE_TAP_SETTING;
     use AdminOpBody::*;
@@ -402,12 +402,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         SecretLocalProgramsSet { enabled, .. } => switch(
             LOCAL_PROGRAMS_SETTING,
             "local-program secrets",
-            *enabled,
-            false,
-        ),
-        SecretDevDesktopApprovalsSet { enabled, .. } => switch(
-            DEV_DESKTOP_APPROVALS_SETTING,
-            "developer desktop approvals",
             *enabled,
             false,
         ),
@@ -620,7 +614,6 @@ impl AdminOpBody {
             | SecretMultiHostSet { .. }
             | SecretBasicAuthSet { .. }
             | SecretLocalProgramsSet { .. }
-            | SecretDevDesktopApprovalsSet { .. }
             | SecretDesktopConfirmSet { .. }
             | SecretPhoneGateSet { .. }
             | FederationGateSet { .. }

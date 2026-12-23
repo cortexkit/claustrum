@@ -3266,13 +3266,13 @@ async fn permissions_local_grants_dispatcher_pins_real_approval_samples() {
     assert_eq!(cp_reply(&surface, &admin, "permissions.list", json!({})).await, br#"{"result":{"grants":[]}}"#);
 }
 
-fn desktop_dev_admin(flow: &SecretFlow, seed: u8) -> Arc<admin_surface::AdminSurface> {
+fn desktop_route_admin(flow: &SecretFlow, seed: u8) -> Arc<admin_surface::AdminSurface> {
     let engine = Arc::new(RefreshEngine::new(Arc::clone(&flow.store), Vec::new(), Arc::new(crate::test_support::NoHttp)));
     let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
     Arc::new(admin_surface::AdminSurface::new(engine, credentials_core::admin_auth::AdminMacKey::derive(&key), [0; 32], key.key_id()))
 }
 
-fn desktop_dev_snapshot(flow: &SecretFlow) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+fn desktop_route_snapshot(flow: &SecretFlow) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
     let conn = rusqlite::Connection::open(flow._root.join("store.db")).unwrap();
     ["audit_log", "secret_pending_requests", "secret_grants", "secret_flow_grants", "secret_approval_replies", "secret_phone_observations", "gh_manifests", "gh_manifest_proposals"].iter().map(|table| {
             let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
@@ -3283,102 +3283,68 @@ fn desktop_dev_snapshot(flow: &SecretFlow) -> Vec<Vec<Vec<rusqlite::types::Value
 }
 
 #[tokio::test]
-async fn desktop_dev_valid_unsigned_route_approval_creates_grant_and_audit() {
+async fn confirmed_desktop_route_approval_creates_grant_and_audit() {
     let seed = 214;
     let flow = SecretFlow::new(seed).await;
     flow.deposit_both().await;
     let request = flow.use_secret("aft", &secret_golden("use.request.api_key"));
+    let statement: serde_json::Value = serde_json::from_slice(&sc_unb64(request["statement_b64url"].as_str().unwrap())).unwrap();
+    let computer = statement["member_id"].as_str().unwrap();
     let now = sc_now_ms();
-    let envelope = json!({"v":"ck-secret-use-envelope/v1","items":[{"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&sc_unb64(request["statement_b64url"].as_str().unwrap()))}],"decision":"allow","duration":"hour","grant_expires_at_ms":now+3_600_000,"device_fingerprint":"00000000000000000000000000000000","issued_at_ms":now});
-    let admin = desktop_dev_admin(&flow, seed);
+    let envelope = json!({"v":"ck-secret-use-envelope/v1","items":[{"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&sc_unb64(request["statement_b64url"].as_str().unwrap()))}],"decision":"allow","duration":"hour","grant_expires_at_ms":now+3_600_000,"device_fingerprint":computer.strip_prefix("fed-computer:").unwrap(),"issued_at_ms":now});
+    let admin = desktop_route_admin(&flow, seed);
     admin.record_connector_bind(77, 1, subc_protocol::Principal::Direct, "", Some("alfonso-desktop".into()), None, None, None);
-    flow.store.set_secret_dev_desktop_approvals_audited(true, AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)).unwrap();
+    flow.store.set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet)).unwrap();
+    let stand = crate::operator_confirmation::StandIn::attach(&admin, Ok(crate::operator_confirmation::confirmed()), None);
     let reply = routed_json(&flow.surface, &admin, 77, "secret.approve", json!({"envelope_b64url":sc_b64(&serde_json::to_vec(&envelope).unwrap()),"card_ref":"desktop-card"})).await;
     assert_eq!(reply["result"]["results"], json!([{"request_id":request["request_id"],"outcome":"granted"}]));
+    assert_eq!(stand.requests.lock().unwrap().len(), 1);
     {
         let conn = rusqlite::Connection::open(flow._root.join("store.db")).unwrap();
         let (actor, card): (String, String) = conn.query_row("SELECT a.actor,g.card_ref FROM audit_log a JOIN secret_grants g ON a.op='secret_grant_create'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!((actor, card), ("desktop-development".into(), "desktop-card".into()));
+        assert_eq!((actor, card), (format!("desktop_confirmed:{computer}"), "desktop-card".into()));
     }
     assert_eq!(flow.use_secret("aft", &secret_golden("use.request.api_key"))["status"], "released");
 }
 
+/// Replays the refusals of `desktop-dev-approval-vectors-v2` that the vault still gives: an
+/// approval without a device key from the trusted desktop, and from every route the service
+/// does not stamp. The set's `signature-present` and `wrong-fingerprint` cases show a route
+/// that no longer exists; those requests now get the same refusal as any other. The core
+/// test `published_unsigned_desktop_samples_keep_their_bytes` pins the files themselves.
 #[tokio::test]
-async fn desktop_dev_route_refusals_write_nothing_and_emit_vectors() {
+async fn unsigned_desktop_approvals_get_the_published_refusals_and_write_nothing() {
     let seed = 215;
     let flow = SecretFlow::new(seed).await;
-    let admin = desktop_dev_admin(&flow, seed);
+    let admin = desktop_route_admin(&flow, seed);
     let scope = subc_protocol::scope::ScopeStamp::new(subc_protocol::Principal::Direct, "tool", 1, subc_protocol::scope::ScopeKind::Head);
-    let base = json!({"v":"ck-secret-use-envelope/v1","items":[{"request_id":"01HF7YAT000000000000000001","statement_sha256":"00".repeat(32)}],"decision":"allow","duration":"hour","grant_expires_at_ms":1_700_003_600_000u64,"device_fingerprint":"00000000000000000000000000000000","issued_at_ms":1_700_000_000_000u64});
-    let mut cases = Vec::new();
-    for method in ["secret.approve", "manifest.approve"] {
-        for label in ["switch-off", "scoped-route", "reserved-route", "federated-harness", "signature-present", "wrong-fingerprint", "unstamped-direct"] {
-            if method == "manifest.approve" && label == "wrong-fingerprint" { continue; }
-            flow.store.set_secret_dev_desktop_approvals_audited(label != "switch-off", AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet)).unwrap();
-            let principal = if label == "reserved-route" { subc_protocol::Principal::Reserved { module_id:"cingulate".into() } } else { subc_protocol::Principal::Direct };
-            let stamped = matches!(label, "switch-off" | "signature-present" | "wrong-fingerprint");
-            admin.record_connector_bind(77, 1, principal, if label == "federated-harness" { "fed-computer:22222222222222222222222222222222" } else { "" }, stamped.then(|| "alfonso-desktop".into()), (label == "scoped-route").then_some(&scope), None, None);
-            let mut envelope = if method == "secret.approve" { base.clone() } else { json!({"v":"ck-manifest-binding-envelope/v1","proposal_id":"01HF7YAT000000000000000004","statement_sha256":"00".repeat(32),"decision":"allow","device_fingerprint":"00000000000000000000000000000000","issued_at_ms":1_700_000_000_000u64}) };
-            if label == "wrong-fingerprint" { envelope["device_fingerprint"] = json!(SC_FP); }
-            let mut params = json!({"envelope_b64url":sc_b64(&serde_json::to_vec(&envelope).unwrap())});
-            if label == "signature-present" { params["signature_b64url"] = json!(""); }
-            let before = desktop_dev_snapshot(&flow);
-            let (kind, bytes) = routed_reply(&flow.surface, &admin, 77, method, params.clone()).await;
-            let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            if !stamped {
-                assert_operator_carrier_required(kind, &bytes, method);
-                let (malformed_kind, malformed_bytes) = routed_reply(&flow.surface, &admin, 77, method, json!(false)).await;
-                assert_eq!((malformed_kind, malformed_bytes), (kind, bytes), "{method}: {label}");
-            } else if label == "signature-present" {
-                assert_eq!(kind, FrameType::Error);
-                assert_eq!(reply["code"], "invalid_params");
-            } else {
-                assert_eq!(kind, FrameType::Response);
-                if label == "wrong-fingerprint" {
-                    assert_eq!(reply["result"], credentials_core::agent_secret::SecretError::ApprovalInvalid.body());
-                } else {
-                    assert_eq!(reply, uniform_not_found());
-                }
-            }
-            assert_eq!(desktop_dev_snapshot(&flow), before, "{method}: {label}");
-            cases.push(json!({"case":label,"request":{"method":method,"params":params},"frame_type":format!("{kind:?}"),"reply":reply}));
+    let published: Vec<serde_json::Value> = serde_json::from_slice(include_bytes!("../../credentials-core/tests/vectors/desktop-dev-approval-vectors-v2/refusals.json")).unwrap();
+    assert_eq!(published.len(), 13);
+    for case in published {
+        let label = case["case"].as_str().unwrap();
+        let method = case["request"]["method"].as_str().unwrap();
+        if label != "switch-off" {
+            rusqlite::Connection::open(flow._root.join("store.db")).unwrap().execute(
+                "INSERT OR REPLACE INTO settings (name, value, updated_at_ms) VALUES ('secret.dev_desktop_approvals', 'true', 0)", [],
+            ).unwrap();
         }
-    }
-    pin_desktop_dev_route_vectors(&cases);
-}
-
-fn pin_desktop_dev_route_vectors(cases: &[serde_json::Value]) {
-    use sha2::{Digest, Sha256};
-
-    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../credentials-core/tests/vectors");
-    let v1 = vectors.join("desktop-dev-approval-vectors-v1");
-    let v2 = vectors.join("desktop-dev-approval-vectors-v2");
-    let historical: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(v1.join("refusals.json")).unwrap()).unwrap();
-    for old in historical {
-        let current = cases.iter().find(|case| case["case"] == old["case"] && case["request"]["method"] == old["request"]["method"]).unwrap();
-        assert_eq!(current["request"], old["request"]);
-        if matches!(old["case"].as_str().unwrap(), "switch-off" | "signature-present" | "wrong-fingerprint") {
-            assert_eq!(serde_json::to_vec_pretty(current).unwrap(), serde_json::to_vec_pretty(&old).unwrap());
+        let principal = if label == "reserved-route" { subc_protocol::Principal::Reserved { module_id:"cingulate".into() } } else { subc_protocol::Principal::Direct };
+        let stamped = matches!(label, "switch-off" | "signature-present" | "wrong-fingerprint");
+        admin.record_connector_bind(77, 1, principal, if label == "federated-harness" { "fed-computer:22222222222222222222222222222222" } else { "" }, stamped.then(|| "alfonso-desktop".into()), (label == "scoped-route").then_some(&scope), None, None);
+        let before = desktop_route_snapshot(&flow);
+        let (kind, bytes) = routed_reply(&flow.surface, &admin, 77, method, case["request"]["params"].clone()).await;
+        let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if matches!(label, "signature-present" | "wrong-fingerprint") {
+            assert_eq!((kind, reply), (FrameType::Response, uniform_not_found()), "{method}: {label}");
+        } else {
+            assert_eq!(json!(format!("{kind:?}")), case["frame_type"], "{method}: {label}");
+            assert_eq!(reply, case["reply"], "{method}: {label}");
         }
-    }
-    let readme = "# Development desktop approval vectors v2\n\nThe daemon must stamp the route `alfonso-desktop` even for approvals without\na device-key signature. This set keeps v1's agent, flow and manifest transaction\nsamples byte for byte. It also keeps the switch-off, signature-present and\nwrong-fingerprint refusals. The old scoped, reserved and forwarded-route refusals\nnow use the `operator_carrier_required` route Error; a plain direct route with\nthe setting on is refused the same way. The published v1 set is unchanged.\n\nRegenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p\ncredentials-module --features test-support --bin ck-claustrum\ndesktop_dev_route_refusals_write_nothing_and_emit_vectors`. Regular runs compare\nevery file byte for byte. SHA256SUMS covers this README and all four JSON files.\n";
-    let files = [
-        ("README.md", readme.as_bytes().to_vec()),
-        ("agent.json", std::fs::read(v1.join("agent.json")).unwrap()),
-        ("flow.json", std::fs::read(v1.join("flow.json")).unwrap()),
-        ("manifest.json", std::fs::read(v1.join("manifest.json")).unwrap()),
-        ("refusals.json", serde_json::to_vec_pretty(cases).unwrap()),
-    ];
-    let sums = files.iter().map(|(name, bytes)| format!("{:x}  {name}\n", Sha256::digest(bytes))).collect::<String>();
-    let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
-    if emit {
-        std::fs::create_dir_all(&v2).unwrap();
-    }
-    for (name, bytes) in files.into_iter().chain([("SHA256SUMS", sums.into_bytes())]) {
-        let path = v2.join(name);
-        if emit {
-            std::fs::write(&path, &bytes).unwrap();
+        if !stamped {
+            assert_operator_carrier_required(kind, &bytes, method);
+            let malformed = routed_reply(&flow.surface, &admin, 77, method, json!(false)).await;
+            assert_eq!(malformed, (kind, bytes), "{method}: {label}");
         }
-        assert_eq!(std::fs::read(path).unwrap(), bytes, "{name}");
+        assert_eq!(desktop_route_snapshot(&flow), before, "{method}: {label}");
     }
 }

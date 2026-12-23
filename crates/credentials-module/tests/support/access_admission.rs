@@ -1,5 +1,9 @@
 use super::*;
-use crate::{operator_op_tests::Rig, secret_phone};
+use crate::{
+    operator_confirmation::{confirmed, StandIn},
+    operator_op_tests::Rig,
+    secret_phone,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     admin_ops::ADMIN_OP_SCHEMA_V2,
@@ -19,7 +23,6 @@ const REQUEST: &str = "operator.request";
 const STATUS: &str = "operator.request_status";
 const KEY: &str = "desktop-request_1";
 const PHONE: &str = "11111111111111111111111111111111";
-const DESKTOP: &str = "00000000000000000000000000000000";
 const HOME: &str = "fed-computer:22222222222222222222222222222222";
 
 fn assert_frame(frame: Frame, kind: FrameType, body: Value) {
@@ -43,11 +46,11 @@ fn invalid_params_frame(frame: Frame) {
     );
 }
 
-fn set_dev(rig: &Rig, enabled: bool) {
+fn set_confirm(rig: &Rig, enabled: bool) {
     rig.store
-        .set_secret_dev_desktop_approvals_audited(
+        .set_secret_desktop_confirm_audited(
             enabled,
-            AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+            AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
         )
         .unwrap();
 }
@@ -158,7 +161,7 @@ async fn access_operator_routes_require_the_stamp_and_never_widen_via_operator_o
     let grant = grant("apikey:openai");
     let enroll = enroll(&rig, "fixture-plugin");
     let status = json!({"request_id":"a".repeat(64)});
-    set_dev(&rig, true);
+    set_confirm(&rig, true);
     for app in [None, Some("another-app")] {
         rig.bind(1, Principal::Direct, app, None).await;
         for (method, params) in [
@@ -213,7 +216,7 @@ async fn access_operator_request_checks_params_and_status_tracks_pending_expired
         rig.request(REQUEST, params.clone()).await,
         error("no_approver", "transient"),
     );
-    set_dev(&rig, true);
+    set_confirm(&rig, true);
     let mut sign = op.clone();
     sign["operation"] = json!("sign");
     response(
@@ -325,7 +328,11 @@ async fn access_approve_desktop_checks_exact_params_and_returns_approved_status(
             error("not_found", "permanent"),
         );
     }
-    set_dev(&rig, true);
+    set_confirm(&rig, true);
+    rig.store
+        .set_federation_self_member_audited(HOME, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
     for params in [
         json!({}),
         json!({"envelope_b64url":"AA","card_ref":"card"}),
@@ -340,8 +347,13 @@ async fn access_approve_desktop_checks_exact_params_and_returns_approved_status(
     );
     let now = secret_phone::wall_now_ms();
     let request = seed(&rig, grant("apikey:openai"), now);
-    let params = desktop_params(envelope(&request, DESKTOP, now));
+    let params = desktop_params(envelope(
+        &request,
+        HOME.strip_prefix("fed-computer:").unwrap(),
+        now,
+    ));
     let result = json!({"grant_created":true});
+    assert!(stand.requests.lock().unwrap().is_empty());
     response(
         rig.request(APPROVE, params).await,
         json!({"state":"approved","request_id":request.request_id,"result":result}),
@@ -356,18 +368,22 @@ async fn access_approve_desktop_checks_exact_params_and_returns_approved_status(
         0
     );
     let audit = rig.store.read_audit(None).unwrap();
-    assert!(audit
-        .iter()
-        .any(|row| row.actor == "desktop-development" && row.op == "access_approval"));
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.actor == format!("desktop_confirmed:{HOME}")
+                && row.op == "access_approval")
+    );
+    assert_eq!(stand.requests.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn access_approve_queued_on_remote_rechecks_the_dev_flag_before_role() {
+fn access_approve_queued_on_remote_rechecks_the_confirm_switch_before_role() {
     crate::operator_op_tests::single_blocking_worker().block_on(async {
         let rig = Rig::new(vec![]);
         rig.bind_desktop().await;
         set_remote(&rig);
-        set_dev(&rig, true);
+        set_confirm(&rig, true);
         let params = json!({"envelope_b64url":"AA"});
         let elsewhere = json!({"error":{"code":"secret_home_elsewhere",
             "class":"permanent","remedy_member":HOME}});
@@ -411,13 +427,13 @@ fn access_approve_queued_on_remote_rechecks_the_dev_flag_before_role() {
             None,
         );
         tokio::pin!(approve);
-        // Poll through the initial flag check and into the occupied blocking pool.
+        // Poll until the check of the switch waits for the occupied blocking pool.
         tokio::select! {
             biased;
             _ = &mut approve => panic!("the approval should be queued"),
             _ = std::future::ready(()) => {},
         }
-        set_dev(&rig, false);
+        set_confirm(&rig, false);
         release.send(()).unwrap();
         blocker.await.unwrap();
         approve.await.unwrap();
@@ -515,7 +531,7 @@ async fn access_approve_phone_refusal_frames_follow_attestation_pairing_and_role
     );
 
     rig.bind_desktop().await;
-    set_dev(&rig, true);
+    set_confirm(&rig, true);
     let desktop = json!({"envelope_b64url":"AA"});
     set_remote(&rig);
     let elsewhere =

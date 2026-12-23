@@ -241,14 +241,20 @@ mod secret_home_vectors {
                 .expect("self member");
         }
 
-        fn set_desktop_approval_switches(&self, confirm: bool, development: bool) {
+        fn set_desktop_confirm(&self, enabled: bool) {
             self.store.set_secret_desktop_confirm_audited(
-                confirm,
+                enabled,
                 AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
             ).unwrap();
-            self.store.set_secret_dev_desktop_approvals_audited(
-                development,
-                AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
+        }
+
+        /// The row an older vault left when it was set to accept desktop approvals without a
+        /// device key. No code writes it now, so it goes into the store file directly.
+        fn store_old_unsigned_approval_setting(&self) {
+            self.db().execute(
+                "INSERT INTO settings (name, value, updated_at_ms)
+                 VALUES ('secret.dev_desktop_approvals', 'true', 0)",
+                [],
             ).unwrap();
         }
 
@@ -364,7 +370,7 @@ mod secret_home_vectors {
         let home = Rig::new(222).await;
         home.set_self(SELF_MEMBER);
         home.set_home(Some("self"));
-        home.set_desktop_approval_switches(true, true);
+        home.set_desktop_confirm(true);
         let at_home = home.ask_home().await;
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&at_home).unwrap(),
@@ -600,7 +606,6 @@ mod secret_home_vectors {
 
     async fn desktop_home_approval_case(
         confirm: bool,
-        development: bool,
         member: Option<&str>,
         approval: serde_json::Value,
     ) -> Frame {
@@ -609,7 +614,8 @@ mod secret_home_vectors {
         if let Some(member) = member {
             rig.set_self(member);
         }
-        rig.set_desktop_approval_switches(confirm, development);
+        rig.set_desktop_confirm(confirm);
+        rig.store_old_unsigned_approval_setting();
         let reply = rig.route(DESKTOP_CHANNEL, secret_phone::HOME_OP, json!({})).await;
         assert_eq!(reply.header.ty, FrameType::Response);
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(), json!({
@@ -619,24 +625,37 @@ mod secret_home_vectors {
     }
 
     #[tokio::test]
-    async fn secret_home_desktop_approval_confirm_takes_precedence_over_development() {
-        let reply = desktop_home_approval_case(true, true, Some(SELF_MEMBER), json!({
+    async fn secret_home_desktop_approval_confirm_names_this_computer() {
+        let reply = desktop_home_approval_case(true, Some(SELF_MEMBER), json!({
             "mode":"confirm","device_fingerprint":"00000000000000000000000000000011",
         })).await;
         pin_desktop_case("home.confirm", json!({}), &reply);
     }
 
-    #[tokio::test]
-    async fn secret_home_desktop_approval_development_uses_zero_fingerprint() {
-        let reply = desktop_home_approval_case(false, true, None, json!({
-            "mode":"development","device_fingerprint":"00000000000000000000000000000000",
-        })).await;
-        pin_desktop_case("home.development", json!({}), &reply);
+    /// Two published samples show a desktop that approved without a device key:
+    /// `mode: development` from `secret.home`, and a delete committed that way. No vault
+    /// answers so any more, so nothing can replay or regenerate them; they only have to
+    /// keep their published bytes.
+    #[test]
+    fn published_unsigned_desktop_samples_keep_their_bytes() {
+        let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+        for (name, digest) in [
+            (
+                "secret-home-desktop-v1/home.development.json",
+                "9794141d251f32a184a7f7d8464a25db0da12de59aeec54ed8f31a4f7e2c5338",
+            ),
+            (
+                "desktop-secrets-v1/delete.commit.development.json",
+                "ed04a7a37bb53651c22f6bf322fe30ee64a4bc5fae8df0ef4ec434b4d67e7722",
+            ),
+        ] {
+            assert_eq!(hex_of(&std::fs::read(vectors.join(name)).unwrap()), digest, "{name}");
+        }
     }
 
     #[tokio::test]
-    async fn secret_home_desktop_approval_off_without_switches() {
-        let reply = desktop_home_approval_case(false, false, Some(SELF_MEMBER), json!({
+    async fn secret_home_desktop_approval_off_without_confirmation() {
+        let reply = desktop_home_approval_case(false, Some(SELF_MEMBER), json!({
             "mode":"off","device_fingerprint":null,
         })).await;
         pin_desktop_case("home.off", json!({}), &reply);
@@ -644,14 +663,14 @@ mod secret_home_vectors {
 
     #[tokio::test]
     async fn secret_home_desktop_approval_off_without_self_member() {
-        desktop_home_approval_case(true, true, None, json!({
+        desktop_home_approval_case(true, None, json!({
             "mode":"off","device_fingerprint":null,
         })).await;
     }
 
     #[tokio::test]
     async fn secret_home_desktop_approval_off_with_reserved_self_member() {
-        desktop_home_approval_case(true, true, Some("fed-computer:00000000000000000000000000000000"), json!({
+        desktop_home_approval_case(true, Some("fed-computer:00000000000000000000000000000000"), json!({
             "mode":"off","device_fingerprint":null,
         })).await;
     }
@@ -691,11 +710,11 @@ mod secret_home_vectors {
     async fn secret_home_desktop_does_not_open_other_phone_ops() {
         let rig = Rig::new(228).await;
         rig.bind_direct(Some(DESKTOP_APP)).await;
-        enable_dev_delete(&rig);
+        rig.store_old_unsigned_approval_setting();
         let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
         for method in secret_phone::PHONE_OPS {
             // These operations have their own desktop dispatch.
-            if matches!(method, "secret.approve" | "manifest.approve" | secret_phone::OP_APPROVE_ACTION | secret_phone::OP_ACCESS_APPROVE | secret_phone::LIST_OP | secret_phone::DELETE_OP | secret_phone::OP_PASSKEY_SEAL_PHONE | connect_describe::OP) {
+            if matches!(method, secret_phone::LIST_OP | secret_phone::DELETE_OP | secret_phone::OP_PASSKEY_SEAL_PHONE | connect_describe::OP) {
                 continue;
             }
             let reply = rig.route(DESKTOP_CHANNEL, method, json!({})).await;
@@ -721,10 +740,18 @@ mod secret_home_vectors {
             "host":"x.test","location":"authorization_bearer","material_b64url":URL_SAFE_NO_PAD.encode(material.expose())})
     }
 
-    fn enable_dev_delete(rig: &Rig) {
-        rig.store.set_secret_dev_desktop_approvals_audited(
-            true, AuditCtx::admin(AuditOp::SecretDevDesktopApprovalsSet),
-        ).unwrap();
+    /// Let the trusted desktop approve, with a person who answers "Verify it's you".
+    fn confirm_on_desktop(rig: &Rig) -> Arc<crate::operator_confirmation::StandIn> {
+        rig.set_desktop_confirm(true);
+        crate::operator_confirmation::StandIn::attach(
+            &rig.admin, Ok(crate::operator_confirmation::confirmed()), None,
+        )
+    }
+
+    /// A delete as the trusted desktop sends it, naming this computer.
+    fn confirmed_commit(mut envelope: serde_json::Value) -> serde_json::Value {
+        envelope["device_fingerprint"] = json!(SELF_MEMBER.strip_prefix("fed-computer:").unwrap());
+        unsigned_commit(&envelope)
     }
 
     fn pin_secrets_case(name: &str, method: &str, params: serde_json::Value, reply: &Frame) {
@@ -1062,19 +1089,20 @@ mod secret_home_vectors {
         assert_eq!(rig.store.apply_verified_sync_list(&SyncReadContext {
             fingerprint:sender, stream_key:"fixture", writer_box:sender, own_box:"cccccccccccccccccccccccccccccccc", generation:1,
         }, &serde_json::to_vec(&list).unwrap()).unwrap(), SyncApplyOutcome::Applied);
-        let params = unsigned_commit(&delete_envelope(&request));
+        let params = confirmed_commit(delete_envelope(&request));
 
-        // With development approvals off the route refuses before the statement.
+        // Without desktop confirmation the route refuses before the statement.
         let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, params.clone()).await;
         assert_uniform_refusal(&reply);
         assert_delete_counts(&rig, (1, 1, 1, 0));
 
-        enable_dev_delete(&rig);
+        let stand = confirm_on_desktop(&rig);
         let audit_with_switch = rig.store.read_audit(None).unwrap();
         let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, params).await;
         assert_eq!(result(&reply), credentials_core::agent_secret::SecretError::StatementOutdated.body());
         assert_delete_counts(&rig, (1, 1, 1, 0));
         assert_eq!(rig.store.read_audit(None).unwrap(), audit_with_switch);
+        assert!(stand.requests.lock().unwrap().is_empty());
 
         // A fresh request issues the reviewed v2 statement, which deletes the secret.
         let fresh = result(&rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, json!({"name":DESKTOP_SECRET_NAME})).await);
@@ -1082,7 +1110,7 @@ mod secret_home_vectors {
             &URL_SAFE_NO_PAD.decode(fresh["statement_b64url"].as_str().unwrap()).unwrap(),
         ).unwrap();
         assert_eq!(statement["v"], "ck-secret-delete-statement/v2");
-        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, unsigned_commit(&delete_envelope(&fresh))).await;
+        let reply = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, confirmed_commit(delete_envelope(&fresh))).await;
         assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
     }
 
@@ -1173,8 +1201,8 @@ mod secret_home_vectors {
                 {"item_id":"11111111111111111111111111111111","version":1},
                 {"item_id":"22222222222222222222222222222222","version":1},
             ]));
-            enable_dev_delete(&rig);
-            let commit = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, unsigned_commit(&delete_envelope(&reply))).await;
+            confirm_on_desktop(&rig);
+            let commit = rig.route(DESKTOP_CHANNEL, secret_phone::DELETE_OP, confirmed_commit(delete_envelope(&reply))).await;
             assert_eq!(result(&commit)["results"][0]["outcome"], "granted");
             let remaining: i64 = rig.db().query_row("SELECT count(*) FROM agent_secrets", [], |r| r.get(0)).unwrap();
             assert_eq!(remaining, 0);
@@ -1230,35 +1258,40 @@ mod secret_home_vectors {
     }
 
     #[tokio::test]
-    async fn desktop_secrets_delete_development_commit_removes_secret_and_replays() {
+    async fn desktop_secrets_delete_confirmed_commit_removes_secret_and_replays() {
         let rig = Rig::new(233).await;
         let request = result(&desktop_delete_setup(&rig).await);
         let method = secret_phone::DELETE_OP;
         let envelope = delete_envelope(&request);
-        let mut wrong = envelope.clone();
-        wrong["device_fingerprint"] = json!(PHONE_FP);
-        enable_dev_delete(&rig);
-        let reply = rig.route(DESKTOP_CHANNEL, method, unsigned_commit(&wrong)).await;
-        assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+        let stand = confirm_on_desktop(&rig);
+        // `delete_envelope` names no computer: its fingerprint is all zeros.
+        for fingerprint in [PHONE_FP.to_owned(), "0".repeat(32)] {
+            let mut wrong = envelope.clone();
+            wrong["device_fingerprint"] = json!(fingerprint);
+            let reply = rig.route(DESKTOP_CHANNEL, method, unsigned_commit(&wrong)).await;
+            assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+        }
         assert_delete_counts(&rig, (1, 1, 1, 0));
+        assert!(stand.requests.lock().unwrap().is_empty());
 
-        let params = unsigned_commit(&envelope);
+        let params = confirmed_commit(envelope);
         let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
         assert_eq!(result(&reply), json!({"results":[{"request_id":request["request_id"],"outcome":"granted"}]}));
         assert_delete_counts(&rig, (0, 0, 0, 1));
         let audit = rig.store.read_audit(None).unwrap();
         let entry = audit.last().unwrap();
         assert_eq!(entry.op, AuditOp::SecretDelete.as_str());
-        assert_eq!(entry.actor, "desktop-development");
+        assert_eq!(entry.actor, format!("desktop_confirmed:{SELF_MEMBER}"));
         let replay = rig.route(DESKTOP_CHANNEL, method, params).await;
         assert_eq!(replay.header.ty, FrameType::Response);
         assert_eq!(replay.body, reply.body);
         assert_eq!(rig.store.read_audit(None).unwrap(), audit);
         assert_delete_counts(&rig, (0, 0, 0, 1));
+        assert_eq!(stand.requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn desktop_secrets_delete_development_switch_off_refuses_and_preserves_rows() {
+    async fn desktop_secrets_delete_without_confirmation_refuses_and_preserves_rows() {
         let rig = Rig::new(234).await;
         let method = secret_phone::DELETE_OP;
         let request = result(&desktop_delete_setup(&rig).await);
@@ -1292,20 +1325,19 @@ mod secret_home_vectors {
         assert_uniform_refusal(&reply);
         assert_delete_counts(&rig, (1, 1, 1, 0));
         assert_eq!(rig.store.read_audit(None).unwrap(), audit);
-        pin_secrets_case("delete.commit.refused.setting-off", method, params.clone(), &reply);
+        pin_secrets_case("delete.commit.refused.setting-off", method, params, &reply);
 
-        enable_dev_delete(&rig);
-        let reply = rig.route(DESKTOP_CHANNEL, method, params.clone()).await;
+        confirm_on_desktop(&rig);
+        let reply = rig.route(DESKTOP_CHANNEL, method, confirmed_commit(delete_envelope(&request))).await;
         assert_eq!(result(&reply), json!({"results":[{"request_id":DESKTOP_DELETE_ID,"outcome":"granted"}]}));
         assert_delete_counts(&rig, (0, 0, 0, 1));
-        pin_secrets_case("delete.commit.development", method, params, &reply);
     }
 
     #[tokio::test]
     async fn desktop_secrets_unstamped_direct_route_is_refused() {
         let rig = Rig::new(235).await;
         rig.bind_direct(None).await;
-        enable_dev_delete(&rig);
+        confirm_on_desktop(&rig);
         for (case, method, params) in [
             ("list", secret_phone::LIST_OP, json!({})),
             ("put", OP_OPERATOR_OP, put_params()),

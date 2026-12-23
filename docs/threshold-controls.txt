@@ -76,7 +76,7 @@ MAX_GRANT_ROWS crates/credentials-core/src/store_agent_policy_migration.rs paylo
 # be checked rows. They are recorded here with the tests that
 # exercise them.
 #   15 min token window and enrollment hold  ENROLLMENT_PENDING_TTL_MS crates/credentials-core/src/enrollment.rs
-#       development_approval_without_phone_keys_extends_the_token_window
+#       confirmed_desktop_approval_without_phone_keys_extends_the_token_window
 #       access_request_enrollment_hold_stops_at_original_expiry_without_shortening_the_hold
 #   20 s Cingulate call deadline  CALL_TIMEOUT crates/credentials-module/src/access_cingulate.rs
 #       answers_timeout_still_sweeps_files_and_withdraws

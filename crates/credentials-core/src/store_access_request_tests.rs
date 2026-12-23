@@ -23,12 +23,8 @@ fn set_setting(store: &EncryptedStore, name: &str, value: &str) {
         .unwrap();
 }
 
-fn enable_dev(store: &EncryptedStore) {
-    set_setting(
-        store,
-        store_agent_secrets::DEV_DESKTOP_APPROVALS_SETTING,
-        "true",
-    );
+fn enable_desktop_confirm(store: &EncryptedStore) {
+    set_setting(store, store_agent_secrets::DESKTOP_CONFIRM_SETTING, "true");
 }
 
 fn grant(
@@ -133,7 +129,7 @@ fn enrollment_expiry(store: &EncryptedStore, id: &str) -> (String, i64) {
 #[test]
 fn access_request_canonicalizes_op_defaults_and_commits_statement_hold_and_audit_before_filing() {
     let (_root, store) = rig("access-canonical", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let pending = propose(&store, "proposed", None);
     let omitted: AdminOpBody = serde_json::from_value(json!({"op":"admin.enroll_approve","v":2,"final_name":"final","request_id":pending,"display_name":"  My Plugin  "})).unwrap();
     let explicit: AdminOpBody = serde_json::from_str(&format!(r#"{{"keep_grants":false,"request_id":"{pending}","v":2,"display_name":"  My Plugin  ","op":"admin.enroll_approve","final_name":"final"}} "#)).unwrap();
@@ -180,7 +176,7 @@ fn access_request_canonicalizes_op_defaults_and_commits_statement_hold_and_audit
 #[test]
 fn access_request_role_change_blocks_only_new_and_live_unfiled_calls() {
     let (_root, store) = rig("access-role-replay", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     set_setting(&store, SELF_MEMBER_SETTING, MEMBER);
     set_setting(&store, "secrets.home_member", "self");
     let op = reserved_grant("apikey:one");
@@ -395,7 +391,7 @@ fn access_request_enrollment_preflight_uses_final_principal_and_checks_display_n
 #[test]
 fn access_request_enroll_statement_uses_requested_grants_and_proposed_label_only_as_applicable() {
     let (_root, store) = rig("access-enroll-grants", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let grants: Vec<RequestedGrant> = serde_json::from_value(json!([
         {"selector":{"exact":"apikey:one"},"operation":"read"},
         {"selector":{"exact":"apikey:one"},"operation":"list"},
@@ -493,7 +489,7 @@ fn access_request_enroll_refuses_live_name_before_existing_grants() {
 #[test]
 fn access_request_enrollment_hold_stops_at_original_expiry_without_shortening_the_hold() {
     let (_root, store) = rig("access-enroll-hold", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let held = propose(&store, "held", None);
     let unheld = propose(&store, "unheld", None);
     let original_expiry = NOW + 900_000;
@@ -551,7 +547,7 @@ fn access_request_enrollment_hold_stops_at_original_expiry_without_shortening_th
 #[test]
 fn access_request_requires_a_live_enrolled_principal_even_if_the_grant_exists() {
     let (_root, store) = rig("access-grant-principal", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let op = grant(
         "enrolled",
         "plugin",
@@ -681,6 +677,21 @@ fn access_request_already_live_grant_stores_full_no_card_result_before_approver_
     assert_eq!(store.list_read_grants().unwrap().len(), 2);
 }
 
+/// Earlier versions could store `secret.dev_desktop_approvals` to accept unsigned desktop
+/// approvals. A vault that still holds the row must act as if nobody ever set it.
+#[test]
+fn a_stored_unsigned_approval_setting_is_not_an_approver() {
+    let (_root, store) = rig("access-old-setting", 165);
+    set_setting(&store, "secret.dev_desktop_approvals", "true");
+    let op = reserved_grant("apikey:one");
+    error(
+        store.request_access(KEY, &op, || NOW).unwrap(),
+        "no_approver",
+        "transient",
+    );
+    assert_eq!(request_count(&store), 0);
+}
+
 #[test]
 fn access_request_approver_is_required_before_duplicate_target_check() {
     let (_root, store) = rig("access-approver", 165);
@@ -702,7 +713,7 @@ fn access_request_approver_is_required_before_duplicate_target_check() {
         "transient",
     );
     filing(store.request_access(KEY, &op, || NOW).unwrap());
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     error(
         store.request_access(OTHER_KEY, &op, || NOW).unwrap(),
         "access_request_pending",
@@ -714,7 +725,7 @@ fn access_request_approver_is_required_before_duplicate_target_check() {
 #[test]
 fn access_request_key_length_accepts_16_through_64_ascii_bytes() {
     let (_root, store) = rig("access-key-bounds", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     for (len, accepted) in [(15, false), (16, true), (64, true), (65, false)] {
         let key = format!("Az0_-{}", "x".repeat(len - 5));
         let result = store
@@ -745,7 +756,7 @@ fn access_request_key_length_accepts_16_through_64_ascii_bytes() {
 #[test]
 fn access_request_expires_at_one_hour_and_frees_its_target() {
     let (_root, store) = rig("access-ttl", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let op = reserved_grant("apikey:one");
     let file = filing(store.request_access(KEY, &op, || NOW).unwrap());
     assert_eq!(file.expires_at_ms, NOW + 3_600_000);
@@ -776,7 +787,7 @@ fn access_request_expires_at_one_hour_and_frees_its_target() {
 #[test]
 fn access_request_cap_accepts_sixteenth_and_refuses_seventeenth_under_concurrency() {
     let (_root, store) = rig("access-cap", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     for i in 0..15 {
         filing(
             store
@@ -836,7 +847,7 @@ fn access_request_cap_accepts_sixteenth_and_refuses_seventeenth_under_concurrenc
 #[test]
 fn access_request_concurrent_enrollment_keys_share_one_target() {
     let (_root, store) = rig("access-target-race", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let pending = propose(&store, "proposed", None);
     let gate = Barrier::new(2);
     let outcomes = std::thread::scope(|scope| {
@@ -862,7 +873,7 @@ fn access_request_concurrent_enrollment_keys_share_one_target() {
 #[test]
 fn access_request_audit_fault_rolls_back_the_row_and_enrollment_hold() {
     let (_root, store) = rig("access-audit-fault", 165);
-    enable_dev(&store);
+    enable_desktop_confirm(&store);
     let pending = propose(&store, "proposed", None);
     let op = enrollment_op(&pending, "proposed", false);
     let prior = enrollment_expiry(&store, &pending);
@@ -907,7 +918,7 @@ fn access_request_store_valid_unicode_grant_has_distinct_statement_on_each_membe
         GrantOperation::List,
     );
     let [first, second] = [&one, &two].map(|store| {
-        enable_dev(store);
+        enable_desktop_confirm(store);
         let file = filing(store.request_access(KEY, &op, || NOW).unwrap());
         assert!(is_lower_hex_32(&file.request_id));
         let value = statement(&file);

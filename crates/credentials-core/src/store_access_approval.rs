@@ -8,9 +8,7 @@ use super::access_request::{
     json_error, live_access_request, preflight_access, refusal, AccessPreflightRefusal,
     AccessTarget,
 };
-use super::store_agent_secrets::desktop::{
-    self, ApprovalAuthority, DesktopPreview, DEV_DESKTOP_FINGERPRINT,
-};
+use super::store_agent_secrets::desktop::{self, ApprovalAuthority, DesktopPreview};
 use super::{append_audit_tx, rusqlite_err, ApplyAuthority, EncryptedStore, StoreOpError};
 use crate::admin_ops::enrollment_approve_result;
 use crate::agent_secret::SecretError;
@@ -55,14 +53,7 @@ impl ApprovalAuthority<'_> {
                 ACCESS_ENVELOPE_VERSION,
                 is_lower_hex_32,
             ),
-            Self::DevelopmentDesktop | Self::DesktopConfirmed { .. } => {
-                let expected = if matches!(self, Self::DevelopmentDesktop) {
-                    DEV_DESKTOP_FINGERPRINT
-                } else {
-                    fingerprint
-                };
-                parse_desktop_access_envelope(bytes, expected)
-            }
+            Self::DesktopConfirmed { .. } => parse_desktop_access_envelope(bytes, fingerprint),
             Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
@@ -212,8 +203,8 @@ impl EncryptedStore {
                 .as_ref()
                 .is_some_and(|stored| stored.was_decided_by(&decision))
         });
-        // Phone and development can replay after the window, but only with the
-        // deciding envelope. Desktop confirmation bounds replays too.
+        // A paired device can replay after the window, but only with the deciding
+        // envelope. Desktop confirmation bounds replays too.
         if (!identical_resend || matches!(authority, ApprovalAuthority::DesktopConfirmed { .. }))
             && !envelope.within_issue_window(now)
         {

@@ -3387,12 +3387,10 @@ fn discover_subc_connection_file() -> Option<PathBuf> {
 /// little differently. Asking the filesystem what exists needs none of that and
 /// survives any future change to the naming scheme.
 ///
-/// Ambiguity REFUSES rather than guessing: on a shared temp dir the token exists
-/// precisely so different OS users do not collide, so more than one match means the
-/// files belong to different users and picking one could point an admin op at
-/// another user's daemon.
+/// Only this account's own files count (see `is_connection_file_of`). If it has several,
+/// REFUSE rather than guess: picking one could point an admin op at the wrong daemon.
 fn temp_dir_connection_file() -> Option<PathBuf> {
-    temp_dir_connection_file_in(std::env::temp_dir())
+    temp_dir_connection_file_in(std::env::temp_dir(), current_account())
 }
 
 /// The rule itself, with the directory passed in.
@@ -3417,7 +3415,7 @@ fn temp_dir_connection_file() -> Option<PathBuf> {
 ///
 /// The pattern is already in this file: `resolve_data_home_from` takes its inputs as
 /// parameters for exactly this reason, two hundred lines away.
-fn temp_dir_connection_file_in(dir: PathBuf) -> Option<PathBuf> {
+fn temp_dir_connection_file_in(dir: PathBuf, account: u32) -> Option<PathBuf> {
     // THE EXACT PATH FIRST, FROM THE SIBLING'S OWN DERIVATION. `user_connection_token`
     // is the token the daemon uses when it writes this file (subc-transport 0.6.0), so
     // calling it names the file rather than searching for something shaped like it.
@@ -3428,7 +3426,7 @@ fn temp_dir_connection_file_in(dir: PathBuf) -> Option<PathBuf> {
         "subc-{}.connection.json",
         subc_transport::user_connection_token()
     ));
-    if exact.is_file() {
+    if is_connection_file_of(&exact, account) {
         return Some(exact);
     }
 
@@ -3438,7 +3436,7 @@ fn temp_dir_connection_file_in(dir: PathBuf) -> Option<PathBuf> {
     // concludes "no daemon" from an I/O error takes the offline path and tells the
     // operator to stop a daemon that is serving. An exact miss is
     // silent by construction, so dropping this would trade a diagnostic for a shrug.
-    match connection_file_in(&dir) {
+    match connection_file_in(&dir, account) {
         ConnectionSearch::Found(p) => Some(p),
         // The ordinary answer: no daemon, take the offline path silently.
         ConnectionSearch::NotPresent => None,
@@ -3490,12 +3488,41 @@ enum ConnectionSearch {
     Ambiguous(Vec<PathBuf>),
 }
 
+/// The account whose connection files count: the user id on Unix. Windows gives every
+/// account a temp folder of its own, so there is nothing to tell apart.
+fn current_account() -> u32 {
+    #[cfg(unix)]
+    return rustix::process::geteuid().as_raw();
+    #[cfg(not(unix))]
+    0
+}
+
+/// Whether `path` is a connection file that `account` wrote itself.
+///
+/// On Linux all accounts share `/tmp`, so a file there can belong to another person's
+/// service. `subc-transport` refuses to open such a file. Without this check, a person who
+/// has no running service would get that refusal instead of the offline path.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn is_connection_file_of(path: &std::path::Path, account: u32) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != account {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 /// The searchable half, split out so every arm can be TESTED.
 ///
 /// Driving this through the CLI cannot reach it: auto-discovery is gated on
 /// `--data-dir` being defaulted, so any invocation that pins a data dir -- which a
 /// test must, to avoid touching the operator's vault -- skips discovery entirely.
-fn connection_file_in(dir: &std::path::Path) -> ConnectionSearch {
+fn connection_file_in(dir: &std::path::Path, account: u32) -> ConnectionSearch {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => return ConnectionSearch::Unreadable(e.to_string()),
@@ -3507,7 +3534,7 @@ fn connection_file_in(dir: &std::path::Path) -> ConnectionSearch {
             p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("subc-") && n.ends_with(".connection.json"))
-                && p.is_file()
+                && is_connection_file_of(p, account)
         })
         .collect();
     match found.len() {
@@ -3548,8 +3575,8 @@ mod discovery_tests {
     }
 
     use super::{
-        connection_file_in, discover_subc_connection_file, temp_dir_connection_file_in,
-        ConnectionSearch,
+        connection_file_in, current_account, discover_subc_connection_file,
+        temp_dir_connection_file_in, ConnectionSearch,
     };
 
     /// An unreadable directory must not read as "no daemon is running".
@@ -3570,7 +3597,10 @@ mod discovery_tests {
             "probe path must not exist or this proves nothing"
         );
         assert!(
-            matches!(connection_file_in(missing), ConnectionSearch::Unreadable(_)),
+            matches!(
+                connection_file_in(missing, current_account()),
+                ConnectionSearch::Unreadable(_)
+            ),
             "an unreadable directory must be distinguishable from an empty one"
         );
     }
@@ -3620,7 +3650,7 @@ mod discovery_tests {
         // tests are serialised) while leaving every innocent reader exposed. The only
         // fix that reaches a victim who does not participate is to stop mutating the
         // variable.
-        let got = temp_dir_connection_file_in(root.clone());
+        let got = temp_dir_connection_file_in(root.clone(), current_account());
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(
@@ -3682,6 +3712,42 @@ mod discovery_tests {
         );
     }
 
+    /// Accounts share `/tmp` on Linux. Another person's connection file, or a link, is no
+    /// sign that this person has a running service.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_or_linked_connection_file_does_not_count() {
+        let dir = credentials_core::test_support::TestTempDir::new("own-connection-file");
+        let mine = dir.path().join("subc-1.connection.json");
+        std::fs::write(&mine, "{}").unwrap();
+        let account = current_account();
+        assert_eq!(
+            connection_file_in(dir.path(), account),
+            ConnectionSearch::Found(mine.clone())
+        );
+        assert_eq!(
+            connection_file_in(dir.path(), account.wrapping_add(1)),
+            ConnectionSearch::NotPresent
+        );
+
+        // The same for the name that the service itself would use.
+        let exact = dir.path().join(format!(
+            "subc-{}.connection.json",
+            subc_transport::user_connection_token()
+        ));
+        if exact != mine {
+            std::fs::rename(&mine, &exact).unwrap();
+        }
+        let search = |account| temp_dir_connection_file_in(dir.path().to_owned(), account);
+        assert_eq!(search(account), Some(exact.clone()));
+        assert_eq!(search(account.wrapping_add(1)), None);
+
+        let target = dir.path().join("elsewhere.json");
+        std::fs::rename(&exact, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &exact).unwrap();
+        assert_eq!(search(account), None);
+    }
+
     /// POSITIVE CONTROL for the test above: a readable directory with no candidates
     /// must be NotPresent, so the Unreadable assertion cannot pass by everything
     /// returning the same variant.
@@ -3689,7 +3755,7 @@ mod discovery_tests {
     fn a_readable_dir_without_candidates_is_not_present() {
         let empty = std::env::temp_dir().join(format!("ckcred-empty-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
-        let got = connection_file_in(&empty);
+        let got = connection_file_in(&empty, current_account());
         let _ = std::fs::remove_dir_all(&empty);
         assert_eq!(got, ConnectionSearch::NotPresent);
     }

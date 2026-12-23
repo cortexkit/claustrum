@@ -70,6 +70,7 @@ mod hub_nats;
 mod hub_tasks;
 mod limiter;
 mod login_daemon;
+mod process_name;
 mod token_key_create;
 // Used by the login.* methods.
 #[allow(dead_code)]
@@ -477,6 +478,8 @@ fn daemon_main(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {
 }
 
 async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {
+    // `block_on` runs this on the main thread.
+    process_name::restore();
     // Lone probes are answered before the --subc gate, so a placed binary can say
     // what it is without a connection file or a live supervisor. A probe next to
     // any other argument is refused below like any extra argument.

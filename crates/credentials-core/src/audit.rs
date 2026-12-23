@@ -803,6 +803,8 @@ pub enum AgentPolicyAudit<'a> {
         grant_id: &'a str,
         row_count: usize,
     },
+    /// A vault that never held signed permissions began with approval cards.
+    NewVault,
 }
 
 impl AgentPolicyAudit<'_> {
@@ -839,6 +841,11 @@ impl AgentPolicyAudit<'_> {
                 AuditOp::AgentPolicySwitch,
                 format!("agent-policy-migration|{version}|{grant_id}|{row_count}"),
                 hash_framed_fields(&[&version.to_string(), grant_id, &row_count.to_string()]),
+            ),
+            Self::NewVault => (
+                AuditOp::AgentPolicySwitch,
+                "authorization-mode|grants|new-vault".to_owned(),
+                hash_framed_fields(&["grants", "new-vault"]),
             ),
         };
         AuditRecord {

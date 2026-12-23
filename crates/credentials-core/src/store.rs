@@ -2124,6 +2124,10 @@ pub use agent_policy_migration::{
     MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
 };
 
+#[path = "store_new_vault_mode.rs"]
+mod new_vault_mode;
+pub use new_vault_mode::ServicePolicyRoot;
+
 #[path = "store_agent_moves.rs"]
 pub mod agent_moves;
 #[path = "store_github_app.rs"]

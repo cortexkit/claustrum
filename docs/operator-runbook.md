@@ -658,6 +658,39 @@ never writes or refreshes tokens. It opens the store read-only without a lease, 
 the daemon can keep running. The check needs the operator master key and network
 access to GitHub.
 
+### GitHub bots on a new computer
+
+Each Fonso can have its own GitHub bot. A new computer signs nothing for it. You
+create the bot, install it, and allow it once on an approval card:
+
+1. **Create.** Run `ck auth github-app create --agent <id>` and confirm on GitHub's
+   page. The next section has the details.
+2. **Install.** GitHub's install page opens. Choose the repositories the bot may use.
+3. **Allow.** One approval card per repository appears on this computer or your phone.
+   Allow it there. The bot works from then on.
+
+An approval card needs the shared list of Fonsos and projects, which also names your
+computers as one group. `create` checks this before it opens GitHub. If the list is
+missing, it stops, makes nothing at GitHub and names the command: `ck projects log
+enable`. Run it once, then run `create` again.
+
+If the last lines of `create` say that GitHub's notices don't reach this computer, run
+`ck account relay connect github-apps` once. Without it the bot can write, but it
+doesn't see new comments, issues or pull requests.
+
+The vault chooses this way by itself at its first start. An older vault also gets
+approval cards at its next start, if it never held a signed command list, a signed bot
+policy, a proposal for one, a policy root (in the vault or pinned at the CortexKit
+service) or a GitHub App without a recorded Fonso. If the service does not answer
+whether a root is pinned, nothing changes and the next start asks again. The audit log
+shows the choice as `agent_policy_switch` with `authorization-mode|grants|new-vault`.
+A vault never goes back from approval cards to signed lists.
+
+On a vault with approval cards, `ck auth manifest sign`, `manifest import`,
+`manifest one-tap on`, `policy sign`, `policy derive`, `policy migrate dry-run` and
+`policy migrate start` answer: "This computer uses approval cards for bot permissions.
+There is nothing to sign." `list`, `status` and `export` go on working.
+
 ### Create a GitHub App for a Fonso
 
 Run `ck auth github-app create --agent <id>` on the computer running the vault.
@@ -698,6 +731,8 @@ repeated `PUT` is not guaranteed to preserve that grace period.
 
 ### Record which Fonso a hand-saved App belongs to
 
+Only for vaults that began before approval cards: the command reads the signed policy.
+
 An App made with `ck auth github-app create` records its Fonso. An App saved with
 `ck auth put` does not, although the signed bot permission policy already pairs it
 with one. On the vault computer, run:
@@ -726,6 +761,9 @@ Once its Fonso is recorded, a hand-saved App behaves like a created one:
   none here. The move carries no other grants of the App.
 
 ### Change signed GitHub bindings
+
+Only for vaults that began before approval cards and still use signed lists. On a new
+computer, allow a repository on its card and remove it in Permissions instead.
 
 In policy mode, on the vault computer, run one of:
 
@@ -759,6 +797,9 @@ and have computers report the paired version. Use `ck auth manifest list` to
 check computer reports and `ck auth policy list` to see ready and stored versions.
 
 ### Move existing bot permissions to fleet grants
+
+Only for vaults that began before approval cards and hold signed lists. A new computer
+has nothing to move.
 
 Plan to finish this in one sitting on the vault computer. This is a one-way
 switch in the running vault, not a mode toggle. It preserves permissions on

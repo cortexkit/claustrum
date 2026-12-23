@@ -1,5 +1,8 @@
 # `gh` routing manifest signing
 
+This guide is only for vaults that began before approval cards: on a new computer you allow
+each GitHub bot on a card, and nothing here needs to be signed.
+
 The `gh` routing manifest tells the `gh` shim which invocations to route to the holder
 daemon and which to pass through. Each manifest version is signed by a root Ed25519 key held
 in this vault. This guide is the procedure for signing one, with the reasons that make each

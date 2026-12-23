@@ -118,7 +118,9 @@ fn one_tap_refuses_unrecognized_rule_set_source_without_writing() {
 #[test]
 fn github_app_creation_respects_head_rules_before_activation() {
     let (_dir, store, public) = ready("app-creation-head-rules");
-    let defaults = store.prepare_github_app_manifest(FIRST_AGENT).unwrap();
+    let defaults = store
+        .prepare_github_app_manifest(FIRST_AGENT, None)
+        .unwrap();
     let baseline =
         json!({"actions":"read", "contents":"read", "issues":"read", "pull_requests":"read"});
     assert_ne!(defaults["default_permissions"], baseline);
@@ -130,7 +132,9 @@ fn github_app_creation_respects_head_rules_before_activation() {
         None
     );
     assert_eq!(
-        store.prepare_github_app_manifest(FIRST_AGENT).unwrap()["default_permissions"],
+        store
+            .prepare_github_app_manifest(FIRST_AGENT, None)
+            .unwrap()["default_permissions"],
         baseline
     );
 }

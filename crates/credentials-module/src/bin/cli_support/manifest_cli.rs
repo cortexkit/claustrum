@@ -121,7 +121,14 @@ pub fn cmd_manifest(global: &GlobalArgs, args: &[String]) -> Result<(), CliError
     };
     // Nothing is published until the admin path confirms COMMIT. The database row
     // remains the authority if this process stops or cannot write the derived file.
-    let result = commit_admin(global, op)?;
+    let signs =
+        matches!(verb.as_str(), "import" | "sign") || (verb == "one-tap" && rest[0] == "on");
+    let result = commit_admin(global, op);
+    let result = if signs {
+        result.map_err(nothing_to_sign)?
+    } else {
+        result?
+    };
     let publication = match verb.as_str() {
         "sign" => Some((
             result["version"].as_i64().ok_or_else(|| {
@@ -145,6 +152,30 @@ pub fn cmd_manifest(global: &GlobalArgs, args: &[String]) -> Result<(), CliError
     );
     Ok(())
 }
+
+/// A vault with approval cards refuses each command of the signing ceremony, with one of
+/// two codes. For a person both mean the same, whether the vault was moved to cards or
+/// began with them.
+pub(crate) fn nothing_to_sign(error: CliError) -> CliError {
+    let code = match &error {
+        CliError::RouteRefused(message) => message.split('/').next(),
+        CliError::Store(error) => error.wire_code(),
+        _ => None,
+    };
+    if matches!(code, Some("grants_mode" | "already_switched")) {
+        CliError::Io(NOTHING_TO_SIGN.into())
+    } else {
+        error
+    }
+}
+
+const NOTHING_TO_SIGN: &str =
+    "This computer uses approval cards for bot permissions. There is nothing to sign.";
+
+/// Help pages of the signing ceremony say first for whom it still is.
+pub(super) const SIGNING_HELP: &str =
+    "Only for vaults that began before approval cards. A new computer signs nothing:\n\
+     you allow each GitHub bot on an approval card.";
 
 pub(super) fn write_envelope(
     global: &GlobalArgs,
@@ -212,5 +243,9 @@ pub fn help_text(verb: Option<&str>) -> String {
         Some("one-tap") => "ck auth manifest one-tap <on|off|status>\n\nNOTES\nChange or check whether new one-tap approval requests are allowed.\nThe default is off. Pending approvals are not affected.",
         _ => "ck auth manifest <verb> [flags]\n\n  --envelope <file>  import: signed envelope to verify and retain\n  --file <manifest>  sign: reproducible manifest bytes\n  --approver <name>  sign: who approves those bytes\n  --version <N>      export: stored version to recover\n  --member <id>      retire-machine: computer to retire\n\nNOTES\nVerbs: import, sign, export, list, retire-machine, one-tap on|off|status.\nRun ck auth help manifest <verb> for that verb's page.\nOne-tap defaults off and gates only proposals, not pending approvals.",
     };
-    format!("{page}\nAll commands use the master-key admin path, online or under the offline lease.\nSign and export write signed-envelopes/v<N>-envelope.json at mode 0600\nthrough a temporary file and rename. A file-write failure leaves the stored\nversion intact; recover it with ck auth manifest export --version <N>.")
+    let old_vaults_only = match verb {
+        Some("list" | "export" | "retire-machine") => String::new(),
+        _ => format!("{SIGNING_HELP}\n"),
+    };
+    format!("{page}\n{old_vaults_only}All commands use the master-key admin path, online or under the offline lease.\nSign and export write signed-envelopes/v<N>-envelope.json at mode 0600\nthrough a temporary file and rename. A file-write failure leaves the stored\nversion intact; recover it with ck auth manifest export --version <N>.")
 }

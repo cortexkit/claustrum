@@ -10,7 +10,9 @@ use credentials_core::store::{MigrationStatus, MigrationWithdrawalRetry};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::manifest_cli::{positive_version, publish_envelope, value, write_private_file};
+use super::manifest_cli::{
+    nothing_to_sign, positive_version, publish_envelope, value, write_private_file, SIGNING_HELP,
+};
 
 pub(crate) fn value_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
@@ -133,7 +135,14 @@ pub fn cmd_policy(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         }
         _ => unreachable!(),
     };
-    let result = commit_admin(global, op)?;
+    let signs = matches!(verb.as_str(), "sign" | "derive")
+        || (verb == "migrate" && matches!(rest[0].as_str(), "dry-run" | "start"));
+    let result = commit_admin(global, op);
+    let result = if signs {
+        result.map_err(nothing_to_sign)?
+    } else {
+        result?
+    };
     if verb == "migrate" && rest[0] == "status" && rest.len() == 1 {
         let status: MigrationStatus = serde_json::from_value(result)
             .map_err(|error| CliError::Io(format!("invalid policy migration status: {error}")))?;
@@ -243,9 +252,9 @@ fn read_text(path: &str) -> Result<String, CliError> {
 
 pub fn help_text(verb: Option<&str>) -> String {
     let page = match verb {
-        Some("migrate") => return "ck auth policy migrate <verb>\n\n  dry-run [--json]  check whether the signed policy fits grants\n  start             freeze the signed policy and file its approval card\n  status [--json]   show the batch, delivery and pending withdrawals\n  cancel            retire a frozen batch and withdraw its card\n\nRun ck auth help policy migrate <verb> for that verb's page.".into(),
-        Some("migrate dry-run") => return "ck auth policy migrate dry-run [--json]\n\n  --json  print the dry-run report as one JSON object\n\nNOTES\nCheck whether the signed policy fits grants without writing or filing a card.\nUse the master-key admin path. An offline run has no fleet machine identity.\nExit 0 if ready, or 1 if not ready.".into(),
-        Some("migrate start") => return "ck auth policy migrate start\n\nFreeze the signed policy and file an approval card, or resume a frozen batch.\nRequires the running vault and the master key. Check the frozen version with\nck auth policy migrate status before approving. If the batch has closed,\ncancel it before starting again.".into(),
+        Some("migrate") => return format!("ck auth policy migrate <verb>\n\n  dry-run [--json]  check whether the signed policy fits grants\n  start             freeze the signed policy and file its approval card\n  status [--json]   show the batch, delivery and pending withdrawals\n  cancel            retire a frozen batch and withdraw its card\n\n{SIGNING_HELP}\nRun ck auth help policy migrate <verb> for that verb's page."),
+        Some("migrate dry-run") => return format!("ck auth policy migrate dry-run [--json]\n\n  --json  print the dry-run report as one JSON object\n\nNOTES\nCheck whether the signed policy fits grants without writing or filing a card.\nUse the master-key admin path. An offline run has no fleet machine identity.\nExit 0 if ready, or 1 if not ready.\n{SIGNING_HELP}"),
+        Some("migrate start") => return format!("ck auth policy migrate start\n\nFreeze the signed policy and file an approval card, or resume a frozen batch.\nRequires the running vault and the master key. Check the frozen version with\nck auth policy migrate status before approving. If the batch has closed,\ncancel it before starting again.\n{SIGNING_HELP}"),
         Some("migrate status") => return "ck auth policy migrate status [--json]\n\n  --json  print the migration status as one JSON object\n\nShow the frozen policy, card, signed record and withdrawal states.\nThe running vault retries withdrawal of known cards for cancelled batches.\nAn offline read shows the stored status without contacting the card service.\nBoth paths require the master key.".into(),
         Some("migrate cancel") => return "ck auth policy migrate cancel\n\nRetire a frozen batch and try to withdraw its card. Cancel cannot undo a\ncompleted switch. Requires the running vault and the master key.".into(),
         Some("sign") => "ck auth policy sign --file <policy.json> --manifest-version <M>\n  --approver <name>\n\n  --file <policy.json>    exact canonical policy bytes to approve and sign\n  --manifest-version <M>  newest stored manifest (must be unpaired)\n  --approver <name>       approver recorded in the audit chain\n\nNOTES\nApproval, signing and retention commit before the envelope file is written.",
@@ -254,5 +263,9 @@ pub fn help_text(verb: Option<&str>) -> String {
         Some("derive") => "ck auth policy derive --manifest-version <M> --identities <file>\n  --out <policy.json> [--rules-release <release>]\n\n  --manifest-version <M>     newest stored manifest (must be unpaired)\n  --identities <file>        JSON map of Fonso names to github_app:<slug> IDs\n  --out <policy.json>        write the unsigned canonical policy on success\n  --rules-release <release>  use all GitHub rules from an embedded release\n\nNOTES\nWithout this flag, derive keeps the head's rules or uses the default.\nDerive writes no vault or audit row.",
         _ => "ck auth policy <verb> [flags]\n\n  --file <policy.json>    sign: exact canonical policy bytes\n  --manifest-version <M>  sign or derive: newest unpaired manifest\n  --approver <name>       sign: who approves those bytes\n  --version <P>           export: stored policy version to recover\n  --identities <file>     derive: JSON map of Fonso names to App IDs\n  --out <policy.json>     derive: output file\n  --rules-release <release>  derive: select an embedded GitHub rules release\n\nNOTES\nVerbs: sign, list, export, derive, migrate.\nRun ck auth help policy <verb> for that verb's page.",
     };
-    format!("{page}\nCommands use the master-key admin path. Migrate start and cancel need the\nrunning vault; other commands also work under the offline lease.\nSign and export write signed-policies/v<P>-envelope.json at mode 0600\nthrough a temporary file and rename. Recover a lost envelope with export.")
+    let old_vaults_only = match verb {
+        Some("list" | "export") => String::new(),
+        _ => format!("{SIGNING_HELP}\n"),
+    };
+    format!("{page}\n{old_vaults_only}Commands use the master-key admin path. Migrate start and cancel need the\nrunning vault; other commands also work under the offline lease.\nSign and export write signed-policies/v<P>-envelope.json at mode 0600\nthrough a temporary file and rename. Recover a lost envelope with export.")
 }

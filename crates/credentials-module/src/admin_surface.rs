@@ -1527,6 +1527,7 @@ impl AdminSurface {
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
+            store.check_bot_signing_op(&op)?;
             if let AdminOpBody::SetThisComputerOnly {
                 credential_id,
                 incarnation,
@@ -1825,7 +1826,11 @@ impl AdminSurface {
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let machine = match (&op, &self.fleet_revokes) {
-            (AdminOpBody::AgentPolicyMigrateDryRun(_), Some((machine, _))) => Some(machine.clone()),
+            (
+                AdminOpBody::AgentPolicyMigrateDryRun(_)
+                | AdminOpBody::GitHubAppManifestPrepare { .. },
+                Some((machine, _)),
+            ) => Some(machine.clone()),
             _ => None,
         };
         let actor = actor.to_owned();
@@ -2573,6 +2578,8 @@ pub(crate) fn encoded_refusal(message: &str) -> Option<(&'static str, &str)> {
         "agent_invalid",
         "agent_held_elsewhere",
         "github_app_agent_exists",
+        "fleet_unnamed",
+        "machine_id_missing",
         "invalid_state",
         "policy_identity_agent_mismatch",
         "policy_not_converged",
@@ -4875,6 +4882,35 @@ mod tests {
             let (tag, _) = challenge_and_sign(&r, 5, &body);
             assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
                 AdminOutcome::Refused(message) if message == expected));
+        }
+        assert_eq!(r.store.audit_tip().unwrap(), tip);
+    }
+
+    #[tokio::test]
+    async fn signing_operations_refuse_before_any_confirmation_on_a_vault_with_cards() {
+        let r = rig(232);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store.set_authorization_mode_for_test("grants").unwrap();
+        let tip = r.store.audit_tip().unwrap();
+        for body in [
+            serde_json::json!({"op":"admin.manifest_import","v":2,
+                "envelope":{"key_id":"k","manifest_bytes":"{}","signature":"s"}}),
+            serde_json::json!({"op":"admin.manifest_sign","v":2,"manifest_bytes":"{}","approver":"a"}),
+            serde_json::json!({"op":"admin.manifest_one_tap_set","v":2,"enabled":true}),
+            serde_json::json!({"op":"admin.agent_policy_sign","v":2,"policy_bytes":"{}",
+                "manifest_version":1,"approver":"a"}),
+            serde_json::json!({"op":"admin.agent_policy_derive","v":2,"manifest_version":1,
+                "identities":{}}),
+            serde_json::json!({"op":"admin.agent_policy_migrate_dry_run","v":2}),
+            serde_json::json!({"op":"admin.agent_policy_migrate_start","v":2}),
+        ] {
+            let text = body.to_string();
+            let (tag, _) = challenge_and_sign(&r, 5, &text);
+            assert!(
+                matches!(r.admin.execute(5, text.as_bytes(), &tag).await,
+                    AdminOutcome::Refused(message) if message == "grants_mode/permanent"),
+                "{text}"
+            );
         }
         assert_eq!(r.store.audit_tip().unwrap(), tip);
     }

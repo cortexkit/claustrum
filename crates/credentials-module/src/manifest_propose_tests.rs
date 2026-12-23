@@ -78,6 +78,16 @@ fn rig(missing: &str) -> Rig {
             .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
             .unwrap();
     }
+    create_app(&store);
+    Rig {
+        store,
+        surface,
+        path,
+        _root: root,
+    }
+}
+
+fn create_app(store: &EncryptedStore) {
     let installations: Value = serde_json::from_slice(INSTALLATIONS).unwrap();
     let credential = OAuthCredential {
         access_token: "previous-token".to_owned().into(),
@@ -98,12 +108,6 @@ fn rig(missing: &str) -> Rig {
             &VaultRecord::new_oauth("test", "github_app", credential, b"previous-token".to_vec()),
         )
         .unwrap();
-    Rig {
-        store,
-        surface,
-        path,
-        _root: root,
-    }
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -1081,20 +1085,21 @@ const GRANT_FLEET: &str = "0000000000000000000000000000000f";
 use crate::switch_samples;
 
 fn seed_bot_holder(rig: &Rig) {
-    rig.with_raw_conn(|conn| {
-        conn.execute(
-            "UPDATE credentials SET github_app_id = '4617236', github_app_agent = ?1,
+    rig.with_raw_conn(record_fonso_and_fleet).unwrap();
+}
+
+fn record_fonso_and_fleet(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE credentials SET github_app_id = '4617236', github_app_agent = ?1,
                         github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0
                       WHERE credential_id = 'github_app:plex-alfonso'",
-            [AGENT],
-        )?;
-        conn.execute(
-            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
-            [GRANT_FLEET],
-        )?;
-        Ok(())
-    })
-    .unwrap();
+        [AGENT],
+    )?;
+    conn.execute(
+        "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+        [GRANT_FLEET],
+    )?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -1220,6 +1225,55 @@ async fn plexus_reads(rig: &Rig, method: &str) -> Value {
     let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(plexus()));
     let caller = crate::federation::RouteCaller::Principal(caller);
     serde_json::from_slice(&wire(rig, caller, method, json!({})).await.1).unwrap()
+}
+
+/// From an empty directory over a real start of the vault to a card that waits for the
+/// person, with no signing command, root key, list or stored setting on the way.
+#[tokio::test]
+async fn a_proposal_on_a_new_computer_reaches_the_card_after_one_start() {
+    use crate::tests::federation_fixture_support::{self as support, Reply, SharedCallosumStandIn};
+
+    let home = crate::new_vault_mode::tests::Home::new();
+    home.start_once_without_a_root().await;
+    let store = Arc::new(home.open().await);
+    create_app(&store);
+    record_fonso_and_fleet(&Connection::open(home.path()).unwrap()).unwrap();
+
+    let root = support::temp_root("new-computer-proposal");
+    let stand = SharedCallosumStandIn::start(&root).await;
+    stand.set_catalog_modules(vec![
+        json!({"module_id":"cingulate", "capabilities":{"provides":["grant-payload-v2/v1"]}}),
+    ]);
+    stand.answer(
+        support::TARGET_MODULE,
+        "consent.request",
+        Reply::Ok(json!({"elicitation_id":"grant-card-1"})),
+    );
+    let outbound =
+        OutboundClient::for_daemon(stand.connection_file(), "claustrum", Some("access-nonce"));
+    let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
+    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let Ok(p) = preflight(&store, Some(&plexus()), &params()) else {
+        panic!("a new vault needs no policy setup");
+    };
+    let filed = reply(
+        checked_proposal(
+            Arc::clone(&store),
+            p,
+            &IdentityStub::good(),
+            Ok(&HttpStub::good()),
+            grants_target(Some((&outbound, &phone))),
+            || NOW,
+            None,
+        )
+        .await,
+    );
+    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
+    assert_eq!(
+        (&filed["status"], &filed["card_id"]),
+        (&json!("pending"), &json!("grant-card-1")),
+        "{filed}"
+    );
 }
 
 #[tokio::test]

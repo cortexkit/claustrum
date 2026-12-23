@@ -180,6 +180,7 @@ impl EncryptedStore {
                     let needs_filing = batch.start(tx, now)?;
                     return Ok(batch.summary(needs_filing));
                 }
+                refuse_in_grants_mode(tx)?;
                 let mut random = [0; 16];
                 getrandom::getrandom(&mut random)
                     .map_err(|_| StoreOpError::PolicyMigrationStoreUnavailable)?;
@@ -470,6 +471,49 @@ pub(in crate::store) fn policy_edit_refusal(
         return Ok(Some("policy_frozen"));
     }
     Ok((authorization_mode(conn)? == Some(AuthorizationMode::Grants)).then_some("grants_mode"))
+}
+
+/// A vault with approval cards signs no list and no policy, whether it was moved to cards
+/// or began with them.
+pub(in crate::store) fn refuse_in_grants_mode(conn: &Connection) -> Result<(), StoreOpError> {
+    use super::super::policy_token::{authorization_mode, AuthorizationMode};
+    if authorization_mode(conn).map_err(sql)? == Some(AuthorizationMode::Grants) {
+        return Err(refusal("grants_mode"));
+    }
+    Ok(())
+}
+
+impl EncryptedStore {
+    /// Refuse an operation of the signing ceremony before the person is asked to confirm
+    /// it and before the vault asks another module about it. The operations check again
+    /// in their own transactions.
+    pub fn check_bot_signing_op(
+        &self,
+        op: &crate::admin_ops::AdminOpBody,
+    ) -> Result<(), StoreOpError> {
+        use crate::admin_ops::AdminOpBody as Op;
+        if !matches!(
+            op,
+            Op::ManifestImport { .. }
+                | Op::ManifestSign { .. }
+                | Op::ManifestOneTapSet { enabled: true, .. }
+                | Op::AgentPolicySign { .. }
+                | Op::AgentPolicyDerive { .. }
+                | Op::AgentPolicyMigrateDryRun(_)
+                | Op::AgentPolicyMigrateStart(_)
+        ) {
+            return Ok(());
+        }
+        self.store.with_read(|conn| {
+            // After a move, `start` has always answered `already_switched`. Keep that code.
+            if matches!(op, Op::AgentPolicyMigrateStart(_))
+                && active_batch(conn)?.is_some_and(|batch| batch.phase == "switched")
+            {
+                return Ok(Err(refusal("already_switched")));
+            }
+            Ok(refuse_in_grants_mode(conn))
+        })?
+    }
 }
 
 pub(in crate::store) fn require_policy_editable(conn: &Connection) -> Result<(), StoreOpError> {

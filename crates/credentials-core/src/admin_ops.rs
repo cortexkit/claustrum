@@ -2860,6 +2860,7 @@ fn apply_inner(
     }
     op.check_store_mode()?;
     op.check_github_app_companion()?;
+    store.check_bot_signing_op(&op)?;
     // The federation ops that need an awaited outbound call (a peer key lookup, a home
     // fetch, a delivery) cannot run here: `apply` is synchronous and runs wherever a
     // caller holds the write lease, including the offline CLI. They are dispatched by
@@ -2893,7 +2894,7 @@ fn apply_inner(
             Ok(serde_json::json!(store.signing_public_key(&id)?))
         }
         AdminOpBody::GitHubAppManifestPrepare { agent, .. } => {
-            store.prepare_github_app_manifest(&agent)
+            store.prepare_github_app_manifest(&agent, machine)
         }
         AdminOpBody::GitHubAppRecordFonsos { dry_run, .. } => {
             store.record_github_app_owners_admin(dry_run, actor)

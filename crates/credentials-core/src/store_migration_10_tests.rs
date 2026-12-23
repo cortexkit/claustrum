@@ -1703,6 +1703,8 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "agent_policy_migration_bots",
         "agent_policy_migration_refusals",
         "agent_policy_migration_withdrawals",
+        "bot_grant_declined_repos",
+        "bot_grant_proposal_repos",
         "bot_grant_proposals",
         "catalog_charge_basis_copy",
         "credential_charge_basis",

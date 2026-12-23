@@ -1,0 +1,843 @@
+[
+  {
+    "body": {
+      "result": {
+        "repos": [],
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "empty-list-without-a-card",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": []
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-1",
+        "grant_id": "00000000000000000000000000000001",
+        "proposal_id": "00000000000000000000000001",
+        "repos": [
+          {
+            "repo": "Example-Org/Alpha",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "several-pending",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/alpha",
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "Example-Org/Alpha",
+          "example-org/beta"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-1",
+        "grant_id": "00000000000000000000000000000001",
+        "proposal_id": "00000000000000000000000001",
+        "repos": [
+          {
+            "repo": "Example-Org/Alpha",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "same-list-again-keeps-the-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/alpha",
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "Example-Org/Alpha",
+          "example-org/beta"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "grant_id": "00000000000000000000000000000002",
+        "proposal_id": "00000000000000000000000002",
+        "repos": [
+          {
+            "repo": "Example-Org/Alpha",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/gamma",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "changed-list-replaces-the-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-2",
+        "repos": [
+          "example-org/alpha",
+          "example-org/beta",
+          "example-org/gamma"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "Example-Org/Alpha",
+          "example-org/beta",
+          "example-org/gamma"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "grant_id": "00000000000000000000000000000002",
+        "proposal_id": "00000000000000000000000002",
+        "repos": [
+          {
+            "repo": "Example-Org/Alpha",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/gamma",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/delta",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "answered-card-waits-for-its-record",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "Example-Org/Alpha",
+          "example-org/beta",
+          "example-org/gamma",
+          "example-org/delta"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "grant_id": "00000000000000000000000000000002",
+        "proposal_id": "00000000000000000000000002",
+        "repos": [],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "answered-card-and-an-empty-list",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": []
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-3",
+        "grant_id": "00000000000000000000000000000003",
+        "proposal_id": "00000000000000000000000003",
+        "repos": [
+          {
+            "repo": "Example-Org/Alpha",
+            "status": "already_bound"
+          },
+          {
+            "repo": "example-org/beta",
+            "status": "already_bound"
+          },
+          {
+            "repo": "example-org/gamma",
+            "status": "already_bound"
+          },
+          {
+            "repo": "example-org/delta",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "record-arrived-and-the-rest-is-asked",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-3",
+        "repos": [
+          "example-org/delta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "Example-Org/Alpha",
+          "example-org/beta",
+          "example-org/gamma",
+          "example-org/delta"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "repos": [],
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "empty-list-takes-the-card-back",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": []
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-5",
+        "grant_id": "00000000000000000000000000000004",
+        "proposal_id": "00000000000000000000000004",
+        "repos": [
+          {
+            "repo": "example-org/beta",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/bound",
+            "status": "already_bound"
+          },
+          {
+            "repo": "example-org/declined",
+            "status": "declined"
+          },
+          {
+            "class": "permanent",
+            "code": "not_installed",
+            "repo": "example-org/unknown",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "archived",
+            "repo": "example-org/old",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "bound_to_other_agent",
+            "repo": "example-org/gamma",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "repository_pending_other_agent",
+            "repo": "example-org/shared",
+            "status": "refused"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "every-repository-status",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "repos": [
+          "example-org/shared"
+        ]
+      },
+      {
+        "card_id": "card-5",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/beta",
+          "example-org/bound",
+          "example-org/declined",
+          "example-org/unknown",
+          "example-org/old",
+          "example-org/gamma",
+          "example-org/shared"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "repos": [
+          {
+            "repo": "example-org/bound",
+            "status": "already_bound"
+          },
+          {
+            "repo": "example-org/declined",
+            "status": "declined"
+          },
+          {
+            "class": "permanent",
+            "code": "not_installed",
+            "repo": "example-org/unknown",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "archived",
+            "repo": "example-org/old",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "bound_to_other_agent",
+            "repo": "example-org/gamma",
+            "status": "refused"
+          },
+          {
+            "class": "permanent",
+            "code": "repository_pending_other_agent",
+            "repo": "example-org/shared",
+            "status": "refused"
+          }
+        ],
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "nothing-left-to-ask",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "repos": [
+          "example-org/shared"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/bound",
+          "example-org/declined",
+          "example-org/unknown",
+          "example-org/old",
+          "example-org/gamma",
+          "example-org/shared"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": null,
+        "grant_id": "00000000000000000000000000000005",
+        "proposal_id": "00000000000000000000000005",
+        "repos": [
+          {
+            "repo": "example-org/alpha",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "approvals-has-not-taken-the-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    "caller": "reserved:aft",
+    "case": "refused-another-caller",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "code": "invalid_params",
+      "message": "params not decodable: invalid manifest proposal parameters"
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-invalid-params",
+    "frame": "Error",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha",
+          "Example-Org/Alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-not-found-in-policy-mode",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "store_error"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-store-error",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "holder_not_bound"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-holder-not-bound",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "fleet_unnamed"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-fleet-unnamed",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "identity_mismatch"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-identity-mismatch",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "identity_unavailable"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-identity-unavailable",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "github_unavailable"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-github-unavailable",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_installed"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-not-installed",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "installation_unusable"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-installation-unusable",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "installation_too_large"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-installation-too-large",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "installation_permissions_invalid"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-installation-permissions-invalid",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/beta"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/alpha"
+        ]
+      }
+    }
+  }
+]

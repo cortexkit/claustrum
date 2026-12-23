@@ -199,6 +199,11 @@ impl PolicyTokens {
         }
     }
 
+    /// The connection to GitHub, for a caller with its own refusal codes.
+    pub(crate) fn github_http(&self) -> Option<Arc<dyn HttpTransport>> {
+        self.http().ok()
+    }
+
     fn http(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
         #[cfg(test)]
         if let Some(http) = self.http.lock().unwrap().clone() {

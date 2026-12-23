@@ -1297,6 +1297,7 @@ mod connectors_contract {
                 | "secret.use"
                 | "secret.ssh_sign"
                 | "manifest.propose_binding"
+                | "manifest.propose_bindings"
                 | "manifest.latest"
                 | "manifest.watch"
                 | "manifest.report_active"

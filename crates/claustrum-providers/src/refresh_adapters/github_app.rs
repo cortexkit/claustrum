@@ -1097,6 +1097,117 @@ async fn check_github_repository_inner(
     Ok(GithubRepositoryCheck::GithubUnavailable)
 }
 
+/// Everything an App's installation can reach, from one read. No bearer token leaves it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GithubRepositoryListing {
+    Complete {
+        /// Whether each repository is archived, by its lower-case `owner/name`.
+        archived: BTreeMap<String, bool>,
+        installation_permissions: BTreeMap<String, String>,
+    },
+    NotInstalled,
+    InstallationUnusable,
+    InstallationTooLarge,
+    GithubUnavailable,
+}
+
+#[derive(Deserialize)]
+struct ListedRepositoryPage {
+    repository_selection: Option<RepositorySelection>,
+    total_count: usize,
+    repositories: Vec<ListedRepository>,
+}
+
+#[derive(Deserialize)]
+struct ListedRepository {
+    full_name: String,
+    archived: bool,
+}
+
+/// Read the whole repository listing of an App's installation, for either repository
+/// selection. An incomplete or changing listing is `GithubUnavailable`, never a guess
+/// about a repository that is missing from it.
+pub async fn read_github_repositories(
+    record_id: &str,
+    cred: &OAuthCredential,
+    http: &dyn HttpTransport,
+) -> GithubRepositoryListing {
+    read_github_repositories_inner(record_id, cred, http)
+        .await
+        .unwrap_or(GithubRepositoryListing::GithubUnavailable)
+}
+
+async fn read_github_repositories_inner(
+    record_id: &str,
+    cred: &OAuthCredential,
+    http: &dyn HttpTransport,
+) -> Result<GithubRepositoryListing, RefreshError> {
+    use GithubRepositoryListing as Listing;
+    let token = match mint_installation_token(record_id, cred, http)
+        .await
+        .map_err(GithubInstallationError::into_refresh_error)?
+    {
+        GithubInstallationOutcome::Minted(token) => token,
+        GithubInstallationOutcome::Check(GithubAppCheck::NotInstalled) => {
+            return Ok(Listing::NotInstalled)
+        }
+        GithubInstallationOutcome::Check(_) | GithubInstallationOutcome::Suspended => {
+            return Ok(Listing::InstallationUnusable)
+        }
+    };
+    let selection = match token.repository_selection.as_deref() {
+        Some("all") => RepositorySelection::All,
+        Some("selected") => RepositorySelection::Selected,
+        _ => return Ok(Listing::GithubUnavailable),
+    };
+    let authorization: SecretString = format!("Bearer {}", token.access_token.expose()).into();
+    let headers = GithubAppAdapter::auth_headers(authorization.expose());
+    let mut total_count = None;
+    let mut archived = BTreeMap::new();
+    for page_number in 1..=MAX_REPOSITORY_PAGES {
+        let response = http
+            .get(&installation_repository_page_url(page_number), &headers)
+            .await?;
+        if response.status != 200 {
+            return Ok(Listing::GithubUnavailable);
+        }
+        let page: ListedRepositoryPage = serde_json::from_slice(&response.body)
+            .map_err(|error| RefreshError::Decode(error.to_string()))?;
+        let total = *total_count.get_or_insert(page.total_count);
+        if total > MAX_INSTALLATION_REPOSITORIES {
+            return Ok(Listing::InstallationTooLarge);
+        }
+        // GitHub may leave the selection out of repository pages.
+        if total != page.total_count
+            || page
+                .repository_selection
+                .is_some_and(|value| value != selection)
+            || (page.repositories.is_empty() && archived.len() < total)
+        {
+            return Ok(Listing::GithubUnavailable);
+        }
+        for entry in page.repositories {
+            // A repeated name means that a page boundary moved, so another one may be missing.
+            if archived
+                .insert(entry.full_name.to_ascii_lowercase(), entry.archived)
+                .is_some()
+            {
+                return Ok(Listing::GithubUnavailable);
+            }
+        }
+        if archived.len() > total {
+            return Ok(Listing::GithubUnavailable);
+        }
+        if archived.len() == total {
+            return Ok(Listing::Complete {
+                archived,
+                installation_permissions: token.installation_permissions,
+            });
+        }
+    }
+    Ok(Listing::GithubUnavailable)
+}
+
 /// Which ASN.1 container a private-key PEM carries, decided by its armour label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyEncoding {

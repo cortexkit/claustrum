@@ -7,6 +7,7 @@ use credentials_core::{
     agent_policy::valid_app_slug,
     gh_manifest::validate_installation_permissions,
     http::ReqwestTransport,
+    oauth::OAuthCredential,
     refresh_adapters::{
         github_app::{check_github_repository, GithubRepositoryCheck},
         HttpTransport,
@@ -44,25 +45,29 @@ struct Params {
 
 impl Params {
     fn valid(&self) -> bool {
-        let part = |s: &str| {
-            (1..=REPO_PART_LENGTH_LIMIT).contains(&s.len())
-                && s != "."
-                && s != ".."
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        };
-        (1..=AGENT_ID_LENGTH_LIMIT).contains(&self.agent_id.len())
-            && self
-                .agent_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-            && self.app_id > 0
-            && valid_app_slug(&self.app_slug)
-            && self
-                .repo
-                .split_once('/')
-                .is_some_and(|(owner, name)| part(owner) && part(name))
+        valid_bot(&self.agent_id, self.app_id, &self.app_slug) && valid_repo(&self.repo)
     }
+}
+
+fn valid_bot(agent_id: &str, app_id: i64, app_slug: &str) -> bool {
+    (1..=AGENT_ID_LENGTH_LIMIT).contains(&agent_id.len())
+        && agent_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        && app_id > 0
+        && valid_app_slug(app_slug)
+}
+
+fn valid_repo(repo: &str) -> bool {
+    let part = |s: &str| {
+        (1..=REPO_PART_LENGTH_LIMIT).contains(&s.len())
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 pub enum ProposeAnswer {
@@ -103,12 +108,16 @@ fn store_refusal(error: GhManifestProposalError) -> ProposeAnswer {
     }
 }
 
+fn is_plexus(principal: Option<&Principal>) -> bool {
+    matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "plexus")
+}
+
 fn preflight(
     store: &EncryptedStore,
     principal: Option<&Principal>,
     params: &Value,
 ) -> Result<Params, ProposeAnswer> {
-    if !matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "plexus") {
+    if !is_plexus(principal) {
         return Err(refusal("not_found", "permanent"));
     }
     if !params.is_object() {
@@ -207,6 +216,65 @@ impl From<Instant> for ProposalTarget<'_> {
     }
 }
 
+async fn identity_checked(
+    identity: &dyn GithubIdentitySource,
+    agent_id: &str,
+    app_id: i64,
+    app_slug: &str,
+    deadline: Instant,
+) -> Result<(), ProposeAnswer> {
+    if Instant::now() >= deadline {
+        return Err(refusal("identity_unavailable", "transient"));
+    }
+    let identity_result = tokio::time::timeout_at(
+        deadline,
+        check_identity(
+            identity,
+            agent_id,
+            app_id,
+            app_slug,
+            deadline.saturating_duration_since(Instant::now()),
+        ),
+    )
+    .await;
+    // A ready future can win timeout_at's poll at the deadline itself. The stage
+    // that used the remaining budget still determines the refusal code.
+    if Instant::now() >= deadline {
+        return Err(refusal("identity_unavailable", "transient"));
+    }
+    match identity_result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(refusal(
+            error.code(),
+            if error.code() == "identity_mismatch" {
+                "permanent"
+            } else {
+                "transient"
+            },
+        )),
+        Err(_) => Err(refusal("identity_unavailable", "transient")),
+    }
+}
+
+async fn app_credential(
+    store: &Arc<EncryptedStore>,
+    record_id: &str,
+    agent_id: &str,
+) -> Result<OAuthCredential, ProposeAnswer> {
+    let reader = Arc::clone(store);
+    let id = record_id.to_owned();
+    let agent = agent_id.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        reader.github_app_oauth_for_manifest_proposal(&id, &agent)
+    })
+    .await
+    {
+        Ok(Ok(credential)) => Ok(credential),
+        Ok(Err(error)) => Err(store_refusal(error)),
+        Err(_) => Err(store_refusal(GhManifestProposalError::StoreError)),
+    }
+}
+
 async fn checked_proposal(
     store: Arc<EncryptedStore>,
     params: Params,
@@ -217,38 +285,16 @@ async fn checked_proposal(
     #[cfg(test)] writer_gate: Option<WriterGate>,
 ) -> ProposeAnswer {
     let deadline = target.deadline;
-    if Instant::now() >= deadline {
-        return refusal("identity_unavailable", "transient");
-    }
-    let identity_result = tokio::time::timeout_at(
+    if let Err(answer) = identity_checked(
+        identity,
+        &params.agent_id,
+        params.app_id,
+        &params.app_slug,
         deadline,
-        check_identity(
-            identity,
-            &params.agent_id,
-            params.app_id,
-            &params.app_slug,
-            deadline.saturating_duration_since(Instant::now()),
-        ),
     )
-    .await;
-    // A ready future can win timeout_at's poll at the deadline itself. The stage
-    // that used the remaining budget still determines the refusal code.
-    if Instant::now() >= deadline {
-        return refusal("identity_unavailable", "transient");
-    }
-    match identity_result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            return refusal(
-                error.code(),
-                if error.code() == "identity_mismatch" {
-                    "permanent"
-                } else {
-                    "transient"
-                },
-            )
-        }
-        Err(_) => return refusal("identity_unavailable", "transient"),
+    .await
+    {
+        return answer;
     }
     if Instant::now() >= deadline {
         return refusal("github_unavailable", "transient");
@@ -258,17 +304,9 @@ async fn checked_proposal(
         Err(()) => return refusal("github_unavailable", "transient"),
     };
     let record_id = format!("github_app:{}", params.app_slug);
-    let reader = Arc::clone(&store);
-    let id = record_id.clone();
-    let agent = params.agent_id.clone();
-    let credential = match tokio::task::spawn_blocking(move || {
-        reader.github_app_oauth_for_manifest_proposal(&id, &agent)
-    })
-    .await
-    {
-        Ok(Ok(credential)) => credential,
-        Ok(Err(error)) => return store_refusal(error),
-        Err(_) => return store_refusal(GhManifestProposalError::StoreError),
+    let credential = match app_credential(&store, &record_id, &params.agent_id).await {
+        Ok(credential) => credential,
+        Err(answer) => return answer,
     };
     if Instant::now() >= deadline {
         return refusal("github_unavailable", "transient");
@@ -382,6 +420,9 @@ async fn checked_proposal(
 fn wall_now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+
+#[path = "manifest_propose_bindings.rs"]
+pub(crate) mod bindings;
 
 #[cfg(test)]
 #[path = "manifest_propose_tests.rs"]

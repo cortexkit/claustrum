@@ -11,10 +11,12 @@ bun.lockb
 # Agent tooling
 .alfonso
 .opencode
-# Under .cortexkit/ only the worker rules file is tracked; everything else there is
+# Under .cortexkit/ only the worker rules file and the release notes are tracked;
+# everything else there is
 # internal (designs, scripts, drafts) and backed up by engram, not git.
 .cortexkit/*
 !.cortexkit/WORKER.md
+!.cortexkit/release-notes/
 _bmad-output
 .bmad
 

@@ -215,18 +215,27 @@ fn submit(
     bytes: Vec<u8>,
     signer: &SigningKey,
 ) -> Result<Value, SecretError> {
+    submit_at(store, bytes, signer, NOW)
+}
+
+fn submit_at(
+    store: &EncryptedStore,
+    bytes: Vec<u8>,
+    signer: &SigningKey,
+    now: i64,
+) -> Result<Value, SecretError> {
     let signature: p256::ecdsa::Signature = signer.sign(&bytes);
     store.secret_phone_operation(
         ROUTE_FP,
         Some("pair-A"),
-        NOW,
+        now,
         &PhoneOperation::Approve {
             envelope: bytes,
             signature: signature.to_der().as_bytes().to_vec(),
             card_ref: Some("card-1".into()),
         },
         || true,
-        || NOW,
+        || now,
     )
 }
 
@@ -441,12 +450,9 @@ fn forwarded_and_fleet_statements_in_one_envelope_are_mixed_mode() {
     assert!(card_active(&store, &card));
 }
 
-#[test]
-fn a_removed_device_is_pairing_revoked_and_only_its_own_signature_ends_the_request() {
-    let (_root, store) = fleet_setup("fleet-approve-removed");
-    let card = file_card(&store, MACHINE, None, &call("worker"));
+fn remove_consent_key(store: &EncryptedStore) {
     execute(
-        &store,
+        store,
         &format!(
             "INSERT INTO fleet_approver_key_removals (fingerprint,public_key,fleet_since_ms,removed_at_ms)
                SELECT fingerprint,public_key,fleet_since_ms,200 FROM fleet_counted_device_keys;
@@ -454,6 +460,34 @@ fn a_removed_device_is_pairing_revoked_and_only_its_own_signature_ends_the_reque
             key_fp(&consent())
         ),
     );
+}
+
+#[test]
+fn a_kept_reply_outlives_the_issue_window_unless_the_consent_key_was_removed() {
+    let (_root, store) = fleet_setup("fleet-approve-late-resend");
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    let bytes = envelope(vec![item(&card)], "once", &key_fp(&consent()));
+    let resend = |now| submit_at(&store, bytes.clone(), &consent(), now).unwrap();
+    let first = resend(NOW);
+    assert_eq!(first, granted(&[&card]));
+    let expiry = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    for now in [NOW + 121_000, expiry - 1] {
+        assert_eq!(resend(now), first);
+    }
+    assert_eq!(grants(&store), 1);
+
+    // A removed device loses the kept reply as soon as the issue window has passed.
+    remove_consent_key(&store);
+    assert_eq!(resend(NOW + 119_000), first);
+    assert_eq!(resend(NOW + 121_000), refused(&[&card], "pairing_revoked"));
+    assert_eq!(grants(&store), 1);
+}
+
+#[test]
+fn a_removed_device_is_pairing_revoked_and_only_its_own_signature_ends_the_request() {
+    let (_root, store) = fleet_setup("fleet-approve-removed");
+    let card = file_card(&store, MACHINE, None, &call("worker"));
+    remove_consent_key(&store);
     // Anyone can name the fingerprint, so a bad signature leaves the request open.
     let forged = envelope(vec![item(&card)], "once", &key_fp(&consent()));
     assert_eq!(

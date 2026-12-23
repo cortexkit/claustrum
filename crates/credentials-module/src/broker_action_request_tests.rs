@@ -1236,6 +1236,19 @@ fn broker_action_approval_checks_expiry_and_both_edges_of_the_skew_window() {
         approve(&other, now + skew, now).unwrap(),
         approval_reply(&other)
     );
+    // The exact resend is answered after the issue window, until the request expires.
+    let recorded = approval_snapshot(&rig);
+    for later in [now + 1, expires - 1] {
+        assert_eq!(
+            approve(&request, now - skew, later).unwrap(),
+            approval_reply(&request)
+        );
+    }
+    assert_eq!(
+        approve(&request, now - skew, expires),
+        Err(SecretError::ApprovalInvalid)
+    );
+    assert_eq!(approval_snapshot(&rig), recorded);
 
     let last = mint_at(&rig, NOW).unwrap();
     let reply = approval_reply(&last);

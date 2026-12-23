@@ -386,6 +386,10 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
 }
 
 fn submit_paired(store: &EncryptedStore, envelope: &ApprovalEnvelope) -> Value {
+    submit_paired_at(store, envelope, NOW)
+}
+
+fn submit_paired_at(store: &EncryptedStore, envelope: &ApprovalEnvelope, now: i64) -> Value {
     use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 
     let signer = SigningKey::from_slice(&[0x76; 32]).unwrap();
@@ -405,7 +409,7 @@ fn submit_paired(store: &EncryptedStore, envelope: &ApprovalEnvelope) -> Value {
                 &bytes,
                 Some("install-card"),
                 false,
-                NOW,
+                now,
             )
         })
         .unwrap()
@@ -489,7 +493,31 @@ fn paired_mixed_approval_exact_resend_replays_without_writes() {
         ]})
     );
     let audit = store.read_audit(None).unwrap();
-    assert_eq!(submit_paired(&store, &batch), reply);
+    let expiry = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
+    for now in [NOW, NOW + 121_000, expiry - 1] {
+        assert_eq!(submit_paired_at(&store, &batch, now), reply);
+    }
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
+/// A lone connection request takes its own path through the approval.
+#[test]
+fn single_entry_resend_is_answered_until_the_flow_request_expires() {
+    let (_root, store) = setup("single-entry-replay");
+    let call = call("openai", "/apps");
+    let entry = request(&store, &call, &provider("openai", Some("new-key")));
+    let approval = envelope(vec![entry_item(&entry)]);
+    let reply = submit_paired(&store, &approval);
+    assert_eq!(reply["results"][0]["outcome"], "granted");
+    let audit = store.read_audit(None).unwrap();
+    let expiry = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
+    for now in [NOW + 121_000, expiry - 1] {
+        assert_eq!(submit_paired_at(&store, &approval, now), reply);
+    }
+    assert_eq!(
+        submit_paired_at(&store, &approval, expiry)["results"][0]["code"],
+        "approval_invalid"
+    );
     assert_eq!(store.read_audit(None).unwrap(), audit);
 }
 

@@ -1,6 +1,6 @@
 //! Desktop admission and the unsigned forms of the shared approval envelopes.
 use super::*;
-use crate::agent_secret::{ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
+use crate::agent_secret::{ApprovalEnvelope, SecretError};
 use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::{json, Value};
@@ -58,40 +58,36 @@ impl ApprovalAuthority<'_> {
         }
     }
 
+    /// The caller checks the issue time, after looking for the reply to an identical resend.
     pub(in crate::store) fn manifest(
         &self,
         bytes: &[u8],
         fingerprint: &str,
-        now: i64,
     ) -> Result<ManifestBindingEnvelope, SecretError> {
         match self {
             Self::Paired {
                 public_key,
                 signature,
                 ..
-            } => ManifestBindingEnvelope::verify(bytes, signature, public_key, fingerprint, now),
+            } => ManifestBindingEnvelope::verify(bytes, signature, public_key, fingerprint),
             Self::DevelopmentDesktop | Self::DesktopConfirmed { .. } => {
                 let expected = if matches!(self, Self::DevelopmentDesktop) {
                     DEV_DESKTOP_FINGERPRINT
                 } else {
                     fingerprint
                 };
-                let envelope = ManifestBindingEnvelope::parse_canonical(bytes, expected)?;
-                if now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
-                    return Err(SecretError::ApprovalInvalid);
-                }
-                Ok(envelope)
+                ManifestBindingEnvelope::parse_canonical(bytes, expected)
             }
             // Only secret-use envelopes are answered with the fleet consent key.
             Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 
+    /// The caller checks the issue time, after looking for the reply to an identical resend.
     pub(in crate::store) fn broker_action(
         &self,
         bytes: &[u8],
         fingerprint: &str,
-        now: i64,
     ) -> Result<BrokerActionEnvelope, SecretError> {
         match self {
             Self::Paired {
@@ -103,14 +99,12 @@ impl ApprovalAuthority<'_> {
                 signature,
                 public_key,
                 fingerprint,
-                now,
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),
             Self::DevelopmentDesktop => BrokerActionEnvelope::parse_canonical(
                 bytes,
                 DEV_DESKTOP_FINGERPRINT,
-                now,
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),

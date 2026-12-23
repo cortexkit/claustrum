@@ -164,7 +164,7 @@ impl EncryptedStore {
         bytes: &[u8],
         now: i64,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
-        let envelope = match authority.broker_action(bytes, fingerprint, now) {
+        let envelope = match authority.broker_action(bytes, fingerprint) {
             Ok(envelope) => envelope,
             Err(error) => return Ok(Err(error)),
         };
@@ -198,11 +198,13 @@ impl EncryptedStore {
         }
         let envelope_hash = sha256_hex(bytes);
         let reply = json!({"status":"approved", "request_id":envelope.request_id, "statement_sha256":digest});
-        // An exact retry acknowledges the existing approval; it never extends the request.
+        // An exact retry acknowledges the existing approval for as long as the request would
+        // have lived, even after the issue window; it never extends the request.
         if approved.is_some() {
             return Ok(
                 if recorded_device.as_deref() == Some(fingerprint)
                     && recorded_hash.as_deref() == Some(envelope_hash.as_str())
+                    && (now < expires || envelope.within_issue_window(now))
                 {
                     Ok(reply)
                 } else {
@@ -210,7 +212,7 @@ impl EncryptedStore {
                 },
             );
         }
-        if now >= expires || issued >= expires {
+        if !envelope.within_issue_window(now) || now >= expires || issued >= expires {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
         tx.execute(

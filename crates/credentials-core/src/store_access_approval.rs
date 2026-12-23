@@ -28,7 +28,7 @@ pub(super) fn parse_desktop_access_envelope(
     bytes: &[u8],
     fingerprint: &str,
 ) -> Result<BrokerActionEnvelope, SecretError> {
-    BrokerActionEnvelope::parse_for_replay(
+    BrokerActionEnvelope::parse_canonical(
         bytes,
         fingerprint,
         ACCESS_ENVELOPE_VERSION,
@@ -47,7 +47,7 @@ impl ApprovalAuthority<'_> {
                 public_key,
                 signature,
                 ..
-            } => BrokerActionEnvelope::verify_for_replay(
+            } => BrokerActionEnvelope::verify(
                 bytes,
                 signature,
                 public_key,

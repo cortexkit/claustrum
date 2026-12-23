@@ -101,36 +101,25 @@ fn manifest_envelope_verifies_der_signature_received_bytes_and_both_skew_boundar
     let e = envelope();
     let bytes = e.canonical_bytes().unwrap();
     let signature: Signature = key.sign(&bytes);
+    let verified = ManifestBindingEnvelope::verify(
+        &bytes,
+        signature.to_der().as_bytes(),
+        public.as_bytes(),
+        FP,
+    )
+    .unwrap();
+    assert_eq!(verified, e);
     for delta in [-SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS] {
-        assert_eq!(
-            ManifestBindingEnvelope::verify(
-                &bytes,
-                signature.to_der().as_bytes(),
-                public.as_bytes(),
-                FP,
-                NOW + delta
-            )
-            .unwrap(),
-            e
-        );
+        assert!(verified.within_issue_window(NOW + delta));
     }
     for delta in [
         -SECRET_ISSUE_SKEW_LIMIT_MS - 1,
         SECRET_ISSUE_SKEW_LIMIT_MS + 1,
     ] {
-        assert_eq!(
-            ManifestBindingEnvelope::verify(
-                &bytes,
-                signature.to_der().as_bytes(),
-                public.as_bytes(),
-                FP,
-                NOW + delta
-            ),
-            Err(SecretError::ApprovalInvalid)
-        );
+        assert!(!verified.within_issue_window(NOW + delta));
     }
     assert_eq!(
-        ManifestBindingEnvelope::verify(&bytes, &signature.to_bytes(), public.as_bytes(), FP, NOW),
+        ManifestBindingEnvelope::verify(&bytes, &signature.to_bytes(), public.as_bytes(), FP),
         Err(SecretError::ApprovalInvalid)
     );
     let mut changed = e.clone();
@@ -140,8 +129,7 @@ fn manifest_envelope_verifies_der_signature_received_bytes_and_both_skew_boundar
             &changed.canonical_bytes().unwrap(),
             signature.to_der().as_bytes(),
             public.as_bytes(),
-            FP,
-            NOW
+            FP
         ),
         Err(SecretError::ApprovalInvalid)
     );

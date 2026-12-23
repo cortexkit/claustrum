@@ -525,23 +525,23 @@ impl ManifestBindingEnvelope {
         Ok(envelope)
     }
 
+    /// Does not check the issue time: an identical resend of an accepted envelope is
+    /// answered after the window. Before accepting a new approval, the caller must check
+    /// [`Self::within_issue_window`].
     pub fn verify(
         bytes: &[u8],
         signature: &[u8],
         public_key: &[u8],
         fingerprint: &str,
-        now: i64,
     ) -> Result<Self, crate::agent_secret::SecretError> {
-        use crate::agent_secret::{
-            verify_approval_signature, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
-        };
-        let invalid = SecretError::ApprovalInvalid;
         let envelope = Self::parse_canonical(bytes, fingerprint)?;
-        verify_approval_signature(bytes, signature, public_key)?;
-        if now.abs_diff(envelope.issued_at_ms as i64) > SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
-            return Err(invalid);
-        }
+        crate::agent_secret::verify_approval_signature(bytes, signature, public_key)?;
         Ok(envelope)
+    }
+
+    pub fn within_issue_window(&self, now: i64) -> bool {
+        now.abs_diff(self.issued_at_ms as i64)
+            <= crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS as u64
     }
 }
 

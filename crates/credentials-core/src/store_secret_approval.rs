@@ -141,6 +141,25 @@ fn approval_reply(
         .transpose()
 }
 
+/// The latest expiry among the stored requests an envelope names, whichever table holds
+/// them. Read it before applying the envelope: a delete removes its own request row.
+fn latest_request_expiry(
+    conn: &rusqlite::Connection,
+    envelope: &ApprovalEnvelope,
+) -> rusqlite::Result<Option<i64>> {
+    let mut statement = conn.prepare(
+        "SELECT MAX(request_expires_at_ms) FROM (
+             SELECT request_expires_at_ms FROM secret_pending_requests WHERE request_id=?1
+             UNION ALL SELECT request_expires_at_ms FROM flow_entry_requests WHERE request_id=?1
+             UNION ALL SELECT request_expires_at_ms FROM secret_filed_requests WHERE request_id=?1)",
+    )?;
+    let mut latest = None;
+    for item in &envelope.items {
+        latest = latest.max(statement.query_row([&item.request_id], |r| r.get(0))?);
+    }
+    Ok(latest)
+}
+
 impl EncryptedStore {
     /// The caller must enforce provider admission; this method reads metadata only.
     pub fn secret_permissions_list(
@@ -358,6 +377,8 @@ impl EncryptedStore {
         // and the same authenticated route, before any mode check, so an outcome
         // committed before the switch stays readable. Replies retain the route's
         // fingerprint.
+        // The lookup comes before the issue window, which limits only new envelopes: a
+        // kept reply can outlive the window, up to the end of the requests it answered.
         if !single_entry {
             tx.execute(
                 "DELETE FROM secret_approval_replies WHERE expires_at_ms<=?1",
@@ -366,11 +387,17 @@ impl EncryptedStore {
         }
         let issued_at_ms = envelope.issued_at_ms as i64;
         let in_window = now.abs_diff(issued_at_ms) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64;
-        if in_window {
+        // A fleet signature is not checked yet, so after the window a device whose signing
+        // key was withdrawn gets the ordinary refusal instead of the kept reply.
+        let withheld = !in_window
+            && fleet_signature.is_some()
+            && fleet::signing_key_withdrawn(tx, &envelope.device_fingerprint)?;
+        if !withheld {
             if let Some(reply) = approval_reply(tx, &hash, fingerprint, delete, now)? {
                 return Ok(Ok(reply));
             }
         }
+        let latest_request_expiry = latest_request_expiry(tx, &envelope)?;
         // Delete envelopes stay on the per-vault registered key and take no fleet checks. Only
         // a fleet vault's own commit chooses the fleet authority, in this transaction.
         let fleet = !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;
@@ -517,8 +544,11 @@ impl EncryptedStore {
             }
             json!({"results":results})
         };
-        // Stored for as long as the envelope's issue time stays inside the skew window,
-        // which is the longest a resend of these bytes could still be applied.
+        // An approver whose reply was lost may resend only much later, so a reply that granted
+        // something is kept while any request the envelope names would still be live. Each such
+        // envelope used up a request, which bounds the long-lived rows. Any other reply is
+        // kept only for the issue window: its approver could otherwise add rows without end by
+        // signing new envelopes that name one live request.
         if in_window && verified {
             if single_entry {
                 tx.execute(
@@ -526,7 +556,13 @@ impl EncryptedStore {
                     [now],
                 )?;
             }
-            let expires_at_ms = issued_at_ms.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS);
+            let window_end = issued_at_ms.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS);
+            let granted = reply["results"]
+                .as_array()
+                .is_some_and(|results| results.iter().any(|item| item["outcome"] == "granted"));
+            let expires_at_ms = latest_request_expiry
+                .filter(|_| granted)
+                .map_or(window_end, |expiry| expiry.max(window_end));
             tx.execute(
                 "INSERT INTO secret_approval_replies (envelope_sha256,fingerprint,delete_op,reply,expires_at_ms) VALUES (?1,?2,?3,?4,?5)",
                 rusqlite::params![hash, fingerprint, delete, reply.to_string(), expires_at_ms],
@@ -553,10 +589,8 @@ impl EncryptedStore {
             Err(error) => return Ok(Err(error)),
         };
         let hash = phone::hex(&payload_hash(bytes));
-        if now.abs_diff(envelope.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64 {
-            if let Some(reply) = approval_reply(conn, &hash, fingerprint, delete, now)? {
-                return Ok(Ok(DesktopPreview::Replay(reply)));
-            }
+        if let Some(reply) = approval_reply(conn, &hash, fingerprint, delete, now)? {
+            return Ok(Ok(DesktopPreview::Replay(reply)));
         }
         let fleet =
             !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)?;

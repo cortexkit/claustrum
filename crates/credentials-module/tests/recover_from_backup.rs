@@ -8,6 +8,174 @@ mod isolated_cli;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // Wraps Linux PTY and termios calls in safe helpers for the terminal confirm test.
+mod terminal_pty {
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    pub(super) struct Pty {
+        // Held open until the CLI and stand-in daemon have finished.
+        _master: File,
+        slave: File,
+    }
+
+    impl Pty {
+        pub(super) fn fd(&self) -> libc::c_int {
+            self.slave.as_raw_fd()
+        }
+    }
+
+    pub(super) fn open_pty() -> Pty {
+        let (mut master_fd, mut slave_fd) = (-1, -1);
+        // SAFETY: output pointers are valid; null termios/winsize keep defaults.
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master_fd,
+                    &mut slave_fd,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+            "openpty: {}",
+            io::Error::last_os_error()
+        );
+        for fd in [master_fd, slave_fd] {
+            // SAFETY: both are live openpty descriptors owned by this test.
+            assert_ne!(
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                -1
+            );
+        }
+        // SAFETY: openpty returned two distinct owned descriptors.
+        Pty {
+            _master: unsafe { File::from_raw_fd(master_fd) },
+            slave: unsafe { File::from_raw_fd(slave_fd) },
+        }
+    }
+
+    pub(super) fn echo_is_on(fd: libc::c_int) -> bool {
+        let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: fd is an open PTY slave; termios points to writable storage.
+        assert_eq!(
+            unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) },
+            0,
+            "tcgetattr"
+        );
+        // SAFETY: tcgetattr returned 0 and initialized termios.
+        unsafe { termios.assume_init() }.c_lflag & libc::ECHO != 0
+    }
+
+    pub(super) fn set_echo(fd: libc::c_int, on: bool) {
+        let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: fd is an open PTY slave; termios points to writable storage.
+        assert_eq!(
+            unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) },
+            0,
+            "tcgetattr"
+        );
+        // SAFETY: tcgetattr returned 0 and initialized termios.
+        let mut current = unsafe { termios.assume_init() };
+        if on {
+            current.c_lflag |= libc::ECHO;
+        } else {
+            current.c_lflag &= !libc::ECHO;
+        }
+        // SAFETY: current came from tcgetattr on this open PTY slave.
+        assert_eq!(
+            unsafe { libc::tcsetattr(fd, libc::TCSANOW, &current) },
+            0,
+            "tcsetattr"
+        );
+        assert_eq!(echo_is_on(fd), on, "PTY echo flag did not update");
+    }
+
+    pub(super) fn poll_readable<F: AsRawFd + ?Sized>(
+        file: &F,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        let mut pfd = libc::pollfd {
+            fd: file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        loop {
+            // SAFETY: pfd points to one initialized pollfd for the call duration.
+            let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if ready >= 0 {
+                return Ok(ready > 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    pub(super) fn kill_pid(pid: u32) {
+        // SAFETY: sends SIGKILL to a child pid that has not been reaped yet.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+
+    /// Spawn `command` with its controlling terminal on `tty_fd` and
+    /// `terminal_confirm`'s `AGENT_ENV` set to the spawned process's own pid.
+    pub(super) fn spawn_on_pty(
+        command: &Command,
+        tty_fd: libc::c_int,
+        passkey_stdin: &str,
+    ) -> Child {
+        let mut shell = Command::new("/bin/sh");
+        let script = format!(
+            "export {}=$$; exec \"$@\"",
+            subc_client_rs::terminal_confirm::AGENT_ENV
+        );
+        shell
+            .arg("-c")
+            .arg(script)
+            .arg("ck-auth-terminal-confirm")
+            .arg(command.get_program())
+            .args(command.get_args());
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                shell.env(name, value);
+            } else {
+                shell.env_remove(name);
+            }
+        }
+        if let Some(dir) = command.get_current_dir() {
+            shell.current_dir(dir);
+        }
+        shell
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // SAFETY: after fork only setsid and TIOCSCTTY on an open PTY slave run.
+        unsafe {
+            shell.pre_exec(move || {
+                if libc::setsid() == -1 || libc::ioctl(tty_fd, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = shell.spawn().expect("spawn ck-auth on a terminal");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(format!("{passkey_stdin}\n").as_bytes())
+            .unwrap();
+        drop(stdin);
+        child
+    }
+}
+
 mod success {
     #![forbid(unsafe_code)]
 
@@ -262,12 +430,25 @@ mod success {
 
     type RecordedBodies = Arc<Mutex<Vec<Secret<Vec<u8>>>>>;
 
+    type ReplyHook = Box<dyn FnMut(&Value, &mut Value) + Send>;
+
     fn stand_in(
         root: &Path,
         data_dir: PathBuf,
         snapshot: Snapshot,
-        mut consumed_file: Option<PathBuf>,
+        consumed_file: Option<PathBuf>,
     ) -> (TestDaemon, RecordedBodies) {
+        stand_in_hooked(root, data_dir, snapshot, consumed_file, None)
+    }
+
+    fn stand_in_hooked(
+        root: &Path,
+        data_dir: PathBuf,
+        snapshot: Snapshot,
+        mut consumed_file: Option<PathBuf>,
+        before_reply: Option<ReplyHook>,
+    ) -> (TestDaemon, RecordedBodies) {
+        let mut before_reply = before_reply;
         let bodies: RecordedBodies = Arc::default();
         let seen = bodies.clone();
         let daemon = spawn_route_server(root, move |mut stream| async move {
@@ -278,7 +459,7 @@ mod success {
                 seen.lock().unwrap().push(Secret::new(frame.body.to_vec()));
                 let body: Value =
                     serde_json::from_slice(&frame.body).expect("stand-in request JSON");
-                let (ty, reply) = if frame.header.channel == 0 {
+                let (ty, mut reply) = if frame.header.channel == 0 {
                     assert_eq!(frame.header.epoch, 0);
                     if body.get("method").is_some() {
                         (FrameType::Error, json!({"code": "expected_route_channel"}))
@@ -343,6 +524,11 @@ mod success {
                         samples.reply(kind, snapshot.wrap_name()),
                     )
                 };
+                if let Some(hook) = before_reply.as_mut() {
+                    if body.get("method").is_some() {
+                        hook(&body, &mut reply);
+                    }
+                }
                 let response = Frame::build(
                     ty,
                     Flags::new(false, Priority::Passive, false),
@@ -784,5 +970,321 @@ mod success {
             serde_json::from_slice::<Value>(&reply.body).unwrap(),
             json!({"code": "expected_route_channel"})
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    mod terminal_confirm {
+        use super::*;
+        use crate::terminal_pty;
+        use std::io::Read;
+        use std::process::{Child, ExitStatus};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        const WARNING_PREFIX: &[u8] = b"Engram restore warning: ";
+        // Larger than any pipe buffer on this host, so the CLI is still inside the
+        // first warning write while the parent checks the terminal's echo flag.
+        const WARNING_FILL: usize = 8 * 1024 * 1024;
+        const NEXT_LINE: &str = "next: ck module start claustrum\n";
+        const HANG_GUARD: Duration = Duration::from_secs(60);
+
+        struct RunningChild(Option<Child>);
+
+        impl Drop for RunningChild {
+            fn drop(&mut self) {
+                if let Some(child) = self.0.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        fn child_mut(child: &mut RunningChild) -> &mut Child {
+            child.0.as_mut().unwrap()
+        }
+
+        fn wait_for_child(child: &mut RunningChild) -> ExitStatus {
+            let child = child_mut(child);
+            let pid = child.id();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            let watchdog = std::thread::spawn(move || {
+                if done_rx.recv_timeout(HANG_GUARD).is_err() {
+                    terminal_pty::kill_pid(pid);
+                }
+            });
+            let status = child.wait().expect("wait for ck-auth");
+            let _ = done_tx.send(());
+            let _ = watchdog.join();
+            status
+        }
+
+        fn backup_command(
+            home: &Path,
+            conn: &Path,
+            key_path: &Path,
+            jwt_path: &Path,
+            passkey_file: &Path,
+        ) -> Command {
+            let mut command = cli(home);
+            command
+                .arg("--subc")
+                .arg(conn)
+                .arg("--key-path")
+                .arg(key_path)
+                .args(["recover", "--from-backup", "--account-file"])
+                .arg(jwt_path)
+                .arg("--recovery-file")
+                .arg(passkey_file)
+                .arg("--passkey-secret-stdin");
+            command
+        }
+
+        struct PositiveObserved {
+            echo_on_at_preview: Option<bool>,
+            echo_on_at_real_request: Option<bool>,
+            real_restore_requests: usize,
+        }
+
+        /// Drives the real `ck auth recover --from-backup` on its own controlling
+        /// terminal, using `terminal_confirm`'s `AGENT_ENV` so `enable()` builds a
+        /// real guard on `/dev/tty` without spawning `/usr/bin/pkttyagent` in tests.
+        /// Dropping that guard restores terminal echo if echo went off while it lived
+        /// and echo was on when `enable()` ran, which makes the guard's lifetime
+        /// observable from outside without any test hook in the shipped program.
+        #[test]
+        fn terminal_confirm_wraps_only_approved_restore_and_is_gone_before_output() {
+            if subc_os::effective_uid() == 0 {
+                eprintln!("SKIPPING: terminal_confirm does not arm an agent for root");
+                return;
+            }
+            let temp = common::tmp_root("backup-terminal-confirm");
+            let root = temp.canonicalize().unwrap().join("private");
+            create_private_directory_exclusive(&root).unwrap();
+            let master = MasterKey::generate().unwrap();
+            let key = RecoveryKey::new([42; 32]);
+            let base_snapshot = snapshot(&root, &master, &key);
+            let jwt_path = root.join("account.jwt");
+            let jwt = account_file(&jwt_path);
+            let passkey_secret = Secret::new([31; 32]);
+            let passkey_stdin = Secret::new(URL_SAFE_NO_PAD.encode(passkey_secret.expose()));
+            let passkey_file = root.join("passkey-file");
+            write_private(
+                &passkey_file,
+                &recovery::seal_passkey_file(&key, b"test credential", &[7; 32], &passkey_secret)
+                    .unwrap(),
+            );
+
+            // Part 1: armed before the approved restore.run, dropped before the warning line.
+            let pty = terminal_pty::open_pty();
+            terminal_pty::set_echo(pty.fd(), true);
+            let run_root = root.join("approved");
+            create_private_directory_exclusive(&run_root).unwrap();
+            let home = run_root.join("home");
+            let data_dir = home.join("share/cortexkit/claustrum");
+            let key_path = run_root.join("restored-master.key");
+            let observed = Arc::new(Mutex::new(PositiveObserved {
+                echo_on_at_preview: None,
+                echo_on_at_real_request: None,
+                real_restore_requests: 0,
+            }));
+            let hook_observed = observed.clone();
+            let big_code = "a".repeat(WARNING_FILL);
+            let tty_fd = pty.fd();
+            let (daemon, bodies) = stand_in_hooked(
+                &run_root,
+                data_dir,
+                Snapshot {
+                    db: base_snapshot.db.clone(),
+                    wrap: base_snapshot.wrap.clone(),
+                },
+                None,
+                Some(Box::new(move |body, reply| {
+                    if body["method"] != "restore.run" {
+                        return;
+                    }
+                    let mut observed = hook_observed.lock().unwrap();
+                    if body["params"]["dryRun"] == true {
+                        observed.echo_on_at_preview = Some(terminal_pty::echo_is_on(tty_fd));
+                    } else {
+                        observed.real_restore_requests += 1;
+                        observed.echo_on_at_real_request = Some(terminal_pty::echo_is_on(tty_fd));
+                        terminal_pty::set_echo(tty_fd, false);
+                        reply["result"]["warnings"] = json!([{ "code": big_code }]);
+                    }
+                })),
+            );
+            let command = backup_command(
+                &home,
+                &daemon.connection,
+                &key_path,
+                &jwt_path,
+                &passkey_file,
+            );
+            let mut child = RunningChild(Some(terminal_pty::spawn_on_pty(
+                &command,
+                tty_fd,
+                passkey_stdin.expose(),
+            )));
+
+            let mut stderr = child_mut(&mut child).stderr.take().unwrap();
+            let mut collected = Vec::new();
+            let mut buf = [0u8; 256];
+            let mut failure = None;
+            while !collected
+                .windows(WARNING_PREFIX.len())
+                .any(|window| window == WARNING_PREFIX)
+            {
+                match terminal_pty::poll_readable(&stderr, HANG_GUARD) {
+                    Ok(true) => match stderr.read(&mut buf) {
+                        Ok(0) => {
+                            failure = Some("stderr closed before restore warning".into());
+                            break;
+                        }
+                        Ok(n) => collected.extend_from_slice(&buf[..n]),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            failure = Some(format!("read stderr: {error}"));
+                            break;
+                        }
+                    },
+                    Ok(false) => {
+                        failure = Some("no restore warning arrived before hang guard".into());
+                        break;
+                    }
+                    Err(error) => {
+                        failure = Some(format!("poll stderr: {error}"));
+                        break;
+                    }
+                }
+            }
+            let mut echo_on_while_warning_printing = false;
+            let mut rest = Vec::new();
+            let mut stdout = Vec::new();
+            let mut status = None;
+            if failure.is_none() {
+                // The child has only written a small prefix of an 8 MiB stderr line and
+                // is blocked on the pipe: it cannot have reached code after the warning.
+                echo_on_while_warning_printing = terminal_pty::echo_is_on(tty_fd);
+                stderr.read_to_end(&mut rest).unwrap();
+                child_mut(&mut child)
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_end(&mut stdout)
+                    .unwrap();
+                status = Some(child_mut(&mut child).wait().unwrap());
+            } else {
+                let _ = child_mut(&mut child).kill();
+                let _ = child_mut(&mut child).wait();
+            }
+            drop(daemon);
+            if let Some(failure) = failure {
+                panic!(
+                    "{failure}; stderr so far: {}",
+                    String::from_utf8_lossy(&collected[..collected.len().min(4096)])
+                );
+            }
+            {
+                let observed = observed.lock().unwrap();
+                assert_eq!(observed.echo_on_at_preview, Some(true));
+                assert_eq!(observed.echo_on_at_real_request, Some(true));
+                assert_eq!(observed.real_restore_requests, 1);
+            }
+            assert!(
+                echo_on_while_warning_printing,
+                "terminal confirm guard must be dropped (restoring echo) before warnings print"
+            );
+            assert_eq!(status.unwrap().code(), Some(0));
+            assert_eq!(
+                String::from_utf8(stdout).unwrap(),
+                format!("recovered {}\n", master.key_id().to_hex())
+            );
+            collected.extend_from_slice(&rest);
+            let mut expected_stderr = Vec::with_capacity(WARNING_PREFIX.len() + WARNING_FILL + 128);
+            expected_stderr.extend_from_slice(WARNING_PREFIX);
+            expected_stderr.extend(std::iter::repeat_n(b'a', WARNING_FILL));
+            expected_stderr.push(b'\n');
+            expected_stderr.extend_from_slice(NEXT_LINE.as_bytes());
+            assert!(
+                collected == expected_stderr,
+                "unexpected stderr length {}",
+                collected.len()
+            );
+            check_requests(&bodies, &jwt, &key);
+
+            // Part 2: not armed for any earlier routed call (including dry-run and engram.recover).
+            // Turn echo off when `target_index`'s request arrives and leave it off. A
+            // guard created while echo was on restores it on drop; the only guard
+            // expected later (around real restore.run) captures echo off and leaves
+            // it off, so echo is still off after exit only if nothing earlier had one.
+            for target_index in 0..6usize {
+                let pty = terminal_pty::open_pty();
+                terminal_pty::set_echo(pty.fd(), true);
+                let run_root = root.join(format!("not-armed-{target_index}"));
+                create_private_directory_exclusive(&run_root).unwrap();
+                let home = run_root.join("home");
+                let data_dir = home.join("share/cortexkit/claustrum");
+                let key_path = run_root.join("restored-master.key");
+                let seen_routed = Arc::new(Mutex::new(0usize));
+                let hook_seen = seen_routed.clone();
+                let tty_fd = pty.fd();
+                let (daemon, bodies) = stand_in_hooked(
+                    &run_root,
+                    data_dir,
+                    Snapshot {
+                        db: base_snapshot.db.clone(),
+                        wrap: base_snapshot.wrap.clone(),
+                    },
+                    None,
+                    Some(Box::new(move |_, _| {
+                        let mut seen = hook_seen.lock().unwrap();
+                        if *seen == target_index {
+                            terminal_pty::set_echo(tty_fd, false);
+                        }
+                        *seen += 1;
+                    })),
+                );
+                let command = backup_command(
+                    &home,
+                    &daemon.connection,
+                    &key_path,
+                    &jwt_path,
+                    &passkey_file,
+                );
+                let mut child = RunningChild(Some(terminal_pty::spawn_on_pty(
+                    &command,
+                    tty_fd,
+                    passkey_stdin.expose(),
+                )));
+                let status = wait_for_child(&mut child);
+                let mut stderr_text = Vec::new();
+                let mut stdout_text = Vec::new();
+                child_mut(&mut child)
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_end(&mut stderr_text)
+                    .unwrap();
+                child_mut(&mut child)
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_end(&mut stdout_text)
+                    .unwrap();
+                drop(daemon);
+                assert_eq!(
+                    status.code(),
+                    Some(0),
+                    "target_index={target_index}: stderr={} stdout={}",
+                    String::from_utf8_lossy(&stderr_text),
+                    String::from_utf8_lossy(&stdout_text)
+                );
+                assert!(
+                    !terminal_pty::echo_is_on(tty_fd),
+                    "target_index={target_index}: terminal confirm guard outlived an unapproved call"
+                );
+                check_requests(&bodies, &jwt, &key);
+            }
+        }
     }
 }

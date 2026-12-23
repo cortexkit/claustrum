@@ -656,10 +656,15 @@ pub(crate) mod flow {
             ));
         }
 
-        let reply = route
+        // While the approved restore may ask for the account password here, polkit's
+        // terminal agent owns this terminal. Drop the guard as soon as the reply
+        // arrives so it stops its agent and restores echo before anything is printed.
+        let confirm = subc_client_rs::terminal_confirm::enable();
+        let result = route
             .call("restore.run", params, BACKUP_APPROVAL_MAX_WAIT)
-            .await
-            .map_err(recovery_call_failure)?;
+            .await;
+        drop(confirm);
+        let reply = result.map_err(recovery_call_failure)?;
         let reply: BackupReply<RestoreResult> = serde_json::from_value(reply)
             .map_err(|_| recovery_call_failure(ManagementCallError::Indeterminate))?;
         for warning in reply.result.warnings {

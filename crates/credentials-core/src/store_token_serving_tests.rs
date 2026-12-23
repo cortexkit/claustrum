@@ -76,6 +76,36 @@ async fn get(
         .expect("token-key reply"))
 }
 
+fn report(store: &EncryptedStore, incarnation: &str, version: u64, status: u16) {
+    assert!(store
+        .report_token_key_auth_failure(
+            ID,
+            incarnation,
+            version,
+            AuthObservation {
+                kind: AuthEventKind::ConsumerReportStale.as_str(),
+                provider_status: Some(status),
+                detail: None,
+                reporter_source: None,
+                principal: None,
+            },
+        )
+        .unwrap());
+}
+
+/// The diagnostic rows of the key, oldest first: provider status, applied, count.
+fn reports(store: &EncryptedStore) -> Vec<(Option<u16>, bool, u64)> {
+    let mut rows: Vec<_> = store
+        .recent_auth_events(100)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.credential_id == ID)
+        .map(|row| (row.provider_status, row.applied, row.repeat_count))
+        .collect();
+    rows.reverse();
+    rows
+}
+
 fn mints(store: &EncryptedStore) -> Vec<AuditEntry> {
     store
         .read_audit(None)
@@ -205,22 +235,18 @@ fn reject_mint_audit(store: &EncryptedStore) {
 }
 
 #[tokio::test]
-async fn token_key_failed_audit_rolls_back_storage_and_latch() {
+async fn token_key_failed_audit_keeps_no_token_and_leaves_the_key_active() {
     let root = TestTempDir::new("token-key-audit-fault");
     let path = root.join("store.db");
     let store = store_at(&path);
     let incarnation = insert(&store, ID, false);
-    assert!(store
-        .report_token_key_auth_failure(ID, &incarnation, 1, 401, "tester", || NOW)
-        .unwrap());
+    report(&store, &incarnation, 1, 401);
     reject_mint_audit(&store);
     assert!(matches!(
         get(&store, request(ID, &incarnation), NOW + 1000).await,
         Err(TokenKeyReadError::Failed)
     ));
-    assert!(store
-        .report_token_key_auth_failure(ID, &incarnation, 1, 401, "tester", || NOW + 2000)
-        .unwrap());
+    report(&store, &incarnation, 1, 401);
     assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
     assert!(mints(&store).is_empty());
     drop(store);
@@ -303,46 +329,189 @@ fn token_key_narrowed_lru_evicts_at_65_and_1025() {
 }
 
 #[tokio::test]
-async fn token_key_latch_requires_a_committed_mint_after_first_current_401() {
-    let root = TestTempDir::new("token-key-latch");
+async fn token_key_401_drops_kept_tokens_and_only_leaves_a_diagnostic_row() {
+    let root = TestTempDir::new("token-key-refusal");
     let store = store_at(&root.join("store.db"));
     let incarnation = insert(&store, ID, false);
-    let first = get(&store, request(ID, &incarnation), NOW).await.unwrap();
-    let report = |status, version| {
-        store
-            .report_token_key_auth_failure(ID, &incarnation, version, status, "fixture", || NOW)
-            .unwrap()
+    let scope = ["GET /private".into()];
+    let narrow = || TokenKeyReadRequest {
+        scope: Some(&scope),
+        ..request(ID, &incarnation)
     };
-    assert!(report(403, 1));
-    assert!(report(401, 2));
+    let first = get(&store, request(ID, &incarnation), NOW).await.unwrap();
+    report(&store, &incarnation, 1, 403);
+    report(&store, &incarnation, 2, 401);
     let hit = get(&store, request(ID, &incarnation), NOW + 1000)
         .await
         .unwrap();
     assert!(first.token.as_slice() == hit.token.as_slice());
-    assert!(report(401, 1));
-    assert!(report(401, 1));
+    get(&store, narrow(), NOW + 1000).await.unwrap();
+
+    let chain = store.read_audit(None).unwrap().len();
+    report(&store, &incarnation, 1, 401);
     assert!(store.read_stored_token(ID, &incarnation).unwrap().is_none());
+    assert!(store.token_runtime().narrowed.is_empty());
+    report(&store, &incarnation, 1, 401);
+    assert_eq!(store.read_audit(None).unwrap().len(), chain);
+    assert_eq!(
+        reports(&store),
+        [
+            (Some(403), false, 1),
+            (Some(401), false, 1),
+            (Some(401), true, 1),
+            (Some(401), false, 1),
+        ]
+    );
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+}
+
+#[tokio::test]
+async fn token_key_late_report_about_an_old_token_leaves_the_key_active() {
+    let root = TestTempDir::new("token-key-late-report");
+    let store = store_at(&root.join("store.db"));
+    let incarnation = insert(&store, ID, false);
+    let shared = get(&store, request(ID, &incarnation), NOW).await.unwrap();
+    // Two programs hold the same token. The first one reports it and gets a new one.
+    report(&store, &incarnation, shared.record_version, 401);
+    get(&store, request(ID, &incarnation), NOW + 1000)
+        .await
+        .unwrap();
+    report(&store, &incarnation, shared.record_version, 401);
     assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
     get(&store, request(ID, &incarnation), NOW + 2000)
         .await
         .unwrap();
-    assert!(report(401, 1));
-    assert_eq!(store.meta(ID).unwrap().state, RecordState::NeedsReauth);
-    assert!(store.read_stored_token(ID, &incarnation).unwrap().is_none());
-    assert!(matches!(
-        get(&store, request(ID, &incarnation), NOW).await,
-        Err(TokenKeyReadError::NeedsReauth)
-    ));
-    let refusal = store
-        .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))
-        .unwrap_err();
-    assert_eq!(refusal.wire_code(), Some("kind_mismatch"));
-    let new = insert(&store, ID, true);
-    get(&store, request(ID, &new), NOW + 3000).await.unwrap();
-    assert!(store
-        .report_token_key_auth_failure(ID, &new, 2, 401, "fixture", || NOW + 3000)
-        .unwrap());
+}
+
+#[tokio::test]
+async fn token_key_refusals_far_apart_leave_the_key_active() {
+    const DAY_MS: i64 = 86_400_000;
+    let root = TestTempDir::new("token-key-distant-refusals");
+    let store = store_at(&root.join("store.db"));
+    let incarnation = insert(&store, ID, false);
+    get(&store, request(ID, &incarnation), NOW).await.unwrap();
+    report(&store, &incarnation, 1, 401);
+    for day in 1..=60 {
+        get(&store, request(ID, &incarnation), NOW + day * DAY_MS)
+            .await
+            .unwrap();
+    }
+    report(&store, &incarnation, 1, 401);
     assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+}
+
+#[tokio::test]
+async fn token_key_reactivates_from_every_state_while_its_fields_open() {
+    let reactivate = |store: &EncryptedStore| {
+        store
+            .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))
+            .unwrap()
+    };
+    let root = TestTempDir::new("token-key-reactivate");
+    let store = store_at(&root.join("store.db"));
+    let incarnation = insert(&store, ID, false);
+    let before = store.meta(ID).unwrap();
+    let logout = |store: &EncryptedStore| {
+        store
+            .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+            .unwrap();
+    };
+    assert!(!reactivate(&store), "an active key has nothing to change");
+    for state in [
+        RecordState::NeedsReauth,
+        RecordState::Retired,
+        RecordState::Corrupt,
+    ] {
+        match state {
+            RecordState::NeedsReauth => store.invalidate(ID).unwrap(),
+            RecordState::Retired => logout(&store),
+            _ => store.quarantine(ID).unwrap(),
+        }
+        assert_eq!(store.meta(ID).unwrap().state, state);
+        assert!(reactivate(&store), "{state:?}");
+        let after = store.meta(ID).unwrap();
+        assert_eq!(after.state, RecordState::Active);
+        assert_eq!(after.record_version, before.record_version);
+        assert_eq!(after.incarnation, before.incarnation);
+        get(&store, request(ID, &incarnation), NOW).await.unwrap();
+    }
+
+    // Fields that don't open keep the key out of service, whatever the state says.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE credentials SET envelope = x'00' WHERE credential_id = ?1",
+                [ID],
+            )
+        })
+        .unwrap();
+    for state in ["needs_reauth", "retired", "corrupt"] {
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE credentials SET state = ?2 WHERE credential_id = ?1",
+                    [ID, state],
+                )
+            })
+            .unwrap();
+        assert!(!reactivate(&store), "{state}");
+        assert_eq!(store.meta(ID).unwrap().state.as_str(), state);
+    }
+}
+
+#[tokio::test]
+async fn every_kind_that_logout_accepts_can_be_reactivated_and_read() {
+    let root = TestTempDir::new("logout-reactivate-read");
+    let store = store_at(&root.join("store.db"));
+    let incarnation = insert(&store, ID, false);
+    for (id, kind) in [
+        ("apikey:example", CredentialKind::ApiKey),
+        ("cookie:example", CredentialKind::Cookie),
+        ("dsn:example", CredentialKind::Dsn),
+        ("opaque:example", CredentialKind::Opaque),
+    ] {
+        let record = VaultRecord::new_static(kind, "fixture", b"value".to_vec(), None);
+        store.create(id, &record).unwrap();
+    }
+    let login = VaultRecord::new_oauth(
+        "fixture",
+        "anthropic",
+        crate::oauth::OAuthCredential {
+            access_token: "access".to_string().into(),
+            refresh_token: "refresh".to_string().into(),
+            expires_at_ms: None,
+            token_url: "https://api.anthropic.com/v1/oauth/token".into(),
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+        },
+        b"token".to_vec(),
+    );
+    store.create("oauth:example", &login).unwrap();
+    for id in [
+        "apikey:example",
+        "cookie:example",
+        "dsn:example",
+        "opaque:example",
+        "oauth:example",
+        ID,
+    ] {
+        let outcome = store
+            .retire_and_revoke_all_audited(id, AuditCtx::admin(AuditOp::Invalidate))
+            .unwrap();
+        assert!(outcome.state_changed, "{id}");
+        assert!(
+            store
+                .reactivate_audited(id, AuditCtx::admin(AuditOp::Reactivate))
+                .unwrap(),
+            "{id}"
+        );
+        if id == ID {
+            get(&store, request(ID, &incarnation), NOW).await.unwrap();
+        } else {
+            store.get(id).unwrap();
+        }
+    }
 }
 
 #[tokio::test]
@@ -450,15 +619,8 @@ async fn token_key_single_flight_and_reports_order_on_commit() {
         Poll::Ready(())
     })
     .await;
-    // A report before commit must not count the flight. A different scope does
-    // not wait on its signer, and the next report counts its own committed mint.
-    let report = || {
-        store
-            .report_token_key_auth_failure(ID, &incarnation, 1, 401, "reporter", || NOW)
-            .unwrap()
-    };
-    assert!(report());
-    assert!(report());
+    // A report waits for no signer, and a different scope doesn't either.
+    report(&store, &incarnation, 1, 401);
     assert!(mints(&store).is_empty());
     let other_scope = ["GET /other".into()];
     let other = tokio::time::timeout(
@@ -504,7 +666,7 @@ async fn token_key_single_flight_and_reports_order_on_commit() {
         rows[1].payload_hash.as_deref(),
         Some(expected_hash.as_str())
     );
-    assert!(report());
-    assert_eq!(store.meta(ID).unwrap().state, RecordState::NeedsReauth);
+    report(&store, &incarnation, 1, 401);
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
     assert!(store.token_runtime().narrowed.is_empty());
 }

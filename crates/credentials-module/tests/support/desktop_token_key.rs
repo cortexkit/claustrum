@@ -352,15 +352,8 @@ async fn mint(rig: &Rig, incarnation: &str) -> u64 {
         .record_version
 }
 
-fn report(rig: &Rig, incarnation: &str, version: u64) {
-    assert!(rig
-        .store
-        .report_token_key_auth_failure(ID, incarnation, version, 401, "test-reader", || NOW)
-        .unwrap());
-}
-
 #[tokio::test]
-async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_replace() {
+async fn desktop_token_key_watch_ignores_mint_notices_invalidation_and_recovers_on_replace() {
     let rig = desktop().await;
     let (first, _) = created(&rig, create_params(), ID).await;
     let stored = rig.store.get(ID).unwrap();
@@ -427,9 +420,8 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
         "mint published a connector change"
     );
 
-    report(&rig, &first, version);
     assert_eq!(mint(&rig, &first).await, version);
-    report(&rig, &first, version);
+    rig.store.invalidate(ID).unwrap();
     let notice = next_reply(&mut stream, "key refused").await;
     let notice = serde_json::from_slice::<Value>(&notice.body).unwrap();
     let refused = call(&rig, "connectors.list", json!({})).await;
@@ -460,16 +452,7 @@ async fn desktop_token_key_watch_ignores_mint_notices_refusal_and_recovers_on_re
         .filter(|row| row.credential_id.as_deref() == Some(ID))
         .map(|row| row.op.as_str())
         .collect();
-    assert_eq!(
-        writes,
-        [
-            "put",
-            "token_key_mint",
-            "token_key_mint",
-            "report_auth_failure",
-            "overwrite"
-        ]
-    );
+    assert_eq!(writes, ["put", "token_key_mint", "invalidate", "overwrite"]);
     assert_eq!(audit.last().unwrap().actor, "conn-7");
 }
 

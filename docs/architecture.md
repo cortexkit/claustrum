@@ -59,7 +59,7 @@ Lifecycle states (`RecordState`) are a closed set:
 health arithmetic and the operator's `list`/`status` output tell them apart.
 Transitions: `logout` moves `active` or `needs_reauth` to `retired`; `login --replace` and
 `reactivate` move `needs_reauth` or `retired` back to `active`; `reactivate` refuses
-`corrupt`; `remove` deletes the row.
+`corrupt`, except for a token key whose stored fields still open; `remove` deletes the row.
 
 `record_version` increases on every write and every refresh of one row. It is the
 change cursor consumers join on, and it is bound into the encryption (section 4).

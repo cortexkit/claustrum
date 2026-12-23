@@ -2189,13 +2189,17 @@ the point of failure.
 
 `credential.report_auth_failure { handle, provider_status, record_version, reporter_source? }`
 
-**Token keys.** A 403 and a stale `record_version` are accepted without changes.
-The first current-version 401 discards kept tokens but leaves the record active.
-A repeat 401 with no committed mint since then changes nothing; an in-flight or
-failed mint does not count. A current-version 401 after a committed mint moves
-the key to `needs_reauth`. Replace the key to create a new incarnation; operator
-reactivation of a token key refuses `kind_mismatch`. The 401 latch clears on a
-restart or replacement.
+**Token keys.** A report never changes a token key's state. A current-version 401
+drops every kept token, so the next read makes a new one. A 403 and a stale
+`record_version` change nothing. Each report leaves a `consumer_report_stale` row in
+`ck auth events`. All tokens of one key share a `record_version`, and a wrong clock
+also gives a 401, so a report can't show that the key itself is dead. If fresh tokens
+keep failing, check the computer's clock first, then replace the key.
+
+`ck auth reactivate` and `manage.reactivate` put a token key back into service from
+`needs_reauth`, `retired` or `corrupt`, as long as its stored fields still open.
+`record_version` stays the same. If the fields don't open, `state_changed` is `false`
+and the key must be replaced.
 
 **Report only when you believe the credential itself is invalid** — not because an
 endpoint refused a request for resource permissions, rate limits, or a missing repo

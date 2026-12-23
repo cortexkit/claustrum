@@ -2629,6 +2629,53 @@ impl EncryptedStore {
     }
 }
 
+enum TokenKeyFields {
+    NotATokenKey,
+    Open,
+    Unreadable,
+}
+
+/// Open and parse a token key's stored fields. The id prefix alone doesn't decide the
+/// kind: an old record of another kind can sit under a reserved id.
+fn token_key_fields(
+    key: &MasterKey,
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+) -> rusqlite::Result<TokenKeyFields> {
+    if !credential_id.starts_with("tokenkey:") {
+        return Ok(TokenKeyFields::NotATokenKey);
+    }
+    let row: Option<(i64, Vec<u8>)> = tx
+        .query_row(
+            "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+            [credential_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((version, envelope)) = row else {
+        return Ok(TokenKeyFields::NotATokenKey);
+    };
+    let Ok(plaintext) = open_credential_read_only(key, credential_id, version, &envelope) else {
+        return Ok(TokenKeyFields::Unreadable);
+    };
+    let Ok(record) = VaultRecord::decode(&plaintext) else {
+        return Ok(TokenKeyFields::Unreadable);
+    };
+    if record.kind != CredentialKind::TokenKey {
+        return Ok(TokenKeyFields::NotATokenKey);
+    }
+    let fields = serde_json::from_slice::<std::collections::BTreeMap<String, String>>(
+        record.payload.expose(),
+    );
+    let Ok(mut fields) = fields else {
+        return Ok(TokenKeyFields::Unreadable);
+    };
+    for field in fields.values_mut() {
+        zeroize::Zeroize::zeroize(field);
+    }
+    Ok(TokenKeyFields::Open)
+}
+
 fn record_frozen_app_report<'a>(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -2858,7 +2905,9 @@ impl EncryptedStore {
     /// Corrupt is a claim about OUR OWN BYTES -- they failed to decrypt,
     /// or the payload was empty -- which this vault verified itself and which clearing
     /// cannot fix; it would only put known-broken bytes back into service. Reactivating a
-    /// corrupt record is refused rather than silently ignored.
+    /// corrupt record is refused rather than silently ignored. A token key is the
+    /// exception: its fields are opened and parsed here, in the same transaction, so the
+    /// vault checks its own bytes instead of trusting the old verdict.
     ///
     /// SELF-CORRECTING BY CONSTRUCTION, which is why it is safe to expose. The operator
     /// asserts the material is good; the vault verifies on next use. If the credential
@@ -2911,31 +2960,26 @@ impl EncryptedStore {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
                 return Ok(Err(error));
             }
-            if credential_id.starts_with("tokenkey:") {
-                let row: Option<(i64, Vec<u8>)> = tx.query_row(
-                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1 AND state <> 'corrupt'",
-                    [credential_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                ).optional()?;
-                if let Some((version, blob)) = row {
-                    if let Ok(plaintext) = open_credential_read_only(&self.key, credential_id, version, &blob) {
-                        if VaultRecord::decode(&plaintext).is_ok_and(|record| record.kind == CredentialKind::TokenKey) {
-                            return Ok(Err(StoreOpError::TokenKeyWriteReserved));
-                        }
-                    }
-                }
-            }
+            // A token key's stored fields prove themselves: once they open, `corrupt`
+            // is a wrong verdict too, and a record that does not open stays as it is.
+            let from_corrupt = match token_key_fields(&self.key, tx, credential_id)? {
+                TokenKeyFields::NotATokenKey => false,
+                TokenKeyFields::Open => true,
+                TokenKeyFields::Unreadable => return Ok(Ok(false)),
+            };
             // The state predicate is IN the UPDATE, so the guard cannot be defeated by a
             // concurrent writer between a read and a write.
             let n = tx.execute(
                 "UPDATE credentials SET state = ?2, updated_at_ms = ?3 \
-                 WHERE credential_id = ?1 AND state IN (?4, ?5)",
+                 WHERE credential_id = ?1 AND (state IN (?4, ?5) OR (?6 AND state = ?7))",
                 rusqlite::params![
                     credential_id,
                     RecordState::Active.as_str(),
                     now,
                     RecordState::NeedsReauth.as_str(),
                     RecordState::Retired.as_str(),
+                    from_corrupt,
+                    RecordState::Corrupt.as_str(),
                 ],
             )?;
             if n > 0 {

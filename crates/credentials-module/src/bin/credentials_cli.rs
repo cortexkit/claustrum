@@ -2322,7 +2322,8 @@ fn help_verb(verb: &str) -> String {
              \n\
              Self-correcting: the next use verifies it, and a credential that really is dead\n\
              returns to needs-reauth on its own. Refused for `corrupt` records — those failed\n\
-             our own integrity check and only a re-deposit fixes them."
+             our own integrity check and only a re-deposit fixes them. An App Store Connect\n\
+             key comes back from any state as long as its stored fields still open."
         }
         "invalidate" => {
             "ck auth invalidate --id <id>\n\

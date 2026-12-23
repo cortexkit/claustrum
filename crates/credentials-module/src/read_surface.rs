@@ -5162,15 +5162,6 @@ impl ReadSurface {
                 Some((_, name)) => name.clone(),
                 None => format!("conn-{}", connection_id as u16),
             };
-            if self.report_token_key(
-                &credential_id,
-                &incarnation,
-                params,
-                settings_read.is_some(),
-                &actor,
-            )? {
-                return Ok(());
-            }
             let parsed = parse_credential_id(&credential_id);
             let refreshable = default_refresh_adapter(parsed.method, &parsed.provider).is_some();
             let audit = AuditCtx {
@@ -5207,6 +5198,15 @@ impl ReadSurface {
                     None => Self::observed_principal(principal),
                 },
             };
+            if self.report_token_key(
+                &credential_id,
+                &incarnation,
+                params,
+                settings_read.is_some(),
+                observation,
+            )? {
+                return Ok(());
+            }
             if settings_read
                 .as_ref()
                 .is_some_and(|pin| pin.record_version != params.record_version)

@@ -2075,14 +2075,18 @@ ck auth reactivate --id <id>     # clears needs_reauth, does NOT touch the secre
 
 This is self-correcting: the vault re-verifies on next use, so a credential that really is
 dead returns to `needs_reauth` on its own and the wrong guess costs one failed request. It is
-refused for `corrupt` records, where the vault checked its own bytes. If `reactivate` is
+refused for `corrupt` records, where the vault checked its own bytes. A token key, such as an
+App Store Connect key, is the exception: it comes back from any state if its stored fields
+still open. If `reactivate` is
 followed within minutes by another report at the new version, the credential is genuinely
 dead and `login --replace` is the repair.
 
 A 401 report at the **current** `record_version` against a **refreshable** credential does
 not latch anything: it marks the token stale and the next `get` refreshes it. Only the
 provider's `invalid_grant` latches `needs_reauth`. Static credentials have no recovery path,
-so a report latches them immediately.
+so a report latches them immediately. Token keys are different: a 401 only drops the tokens
+made so far, and the next read makes a new one. The key stays in service. If an App Store
+Connect key keeps failing, check the computer's clock before you replace the key.
 
 ---
 

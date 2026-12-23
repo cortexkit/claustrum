@@ -959,6 +959,7 @@ pub(super) fn cmd_invalidate(global: &GlobalArgs, args: &[String]) -> Result<(),
 ///
 /// Refuses from `corrupt` by design -- that is a claim about our own bytes, which this
 /// vault verified itself, and clearing it would return known-broken material to service.
+/// A token key is the exception: the store opens its fields again before it decides.
 pub(super) fn cmd_reactivate(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let id = required(args, "--id")?;
     let result = commit_admin(
@@ -975,9 +976,9 @@ pub(super) fn cmd_reactivate(global: &GlobalArgs, args: &[String]) -> Result<(),
     } else {
         // A no-op has two causes and the operator needs to know WHICH, because one is
         // benign and the other means they reached for the wrong verb.
-        println!("reactivated nothing: {id} was not in needs_reauth or retired");
-        println!("  already active, unknown, or corrupt. Corrupt is refused here because the");
-        println!("  bytes themselves failed, and only a re-deposit fixes that.");
+        println!("reactivated nothing: {id} was already active, unknown, or corrupt.");
+        println!("  Corrupt is refused here because the stored bytes themselves don't open,");
+        println!("  and only storing the credential again fixes that.");
     }
     Ok(())
 }

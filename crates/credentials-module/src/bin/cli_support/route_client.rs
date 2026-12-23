@@ -1035,7 +1035,7 @@ pub(crate) mod tests {
     }
 
     use std::path::PathBuf;
-    use subc_transport::{authenticate_server, ConnectionFileError, ConnectionInfo};
+    use subc_transport::{authenticate_server, ConnectionInfo};
     use tokio::net::TcpListener;
 
     static SOCKET_DIR_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1246,6 +1246,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn connect_local_or_tcp_never_falls_back_on_untrusted_connection_file() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use subc_transport::ConnectionFileError;
 
         let dir = SocketTestDir::new("untrusted-file");
         let sock_path = dir.path().join("l.sock");

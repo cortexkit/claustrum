@@ -221,27 +221,25 @@ fn mcp_cli_scope_adds_to_the_recorded_grant_and_keeps_it_when_the_server_grants_
     const AUTHORIZE: &str = "https://issuer.example.test/authorize";
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
     let vault = Vault::new("mcp-cli-more-access", &inputs);
-    let case = |granted: &str| {
-        Case {
-            name: "more access".into(),
-            provider: "mcp".into(),
-            id: "oauth:mcp:server.example.test".into(),
-            device: false,
-            browser: None,
-            key: None,
-            account_id: None,
-            replies: vec![
-                json!({"method":"POST","url":RESOURCE,"status":401,"body":null}),
-                json!({"method":"GET","url":"https://server.example.test/.well-known/oauth-protected-resource/team/mcp","status":200,
+    let case = |granted: &str| Case {
+        name: "more access".into(),
+        provider: "mcp".into(),
+        id: "oauth:mcp:server.example.test".into(),
+        device: false,
+        browser: None,
+        key: None,
+        account_id: None,
+        replies: vec![
+            json!({"method":"POST","url":RESOURCE,"status":401,"body":null}),
+            json!({"method":"GET","url":"https://server.example.test/.well-known/oauth-protected-resource/team/mcp","status":200,
                        "body":{"resource":RESOURCE,"authorization_servers":[ISSUER],"scopes_supported":["user:read"]}}),
-                json!({"method":"GET","url":format!("{ISSUER}/.well-known/oauth-authorization-server"),"status":200,"body":{
+            json!({"method":"GET","url":format!("{ISSUER}/.well-known/oauth-authorization-server"),"status":200,"body":{
                     "issuer":ISSUER,"authorization_endpoint":AUTHORIZE,"token_endpoint":format!("{ISSUER}/token"),
                     "registration_endpoint":format!("{ISSUER}/register"),"code_challenge_methods_supported":["S256"]}}),
-                json!({"method":"POST","url":format!("{ISSUER}/register"),"status":201,"body":{"client_id":"public-client"}}),
-                json!({"method":"POST","url":format!("{ISSUER}/token"),"status":200,"body":{
+            json!({"method":"POST","url":format!("{ISSUER}/register"),"status":201,"body":{"client_id":"public-client"}}),
+            json!({"method":"POST","url":format!("{ISSUER}/token"),"status":200,"body":{
                     "access_token":format!("inert access for {granted}"),"refresh_token":"inert-refresh","scope":granted}}),
-            ],
-        }
+        ],
     };
     let run = |granted: &str, args: &[&str]| {
         let mut command = vault.login_command(&case(granted), inputs.wall_ms);
@@ -257,7 +255,13 @@ fn mcp_cli_scope_adds_to_the_recorded_grant_and_keeps_it_when_the_server_grants_
     assert!(ok, "{stderr}");
     assert!(stdout.contains("scope=user%3Aread&"), "{stdout}");
 
-    let more = ["--replace", "--scope", "workers:write", "--scope", "zones:read"];
+    let more = [
+        "--replace",
+        "--scope",
+        "workers:write",
+        "--scope",
+        "zones:read",
+    ];
     let asked = "scope=account%3Aread+user%3Aread+workers%3Awrite+zones%3Aread&";
     let (ok, stdout, stderr) = run("workers:write user:read", &more);
     assert!(!ok);

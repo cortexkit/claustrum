@@ -4706,10 +4706,7 @@ mod tests {
         assert_eq!(*keep_granted_scopes, None);
         *keep_granted_scopes = Some(true);
         let mut asked: serde_json::Value = serde_json::from_slice(&op.to_bytes().unwrap()).unwrap();
-        let member = asked
-            .as_object_mut()
-            .unwrap()
-            .remove("keep_granted_scopes");
+        let member = asked.as_object_mut().unwrap().remove("keep_granted_scopes");
         assert_eq!(member, Some(serde_json::json!(true)));
         assert_eq!(
             asked,

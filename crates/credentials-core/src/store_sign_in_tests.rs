@@ -106,7 +106,10 @@ async fn refresh(store: &Arc<EncryptedStore>, id: &str, scope: Option<serde_json
 fn grant(store: &EncryptedStore, id: &str) -> Option<Vec<String>> {
     let sealed = granted_scopes::for_record(&store.get(id).unwrap());
     let copy = store.meta(id).unwrap().mcp_granted_scopes;
-    assert_eq!(sealed, copy, "the plaintext copy differs from the sealed grant");
+    assert_eq!(
+        sealed, copy,
+        "the plaintext copy differs from the sealed grant"
+    );
     let listed = store
         .list_meta()
         .unwrap()
@@ -155,7 +158,11 @@ async fn mcp_record_without_a_grant_stays_unknown_until_the_server_names_one() {
     store
         .create_audited(ID, &mcp_record("mcp", None), login())
         .unwrap();
-    assert_eq!(grant(&store, ID), None, "the request was served as the grant");
+    assert_eq!(
+        grant(&store, ID),
+        None,
+        "the request was served as the grant"
+    );
     refresh(&store, ID, None).await;
     assert_eq!(grant(&store, ID), None);
     refresh(&store, ID, Some(serde_json::json!("read"))).await;
@@ -324,9 +331,7 @@ fn sign_in_time_is_absent_for_imports_and_pasted_secrets() {
 
     let key = VaultRecord::new_static(CredentialKind::ApiKey, "login", b"inert".to_vec(), None);
     for (id, op) in [("apikey:one", AuditOp::Put), ("apikey:two", AuditOp::Login)] {
-        store
-            .create_audited(id, &key, AuditCtx::admin(op))
-            .unwrap();
+        store.create_audited(id, &key, AuditCtx::admin(op)).unwrap();
         assert_eq!(signed_in_at(&store, id), None, "{id}");
     }
 }

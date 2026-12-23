@@ -106,11 +106,7 @@ fn scopes_to_add(args: &[String], replace: bool) -> Result<Option<Vec<String>>, 
 
 /// Read the recorded grant from non-secret local metadata, so that this also works
 /// while the CortexKit service holds the vault.
-fn more_access(
-    global: &GlobalArgs,
-    id: &str,
-    added: Vec<String>,
-) -> Result<MoreAccess, CliError> {
+fn more_access(global: &GlobalArgs, id: &str, added: Vec<String>) -> Result<MoreAccess, CliError> {
     let granted = credentials_core::store::list_meta_read_only(&super::store_path(global))
         .map_err(CliError::Store)?
         .into_iter()

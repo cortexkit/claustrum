@@ -46,9 +46,15 @@ fn sign_in_with(discovered: &[&str], token: HttpResponse) -> Vec<Reply> {
         200,
         json!({"resource": RESOURCE, "authorization_servers": [ISSUER], "scopes_supported": discovered}),
     );
-    [challenge, resource, metadata, client_document_reply(), token]
-        .map(Ok)
-        .into()
+    [
+        challenge,
+        resource,
+        metadata,
+        client_document_reply(),
+        token,
+    ]
+    .map(Ok)
+    .into()
 }
 
 fn sign_in(scope: TokenScope<'_>) -> Vec<Reply> {
@@ -62,7 +68,9 @@ struct Case {
 
 impl Case {
     async fn new(replies: Vec<Vec<Reply>>) -> Self {
-        let http = Arc::new(FixtureTransport::new(replies.into_iter().flatten().collect()));
+        let http = Arc::new(FixtureTransport::new(
+            replies.into_iter().flatten().collect(),
+        ));
         let (clock, _) = Clock::new();
         let rig = rig(TestHooks {
             transport: Some(http.clone()),
@@ -227,10 +235,7 @@ impl Case {
         let mut watch = request(&self.rig, 41, "login.watch", json!({"session": session})).await;
         watch_event(&mut watch, 41, json!({"event": "waiting"})).await;
         let complete = json!({"session": session, "callback": format!("{CODE}#{state}")});
-        assert_eq!(
-            call(&self.rig, "login.complete", complete).await,
-            json!({})
-        );
+        assert_eq!(call(&self.rig, "login.complete", complete).await, json!({}));
         watch_event(&mut watch, 41, terminal.clone()).await;
         watch_end(&mut watch, 41).await;
         json!({
@@ -302,7 +307,11 @@ fn assert_row(listings: &Value, scopes: Option<&[&str]>, signed_in: bool) -> Val
     let scoped = &listings["credential.list_scoped"]["credentials"][0];
     for row in [connector, scoped] {
         assert_eq!(row["id"], ID);
-        assert_eq!(row.get("scopes"), scopes.map(|s| json!(s)).as_ref(), "{row}");
+        assert_eq!(
+            row.get("scopes"),
+            scopes.map(|s| json!(s)).as_ref(),
+            "{row}"
+        );
         assert_eq!(row.get("signed_in_at_ms").is_some(), signed_in, "{row}");
     }
     connector.clone()
@@ -368,7 +377,12 @@ async fn record_grants(cases: &mut serde_json::Map<String, Value>) {
     case.pin_signed_in(2);
     let without_new = case.listings().await;
     assert_row(&without_new, Some(&all), true);
-    assert_digests(&added, &without_new, "a new sign-in with the same scopes", true);
+    assert_digests(
+        &added,
+        &without_new,
+        "a new sign-in with the same scopes",
+        true,
+    );
     sample["token_reply_scope"] = json!("account:read user:read workers:write");
     sample["listings_before"] = added;
     sample["listings_after"] = without_new.clone();
@@ -495,7 +509,11 @@ async fn record_refusals(cases: &mut serde_json::Map<String, Value>) {
             more(&["user:read workers:write"]),
             "invalid_params",
         ),
-        ("quote_in_a_name", more(&["workers\"write"]), "invalid_params"),
+        (
+            "quote_in_a_name",
+            more(&["workers\"write"]),
+            "invalid_params",
+        ),
         ("other_server", other_server, "id_in_use"),
         ("no_such_sign_in", removed, "not_found"),
     ] {
@@ -566,11 +584,8 @@ async fn hosted_mcp_sign_in_serves_the_grant_and_not_the_request() {
         (None, json!(["read", "write"])),
     ] {
         let [metadata, registration, _] = sign_in_replies(LINEAR, "public-linear", REFRESH);
-        let http = FixtureTransport::new(vec![
-            Ok(metadata),
-            Ok(registration),
-            Ok(token_reply(scope)),
-        ]);
+        let http =
+            FixtureTransport::new(vec![Ok(metadata), Ok(registration), Ok(token_reply(scope))]);
         let rig = rig(TestHooks {
             transport: Some(Arc::new(http)),
             ..Default::default()
@@ -582,7 +597,10 @@ async fn hosted_mcp_sign_in_serves_the_grant_and_not_the_request() {
             json!({"provider": "linear", "replace": false}),
         )
         .await;
-        assert!(started["url"].as_str().unwrap().contains("scope=read+write"));
+        assert!(started["url"]
+            .as_str()
+            .unwrap()
+            .contains("scope=read+write"));
         let session = id(&started);
         let mut watch = request(&rig, 41, "login.watch", json!({"session": session})).await;
         watch_event(&mut watch, 41, json!({"event": "waiting"})).await;

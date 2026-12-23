@@ -22,10 +22,10 @@ use credentials_core::gateway::{
     GATEWAY_KINDS,
 };
 use credentials_core::google_login::{self as google_login, GoogleLoginProvider};
+use credentials_core::granted_scopes::{self, MoreAccess};
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
-use credentials_core::granted_scopes::{self, MoreAccess};
 use credentials_core::own_client::{
     Error as OwnClientError, Provider as OwnClientProvider, SignIn as OwnClientSignIn,
 };

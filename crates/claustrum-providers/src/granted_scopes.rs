@@ -178,7 +178,14 @@ mod tests {
 
     #[test]
     fn requested_scopes_are_scope_tokens_without_repetition() {
-        assert!(valid_request(&owned(&["!", "#", "[", "]", "~", "a:b/c?d=e,f"])));
+        assert!(valid_request(&owned(&[
+            "!",
+            "#",
+            "[",
+            "]",
+            "~",
+            "a:b/c?d=e,f"
+        ])));
         for bad in ["", " ", "a b", "a\tb", "a\"b", "a\\b", "a\u{7f}", "é"] {
             assert!(!valid_request(&owned(&["ok", bad])), "{bad:?}");
         }

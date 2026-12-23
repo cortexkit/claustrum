@@ -84,6 +84,26 @@ async fn an_odd_expires_in_never_costs_the_renewed_tokens() {
     }
 }
 
+#[tokio::test]
+async fn an_empty_refresh_token_never_replaces_the_stored_one() {
+    for adapter in adapters() {
+        // An MCP server that sends an empty one gets a new sign-in instead.
+        if [mcp::ADAPTER_NAME, mcp::GENERIC_ADAPTER_NAME].contains(&adapter.name()) {
+            continue;
+        }
+        let reply = json!({
+            "ok": true,
+            "access_token": "new-access",
+            "refresh_token": "",
+            "expires_in": 3600,
+        });
+        let tokens = renew(adapter.as_ref(), &reply).await;
+        let name = adapter.name();
+        assert_eq!(tokens.access_token.expose(), "new-access", "{name}");
+        assert_eq!(tokens.refresh_token.expose(), "old-refresh", "{name}");
+    }
+}
+
 #[test]
 fn expires_in_reads_whole_seconds_or_nothing() {
     #[derive(serde::Deserialize)]

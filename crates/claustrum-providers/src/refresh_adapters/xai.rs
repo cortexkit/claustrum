@@ -157,6 +157,7 @@ impl RefreshAdapter for XaiAdapter {
                     });
                 let refresh_token = parsed
                     .refresh_token
+                    .filter(|token| !token.is_empty())
                     .unwrap_or_else(|| cred.refresh_token.expose().to_string());
                 Ok(RefreshedTokens {
                     access_token: parsed.access_token.into(),

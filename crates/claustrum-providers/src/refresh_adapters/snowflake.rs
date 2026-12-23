@@ -191,6 +191,7 @@ impl RefreshAdapter for SnowflakeAdapter {
                     access_token: parsed.access_token.into(),
                     refresh_token: parsed
                         .refresh_token
+                        .filter(|token| !token.is_empty())
                         .map(Into::into)
                         .unwrap_or_else(|| cred.refresh_token.clone()),
                     expires_at_ms: crate::oauth_login::relative_expiry_ms(

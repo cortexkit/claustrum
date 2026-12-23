@@ -234,6 +234,7 @@ impl RefreshAdapter for AntigravityAdapter {
         let new_bare = crate::secret::SecretString::new(
             parsed
                 .refresh_token
+                .filter(|token| !token.is_empty())
                 .unwrap_or_else(|| bare_refresh.to_string()),
         );
         let refresh_token =

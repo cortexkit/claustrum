@@ -60,6 +60,7 @@ What you turn off stays off, also after an update. Run the same command with `on
   - Any platform: a key file kept outside the vault's data folder, for headless machines.
 - **Process hardening** on all three systems blocks the usual ways another program running as you could attach to the vault and read its memory. An administrator account can still get past it.
 - **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
+- **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
 - **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
 
 ## Security

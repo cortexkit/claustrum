@@ -78,7 +78,7 @@ async fn get_online_async(
     connection_file: &Path,
     handle: &str,
 ) -> Result<ServedCredential, CredentialReadError> {
-    let stream = route_client::connect(connection_file)
+    let stream = route_client::connect_local_or_tcp(connection_file)
         .await
         .map_err(|e| CredentialReadError::Transport(format!("connect: {e}")))?;
     let mut route = route_client::open_route(

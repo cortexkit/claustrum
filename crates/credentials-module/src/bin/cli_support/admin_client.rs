@@ -35,7 +35,6 @@ use subc_protocol::{
 };
 use subc_transport::write_frame;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 
 use crate::route_client;
 
@@ -324,7 +323,7 @@ async fn commit_route(
     resolve: impl FnOnce(KeyId) -> Result<MasterKey, RouteCommit>,
     timeout: Duration,
 ) -> RouteCommit {
-    let mut stream = match route_client::connect(conn_path).await {
+    let mut stream = match route_client::connect_local_or_tcp(conn_path).await {
         Ok(stream) => stream,
         Err(e) => return RouteCommit::NoLiveModule(e),
     };
@@ -424,9 +423,13 @@ async fn commit_route(
         *resolved_key = Some(key);
     }
 
+    // The vault may ask "Verify it's you" before it commits this op. On a Linux computer
+    // without a screen, that question needs this command's own terminal. Give the terminal
+    // back before the caller prints the outcome.
+    let confirm = subc_client_rs::terminal_confirm::enable();
     // admin.op: send the exact op bytes + tag. After THIS send, a lost response is
     // indeterminate (the op may have committed).
-    admin_op(
+    let outcome = admin_op(
         &mut stream,
         route_channel,
         route_epoch,
@@ -434,7 +437,9 @@ async fn commit_route(
         &hex(&tag),
         timeout,
     )
-    .await
+    .await;
+    drop(confirm);
+    outcome
 }
 
 enum RpcFail {
@@ -443,7 +448,7 @@ enum RpcFail {
 }
 
 async fn challenge(
-    stream: &mut TcpStream,
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     route_channel: u16,
     route_epoch: u32,
 ) -> Result<([u8; ADMIN_NONCE_LEN], String, String), RpcFail> {

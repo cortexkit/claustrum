@@ -30,6 +30,7 @@ pub(crate) mod flow {
     use serde::{de::DeserializeOwned, Deserialize, Serialize};
     use serde_json::{json, Value};
     use subc_os::create_private_directory_exclusive as create_private_dir;
+    #[cfg(test)]
     use tokio::net::TcpStream;
 
     use super::{CliError, ParsedOptions, RecoveryRefusal};
@@ -38,7 +39,7 @@ pub(crate) mod flow {
         discover_subc_connection_file,
         engram_catalog::ENGRAM_CATALOG_JSON,
         recovery_cli, resolve_data_dir,
-        route_client::{self, ManagementCallError, ManagementRoute},
+        route_client::{self, BoxedRouteStream, ManagementCallError, ManagementRoute},
         ApprovalRefusal,
     };
 
@@ -56,7 +57,7 @@ pub(crate) mod flow {
         pub(crate) data_dir: PathBuf,
         pub(crate) key_path: Option<PathBuf>,
         pub(crate) key: RecoveryKey,
-        pub(crate) route: ManagementRoute,
+        pub(crate) route: ManagementRoute<BoxedRouteStream>,
         pub(crate) candidate: Candidate,
     }
 
@@ -217,7 +218,7 @@ pub(crate) mod flow {
         let command = format!("Remove-Item -LiteralPath {path} -Recurse -Force");
         format!("left {path}; remove with: {command}")
     }
-    async fn connect_checked(globals: &ParsedOptions) -> Result<TcpStream, CliError> {
+    async fn connect_checked(globals: &ParsedOptions) -> Result<BoxedRouteStream, CliError> {
         fn unreachable_daemon() -> CliError {
             engram_unavailable("the CortexKit daemon isn't reachable")
         }
@@ -226,14 +227,16 @@ pub(crate) mod flow {
             .map(PathBuf::from)
             .or_else(discover_subc_connection_file)
             .ok_or_else(unreachable_daemon)?;
-        let mut stream = route_client::connect(&connection_file)
+        let mut stream = route_client::connect_local_or_tcp(&connection_file)
             .await
             .map_err(|_| unreachable_daemon())?;
         check_catalog(&mut stream).await?;
         Ok(stream)
     }
 
-    async fn check_catalog(stream: &mut TcpStream) -> Result<(), CliError> {
+    async fn check_catalog(
+        stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    ) -> Result<(), CliError> {
         fn catalog_unavailable(_: String) -> CliError {
             engram_unavailable("could not read the CortexKit module catalog")
         }
@@ -270,7 +273,7 @@ pub(crate) mod flow {
     }
 
     async fn recover_engram(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         account: BackupAccount,
         key: &RecoveryKey,
     ) -> Result<(), CliError> {
@@ -375,7 +378,7 @@ pub(crate) mod flow {
     }
 
     async fn read_backup<T: DeserializeOwned>(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         method: &str,
         params: Value,
     ) -> Result<T, CliError> {
@@ -449,7 +452,7 @@ pub(crate) mod flow {
     }
 
     async fn choose_backup(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         selected: Option<&str>,
     ) -> Result<Candidate, CliError> {
         let computers: Items<Computer> = read_backup(route, "backup.computers", json!({})).await?;
@@ -489,7 +492,7 @@ pub(crate) mod flow {
     }
 
     async fn candidate_for(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         computer: Computer,
     ) -> Result<Option<Candidate>, CliError> {
         let mut points = list_points(route, &computer.computer).await?;
@@ -520,7 +523,7 @@ pub(crate) mod flow {
     }
 
     async fn list_points(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         computer: &str,
     ) -> Result<Vec<Point>, CliError> {
         let mut points = Vec::new();
@@ -623,7 +626,7 @@ pub(crate) mod flow {
     }
 
     async fn restore_entries(
-        route: &mut ManagementRoute,
+        route: &mut ManagementRoute<BoxedRouteStream>,
         candidate: &Candidate,
         target: &Path,
     ) -> Result<(), CliError> {
@@ -656,10 +659,15 @@ pub(crate) mod flow {
             ));
         }
 
-        let reply = route
+        // While the approved restore may ask for the account password here, polkit's
+        // terminal agent owns this terminal. Drop the guard as soon as the reply
+        // arrives so it stops its agent and restores echo before anything is printed.
+        let confirm = subc_client_rs::terminal_confirm::enable();
+        let result = route
             .call("restore.run", params, BACKUP_APPROVAL_MAX_WAIT)
-            .await
-            .map_err(recovery_call_failure)?;
+            .await;
+        drop(confirm);
+        let reply = result.map_err(recovery_call_failure)?;
         let reply: BackupReply<RestoreResult> = serde_json::from_value(reply)
             .map_err(|_| recovery_call_failure(ManagementCallError::Indeterminate))?;
         for warning in reply.result.warnings {
@@ -966,6 +974,89 @@ pub(crate) mod flow {
             assert_eq!(error.exit_code(), ExitCode::from(exit), "{message}");
             assert!(message.contains(detail), "{message}");
             message
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn backup_connect_checked_prefers_local_and_falls_back_only_on_no_endpoint() {
+            use crate::route_client::tests::{
+                assert_tcp_not_dialed, serve_catalog_requests, test_connection_info, SocketTestDir,
+            };
+            use subc_transport::connection_file::{self, LocalEndpoint};
+
+            let globals_for = |conn_file: &Path| {
+                crate::parse_invocation(vec![
+                    "recover".into(),
+                    "--subc".into(),
+                    conn_file.to_str().unwrap().into(),
+                ])
+                .unwrap()
+                .globals
+            };
+
+            // 1. Local endpoint published and listening: connect_checked uses it.
+            let dir = SocketTestDir::new("bc-local");
+            let sock_path = dir.path().join("l.sock");
+            let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let unix = tokio::net::UnixListener::bind(&sock_path).unwrap();
+            let info = test_connection_info(tcp.local_addr().unwrap().port());
+            let conn_file = dir.path().join("conn.json");
+            connection_file::write_atomic_with_local_endpoint(
+                &conn_file,
+                &info,
+                Some(&LocalEndpoint::Unix {
+                    path: sock_path.clone(),
+                }),
+            )
+            .unwrap();
+            let unix_info = info.clone();
+            let unix_server = tokio::spawn(async move {
+                let (mut stream, _) = unix.accept().await.unwrap();
+                serve_catalog_requests(&mut stream, &unix_info, 2).await;
+            });
+            let globals = globals_for(&conn_file);
+            let stream = connect_checked(&globals).await.unwrap();
+            drop(stream);
+            unix_server.await.unwrap();
+            assert_tcp_not_dialed(&tcp);
+
+            // 2. No local_endpoint in the file: connect_checked falls back to TCP.
+            let dir2 = SocketTestDir::new("bc-no-local");
+            let tcp2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let info2 = test_connection_info(tcp2.local_addr().unwrap().port());
+            let conn_file2 = dir2.path().join("conn.json");
+            connection_file::write_atomic(&conn_file2, &info2).unwrap();
+            let tcp_info2 = info2.clone();
+            let tcp_server2 = tokio::spawn(async move {
+                let (mut stream, _) = tcp2.accept().await.unwrap();
+                serve_catalog_requests(&mut stream, &tcp_info2, 2).await;
+            });
+            let globals2 = globals_for(&conn_file2);
+            let stream2 = connect_checked(&globals2).await.unwrap();
+            drop(stream2);
+            tcp_server2.await.unwrap();
+
+            // 3. Local endpoint present but refusing connections: no TCP fallback.
+            let dir3 = SocketTestDir::new("bc-refused");
+            let sock_path3 = dir3.path().join("closed.sock");
+            let closed_unix = tokio::net::UnixListener::bind(&sock_path3).unwrap();
+            drop(closed_unix);
+            let tcp3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let info3 = test_connection_info(tcp3.local_addr().unwrap().port());
+            let conn_file3 = dir3.path().join("conn.json");
+            connection_file::write_atomic_with_local_endpoint(
+                &conn_file3,
+                &info3,
+                Some(&LocalEndpoint::Unix { path: sock_path3 }),
+            )
+            .unwrap();
+            let globals3 = globals_for(&conn_file3);
+            refusal(
+                connect_checked(&globals3).await,
+                33,
+                "the CortexKit daemon isn't reachable",
+            );
+            assert_tcp_not_dialed(&tcp3);
         }
 
         fn run_cli(args: &[&str]) -> Result<(), CliError> {

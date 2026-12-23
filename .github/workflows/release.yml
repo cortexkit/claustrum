@@ -33,10 +33,6 @@ on:
         description: "Explicitly replace assets on an already-published release"
         type: boolean
         default: false
-      notes:
-        description: "Release-specific migration and compatibility notes"
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -73,6 +69,7 @@ jobs:
       asset_matrix: ${{ steps.platforms.outputs.matrix }}
       requires_core: ${{ steps.core.outputs.requires_core }}
       store_format: ${{ steps.core.outputs.store_format }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Require a tag for a manual release
         if: github.event_name == 'workflow_dispatch' && !inputs.rehearse
@@ -181,6 +178,51 @@ jobs:
             fi
           fi
 
+      # THE TAG AND THE CRATE VERSION MUST AGREE, and this gate exists because they did
+      # not in v0.1.1 and it broke the installer for every new user on every platform.
+      #
+      # The release index derives an expected version from the tag (`v<ver>` -> `<ver>`)
+      # and `ck setup` then places the binary, runs `--version`, and REQUIRES that
+      # substring. v0.1.1 shipped binaries printing `0.1.0` because the crate version was
+      # never bumped, so acceptance refused and the placement rolled back -- a state
+      # strictly worse than the release it superseded, which at least matched its tag.
+      #
+      # Refuse in `prepare` before any draft exists rather than in the asset matrix,
+      # where a mismatch is found only after a draft release has been created.
+      # Resolving the version once here also gives the release text and all five
+      # asset builds the same version.
+      - name: Resolve the crate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          have=$(cargo metadata --no-deps --format-version 1 \
+                 | python3 -c 'import json,sys; m=json.load(sys.stdin); \
+                   print(next(p["version"] for p in m["packages"] \
+                   if p["name"]=="credentials-module"))')
+          printf 'version=%s\n' "$have" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse a tag that disagrees with the crate version
+        if: ${{ !inputs.rehearse }}
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          CRATE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          want="${tag#v}"
+          have="$CRATE_VERSION"
+          echo "tag wants $want; crate reports $have"
+          if [ "$want" != "$have" ]; then
+            echo "REFUSING: tag $tag implies version $want but the crate is $have."
+            echo "The release index derives the expected version from the tag and"
+            echo "\`ck setup\` requires it as a substring of --version, so these assets"
+            echo "would fail acceptance on every platform. Bump the crate versions to"
+            echo "$want, or tag v$have."
+            exit 1
+          fi
+
       - name: Resolve minimum core version
         id: core
         run: |
@@ -189,68 +231,8 @@ jobs:
           store_format=$(python3 scripts/release-manifest.py --store-format)
           printf 'requires_core=%s\nstore_format=%s\n' "$requires_core" "$store_format" >> "$GITHUB_OUTPUT"
 
-      - name: Create the release if it does not exist
-        if: ${{ !inputs.rehearse }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-          REPLACE_PUBLISHED: ${{ inputs.replace_published || false }}
-          RELEASE_NOTES: ${{ inputs.notes }}
-          REQUIRES_CORE: ${{ steps.core.outputs.requires_core }}
-        run: |
-          set -euo pipefail
-          cat > release-notes.txt <<'NOTES'
-          Assets are built on the platform they run on. Each zip has a SHA-256
-          sidecar holding the digest of the zip bytes.
-
-          The macOS programs are Developer ID signed and notarized, so Gatekeeper can
-          approve programs extracted from a browser-downloaded zip. A zip cannot carry
-          a stapled notarization ticket, so macOS may contact Apple to retrieve it.
-          Installing via curl does not apply a quarantine attribute.
-
-          claustrum does not self-initialize. Run `ck auth bootstrap` before enabling
-          the module, or the daemon will exit with 'no master key has been provisioned'.
-          A new vault keeps its master key in the OS key store: the Keychain on
-          macOS, Credential Manager on Windows, and the Secret Service (GNOME Keyring
-          or KWallet, already unlocked) on Linux. Where no unlocked Secret Service is
-          reachable, as on a headless Linux server, bootstrap with `--key-path <file>`
-          or CK_MASTER_KEY_PATH=<file> instead: a file outside the data directory,
-          owned by the vault user, with owner-only permissions. A missing or locked
-          OS store is refused; there is no automatic fallback to a file. Bootstrap
-          records the choice in the vault's `key-source` file, so later runs of the
-          daemon and `ck auth` need no key-path override.
-
-          REQUIRES subc-core __REQUIRES_CORE__ OR NEWER. Upgrade the supervisor
-          before installing this release.
-          NOTES
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-
-          notes = Path("release-notes.txt")
-          body = notes.read_text()
-          marker = "__REQUIRES_CORE__"
-          if body.count(marker) != 1:
-              raise SystemExit("REFUSING: release notes must contain one core-version marker")
-          notes.write_text(body.replace(marker, os.environ["REQUIRES_CORE"]))
-          PY
-          if [ -n "$RELEASE_NOTES" ]; then
-            printf '\n%s\n' "$RELEASE_NOTES" >> release-notes.txt
-          fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')
-            if [ "$draft" != "true" ] && [ "$REPLACE_PUBLISHED" != "true" ]; then
-              echo "REFUSING: $TAG is published; set replace_published explicitly to replace its assets." >&2
-              exit 1
-            fi
-            # Hide the release while its replacement asset set is incomplete.
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true --notes-file release-notes.txt
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" --draft --verify-tag \
-              --notes-file release-notes.txt
-          fi
-
+      # The shared release-text step reads requires_core from release-manifest.json,
+      # so the file must be generated before that step in both release and rehearsal.
       - name: Generate release manifest
         env:
           REQUIRES_CORE: ${{ steps.core.outputs.requires_core }}
@@ -258,6 +240,49 @@ jobs:
         run: |
           printf '{"requires_core":"%s","stores":{"store.db":%s}}\n' \
             "$REQUIRES_CORE" "$STORE_FORMAT" > release-manifest.json
+
+      # check-docs is explicit rather than left to the action's tag-ref default: a
+      # hand-dispatched run for an existing tag runs on a branch github.ref, where the
+      # default would skip checking that the docs address answers 200. Rehearsals never
+      # check it because the page for unreleased docs may not be public yet.
+      - name: Write the release's title and text
+        id: release-text
+        uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
+        with:
+          module-id: claustrum
+          version: ${{ steps.version.outputs.version }}
+          page: docs/module/claustrum.md
+          manifest: release-manifest.json
+          first-version: 0.1.0
+          changes: .cortexkit/release-notes/v${{ steps.version.outputs.version }}.md
+          check-docs: ${{ !inputs.rehearse }}
+
+      # TITLE and TEXT_FILE reach the shell through env, never through inline
+      # ${{ }} interpolation in `run`, so release text cannot be evaluated as shell.
+      - name: Create or update the draft release
+        if: ${{ !inputs.rehearse }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPLACE_PUBLISHED: ${{ inputs.replace_published || false }}
+          TITLE: ${{ steps.release-text.outputs.title }}
+          TEXT_FILE: ${{ steps.release-text.outputs.text-file }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')
+            if [ "$draft" != "true" ] && [ "$REPLACE_PUBLISHED" != "true" ]; then
+              echo "REFUSING: $TAG is published; set replace_published explicitly to replace its assets." >&2
+              exit 1
+            fi
+            # Hide the release while its replacement asset set is incomplete.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true \
+              --title "$TITLE" --notes-file "$TEXT_FILE"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" --draft --verify-tag \
+              --notes-file "$TEXT_FILE"
+          fi
 
       - name: Upload release manifest
         if: ${{ !inputs.rehearse }}
@@ -274,6 +299,16 @@ jobs:
         with:
           name: rehearsal-manifest
           path: release-manifest.json
+          if-no-files-found: error
+          overwrite: true
+
+      # So the release title and page can be read before the tag exists.
+      - name: Upload rehearsal release text
+        if: inputs.rehearse
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-release-text
+          path: release-text
           if-no-files-found: error
           overwrite: true
 
@@ -313,51 +348,8 @@ jobs:
           fi
           echo "sha=$built_sha" >> "$GITHUB_OUTPUT"
 
-      # THE TAG AND THE CRATE VERSION MUST AGREE, and this gate exists because they did
-      # not in v0.1.1 and it broke the installer for every new user on every platform.
-      #
-      # The release index derives an expected version from the tag (`v<ver>` -> `<ver>`)
-      # and `ck setup` then places the binary, runs `--version`, and REQUIRES that
-      # substring. v0.1.1 shipped binaries printing `0.1.0` because the crate version was
-      # never bumped, so acceptance refused and the placement rolled back -- a state
-      # strictly worse than the release it superseded, which at least matched its tag.
-      #
-      # I called that cosmetic when I shipped it. It was not: the version string is an
-      # INPUT to another repo's acceptance check, and a field one consumer parses is not
-      # decoration however much it looks like a label. Refusing here makes the mismatch
-      # unshippable rather than remembered.
-      - name: Resolve the crate version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          have=$(cargo metadata --no-deps --format-version 1 \
-                 | python3 -c 'import json,sys; m=json.load(sys.stdin); \
-                   print(next(p["version"] for p in m["packages"] \
-                   if p["name"]=="credentials-module"))')
-          printf 'version=%s\n' "$have" >> "$GITHUB_OUTPUT"
-
-      - name: Refuse a tag that disagrees with the crate version
-        if: ${{ !inputs.rehearse }}
-        shell: bash
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-          CRATE_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          tag="$TAG"
-          want="${tag#v}"
-          have="$CRATE_VERSION"
-          echo "tag wants $want; crate reports $have"
-          if [ "$want" != "$have" ]; then
-            echo "REFUSING: tag $tag implies version $want but the crate is $have."
-            echo "The release index derives the expected version from the tag and"
-            echo "\`ck setup\` requires it as a substring of --version, so these assets"
-            echo "would fail acceptance on every platform. Bump the crate versions to"
-            echo "$want, or tag v$have."
-            exit 1
-          fi
-
+      # Every asset build stamps and verifies the single version prepare resolved
+      # from the same checked commit.
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.arm64_host
         with:
@@ -690,7 +682,7 @@ jobs:
         shell: bash
         env:
           BUILT_REV: ${{ steps.rev.outputs.sha }}
-          CRATE_VERSION: ${{ steps.version.outputs.version }}
+          CRATE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           # Same detection shape as packaging: the archiver, not the platform, is the fact.
@@ -842,7 +834,10 @@ jobs:
         if: inputs.rehearse
         uses: actions/download-artifact@v4
         with:
-          pattern: rehearsal-*
+          # Download only the artifacts verified below. rehearsal-release-text holds
+          # title.txt and text.md, and a broad rehearsal-* pattern would merge them
+          # into the asset directory alongside program archives and checksums.
+          pattern: rehearsal-{manifest,module-page,*-x64,*-arm64}
           path: ${{ env.ASSET_DIR }}
           merge-multiple: true
 
@@ -910,5 +905,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' > release-notes.txt
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt --draft=false
+          # Only clear the draft flag: re-reading the body through the API and writing
+          # it back could change line endings or trailing newlines, and the body
+          # prepare set is already byte for byte what the shared step wrote.
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

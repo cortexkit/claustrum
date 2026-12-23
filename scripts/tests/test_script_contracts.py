@@ -63,6 +63,53 @@ def release_manifest_body():
     return {'requires_core': workspace_core_version(), 'stores': {'store.db': workspace_store_format()}}
 
 
+def artifact_pattern_matches(pattern, name):
+    """Match an artifact name against a download-artifact pattern.
+
+    Handles the {a,b} alternatives and * wildcards used in the workflow's pattern.
+    """
+    match = re.search(r'\{([^{}]*)\}', pattern)
+    if match is None:
+        candidates = [pattern]
+    else:
+        candidates = [pattern[:match.start()] + part + pattern[match.end():]
+                      for part in match.group(1).split(',')]
+    return any(fnmatch.fnmatchcase(name, candidate) for candidate in candidates)
+
+
+def wrapped_note_lines(markdown):
+    """1-based line numbers where a paragraph or list item wraps onto another line.
+
+    GitHub renders release notes showing single line breaks, so a sentence split
+    across source lines appears broken mid-sentence on the release page. Fenced code
+    blocks keep their own line breaks; separate list items and headings start a new
+    block rather than continuing the previous line.
+    """
+    wrapped = []
+    fence = None
+    can_continue = False
+    for number, raw in enumerate(markdown.splitlines(), start=1):
+        stripped = raw.strip()
+        if fence is not None:
+            if stripped.startswith(fence):
+                fence = None
+                can_continue = False
+            continue
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            fence = stripped[:3]
+            can_continue = False
+            continue
+        if not stripped:
+            can_continue = False
+            continue
+        starts_block = bool(re.match(r'^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)', stripped))
+        if can_continue and not starts_block:
+            wrapped.append(number)
+        is_rule = bool(re.fullmatch(r'[-*_]{3,}', stripped))
+        can_continue = not (stripped.startswith('#') or is_rule)
+    return wrapped
+
+
 def shell_function(path, name):
     source = text(path)
     start = source.index(name + '() {')
@@ -1108,13 +1155,14 @@ fi
         self.assertEqual(inputs['tag']['required'], 'false')
         self.assertEqual(inputs['rehearse']['type'], 'boolean')
         self.assertEqual(inputs['rehearse']['default'], 'false')
+        self.assertNotIn('notes', inputs)
 
         jobs = workflow['jobs']
         real_only = '${{ !inputs.rehearse }}'
         release_steps = [step for job in jobs.values() for step in job['steps']
                          if re.search(r'\bgh\s+release\b', step.get('run', ''))]
         self.assertEqual({step['name'] for step in release_steps}, {
-            'Create the release if it does not exist', 'Upload release manifest',
+            'Create or update the draft release', 'Upload release manifest',
             'Upload to the release', 'Upload module page to the release',
             'Download draft release assets', 'Undraft the release',
         })
@@ -1129,14 +1177,17 @@ fi
         for name in ('Generate release manifest', 'Resolve the crate version',
                      'Build release binaries', 'Verify packaged versions and revisions',
                      'Require the module documentation page', 'Package module page and checksum',
-                     'Verify uploaded asset names and checksums'):
+                     'Verify uploaded asset names and checksums',
+                     "Write the release's title and text"):
             self.assertNotIn('if', steps[name], name)
         # The shared packager still runs in every non-macOS rehearsal. macOS uses
         # its signing, notarization and packaging lane in both rehearsal and release.
         self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
         self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], real_only)
-        for name, artifact_name, path in (('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
-                                          ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'dist/')):
+        for name, artifact_name, path in (
+                ('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
+                ('Upload rehearsal release text', 'rehearsal-release-text', 'release-text'),
+                ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'dist/')):
             upload = steps[name]
             self.assertEqual(upload['if'], 'inputs.rehearse')
             self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
@@ -1152,8 +1203,17 @@ fi
         download = steps['Download rehearsal artifacts']
         self.assertEqual(download['if'], 'inputs.rehearse')
         self.assertTrue(download['uses'].startswith('actions/download-artifact@'))
-        self.assertEqual(download['with'], {'pattern': 'rehearsal-*', 'path': '${{ env.ASSET_DIR }}',
-                                            'merge-multiple': 'true'})
+        self.assertEqual(download['with']['path'], '${{ env.ASSET_DIR }}')
+        self.assertEqual(download['with']['merge-multiple'], 'true')
+        # The rehearsal release text artifact shares the rehearsal- prefix but holds
+        # prose, not release assets; verify's download must leave it out of ASSET_DIR.
+        pattern = download['with']['pattern']
+        self.assertTrue(artifact_pattern_matches('rehearsal-*', 'rehearsal-release-text'))
+        self.assertFalse(artifact_pattern_matches(pattern, 'rehearsal-release-text'))
+        expected_downloads = ['rehearsal-manifest', 'rehearsal-module-page'] + [
+            f'rehearsal-{platform}' for platform in RELEASE_RUNNERS]
+        for artifact_name in expected_downloads:
+            self.assertTrue(artifact_pattern_matches(pattern, artifact_name), artifact_name)
 
     def test_manual_public_release_still_requires_a_tag(self):
         step = self.release_step('Require a tag for a manual release')
@@ -1197,7 +1257,7 @@ fi
         labels = [step.get('name') for step in workflow['jobs']['prepare']['steps']]
         label = 'Require the module documentation page'
         self.assertLess(labels.index('Refuse a commit that is not on master'), labels.index(label))
-        self.assertLess(labels.index(label), labels.index('Create the release if it does not exist'))
+        self.assertLess(labels.index(label), labels.index('Create or update the draft release'))
         step = self.release_step(label)
         result = self.run_shell(step['run'], cwd=self.root)
         self.assertEqual(result.returncode, 1, result.stdout)
@@ -1252,7 +1312,7 @@ fi
             (assets / (name + '.sha256')).write_text(f'{digest}  {name}\n')
         (assets / 'release-manifest.json').write_text(json.dumps(release_manifest_body()))
         self.executable('gh', '''case "$*" in
-          *"--json body"*) echo "Permanent notes plus release-specific instructions.";;
+          *"--json body"*) exit 98;;
           *"release download"*)
             shift 3
             destination=.; patterns=()
@@ -1268,7 +1328,7 @@ fi
             for pattern in "${patterns[@]}"; do
               cp "$HOME/uploaded/"$pattern "$destination/"
             done;;
-          *"release edit"*) cp release-notes.txt "$HOME/captured-notes";;
+          *"release edit"*) printf '%s\n' "$@" > "$HOME/publish-edit-args";;
           *) exit 99;;
         esac''')
         return assets
@@ -1359,7 +1419,7 @@ fi
 
     def test_release_smoke_checks_the_packaged_version_and_revision_without_a_tag(self):
         step = self.release_step('Verify packaged versions and revisions')
-        self.assertEqual(step['env']['CRATE_VERSION'], '${{ steps.version.outputs.version }}')
+        self.assertEqual(step['env']['CRATE_VERSION'], '${{ needs.prepare.outputs.version }}')
         self.assertEqual(step['env']['BUILT_REV'], '${{ steps.rev.outputs.sha }}')
         library = self.root / 'scripts/lib'
         library.mkdir(parents=True)
@@ -1410,15 +1470,251 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
                     return step
         self.fail('missing release step: ' + label)
 
+    def stub_release_gh(self):
+        """Log each gh call's argv as JSON and stub `gh release view` state checks."""
+        self.executable('gh', r'''
+python3 -c 'import json, sys; f = open(sys.argv[1], "a", encoding="utf-8"); f.write(json.dumps(sys.argv[2:]) + "\n"); f.close()' "$HOME/gh-calls.jsonl" "$@"
+if [ "$1" = release ] && [ "$2" = view ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--json" ]; then
+      printf '%s\n' "${STUB_IS_DRAFT:-true}"
+      exit 0
+    fi
+  done
+  [ "${STUB_RELEASE_EXISTS:-1}" = "1" ]
+  exit $?
+fi
+exit 0
+''')
+
+    def gh_calls(self):
+        log = self.root / 'gh-calls.jsonl'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
     def test_published_release_requires_explicit_replacement(self):
-        self.executable('gh', 'case "$*" in *--json*isDraft*) echo false;; *) exit 0;; esac')
-        step = self.release_step('Create the release if it does not exist')
-        env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false', RELEASE_NOTES='')
+        self.stub_release_gh()
+        text_file = self.root / 'text.md'
+        text_file.write_bytes(b'Published body from release-text\n')
+        step = self.release_step('Create or update the draft release')
+        env = dict(self.env, TAG='v0.6.0', GITHUB_REPOSITORY='scratch/repo',
+                   REPLACE_PUBLISHED='false', TITLE='Credential Vault (Claustrum) 0.6.0',
+                   TEXT_FILE=os.fspath(text_file), STUB_RELEASE_EXISTS='1', STUB_IS_DRAFT='false')
         result = self.run_shell(step['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('is published', result.stdout)
+        self.assertEqual([call[:2] for call in self.gh_calls()],
+                         [['release', 'view'], ['release', 'view']])
+
         env['REPLACE_PUBLISHED'] = 'true'
-        self.assertEqual(self.run_shell(step['run'], env, cwd=self.root).returncode, 0)
+        result = self.run_shell(step['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        edit_calls = [call for call in self.gh_calls() if call[:2] == ['release', 'edit']]
+        self.assertEqual(len(edit_calls), 1)
+        self.assertEqual(edit_calls[0][edit_calls[0].index('--title') + 1], 'Credential Vault (Claustrum) 0.6.0')
+
+    def test_release_draft_create_and_edit_pass_step_title_and_text_unchanged(self):
+        self.stub_release_gh()
+        text_dir = self.root / 'release text'
+        text_dir.mkdir()
+        text_file = text_dir / 'text.md'
+        text_bytes = (
+            b"The vault keeps secrets.\n\nCortexKit 0.25.12 or newer.\n\n"
+            b"## What's new\n\n- `tick` and $(touch pwned) and 'single' \"double\"\n"
+        )
+        text_file.write_bytes(text_bytes)
+        title = 'Credential Vault (Claustrum) 0.6.0 "rc" $(touch pwned)'
+        step = self.release_step('Create or update the draft release')
+        self.assertNotIn('${{', step['run'])
+        self.assertEqual(step['env']['TITLE'], '${{ steps.release-text.outputs.title }}')
+        self.assertEqual(step['env']['TEXT_FILE'], '${{ steps.release-text.outputs.text-file }}')
+
+        cases = (
+            ('create', {'STUB_RELEASE_EXISTS': '0'}, 'create', {'--draft', '--verify-tag'}),
+            ('edit_draft', {'STUB_RELEASE_EXISTS': '1', 'STUB_IS_DRAFT': 'true', 'REPLACE_PUBLISHED': 'false'},
+             'edit', {'--draft=true'}),
+            ('replace_published', {'STUB_RELEASE_EXISTS': '1', 'STUB_IS_DRAFT': 'false', 'REPLACE_PUBLISHED': 'true'},
+             'edit', {'--draft=true'}),
+        )
+        for label, extra, verb, flags in cases:
+            with self.subTest(case=label):
+                (self.root / 'gh-calls.jsonl').unlink(missing_ok=True)
+                env = {**self.env, 'TAG': 'v0.6.0', 'GITHUB_REPOSITORY': 'scratch/repo',
+                       'REPLACE_PUBLISHED': 'false', 'TITLE': title,
+                       'TEXT_FILE': os.fspath(text_file), **extra}
+                result = self.run_shell(step['run'], env, cwd=self.root)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                calls = [call for call in self.gh_calls() if call[:2] != ['release', 'view']]
+                self.assertEqual([call[:2] for call in calls], [['release', verb]])
+                args = calls[0]
+                self.assertNotIn('--notes', args)
+                self.assertEqual(args[args.index('--title') + 1], title)
+                notes_arg = args[args.index('--notes-file') + 1]
+                self.assertEqual(notes_arg, os.fspath(text_file))
+                self.assertEqual(Path(notes_arg).read_bytes(), text_bytes)
+                for flag in flags:
+                    self.assertIn(flag, args)
+                self.assertFalse((self.root / 'pwned').exists(), title + ' must not be evaluated as shell')
+
+    def test_release_publishes_exact_step_text_without_rewriting_body(self):
+        # A small stateful gh stand-in: release view returns body with CRLF line
+        # endings as GitHub's API does, so re-reading and re-uploading the body in
+        # publish would change its bytes and fail the comparison below.
+        gh = self.bin / 'gh'
+        gh.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+state_path = Path(os.environ["GH_STATE"])
+args = sys.argv[1:]
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+if args[:2] == ["release", "view"]:
+    if not state_path.exists():
+        sys.exit(1)
+    state = json.loads(state_path.read_text())
+    if "--json" in args:
+        field = args[args.index("--json") + 1]
+        if field == "isDraft":
+            print("true" if state["isDraft"] else "false")
+        elif field == "body":
+            body = bytes.fromhex(state["body"]).decode().replace("\n", "\r\n").rstrip("\r\n")
+            print(body)
+        else:
+            sys.exit(99)
+    sys.exit(0)
+
+if args[:2] == ["release", "create"]:
+    state = {"isDraft": "--draft" in args, "title": option("--title"),
+             "body": Path(option("--notes-file")).read_bytes().hex()}
+    state_path.write_text(json.dumps(state))
+    sys.exit(0)
+
+if args[:2] == ["release", "edit"]:
+    state = json.loads(state_path.read_text())
+    if option("--title") is not None:
+        state["title"] = option("--title")
+    if option("--notes-file") is not None:
+        state["body"] = Path(option("--notes-file")).read_bytes().hex()
+    if "--draft=true" in args or "--draft" in args:
+        state["isDraft"] = True
+    if "--draft=false" in args:
+        state["isDraft"] = False
+    state_path.write_text(json.dumps(state))
+    sys.exit(0)
+
+sys.exit(99)
+''')
+        gh.chmod(0o700)
+        text_file = self.root / 'text.md'
+        text_bytes = b'First paragraph.\n\n- item one\n- item two\n'
+        text_file.write_bytes(text_bytes)
+        state_path = self.root / 'release-state.json'
+        env = dict(self.env, GH_STATE=os.fspath(state_path), TAG='v0.6.0',
+                   GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false',
+                   TITLE='Credential Vault (Claustrum) 0.6.0', TEXT_FILE=os.fspath(text_file))
+        create = self.release_step('Create or update the draft release')
+        result = self.run_shell(create['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        state = json.loads(state_path.read_text())
+        self.assertTrue(state['isDraft'])
+        self.assertEqual(bytes.fromhex(state['body']), text_bytes)
+
+        publish = self.release_step('Undraft the release')
+        result = self.run_shell(publish['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        state = json.loads(state_path.read_text())
+        self.assertFalse(state['isDraft'])
+        self.assertEqual(bytes.fromhex(state['body']), text_bytes)
+        self.assertEqual(state['title'], 'Credential Vault (Claustrum) 0.6.0')
+
+    def test_release_version_is_resolved_once_and_checked_before_the_draft(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        jobs = workflow['jobs']
+        version_steps = [(name, step) for name, job in jobs.items()
+                         for step in job['steps'] if step.get('name') == 'Resolve the crate version']
+        self.assertEqual(len(version_steps), 1)
+        job_name, version_step = version_steps[0]
+        self.assertEqual(job_name, 'prepare')
+        self.assertEqual(version_step['id'], 'version')
+        self.assertNotIn('if', version_step)
+        self.assertEqual(jobs['prepare']['outputs']['version'], '${{ steps.version.outputs.version }}')
+
+        self.executable('cargo', r'''printf '%s\n' "$@" > "$HOME/cargo-args"
+printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-module","version":"0.6.0"}]}\n'
+''')
+        output = self.root / 'version-output'
+        output.write_text('')
+        result = self.run_shell(version_step['run'], dict(self.env, GITHUB_OUTPUT=os.fspath(output)))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output.read_text(), 'version=0.6.0\n')
+        cargo_args = (self.root / 'cargo-args').read_text().splitlines()
+        self.assertIn('metadata', cargo_args)
+        self.assertIn('--no-deps', cargo_args)
+
+        names = [step.get('name') for step in jobs['prepare']['steps']]
+        draft_at = names.index('Create or update the draft release')
+        for earlier in ('Refuse a commit that is not on master', 'Resolve the crate version',
+                        'Refuse a tag that disagrees with the crate version'):
+            self.assertLess(names.index(earlier), draft_at, earlier)
+        self.assertLess(names.index('Resolve the crate version'),
+                        names.index('Refuse a tag that disagrees with the crate version'))
+        check = self.release_step('Refuse a tag that disagrees with the crate version')
+        for tag, expected in (('v0.6.0', 0), ('v0.5.0', 1)):
+            result = self.run_shell(check['run'], dict(self.env, TAG=tag, CRATE_VERSION='0.6.0'), cwd=self.root)
+            self.assertEqual(result.returncode, expected, result.stdout)
+            if expected:
+                self.assertIn('REFUSING:', result.stdout)
+
+    def test_release_text_action_is_pinned_and_checks_docs_except_in_rehearsal(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        steps = {step.get('name'): step for step in workflow['jobs']['prepare']['steps']}
+        step = steps["Write the release's title and text"]
+        self.assertEqual(step['id'], 'release-text')
+        self.assertNotIn('if', step)
+        self.assertRegex(step['uses'], r'^cortexkit/commons/\.github/actions/release-text@[0-9a-f]{40}$')
+        self.assertEqual(
+            step['uses'],
+            'cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244')
+        self.assertEqual(step['with'], {
+            'module-id': 'claustrum',
+            'version': '${{ steps.version.outputs.version }}',
+            'page': 'docs/module/claustrum.md',
+            'manifest': 'release-manifest.json',
+            'first-version': '0.1.0',
+            'changes': '.cortexkit/release-notes/v${{ steps.version.outputs.version }}.md',
+            'check-docs': '${{ !inputs.rehearse }}',
+        })
+        # A manual dispatch for an existing tag runs on a branch github.ref, where
+        # the action's github.ref_type default would skip checking the docs address.
+        # !inputs.rehearse stays true for that dispatch and false for rehearsals.
+        self.assertNotIn('github.ref', step['with']['check-docs'])
+
+    def test_current_version_has_release_notes_without_wrapped_paragraphs(self):
+        # Self-check the scanner: consecutive list items are separate blocks, while
+        # a sentence broken across two source lines is flagged.
+        sample = '# Title\n\nOne line paragraph.\n\n- item one\n- item two\n\nWraps here\nand here.\n'
+        self.assertEqual(wrapped_note_lines(sample), [9])
+
+        manifest = text('crates/credentials-module/Cargo.toml')
+        package = manifest.split('[package]', 1)[1].split('\n[', 1)[0]
+        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', package)
+        self.assertIsNotNone(match, 'credentials-module package version not found')
+        version = match.group(1)
+
+        relative = f'.cortexkit/release-notes/v{version}.md'
+        notes = ROOT / relative
+        self.assertTrue(notes.is_file(), f'{relative} is missing; write release notes before tagging v{version}')
+        body = notes.read_text(encoding='utf-8')
+        self.assertTrue(body.strip(), f'{relative} is empty')
+        # The shared release-text step drops a leading H1 heading and refuses when
+        # nothing remains beneath it.
+        stripped = body.lstrip()
+        body_without_heading = stripped.partition('\n')[2].strip() if stripped.startswith('# ') else body.strip()
+        self.assertTrue(body_without_heading, f'{relative} has only a heading, no release text')
+        wrapped = wrapped_note_lines(body)
+        self.assertEqual(wrapped, [], f'{relative} has lines wrapped mid-paragraph at lines {wrapped}')
 
     def test_release_asset_gate_requires_expected_names(self):
         assets = self.uploaded_release()
@@ -1448,6 +1744,16 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         env = dict(self.env, REQUIRES_CORE=version, STORE_FORMAT=str(workspace_store_format()))
         result = self.run_shell(generate['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads((self.root / 'release-manifest.json').read_text()),
+                         release_manifest_body())
+
+        # release-manifest.json feeds the shared text step and must exist before it
+        # runs; in a real release it is uploaded only after the draft exists.
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        labels = [step.get('name') for step in workflow['jobs']['prepare']['steps']]
+        self.assertLess(labels.index('Resolve minimum core version'), labels.index('Generate release manifest'))
+        self.assertLess(labels.index('Generate release manifest'), labels.index("Write the release's title and text"))
+        self.assertLess(labels.index('Create or update the draft release'), labels.index('Upload release manifest'))
 
         upload = self.release_step('Upload release manifest')
         self.executable('gh', 'printf "%s\\n" "$*" > "$HOME/upload-args"\ncp release-manifest.json "$HOME/uploaded-manifest"')
@@ -1457,18 +1763,6 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         self.assertEqual(json.loads((self.root / 'uploaded-manifest').read_text()), release_manifest_body())
         self.assertIn('release-manifest.json', (self.root / 'upload-args').read_text())
         self.assertIn('--clobber', (self.root / 'upload-args').read_text())
-
-    def test_release_notes_use_workspace_core_floor(self):
-        version = workspace_core_version()
-        self.executable('gh', 'case "$*" in *"release view"*) exit 1;; *"release create"*) while [ "$#" -gt 0 ]; do case "$1" in --notes-file) cp "$2" "$HOME/captured-notes"; exit $?;; --notes) printf "%s\\n" "$2" > "$HOME/captured-notes"; exit 0;; esac; shift; done; exit 1;; *) exit 1;; esac')
-        step = self.release_step('Create the release if it does not exist')
-        env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false',
-                   RELEASE_NOTES='', REQUIRES_CORE=version)
-        result = self.run_shell(step['run'], env, cwd=self.root)
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f'REQUIRES subc-core {version} OR NEWER',
-                      (self.root / 'captured-notes').read_text())
-        self.assertEqual(step['env']['REQUIRES_CORE'], '${{ steps.core.outputs.requires_core }}')
 
     def test_acceptance_docs_describe_staged_identity_not_old_build_comparison(self):
         accept = text('docs/operator-runbook.md').split('### Accept\n', 1)[1]
@@ -1508,31 +1802,23 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
                 raise AssertionError(f'{path} does not name a numeric subc-core floor')
             self.assertEqual(match.group(1), version, path)
 
-    def test_release_notes_are_not_tied_to_one_migration(self):
+    def test_handwritten_release_notes_are_gone_and_runbook_keeps_manual_hints(self):
         source = text('.github/workflows/release.yml')
-        self.assertNotIn('CARRIES STORE MIGRATION 9', source)
-        self.assertIn('RELEASE_NOTES: ${{ inputs.notes }}', source)
-        self.assertNotIn('v0.1.2 does not carry this floor', source)
+        for removed in ('inputs.notes', 'RELEASE_NOTES', '__REQUIRES_CORE__', 'release-notes.txt'):
+            self.assertNotIn(removed, source)
         # Linux and Windows gained native master-key stores; the notes must not tell
         # users those platforms have none.
         self.assertNotIn('there is no keychain', source)
-        self.executable('gh', 'case "$*" in *"release view"*) exit 1;; *"release create"*) while [ "$#" -gt 0 ]; do case "$1" in --notes-file) cp "$2" "$HOME/captured-notes"; exit $?;; --notes) printf "%s\\n" "$2" > "$HOME/captured-notes"; exit 0;; esac; shift; done; exit 1;; *) exit 1;; esac')
-        step = self.release_step('Create the release if it does not exist')
-        permanent = ('SHA-256', 'sidecar', 'Developer ID signed and notarized', 'quarantine',
-                     'Gatekeeper', 'curl', 'does not self-initialize', 'ck auth bootstrap',
-                     'Credential Manager', 'Secret Service', '--key-path', 'CK_MASTER_KEY_PATH',
-                     'no automatic fallback', 'key-source', 'REQUIRES subc-core ')
-        for extra in ('', 'Release-specific migration instructions.'):
-            env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false',
-                       RELEASE_NOTES=extra, REQUIRES_CORE=workspace_core_version(),
-                       STORE_FORMAT=str(workspace_store_format()))
-            result = self.run_shell(step['run'], env, cwd=self.root)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            notes = (self.root / 'captured-notes').read_text()
-            for phrase in permanent:
-                self.assertIn(phrase, notes)
-            if extra:
-                self.assertTrue(notes.endswith(extra + '\n'), notes)
+        # Facts that used to live only in the release page's hand-written footer now
+        # have one home in the operator runbook's manual-install section.
+        runbook = ' '.join(text('docs/operator-runbook.md').split())
+        for phrase in ('built on the platform they run on', '.zip.sha256',
+                       'Developer ID signed', 'Gatekeeper', 'quarantine attribute',
+                       'ck auth bootstrap', 'no master key has been provisioned',
+                       'Keychain', 'Credential Manager', 'Secret Service',
+                       '--key-path <file>', 'CK_MASTER_KEY_PATH=<file>',
+                       'no automatic fallback', 'key-source', 'subc-core'):
+            self.assertIn(phrase, runbook)
 
     def test_workflow_inputs_are_data_not_shell_source(self):
         gates = module('lib/workflow-gates')
@@ -1619,8 +1905,10 @@ printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
         for step in (download, verify, publish):
             result = self.run_shell(step['run'], env, cwd=self.root)
             self.assertEqual(result.returncode, 0, result.stdout)
-        notes = (self.root / 'captured-notes').read_text()
-        self.assertIn('Permanent notes plus release-specific instructions.', notes)
+        edit_args = (self.root / 'publish-edit-args').read_text().splitlines()
+        self.assertIn('--draft=false', edit_args)
+        for rewriting_flag in ('--notes', '--notes-file', '--title'):
+            self.assertNotIn(rewriting_flag, edit_args)
 
     def test_fixture_prefix_needs_path_boundary(self):
         fixtures = module('check-fixture-line-endings')

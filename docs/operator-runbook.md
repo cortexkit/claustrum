@@ -230,7 +230,12 @@ before its checksum and upload. Gatekeeper can approve a program extracted from 
 browser-downloaded ZIP. Since a ZIP cannot hold a stapled ticket, macOS may contact
 Apple to retrieve the notarization ticket.
 Each release also attaches the vault's documentation as `module-claustrum.md` with a
-matching `module-claustrum.md.sha256` sidecar.
+matching `module-claustrum.md.sha256` sidecar. Assets are built on the platform they
+run on, and each `.zip.sha256` holds the SHA-256 digest of the zip bytes. Downloading
+with `curl` does not apply macOS's quarantine attribute. A manual install does not
+self-initialize: run `ck auth bootstrap` before enabling the module, or the daemon
+exits with `no master key has been provisioned` (see
+[section 2](#2-bootstrap-the-master-key)).
 
 The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
 on Apple Silicon macOS, Linux x64, and Windows x64.
@@ -243,8 +248,10 @@ gh workflow run release.yml --ref master -f rehearse=true
 ```
 
 Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
-and manifest are workflow artifacts, not release downloads. A rehearsal needs no tag and
-warns about development-only code that would block a public release.
+and manifest are workflow artifacts, not release downloads. The `rehearsal-release-text`
+artifact holds the release title and text so they can be read before a tag exists. A
+rehearsal needs no tag and warns about development-only code that would block a public
+release.
 
 ## 2. Bootstrap the master key
 

@@ -1216,6 +1216,9 @@ missing, the sign-in is saved. Without `--scope`, a repeated sign-in may end wit
 permissions. This works while the CortexKit service is running. `--scope` isn't
 available for the built-in connectors above, which request fixed permissions.
 
+If a server no longer knows the client that it registered for your login, for example
+because it was set up anew, the login can't be renewed any more and needs a new sign-in.
+
 ---
 
 ## 4. Categories and routing metadata
@@ -2003,8 +2006,14 @@ from a key kept locally, or if the verified peers disagree.
 | status | meaning | what to do |
 |--------|---------|------------|
 | `ok` | store readable, lease held, no credential needs action | — |
-| `degraded` | serving, but a credential needs re-authentication, is corrupt, or has a token ending soon | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
+| `degraded` | serving, but a credential needs re-authentication, is corrupt, has a token ending soon, or couldn't be renewed for more than a day | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
 | `failing` | the store is unreadable, **or** this daemon lost write authority to a newer instance, **or** its background health refresher stalled | check disk and lease; a stalled refresher means restart the module |
+
+If a login couldn't be renewed for more than a day, `ck auth status` names it after
+`renewals failing for more than a day:`, with the time of the first failure. The vault
+keeps trying, and the line goes away when a renewal succeeds. The service may be down, or
+this computer may be offline. If the service works and programs still can't use the login,
+sign in again with `--replace`; `ck auth events` shows the errors.
 
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.

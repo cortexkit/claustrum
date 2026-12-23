@@ -32,7 +32,8 @@
 //!   alongside `handles` and `refresh_intent`), and if you are reading this detail on
 //!   a store that was just restored, the answer is the epoch rather than a rival.
 //! - `Degraded` — the store serves, but ≥1 credential needs operator action because
-//!   it is `needs_reauth`, `corrupt`, has a token ending soon, or has an overdue refresh intent.
+//!   it is `needs_reauth`, `corrupt`, has a token ending soon, has an overdue refresh intent,
+//!   or couldn't be renewed for more than a day.
 //!   `retired` is intentionally excluded: it records
 //!   an operator decision, not an alarm. An expired token is a degraded DETAIL, never
 //!   `failing`: we must not let one credential needing re-auth trigger a daemon restart
@@ -138,6 +139,12 @@ pub struct VaultHealth {
     /// Intents that outlived the refresh budget and may need operator attention.
     pub overdue_intents: usize,
     pub overdue_intent_ids: Vec<String>,
+    /// Active logins whose renewal has failed for more than a day. The vault still tries,
+    /// so they aren't in `needs_reauth`.
+    pub failing_renewals: usize,
+    pub failing_renewal_ids: Vec<String>,
+    /// When the longest of these failures began.
+    pub renewals_failing_since_ms: Option<i64>,
     /// The sequence number of the newest audit entry, when the chain is non-empty.
     /// This is informational and never contributes to the health status.
     pub audit_seq: Option<i64>,
@@ -171,6 +178,9 @@ impl VaultHealth {
             open_intents: 0,
             overdue_intents: 0,
             overdue_intent_ids: Vec::new(),
+            failing_renewals: 0,
+            failing_renewal_ids: Vec::new(),
+            renewals_failing_since_ms: None,
             audit_seq: None,
             audit_tip_mac: None,
         }
@@ -272,6 +282,19 @@ impl HealthAccumulator {
         );
     }
 
+    /// `failing` starts with the renewal that has failed for the longest time.
+    pub(crate) fn add_failing_renewals(&mut self, failing: &[(String, i64)]) {
+        self.health.failing_renewals = failing.len();
+        self.health.renewals_failing_since_ms = failing.first().map(|(_, since)| *since);
+        for (id, _) in failing {
+            Self::sample(
+                &mut self.remaining_id_bytes,
+                &mut self.health.failing_renewal_ids,
+                id,
+            );
+        }
+    }
+
     /// Called in deadline order, after the existing id buckets have had their budget.
     pub(crate) fn add_token_end(&mut self, id: Option<&str>, ends_at_ms: i64, now_ms: i64) {
         self.health
@@ -322,6 +345,7 @@ impl HealthAccumulator {
             || health.corrupt > 0
             || health.overdue_intents > 0
             || health.token_ends_soon > 0
+            || health.failing_renewals > 0
         {
             VaultHealthStatus::Degraded
         } else {

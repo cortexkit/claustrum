@@ -140,7 +140,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 **Health.** `ck auth status` and the vault's health line show one of:
 
 - `ok`: the store is readable and every credential is working or signed out on purpose.
-- `degraded`: still serving, but a credential needs signing in again or can't be read, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
+- `degraded`: still serving, but a credential needs signing in again or can't be read, or a login couldn't be renewed for more than a day, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
 - `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.

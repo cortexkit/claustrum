@@ -658,12 +658,18 @@ async fn refresh_exchange(
         .await
         .map_err(|_| RefreshError::Transport("MCP token endpoint request failed".into()))?;
     if response.status != 200 {
+        // The client was registered for this one login, and the vault never registers it
+        // again. If the server no longer knows it, only a new sign-in helps.
         if (400..500).contains(&response.status)
-            && serde_json::from_slice::<ErrorReply>(&response.body)
-                .is_ok_and(|reply| reply.error == "invalid_grant")
+            && serde_json::from_slice::<ErrorReply>(&response.body).is_ok_and(|reply| {
+                matches!(
+                    reply.error.as_str(),
+                    "invalid_grant" | "invalid_client" | "unauthorized_client"
+                )
+            })
         {
             return Err(RefreshError::InvalidGrant(
-                "MCP refresh token rejected".into(),
+                "MCP server no longer accepts this login".into(),
             ));
         }
         return Err(RefreshError::Status(
@@ -900,6 +906,42 @@ mod tests {
                 HostedMcpAdapter.refresh(&cred, &http).await,
                 Err(RefreshError::InvalidGrant(_))
             ));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_mcp_login_ends_when_the_server_forgot_its_client() {
+        let cred = OAuthCredential {
+            access_token: "inert-access".to_owned().into(),
+            refresh_token: "inert-refresh".to_owned().into(),
+            expires_at_ms: None,
+            token_url: "https://mcp.notion.com/token".into(),
+            client_id: Some("public-test-client".into()),
+            client_secret: None,
+            scopes: Vec::new(),
+        };
+        let resource = Some("https://mcp.notion.com/mcp");
+        let adapters: [&dyn RefreshAdapter; 2] = [&HostedMcpAdapter, &GenericMcpAdapter];
+        for adapter in adapters {
+            for (status, error, ends) in [
+                (400, "invalid_grant", true),
+                (401, "invalid_client", true),
+                (400, "invalid_client", true),
+                (400, "unauthorized_client", true),
+                (400, "invalid_request", false),
+                (401, "temporarily_unavailable", false),
+                (503, "invalid_client", false),
+            ] {
+                let http = FixtureTransport::ok(status, json!({ "error": error }).to_string());
+                let result = adapter
+                    .refresh_for_record_with_metadata("oauth:notion", &cred, resource, &http)
+                    .await;
+                match result {
+                    Err(RefreshError::InvalidGrant(_)) => assert!(ends, "{status} {error}"),
+                    Err(RefreshError::Status(..)) => assert!(!ends, "{status} {error}"),
+                    _ => panic!("{status} {error} must fail"),
+                }
+            }
         }
     }
 

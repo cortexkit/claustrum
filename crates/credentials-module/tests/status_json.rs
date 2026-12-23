@@ -303,6 +303,51 @@ fn policy_migration_status_pins_one_json_sample_per_phase() {
 }
 
 #[test]
+fn status_names_a_login_that_could_not_be_renewed_for_more_than_a_day() {
+    use credentials_core::{oauth::OAuthCredential, record::VaultRecord};
+
+    let vault = Vault::new("failing-renewal");
+    let id = "oauth:mcp:mcp.example.test";
+    let oauth = OAuthCredential {
+        access_token: "inert-access".to_owned().into(),
+        refresh_token: "inert-refresh".to_owned().into(),
+        expires_at_ms: None,
+        token_url: "https://mcp.example.test/token".into(),
+        client_id: None,
+        client_secret: None,
+        scopes: Vec::new(),
+    };
+    let record = VaultRecord::new_oauth("login", "mcp", oauth, b"inert-access".to_vec());
+    vault.store.create(id, &record).unwrap();
+    let text = || String::from_utf8(vault.status(&[]).stdout).unwrap();
+    assert!(text().contains("vault: ok (1/1 serving)"));
+    assert!(!text().contains("renewals failing"));
+
+    const STARTED: i64 = 1_924_992_000_000;
+    let db = rusqlite::Connection::open(vault.dir.join("store.db")).unwrap();
+    db.execute(
+        "INSERT INTO refresh_outages (credential_id, incarnation, started_at_ms, attempts, first_error_kind) \
+         SELECT credential_id, incarnation, ?2, 9, 'status' FROM credentials WHERE credential_id = ?1",
+        rusqlite::params![id, STARTED],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO auth_events (ts_ms, credential_id, kind, applied) VALUES (?2, ?1, 'refresh_failed', 0)",
+        rusqlite::params![id, STARTED + 2 * 86_400_000],
+    )
+    .unwrap();
+    let output = text();
+    assert!(output.contains("vault: degraded (1/1 serving)"), "{output}");
+    assert!(
+        output.contains(
+            "renewals failing for more than a day: oauth:mcp:mcp.example.test (since 2031-01-01"
+        ),
+        "{output}"
+    );
+    assert_eq!(vault.json_status()["status"], "degraded");
+}
+
+#[test]
 fn status_json_reports_secrets_sync_only_when_applied_off() {
     let vault = Vault::new("secrets-sync");
     assert!(vault.json_status().get("secrets_sync").is_none());

@@ -28,6 +28,10 @@ impl EncryptedStore {
                     let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
                 }
             }
+            // Optional too: an older store has no table of failing renewals.
+            if let Ok(failing) = super::refresh::failing_renewals_from_conn(&tx) {
+                summary.add_failing_renewals(&failing);
+            }
             let schema = read_schema_version(&tx)?;
             let install_pending = super::github_app_store::install_pending_column(schema);
             let mut stmt = tx.prepare(&format!(

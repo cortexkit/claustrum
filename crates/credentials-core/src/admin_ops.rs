@@ -3907,6 +3907,7 @@ fn apply_inner(
                 open_intents,
                 store.is_fenced_out(),
             );
+            apply_failing_renewals(&mut result, store.failing_renewals()?.len());
             attach_sync_inventory(&mut result, &inventory.sync);
             let remote = store.remote_inventory()?;
             attach_remote_credentials(&mut result, &remote);
@@ -4265,6 +4266,14 @@ pub fn status_result(
         result["token_ends_soon_ids"] = serde_json::json!(health.token_ends_soon_ids);
     }
     result
+}
+
+/// A login that couldn't be renewed for more than a day makes a report `degraded`, as in
+/// the health check. It never lowers `failing`.
+pub fn apply_failing_renewals(result: &mut serde_json::Value, failing: usize) {
+    if failing > 0 && result["status"] == "ok" {
+        result["status"] = serde_json::json!("degraded");
+    }
 }
 
 /// Attach live sync metadata from the credential snapshot, without values or digests.

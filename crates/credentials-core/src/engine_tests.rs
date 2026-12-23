@@ -1463,6 +1463,76 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
 }
 
 #[tokio::test]
+async fn a_renewal_failing_for_more_than_a_day_is_shown_until_it_succeeds() {
+    use crate::health::VaultHealthStatus;
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 2);
+    let id = "oauth:stub";
+    store.create(id, &stale_oauth_record()).unwrap();
+    let mut adapter = StubAdapter::new("stub");
+    adapter.fail = Some("transport");
+    let (failing, _) = engine(store, adapter);
+    assert_transport_failure(failing.get(id, None, false).await);
+    let started: i64 = failing
+        .store()
+        .with_raw_conn(|conn| {
+            conn.query_row("SELECT started_at_ms FROM refresh_outages", [], |row| {
+                row.get(0)
+            })
+        })
+        .unwrap();
+    // The span ends at the newest failure, not now: nothing may have read the login since.
+    let last_failure = |at: i64| {
+        failing
+            .store()
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE auth_events SET last_seen_ms = ?1 WHERE kind = 'refresh_failed'",
+                    [at],
+                )
+            })
+            .unwrap();
+    };
+    last_failure(started + DAY_MS);
+    assert!(failing.store().failing_renewals().unwrap().is_empty());
+    assert_eq!(
+        failing.store().health_snapshot().status,
+        VaultHealthStatus::Ok
+    );
+
+    last_failure(started + DAY_MS + 1);
+    assert_eq!(
+        failing.store().failing_renewals().unwrap(),
+        [(id.to_owned(), started)]
+    );
+    let health = failing.store().health_snapshot();
+    assert_eq!(health.status, VaultHealthStatus::Degraded);
+    assert_eq!((health.active, health.needs_reauth), (1, 0));
+    assert_eq!(health.failing_renewal_ids, [id]);
+    assert_eq!(health.renewals_failing_since_ms, Some(started));
+    let status = |store: &EncryptedStore| {
+        let op = crate::admin_ops::AdminOpBody::Status {
+            v: crate::admin_ops::ADMIN_OP_SCHEMA_V1,
+        };
+        let exempt = crate::admin_approval::ApprovalContext::Exempt;
+        crate::admin_ops::apply(store, op, "test", exempt).unwrap()["status"].clone()
+    };
+    assert_eq!(status(failing.store()), "degraded");
+    drop(failing);
+
+    let (recovered, _) = engine(open_store(&descriptor, 2), StubAdapter::new("stub"));
+    recovered.get(id, None, true).await.unwrap();
+    assert!(recovered.store().failing_renewals().unwrap().is_empty());
+    assert_eq!(
+        recovered.store().health_snapshot().status,
+        VaultHealthStatus::Ok
+    );
+    assert_eq!(status(recovered.store()), "ok");
+}
+
+#[tokio::test]
 async fn queued_gets_share_one_failed_refresh_but_a_later_get_retries() {
     let (_root, descriptor) = tmp_descriptor();
     let store = open_store(&descriptor, 2);

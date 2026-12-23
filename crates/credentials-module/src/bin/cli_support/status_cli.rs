@@ -119,6 +119,13 @@ fn request_inventory_report(
     };
     let mut result =
         credentials_core::admin_ops::status_result(&metas, &grants, open_intents, false);
+    credentials_core::admin_ops::apply_failing_renewals(
+        &mut result,
+        credentials_core::usable::open_store_read_only(&db)
+            .ok()
+            .and_then(|db| EncryptedStore::failing_renewals_read_only(&db).ok())
+            .map_or(0, |failing| failing.len()),
+    );
     credentials_core::admin_ops::attach_sync_inventory(&mut result, &sync);
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
     credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote);
@@ -598,6 +605,22 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         println!(
             "needs re-login: {} (fix: `login --provider <p> --replace`, or `import --replace`)",
             needs.join(", ")
+        );
+    }
+    // A store that has no such table yet lists none.
+    let failing = db
+        .as_ref()
+        .and_then(|db| EncryptedStore::failing_renewals_read_only(db).ok())
+        .unwrap_or_default();
+    if !failing.is_empty() {
+        let logins: Vec<_> = failing
+            .iter()
+            .map(|(id, since)| format!("{id} (since {})", format_ts_ms(*since)))
+            .collect();
+        println!();
+        println!(
+            "renewals failing for more than a day: {} (the vault keeps trying; if a program can't use the login: `login --provider <p> --replace`)",
+            logins.join(", ")
         );
     }
     let retired: Vec<&str> = result["retired_ids"]

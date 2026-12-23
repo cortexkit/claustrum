@@ -2463,6 +2463,14 @@ In this state `detail` holds only the operator suffixes -- the overdue-intent te
 hub text, joined with `"; "` -- and never a backticked command. The metric counts and ID
 samples do not change.
 
+An active login whose renewal has failed for more than 24 hours raises `ok` to
+`degraded` and never lowers `failing`. The time runs from the first failure to the newest
+one, and a successful renewal ends it. The login stays `active`, and the vault keeps
+trying. The summary names up to three of these logins and the date of the first failure,
+before any other advice; without other advice it ends with the sign-in command. To fit
+the summary bound, the vault may give only their number or leave them out. There is no
+metric for them. `admin.status` reports the same `status`, without naming the logins.
+
 An active local row with a current token end date counts as ending soon when the end is
 within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
 sign-in-again group. Ending soon raises `ok` to `degraded` and never lowers `failing`.
@@ -12635,8 +12643,11 @@ exchange. Authorize, token exchange and every refresh carry the exact `resource`
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
 and `mcp-native` groups. The sealed record keeps the resource, issuer, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
-secret. Refresh uses that recorded endpoint and resource without rediscovery;
-its `invalid_grant` latches `needs_reauth` and transport errors are transient. The
+secret. Refresh uses that recorded endpoint and resource without rediscovery.
+`invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
+client was registered for this login alone, so a server that has forgotten it won't
+accept it again. The same applies to the hosted MCP providers. Other refusals and
+transport errors are transient. The
 token's only receiving host is the server URL's host, not the authorization host.
 
 | Generic MCP start refusal | Class | Meaning |

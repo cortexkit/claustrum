@@ -19,7 +19,9 @@ use cortexkit_fleet_records::fingerprint;
 
 #[path = "approver_text.rs"]
 mod text;
-pub use text::{Reader, SignableText, TextNotSignable};
+pub use text::{
+    ApprovalText, CardEnvelope, FaultyPart, Reader, SignableText, TextNotSignable, MAX_CARD_DIGESTS,
+};
 
 const ACTOR: &str = "operator_app:alfonso-desktop";
 

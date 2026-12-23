@@ -16,7 +16,10 @@ use credentials_core::{
     agent_secret::MAX_ENVELOPE_ITEMS,
     federation::is_lower_hex_sha256,
     store::{
-        approver_key::{HeldApproverKey, NewApproverKey, Reader, SignableText},
+        approver_key::{
+            ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, NewApproverKey, Reader,
+            SignableText, MAX_CARD_DIGESTS,
+        },
         fleet_records::DesktopKeyChange,
     },
     StoreOpError,
@@ -108,51 +111,66 @@ impl Keeper {
 #[serde(deny_unknown_fields)]
 struct SignWire<'a> {
     input_b64url: &'a str,
+    #[serde(borrow)]
     statements_b64url: Vec<&'a str>,
-    #[serde(default, deserialize_with = "present")]
-    payload_b64url: Option<&'a str>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    payloads_b64url: Option<Vec<&'a str>>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    envelope: Option<EnvelopeWire<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvelopeWire<'a> {
+    envelope_b64url: &'a str,
+    #[serde(borrow)]
+    statements_b64url: Vec<&'a str>,
 }
 
 /// An explicit null is not an absent member.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de str>, D::Error> {
-    <&str>::deserialize(d).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
-struct SignParams {
-    input: Vec<u8>,
-    statements: Vec<Vec<u8>>,
-    payload: Option<Vec<u8>>,
-}
-
-impl SignParams {
-    fn parse(params: &Value) -> Option<Self> {
-        if !params.is_object() {
-            return None;
-        }
-        let wire = SignWire::deserialize(params).ok()?;
-        if !(1..=MAX_ENVELOPE_ITEMS).contains(&wire.statements_b64url.len()) {
-            return None;
-        }
-        let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
-        Some(Self {
-            input: decode(wire.input_b64url)?,
-            statements: wire
-                .statements_b64url
-                .into_iter()
-                .map(decode)
-                .collect::<Option<_>>()?,
-            payload: match wire.payload_b64url {
-                Some(payload) => Some(decode(payload)?),
-                None => None,
-            },
-        })
+fn sign_params(params: &Value) -> Option<ApprovalText> {
+    if !params.is_object() {
+        return None;
     }
+    let wire = SignWire::deserialize(params).ok()?;
+    let parts = wire.statements_b64url.len() + usize::from(wire.envelope.is_some());
+    if wire.statements_b64url.is_empty() || parts > MAX_CARD_DIGESTS {
+        return None;
+    }
+    let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
+    let decode_all = |texts: Vec<&str>| texts.into_iter().map(decode).collect::<Option<Vec<_>>>();
+    Some(ApprovalText {
+        input: decode(wire.input_b64url)?,
+        statements: decode_all(wire.statements_b64url)?,
+        payloads: match wire.payloads_b64url {
+            Some(payloads) => Some(decode_all(payloads)?),
+            None => None,
+        },
+        envelope: match wire.envelope {
+            Some(part) => {
+                if !(1..=MAX_ENVELOPE_ITEMS).contains(&part.statements_b64url.len()) {
+                    return None;
+                }
+                Some(CardEnvelope {
+                    envelope: decode(part.envelope_b64url)?,
+                    statements: decode_all(part.statements_b64url)?,
+                })
+            }
+            None => None,
+        },
+    })
 }
 
 #[derive(Debug)]
 enum Refusal {
     KeyMissing,
-    NotSignable,
+    NotSignable(Option<FaultyPart>),
     Declined,
     PasswordMissing,
     PresenceUnavailable,
@@ -172,7 +190,7 @@ impl Refusal {
     fn body(&self) -> Value {
         let (code, class) = match self {
             Self::KeyMissing => ("approver_key_missing", "permanent"),
-            Self::NotSignable => ("text_not_signable", "permanent"),
+            Self::NotSignable(_) => ("text_not_signable", "permanent"),
             Self::Declined => ("operator_declined", "permanent"),
             Self::PasswordMissing => ("account_password_missing", "permanent"),
             Self::PresenceUnavailable => ("operator_presence_unavailable", "transient"),
@@ -181,9 +199,13 @@ impl Refusal {
             Self::Store => ("store_error", "transient"),
         };
         let mut body = json!({"error": {"code": code, "class": class}});
-        if let Self::RegistrationRefused(Some(fingerprint)) = self {
-            body["error"]["detail"] = json!({ "fingerprint": fingerprint });
-        }
+        let detail = match self {
+            Self::RegistrationRefused(Some(fingerprint)) => json!({ "fingerprint": fingerprint }),
+            Self::NotSignable(Some(FaultyPart::Record(index))) => json!({ "index": index }),
+            Self::NotSignable(Some(FaultyPart::Envelope)) => json!({ "part": "envelope" }),
+            _ => return body,
+        };
+        body["error"]["detail"] = detail;
         body
     }
 }
@@ -209,11 +231,11 @@ pub(crate) async fn serve(
         Op::Create if empty => create(surface, client).await?,
         Op::Delete if empty => delete(surface, client).await?,
         Op::Sign => {
-            let Some(sign_params) = SignParams::parse(&params) else {
+            let Some(text) = sign_params(&params) else {
                 return bad_params(writer, header).await;
             };
             let live = || admitted_bind(Some(bind), &routes.0, header, &params).is_some();
-            let signing = sign(surface, admin, header, sign_params, live);
+            let signing = sign(surface, admin, header, text, live);
             let signed = match pending {
                 Some(mut pending) => {
                     let signed = tokio::select! {
@@ -375,7 +397,7 @@ async fn sign(
     surface: &Arc<ReadSurface>,
     admin: &AdminSurface,
     header: EnvelopeHeader,
-    params: SignParams,
+    text: ApprovalText,
     live: impl Fn() -> bool,
 ) -> Result<Answer, ModuleError> {
     let key = match registered_key(surface).await? {
@@ -389,7 +411,7 @@ async fn sign(
     let request = Arc::new(TextRequest {
         machine: machine.clone(),
         fingerprint: key.fingerprint,
-        params,
+        text,
     });
     let mut text = match read_text(surface, &request, HashMap::new()).await? {
         Ok(read) => read,
@@ -433,7 +455,7 @@ async fn sign(
 struct TextRequest {
     machine: String,
     fingerprint: String,
-    params: SignParams,
+    text: ApprovalText,
 }
 
 struct ReadText {
@@ -461,18 +483,13 @@ async fn read_text(
                 names.get(id).cloned()
             },
         };
-        let read = surface.store().read_approver_text(
-            &reader,
-            request.params.input.clone(),
-            &request.params.statements,
-            request.params.payload.as_deref(),
-        );
-        match read {
+        match surface.store().read_approver_text(&reader, &request.text) {
             Ok(Ok(text)) if valid_remove_summary(text.question()) => Ok(ReadText {
                 text,
                 fonsos: fonsos.into_inner(),
             }),
-            Ok(_) => Err(Refusal::NotSignable),
+            Ok(Ok(_)) => Err(Refusal::NotSignable(None)),
+            Ok(Err(refused)) => Err(Refusal::NotSignable(refused.part)),
             Err(error) => Err(error.into()),
         }
     })

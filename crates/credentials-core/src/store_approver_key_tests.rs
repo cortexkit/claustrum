@@ -94,9 +94,7 @@ impl Rig {
                     local_time: &texts::local_time,
                     fonso_name,
                 },
-                text.input.clone(),
-                &text.statements,
-                text.payload.as_deref(),
+                text,
             )
             .unwrap()
     }
@@ -106,7 +104,12 @@ impl Rig {
     }
 
     fn refuses(&self, text: &ApproverText, why: &str) {
-        assert_eq!(self.read(text).err(), Some(TextNotSignable), "{why}");
+        assert!(self.read(text).is_err(), "{why}");
+    }
+
+    fn refuses_part(&self, text: &ApproverText, part: Option<FaultyPart>, why: &str) {
+        let refused = self.read(text).err();
+        assert_eq!(refused, Some(TextNotSignable { part }), "{why}");
     }
 
     fn audit(&self) -> Vec<(String, Option<String>)> {
@@ -233,6 +236,14 @@ fn approver_text_questions_for_every_kind() {
             (
                 "one-time-action",
                 "Allow Fonso agent_4444444444444444 to do pull_request.merge once in example-org/demo on api.github.com as the bot example-bot. number: 12",
+            ),
+            (
+                "card-six-records",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud until you remove it, and 5 more. 6 permissions, listed in Alfonso.",
+            ),
+            (
+                "card-keys-and-connection",
+                "Allow the automation report-1 (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it, and 3 more. 4 permissions, listed in Alfonso.",
             ),
             (
                 "recovery-passkey",
@@ -540,7 +551,7 @@ fn approver_text_long_names_stay_apart_and_unreadable_ones_are_refused() {
         assert!(question.ends_with(" for api.hetzner.cloud once."));
     }
     for agent in ["", " agent", "agent\n", "a\u{200b}b", "a\u{202e}b"] {
-        assert_eq!(ask(agent), Err(TextNotSignable), "{agent:?}");
+        assert_eq!(ask(agent), Err(TextNotSignable::default()), "{agent:?}");
     }
 }
 
@@ -601,9 +612,9 @@ fn approver_text_refuses_wrong_digests_keys_and_statement_kinds() {
         rig.refuses(&extra, name);
 
         let mut payload = text.clone();
-        payload.payload = match text.payload {
+        payload.payloads = match text.payloads {
             Some(_) => None,
-            None => Some(b"{}".to_vec()),
+            None => Some(vec![b"{}".to_vec()]),
         };
         rig.refuses(&payload, name);
 
@@ -645,7 +656,7 @@ fn approver_text_refuses_wrong_digests_keys_and_statement_kinds() {
             &ApproverText {
                 input: unknown.to_vec(),
                 statements: vec![b"{}".to_vec()],
-                payload: None,
+                ..ApproverText::default()
             },
             "unknown text",
         );
@@ -810,7 +821,8 @@ fn approver_text_refuses_records_other_than_readable_permissions() {
             &ApproverText {
                 input: signing_input(&record, &signer),
                 statements: vec![record.canonical_bytes().unwrap()],
-                payload: Some(b"{}".to_vec()),
+                payloads: Some(vec![b"{}".to_vec()]),
+                envelope: None,
             },
             "not a permission",
         );
@@ -833,7 +845,7 @@ fn approver_text_refuses_records_other_than_readable_permissions() {
     let other = texts::permission(fp, texts::bots(1));
     rig.refuses(
         &ApproverText {
-            payload: other.payload,
+            payloads: other.payloads,
             ..text
         },
         "another payload",
@@ -844,6 +856,207 @@ fn approver_text_refuses_records_other_than_readable_permissions() {
     let group = &mut mislabelled.rows[0].groups[0];
     group.label = "Only look".into();
     rig.refuses(&texts::permission(fp, mislabelled), "a false label");
+}
+
+/// One signature for a card: the text is the sorted digests of exactly its parts.
+#[test]
+fn approver_text_reads_a_card_only_with_the_list_of_all_its_parts() {
+    let rig = Rig::new("approver-card");
+    let fp = rig.fingerprint.as_str();
+    let six = texts::card(fp, texts::six_grants(), None);
+    let digests = |text: &ApproverText| -> Vec<String> {
+        let list: Value = serde_json::from_slice(&text.input).unwrap();
+        serde_json::from_value(list["digests"].clone()).unwrap()
+    };
+    assert_eq!(digests(&six).len(), 6);
+    assert_eq!(
+        rig.question(&six),
+        format!(
+            "Allow Fonso {AGENT} to use the secret hetzner for api.hetzner.cloud until you \
+             remove it, and 5 more. 6 permissions, listed in Alfonso."
+        )
+    );
+    let with_list = |list: Vec<String>| ApproverText {
+        input: texts::list_text(fp, &list),
+        ..six.clone()
+    };
+    let mut descending = digests(&six);
+    descending.reverse();
+    let mut twice = digests(&six);
+    twice[1] = twice[0].clone();
+    let mut other = digests(&six);
+    other[5] = "f".repeat(64);
+    let mut fewer = digests(&six);
+    fewer.pop();
+    for (why, list) in [
+        ("descending", descending),
+        ("a digest twice", twice),
+        ("another digest", other),
+        ("a digest less", fewer),
+    ] {
+        rig.refuses_part(&with_list(list), None, why);
+    }
+
+    // In another order on the card, the same text is signed; the question follows the card.
+    let mut reordered = six.clone();
+    reordered.statements.rotate_left(1);
+    reordered.payloads.as_mut().unwrap().rotate_left(1);
+    assert!(rig
+        .question(&reordered)
+        .starts_with("Allow the automation report-1 "));
+
+    // One bad part among good ones, with a list that names it as it is.
+    let faulty = |index: usize, change: &dyn Fn(&mut ApproverText)| {
+        let mut text = six.clone();
+        change(&mut text);
+        texts::relist(fp, &mut text);
+        rig.refuses_part(&text, Some(FaultyPart::Record(index)), "one bad record");
+    };
+    faulty(3, &|text| text.statements[3].push(b' '));
+    faulty(5, &|text| text.payloads.as_mut().unwrap()[5].push(b' '));
+    faulty(2, &|text| text.payloads.as_mut().unwrap().swap(2, 4));
+    faulty(4, &|text| {
+        text.statements[4] = text.statements[1].clone();
+        let payloads = text.payloads.as_mut().unwrap();
+        payloads[4] = payloads[1].clone();
+    });
+    let mut missing = six.clone();
+    missing.payloads.as_mut().unwrap().pop();
+    rig.refuses_part(&missing, None, "a payload less");
+
+    // Each number of parts has exactly one form.
+    let mut single = texts::permission(fp, texts::one_bot());
+    texts::relist(fp, &mut single);
+    rig.refuses_part(&single, None, "a list of one");
+    let one_of_six = ApproverText {
+        input: texts::permission(fp, texts::six_grants().remove(0)).input,
+        ..six.clone()
+    };
+    rig.refuses_part(&one_of_six, None, "one record's text for six records");
+}
+
+#[test]
+fn approver_text_reads_2_to_32_parts_and_refuses_33() {
+    let rig = Rig::new("approver-card-limit");
+    let fp = rig.fingerprint.as_str();
+    let connection = || {
+        let statement = texts::flow_entry_statement(1, true, true);
+        texts::secret_envelope(fp, vec![statement], "allow", "version")
+    };
+    let records = |count| texts::card(fp, texts::automation_grants(count), None);
+    let mixed = |count| texts::card(fp, texts::automation_grants(count), Some(connection()));
+    for (text, permissions) in [
+        (records(2), 2),
+        (records(32), 32),
+        (mixed(1), 2),
+        (mixed(31), 32),
+    ] {
+        let question = rig.question(&text);
+        let count = format!(" {permissions} permissions, listed in Alfonso.");
+        assert!(question.ends_with(&count), "{question}");
+    }
+    rig.refuses_part(&records(33), None, "33 records");
+    rig.refuses_part(&mixed(32), None, "32 records and an envelope");
+}
+
+/// The first two permissions stand in the question if both fit, otherwise the first one.
+#[test]
+fn approver_text_names_two_permissions_of_a_card_when_they_fit() {
+    let rig = Rig::new("approver-card-two");
+    let fp = rig.fingerprint.as_str();
+    let grants = |count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| {
+                let holder = Holder::Package {
+                    name: format!("p{n}"),
+                };
+                texts::grant_of(vec![texts::secret_row(holder, "a.example")])
+            })
+            .collect()
+    };
+    let one = "llow the plugin p0 to use the secret hetzner for a.example until you remove it";
+    let two = one.replace("p0", "p1");
+    assert_eq!(
+        rig.question(&texts::card(fp, grants(2), None)),
+        format!("A{one}, and a{two}. 2 permissions, listed in Alfonso.")
+    );
+    let question = rig.question(&texts::card(fp, grants(3), None));
+    assert_eq!(
+        question,
+        format!("A{one}, and 2 more. 3 permissions, listed in Alfonso.")
+    );
+}
+
+/// An automation's card: records and the envelope for its connections, one signature.
+#[test]
+fn approver_text_reads_records_and_an_envelope_as_one_card() {
+    let rig = Rig::new("approver-card-envelope");
+    let fp = rig.fingerprint.as_str();
+    let card = texts::keys_and_connection(fp);
+    assert_eq!(
+        rig.question(&card),
+        "Allow the automation report-1 (version 7) to use the secret hetzner for \
+         api.hetzner.cloud until you remove it, and 3 more. 4 permissions, listed in Alfonso."
+    );
+    let with = |change: &dyn Fn(&mut Value), statements: Option<Vec<Vec<u8>>>| {
+        let mut text = card.clone();
+        let part = text.envelope.as_mut().unwrap();
+        let mut envelope: Value = serde_json::from_slice(&part.envelope).unwrap();
+        change(&mut envelope);
+        part.envelope = texts::jcs(&envelope);
+        if let Some(statements) = statements {
+            part.statements = statements;
+        }
+        texts::relist(fp, &mut text);
+        text
+    };
+    assert!(rig.read(&with(&|_| (), None)).is_ok());
+    let deleting = texts::secret_envelope(
+        fp,
+        vec![texts::delete_statement(1, false)],
+        "delete",
+        "none",
+    );
+    for (why, text) in [
+        ("deny", with(&|e| e["decision"] = json!("deny"), None)),
+        (
+            "another key",
+            with(&|e| e["device_fingerprint"] = json!("cd".repeat(32)), None),
+        ),
+        (
+            "another version",
+            with(&|e| e["v"] = json!("ck-secret-use-envelope/v9"), None),
+        ),
+        ("no statement", with(&|_| (), Some(vec![]))),
+        (
+            "another statement",
+            with(
+                &|_| (),
+                Some(vec![texts::flow_entry_statement(2, true, true)]),
+            ),
+        ),
+        (
+            "a delete",
+            texts::card(fp, texts::automation_grants(3), Some(deleting)),
+        ),
+    ] {
+        rig.refuses_part(&text, Some(FaultyPart::Envelope), why);
+    }
+
+    let mut unlisted = card.clone();
+    unlisted.envelope = None;
+    rig.refuses_part(
+        &unlisted,
+        None,
+        "the list names an envelope that isn't there",
+    );
+    let mut unnamed = texts::card(fp, texts::automation_grants(3), None);
+    unnamed.envelope = card.envelope.clone();
+    rig.refuses_part(&unnamed, None, "the list doesn't name the envelope");
+    // An envelope beside a text that isn't a list.
+    let mut beside = texts::permission(fp, texts::one_bot());
+    beside.envelope = card.envelope.clone();
+    rig.refuses_part(&beside, None, "beside a single record");
 }
 
 /// The last accepted and the first refused issue time.
@@ -958,14 +1171,20 @@ fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
                 // The signature is what matters here; the passkey payload has its own tests.
                 crate::recovery::passkey_phone::Envelope::read_unverified(&text.input, fp).unwrap();
             }
-            None => verify_record(&rig, &text, &signature),
+            None if head["kind"] == "signature-list/v1" => {
+                // The fixtures write this text out, and the check above is all that a reader
+                // of one part adds to it. One record alone must not pass with the signature.
+                assert!(name.starts_with("card-"));
+                assert!(deliver(&rig, &text, &signature).is_err());
+            }
+            None => deliver(&rig, &text, &signature).unwrap(),
             other => panic!("{other:?}"),
         }
     }
 }
 
 /// The check every other computer makes of a permission record.
-fn verify_record(rig: &Rig, text: &ApproverText, signature: &[u8]) {
+fn deliver(rig: &Rig, text: &ApproverText, signature: &[u8]) -> Result<(), String> {
     use cortexkit_fleet_records::{self as records, DeviceKey, Kind, Record, Signer};
     struct Book<'a>(&'a Rig);
     impl records::KeyBook for Book<'_> {
@@ -984,8 +1203,8 @@ fn verify_record(rig: &Rig, text: &ApproverText, signature: &[u8]) {
     let signer = Signer::Device {
         fingerprint: rig.fingerprint.clone(),
     };
-    let container =
-        records::encode_container(&record, &signer, signature, text.payload.as_deref()).unwrap();
+    let payload = &text.payloads.as_ref().unwrap()[0];
+    let container = records::encode_container(&record, &signer, signature, Some(payload)).unwrap();
     records::verify(
         &container,
         &records::Context {
@@ -997,7 +1216,8 @@ fn verify_record(rig: &Rig, text: &ApproverText, signature: &[u8]) {
             first_apply: true,
         },
     )
-    .unwrap();
+    .map(|_| ())
+    .map_err(|error| format!("{error:?}"))
 }
 
 #[test]

@@ -174,7 +174,7 @@ async fn record_sign_refusals(
 
     let mut consent = one.clone();
     consent.input = br#"{"v":"ck-config-consent-local/v1"}"#.to_vec();
-    consent.payload = None;
+    consent.payloads = None;
     let mut wrong_digest = find("secret-once");
     wrong_digest.statements = vec![texts::delete_statement(1, false)];
     let mut missing = find("automation-three-items");
@@ -182,7 +182,7 @@ async fn record_sign_refusals(
     let mut swapped = find("automation-three-items");
     swapped.statements.swap(0, 1);
     let mut without_payload = one.clone();
-    without_payload.payload = None;
+    without_payload.payloads = None;
     for (case, text) in [
         ("refused-sign-unknown-kind", consent),
         (
@@ -209,6 +209,7 @@ async fn record_sign_refusals(
     ] {
         record.call(rig, case, SIGN, params(&text)).await;
     }
+    record_card_refusals(record, rig, fp).await;
     record
         .call(
             rig,
@@ -265,6 +266,44 @@ async fn record_sign_refusals(
         .unwrap()
         .execute_batch("DROP TRIGGER cut")
         .unwrap();
+}
+
+async fn record_card_refusals(record: &mut Recorder, rig: &mut Rig, fp: &str) {
+    let card = texts::card(fp, texts::six_grants(), None);
+    let list: Value = serde_json::from_slice(&card.input).unwrap();
+    let digests: Vec<String> = serde_json::from_value(list["digests"].clone()).unwrap();
+    let with_list = |list: &[String]| ApproverText {
+        input: texts::list_text(fp, list),
+        ..card.clone()
+    };
+    let mut twice = digests.clone();
+    twice[1] = twice[0].clone();
+    let mut descending = digests;
+    descending.reverse();
+    let mut bad_record = card.clone();
+    bad_record.payloads.as_mut().unwrap().swap(2, 3);
+    let mut missing_payload = card.clone();
+    missing_payload.payloads.as_mut().unwrap().pop();
+    let mut one = texts::permission(fp, texts::one_bot());
+    texts::relist(fp, &mut one);
+    let mut denied = texts::keys_and_connection(fp);
+    let part = denied.envelope.as_mut().unwrap();
+    let mut envelope: Value = serde_json::from_slice(&part.envelope).unwrap();
+    envelope["decision"] = json!("deny");
+    part.envelope = texts::jcs(&envelope);
+    texts::relist(fp, &mut denied);
+    let too_many = texts::card(fp, texts::automation_grants(33), None);
+    for (case, text) in [
+        ("refused-sign-card-one-bad-record", bad_record),
+        ("refused-sign-card-digest-twice", with_list(&twice)),
+        ("refused-sign-card-not-ascending", with_list(&descending)),
+        ("refused-sign-card-payload-missing", missing_payload),
+        ("refused-sign-card-list-of-one", one),
+        ("refused-sign-card-envelope-denies", denied),
+        ("refused-sign-card-33-records", too_many),
+    ] {
+        record.call(rig, case, SIGN, params(&text)).await;
+    }
 }
 
 fn pin(samples: &Value) {

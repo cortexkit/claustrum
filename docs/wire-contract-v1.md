@@ -10269,11 +10269,13 @@ desktop fleet key above: a direct, unscoped route stamped
 |---|---|---|
 | `approver.key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
 | `approver.key_create` | `{}` | `{state:"held", public_key_b64url}` |
-| `approver.sign` | `{input_b64url, statements_b64url, payload_b64url?}` | `{signature_b64url}` |
+| `approver.sign` | `{input_b64url, statements_b64url, payloads_b64url?, envelope?}` | `{signature_b64url}` |
 | `approver.key_delete` | `{}` | `{state:"none"}` |
 
-Missing, mistyped or unknown fields, base64 that isn't strict unpadded base64url,
-and fewer than 1 or more than 16 statements give an `invalid_params` frame.
+`envelope` is `{envelope_b64url, statements_b64url}`. Missing, mistyped or unknown
+fields, base64 that isn't strict unpadded base64url, no statement, more than 32
+parts (statements, and the envelope as one) and an envelope without 1 to 16
+statements give an `invalid_params` frame.
 
 **Making the key.** `approver.key_create` makes the key unless the vault has one,
 registers its public half with Connected Devices
@@ -10291,26 +10293,42 @@ bytes the desktop app would sign with a key of its own. The vault reads `input`
 and the documents it names, writes the question from them, and signs those bytes
 once after the answer. It accepts:
 
-| `input` | `statements_b64url` | `payload_b64url` |
-|---|---|---|
-| The `cortexkit_fleet_records` signing input of a `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | the grant payload; required |
-| `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent |
-| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-broker-action-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent |
+| `input` | `statements_b64url` | `payloads_b64url` | `envelope` |
+|---|---|---|---|
+| `fleet-signature/v1`: the `cortexkit_fleet_records` signing input of one `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | its grant payload | absent |
+| `signature-list/v1`: a card with 2 to 32 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
+| `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
+| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-broker-action-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+
+**One card, one check.** For a card with several signed things the person answers
+once and the vault signs once, over the canonical JSON (RFC 8785) of
+`{"digests":[…],"kind":"signature-list/v1","signer":{"fingerprint":…,"key":"device"}}`.
+`digests` holds the SHA-256 of each record's exact bytes, and of the envelope's if
+there is one, in lowercase hex, sorted ascending and all different. The vault
+makes this text itself from the parts it was given and compares it with `input`
+byte for byte. It checks an envelope in a card like one that is signed alone, and
+only with the decision `allow`. A list of one is refused: one signed thing has its
+own form.
 
 Everything else is `text_not_signable`, before anybody is asked: an unknown kind,
 version or member, another key's fingerprint, a digest or request id that doesn't
 match, a statement of another kind of envelope, a statement the vault's own
 encoder wouldn't write byte for byte, a grant end that isn't the one the chosen
 duration means, an issue time more than two minutes ahead of this computer's
-clock, and a name that can't be shown as it is. `fleet-revoke/v1`,
+clock, a list that isn't exactly the sorted digests of the parts, and a name that
+can't be shown as it is. One bad part refuses the whole call. If the fault is in
+one record or its payload, `detail.index` is its position; if it is in the
+envelope of a card, `detail.part` is `"envelope"`. `fleet-revoke/v1`,
 `fleet-setting/v1` and `ck-config-consent-local/v1` are not signable.
 
 **The question** is one line of at most 200 characters. It names who is allowed
 what, where and for how long, with times in this computer's time zone. For
-several permissions or requests it names the first one and the number. When the
+several permissions or requests it names the first one, or the first two of a card
+if both fit, and the number of all together. When the
 line is too long, the list of what an action covers gives way first, then a
 destination, then a name; the action and the duration never do. A cut name or
-destination carries a code of the whole one.
+destination includes a short code made from the full text, so that two different
+ones never look the same.
 
 A Fonso is shown by its name and the last four characters of its id, "Cedar
 (agent …4444)", and a bot by the name the vault stores for its App. The vault

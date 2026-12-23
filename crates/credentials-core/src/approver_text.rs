@@ -14,6 +14,7 @@ use cingulate_grant::{
 };
 use cortexkit_fleet_records::{signing_input, Computers, Record, Signer};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 use crate::{
     agent_policy::github_vocabulary::{GithubActionSupport, DEFAULT_GITHUB_VOCABULARY},
@@ -43,13 +44,60 @@ use crate::{
 
 /// A text the vault doesn't sign: an unknown kind, a digest or fingerprint that doesn't
 /// match, or something in it that the vault can't read or can't show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextNotSignable;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextNotSignable {
+    /// The part at fault, if it is one particular part of a card.
+    pub part: Option<FaultyPart>,
+}
 
-type Read<T> = Result<T, TextNotSignable>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultyPart {
+    /// The position of a permission record or its payload.
+    Record(usize),
+    Envelope,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unreadable;
+
+type Read<T> = Result<T, Unreadable>;
+
+impl From<Unreadable> for TextNotSignable {
+    fn from(_: Unreadable) -> Self {
+        Self::default()
+    }
+}
+
+impl Unreadable {
+    fn at(self, part: FaultyPart) -> TextNotSignable {
+        TextNotSignable { part: Some(part) }
+    }
+}
 
 fn need(ok: bool) -> Read<()> {
-    ok.then_some(()).ok_or(TextNotSignable)
+    ok.then_some(()).ok_or(Unreadable)
+}
+
+/// How many records, and the envelope with them, one signature can cover.
+pub const MAX_CARD_DIGESTS: usize = 32;
+
+/// The text to sign, and the documents that it names only by digest.
+#[derive(Clone, Default)]
+pub struct ApprovalText {
+    pub input: Vec<u8>,
+    /// The records of a card in its order, or the statements of an envelope.
+    pub statements: Vec<Vec<u8>>,
+    /// One grant payload for each permission record; absent for an envelope.
+    pub payloads: Option<Vec<Vec<u8>>>,
+    /// Signed together with the records of the same card.
+    pub envelope: Option<CardEnvelope>,
+}
+
+/// The `ck-secret-use-envelope/v1` of a card that also has permission records.
+#[derive(Clone)]
+pub struct CardEnvelope {
+    pub envelope: Vec<u8>,
+    pub statements: Vec<Vec<u8>>,
 }
 
 /// The exact bytes to sign and the question that describes them. Only this module makes
@@ -144,15 +192,12 @@ fn fonso_label(raw: &str) -> Option<String> {
 const BLANK_LETTERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
 
 impl EncryptedStore {
-    /// Read `input` for the key that is to sign it. `statements` and `payload` are the
-    /// documents that `input` names only by digest.
+    /// Read `text` completely for the key that is to sign it.
     pub fn read_approver_text(
         &self,
         reader: &Reader<'_>,
-        input: Vec<u8>,
-        statements: &[Vec<u8>],
-        payload: Option<&[u8]>,
-    ) -> Result<Read<SignableText>, StoreOpError> {
+        text: &ApprovalText,
+    ) -> Result<Result<SignableText, TextNotSignable>, StoreOpError> {
         let member = self
             .store
             .with_conn(|conn| federation_store::read_setting(conn, SELF_MEMBER_SETTING))
@@ -162,43 +207,78 @@ impl EncryptedStore {
             member,
             bot_name: &|app_id| self.bot_name(app_id).ok().flatten(),
         };
-        Ok(
-            read_question(&known, &input, statements, payload).map(|question| SignableText {
-                input,
-                question,
-                key_fingerprint: reader.fingerprint.to_owned(),
-            }),
-        )
+        Ok(read_question(&known, text).map(|question| SignableText {
+            input: text.input.clone(),
+            question,
+            key_fingerprint: reader.fingerprint.to_owned(),
+        }))
     }
 }
 
-fn read_question(
-    known: &Known<'_>,
-    input: &[u8],
-    statements: &[Vec<u8>],
-    payload: Option<&[u8]>,
-) -> Read<String> {
-    let head: Value = serde_json::from_slice(input).map_err(|_| TextNotSignable)?;
-    if head.get("kind").and_then(Value::as_str) == Some("fleet-signature/v1") {
-        let ([record], Some(payload)) = (statements, payload) else {
-            return Err(TextNotSignable);
-        };
-        return permission_record(known, input, record, payload);
+fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextNotSignable> {
+    let (input, statements) = (text.input.as_slice(), text.statements.as_slice());
+    let head: Value = serde_json::from_slice(input).map_err(|_| Unreadable)?;
+    match head.get("kind").and_then(Value::as_str) {
+        Some("fleet-signature/v1") => {
+            need(statements.len() == 1 && text.envelope.is_none())?;
+            return permission_card(known, text, |records| {
+                let signer = Signer::Device {
+                    fingerprint: known.fingerprint.to_owned(),
+                };
+                Some(signing_input(&records.first()?.record, &signer))
+            });
+        }
+        Some("signature-list/v1") => {
+            return permission_card(known, text, |_| {
+                let parts = text.envelope.iter().map(|card| &card.envelope);
+                let digests = statements.iter().chain(parts);
+                list_signing_input(
+                    digests.map(|part| sha256_hex_of_bytes(part)).collect(),
+                    known.fingerprint,
+                )
+            });
+        }
+        _ => {}
     }
-    need(payload.is_none())?;
+    need(text.payloads.is_none() && text.envelope.is_none())?;
     let one = || match statements {
         [statement] => Ok(statement.as_slice()),
-        _ => Err(TextNotSignable),
+        _ => Err(Unreadable),
     };
     // Each branch hands the tag it matched to the reader that also verifies this envelope.
-    match head.get("v").and_then(Value::as_str) {
-        Some("ck-secret-use-envelope/v1") => secret_envelope(known, input, statements),
+    let question = match head.get("v").and_then(Value::as_str) {
+        Some("ck-secret-use-envelope/v1") => {
+            let card = secret_envelope(known, input, statements)?;
+            compose(with_number(card.first, card.count, "requests"))
+        }
         Some("ck-manifest-binding-envelope/v1") => manifest_envelope(known, input, one()?),
         Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
         Some("ck-broker-action-envelope/v1") => broker_envelope(known, input, one()?),
         Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
-        _ => Err(TextNotSignable),
+        _ => Err(Unreadable),
+    };
+    Ok(question?)
+}
+
+/// The text of one signature over several signed things: the canonical JSON of their sorted
+/// digests. `None` unless there are 2 to [`MAX_CARD_DIGESTS`] different ones.
+///
+/// Making this text is the job of the `cortexkit-fleet-records` library, whose 0.3.0 has a
+/// function for it. The pinned release doesn't, so it stands here until the pin moves.
+fn list_signing_input(mut digests: Vec<String>, fingerprint: &str) -> Option<Vec<u8>> {
+    digests.sort_unstable();
+    if !(2..=MAX_CARD_DIGESTS).contains(&digests.len())
+        || digests.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return None;
     }
+    let mut text = json!({
+        "digests": digests,
+        "kind": "signature-list/v1",
+        "signer": {"fingerprint": fingerprint, "key": "device"},
+    });
+    text.sort_all_objects();
+    serde_json::to_vec(&text).ok()
 }
 
 /// The other computers refuse a text issued later than their clock. Signing one would store
@@ -269,9 +349,7 @@ fn compose(parts: Vec<Part>) -> Read<String> {
     for (index, part) in parts.iter().enumerate() {
         let (text, before_others) = match part {
             Words(text) => {
-                left = left
-                    .checked_sub(text.chars().count())
-                    .ok_or(TextNotSignable)?;
+                left = left.checked_sub(text.chars().count()).ok_or(Unreadable)?;
                 continue;
             }
             Detail(text) => {
@@ -286,7 +364,7 @@ fn compose(parts: Vec<Part>) -> Read<String> {
         first[index] = lengths[index].min(before_others);
     }
     let kept_for_detail = detail_length.min(MIN_DETAIL);
-    let mut budget = left.checked_sub(kept_for_detail).ok_or(TextNotSignable)?;
+    let mut budget = left.checked_sub(kept_for_detail).ok_or(Unreadable)?;
     let mut allowed = hand_out(&mut budget, first.into_iter());
     let missing = lengths
         .iter()
@@ -331,16 +409,27 @@ fn cut_name(text: &str, allowed: usize) -> String {
 }
 
 /// A question about several things names the first one and the number.
-fn with_number(mut first: Vec<Part>, count: usize, noun: &str) -> Vec<Part> {
-    if count > 1 {
-        first.push(words(format!(
-            ", and {} more. {count} {noun}, listed in Alfonso.",
-            count - 1
-        )));
-    } else {
-        first.push(words("."));
+fn with_number(first: Vec<Part>, count: usize, noun: &str) -> Vec<Part> {
+    named(first, 1, count, noun)
+}
+
+/// End a question that names the first `shown` of `count` things.
+fn named(mut parts: Vec<Part>, shown: usize, count: usize, noun: &str) -> Vec<Part> {
+    if count > shown {
+        parts.push(words(format!(", and {} more", count - shown)));
     }
-    first
+    parts.push(words("."));
+    if count > 1 {
+        parts.push(words(format!(" {count} {noun}, listed in Alfonso.")));
+    }
+    parts
+}
+
+fn fits_whole(parts: &[Part]) -> bool {
+    let length = |part: &Part| match part {
+        Words(text) | Name(text) | Destination(text) | Detail(text) => text.chars().count(),
+    };
+    parts.iter().map(length).sum::<usize>() <= MAX_OPERATOR_SUMMARY_SCALARS
 }
 
 fn duration_words(duration: &str) -> Read<&'static str> {
@@ -349,7 +438,7 @@ fn duration_words(duration: &str) -> Read<&'static str> {
         "hour" => " for an hour",
         "session" => " for a day",
         "permanent" => " until you remove it",
-        _ => return Err(TextNotSignable),
+        _ => return Err(Unreadable),
     })
 }
 
@@ -357,7 +446,7 @@ fn until(known: &Known<'_>, expires_at_ms: Option<i64>) -> Read<String> {
     let Some(at) = expires_at_ms else {
         return Ok(" until you remove it".into());
     };
-    let at = (known.local_time)(at).ok_or(TextNotSignable)?;
+    let at = (known.local_time)(at).ok_or(Unreadable)?;
     Ok(format!(" until {}", at.format("%-d %b %Y, %H:%M")))
 }
 
@@ -380,22 +469,102 @@ fn place(known: &Known<'_>, member: &str) -> Vec<Part> {
 
 // ---- permission records --------------------------------------------------------------
 
-fn permission_record(
+struct PermissionRecord {
+    record: Record,
+    computers: Vec<String>,
+    payload: GrantPayload,
+}
+
+/// A card's permission records, and its envelope if it has one. `signed_text` makes the only
+/// text that may be signed for them.
+fn permission_card(
     known: &Known<'_>,
-    input: &[u8],
-    record: &[u8],
-    payload: &[u8],
-) -> Read<String> {
-    let record = Record::decode(record).map_err(|_| TextNotSignable)?;
-    let signer = Signer::Device {
-        fingerprint: known.fingerprint.to_owned(),
+    text: &ApprovalText,
+    signed_text: impl FnOnce(&[PermissionRecord]) -> Option<Vec<u8>>,
+) -> Result<String, TextNotSignable> {
+    let payloads = text.payloads.as_deref().unwrap_or_default();
+    need(!payloads.is_empty() && payloads.len() == text.statements.len())?;
+    let mut seen = HashSet::new();
+    let mut records = Vec::new();
+    for (index, (record, payload)) in text.statements.iter().zip(payloads).enumerate() {
+        let read = need(seen.insert(record))
+            .and_then(|()| permission_record(known, record, payload))
+            .map_err(|fault| fault.at(FaultyPart::Record(index)))?;
+        records.push(read);
+    }
+    let envelope = text
+        .envelope
+        .as_ref()
+        .map(|card| {
+            let read = secret_envelope(known, &card.envelope, &card.statements)?;
+            // A card that gives permissions doesn't also delete.
+            need(!read.delete)?;
+            Ok(read)
+        })
+        .transpose()
+        .map_err(|fault: Unreadable| fault.at(FaultyPart::Envelope))?;
+    need(signed_text(&records).is_some_and(|expected| expected == text.input))?;
+
+    let rows: Vec<_> = records
+        .iter()
+        .flat_map(|record| record.payload.rows().iter().map(move |row| (record, row)))
+        .collect();
+    let (first_record, first_row) = *rows.first().ok_or(Unreadable)?;
+    let first = || permission(known, first_record, first_row);
+    if text.statements.len() == 1 && envelope.is_none() {
+        let mut parts = with_number(first()?, rows.len(), "permissions");
+        if rows.len() == 1 && first_row.subject().kind != SubjectKind::Secret {
+            let labels: Vec<_> = first_row
+                .groups()
+                .iter()
+                .map(|group| group.label.as_str())
+                .chain(
+                    first_row
+                        .actions()
+                        .iter()
+                        .map(|action| action.label.as_str()),
+                )
+                .collect();
+            parts.push(words(" Allowed: "));
+            parts.push(Detail(labels.join(", ")));
+        }
+        return Ok(compose(parts)?);
+    }
+
+    let count = rows.len() + envelope.as_ref().map_or(0, |envelope| envelope.count);
+    let second = match (rows.get(1), envelope) {
+        (Some((record, row)), _) => permission(known, record, row)?,
+        (None, Some(envelope)) => envelope.first,
+        (None, None) => return Err(Unreadable.into()),
     };
-    need(signing_input(&record, &signer) == input)?;
-    let Record::Grant(grant) = record else {
-        return Err(TextNotSignable);
+    let mut both = first()?;
+    both.push(words(if count == 2 { ", and " } else { ", " }));
+    both.extend(continued(second));
+    let both = named(both, 2, count, "permissions");
+    Ok(compose(if fits_whole(&both) {
+        both
+    } else {
+        with_number(first()?, count, "permissions")
+    })?)
+}
+
+/// The same request inside a sentence that has already begun.
+fn continued(mut parts: Vec<Part>) -> Vec<Part> {
+    if let Some(Words(text)) = parts.first_mut() {
+        if let Some(first) = text.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
+    }
+    parts
+}
+
+fn permission_record(known: &Known<'_>, record: &[u8], payload: &[u8]) -> Read<PermissionRecord> {
+    let record = Record::decode(record).map_err(|_| Unreadable)?;
+    let Record::Grant(grant) = &record else {
+        return Err(Unreadable);
     };
     let Computers::Listed(computers) = &grant.computers else {
-        return Err(TextNotSignable);
+        return Err(Unreadable);
     };
     not_from_the_future(known, grant.issued_at_ms)?;
     let payload = GrantPayload::decode(
@@ -407,23 +576,29 @@ fn permission_record(
             issued_at_ms: grant.issued_at_ms as i64,
         },
     )
-    .map_err(|_| TextNotSignable)?;
+    .map_err(|_| Unreadable)?;
     need(payload.issuer() == grant.issuer)?;
-    let rows = payload.rows();
-    let first = rows.first().ok_or(TextNotSignable)?;
     if payload.issuer() == crate::contract::MODULE_ID {
-        need(rows.iter().all(github_labels_are_true))?;
+        need(payload.rows().iter().all(github_labels_are_true))?;
     }
-    let single = rows.len() == 1;
+    Ok(PermissionRecord {
+        computers: computers.clone(),
+        payload,
+        record,
+    })
+}
 
-    let holder = holder_parts(known, first.holder());
-    let subject = subject_parts(known, first.subject())?;
-    let mut parts = match payload.decision() {
+/// What one row of a record allows, where and for how long, without the end of the sentence.
+fn permission(known: &Known<'_>, record: &PermissionRecord, row: &Row) -> Read<Vec<Part>> {
+    let holder = holder_parts(known, row.holder());
+    let subject = subject_parts(known, row.subject())?;
+    let decision = record.payload.decision();
+    let mut parts = match decision {
         Decision::Use => vec![words("Allow ")],
         Decision::Install | Decision::InstallAndUse => vec![words("Install ")],
         Decision::KeepExisting => vec![words("Let ")],
     };
-    match payload.decision() {
+    match decision {
         Decision::Use => {
             parts.extend(holder);
             parts.push(words(" to use "));
@@ -446,8 +621,8 @@ fn permission_record(
             parts.push(words(" to use it"));
         }
     }
-    parts.extend(first.resource().into_iter().flat_map(resource_parts));
-    match computers.as_slice() {
+    parts.extend(row.resource().into_iter().flat_map(resource_parts));
+    match record.computers.as_slice() {
         [own] if own == known.machine => {}
         [other] => {
             parts.push(words(" on the computer "));
@@ -455,19 +630,8 @@ fn permission_record(
         }
         all => parts.push(words(format!(" on {} computers", all.len()))),
     }
-    parts.push(words(until(known, payload.expires_at_ms())?));
-    let mut parts = with_number(parts, rows.len(), "permissions");
-    if single && first.subject().kind != SubjectKind::Secret {
-        let labels: Vec<_> = first
-            .groups()
-            .iter()
-            .map(|group| group.label.as_str())
-            .chain(first.actions().iter().map(|action| action.label.as_str()))
-            .collect();
-        parts.push(words(" Allowed: "));
-        parts.push(Detail(labels.join(", ")));
-    }
-    compose(parts)
+    parts.push(words(until(known, record.payload.expires_at_ms())?));
+    Ok(parts)
 }
 
 /// This vault enforces its own GitHub permissions by digest. A label that says something
@@ -545,10 +709,10 @@ fn destination_parts(destination: &SecretDestination) -> Read<Vec<Part>> {
         let users: Option<Vec<_>> = destination.r#use["targets"]
             .as_array()
             .and_then(|targets| targets.iter().map(|t| t["user"].as_str()).collect());
-        let users = users.ok_or(TextNotSignable)?;
+        let users = users.ok_or(Unreadable)?;
         return Ok(vec![words(" with sudo as "), name(users.join(", "))]);
     }
-    let scope = scope_from_use(kind, &destination.r#use).ok_or(TextNotSignable)?;
+    let scope = scope_from_use(kind, &destination.r#use).ok_or(Unreadable)?;
     Ok(vec![words(" for "), Destination(targets(&scope))])
 }
 
@@ -582,9 +746,17 @@ struct SecretStatement {
     place: Vec<Part>,
 }
 
-fn secret_envelope(known: &Known<'_>, input: &[u8], statements: &[Vec<u8>]) -> Read<String> {
+/// What a `ck-secret-use-envelope/v1` answers.
+struct SecretCard {
+    /// The first item, without the end of the sentence.
+    first: Vec<Part>,
+    count: usize,
+    delete: bool,
+}
+
+fn secret_envelope(known: &Known<'_>, input: &[u8], statements: &[Vec<u8>]) -> Read<SecretCard> {
     let envelope =
-        ApprovalEnvelope::parse_canonical(input, known.fingerprint).map_err(|_| TextNotSignable)?;
+        ApprovalEnvelope::parse_canonical(input, known.fingerprint).map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(statements.len() == envelope.items.len())?;
     let delete = envelope.decision == "delete";
@@ -610,37 +782,41 @@ fn secret_envelope(known: &Known<'_>, input: &[u8], statements: &[Vec<u8>]) -> R
         need(ends == Some(envelope.grant_expires_at_ms))?;
         first.get_or_insert(statement);
     }
-    let first = first.ok_or(TextNotSignable)?;
+    let first = first.ok_or(Unreadable)?;
     let mut parts = first.asks;
     // An automation's approval ends with its version, which its name already says.
     if !delete && envelope.duration != "version" {
         parts.push(words(duration_words(&envelope.duration)?));
     }
     parts.extend(first.place);
-    compose(with_number(parts, statements.len(), "requests"))
+    Ok(SecretCard {
+        first: parts,
+        count: statements.len(),
+        delete,
+    })
 }
 
 fn secret_statement(known: &Known<'_>, bytes: &[u8]) -> Read<SecretStatement> {
-    let statement: Value = serde_json::from_slice(bytes).map_err(|_| TextNotSignable)?;
-    let (rebuilt, asks) = rebuild_secret_statement(known, &statement).ok_or(TextNotSignable)?;
+    let statement: Value = serde_json::from_slice(bytes).map_err(|_| Unreadable)?;
+    let (rebuilt, asks) = rebuild_secret_statement(known, &statement).ok_or(Unreadable)?;
     // Also refuses duplicate members, which the parser would drop.
     need(rebuilt == bytes)?;
-    let text = |key: &str| statement[key].as_str().ok_or(TextNotSignable);
+    let text = |key: &str| statement[key].as_str().ok_or(Unreadable);
     let (request_id, member) = (text("request_id")?, text("member_id")?);
     let expires_at_ms = statement["request_expires_at_ms"]
         .as_i64()
         .filter(|at| (0..=MAX_SECRET_JSON_INTEGER as i64).contains(at))
-        .ok_or(TextNotSignable)?;
+        .ok_or(Unreadable)?;
     need(valid_ulid(request_id) && valid_member_id(member))?;
     let mut place = place(known, member);
     if let Some(asker) = statement.get("asking_member_id") {
-        let asker = asker.as_str().ok_or(TextNotSignable)?;
+        let asker = asker.as_str().ok_or(Unreadable)?;
         need(valid_member_id(asker))?;
         place.push(words(", asked from the computer "));
         place.push(name(short_computer(asker).to_owned()));
     }
     let durations = match statement.get("durations") {
-        Some(list) => serde_json::from_value(list.clone()).map_err(|_| TextNotSignable)?,
+        Some(list) => serde_json::from_value(list.clone()).map_err(|_| Unreadable)?,
         None => Vec::new(),
     };
     Ok(SecretStatement {
@@ -1012,11 +1188,11 @@ fn asker_parts(known: &Known<'_>, call: &SecretUse) -> Option<Vec<Part>> {
 
 fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope = ManifestBindingEnvelope::parse_canonical(input, known.fingerprint)
-        .map_err(|_| TextNotSignable)?;
+        .map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
     let read: ManifestBindingStatement =
-        serde_json::from_slice(statement).map_err(|_| TextNotSignable)?;
+        serde_json::from_slice(statement).map_err(|_| Unreadable)?;
     need(
         read.v == MANIFEST_BINDING_STATEMENT_V1
             && read.proposal_id == envelope.proposal_id
@@ -1042,19 +1218,19 @@ fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<
 
 fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope =
-        parse_desktop_access_envelope(input, known.fingerprint).map_err(|_| TextNotSignable)?;
+        parse_desktop_access_envelope(input, known.fingerprint).map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
-    let read = AccessStatement::decode(statement).ok_or(TextNotSignable)?;
+    let read = AccessStatement::decode(statement).ok_or(Unreadable)?;
     need(read.request_id == envelope.request_id)?;
     let mut parts = match &read.final_name {
         Some(plugin) => vec![words("Connect the plugin "), name(plugin)],
         None => {
-            let (kind, id) = read.principal.split_once(':').ok_or(TextNotSignable)?;
+            let (kind, id) = read.principal.split_once(':').ok_or(Unreadable)?;
             let kind = match kind {
                 "enrolled" => "the plugin ",
                 "reserved" => "the CortexKit module ",
-                _ => return Err(TextNotSignable),
+                _ => return Err(Unreadable),
             };
             vec![words(format!("Give {kind}")), name(id)]
         }
@@ -1082,10 +1258,10 @@ fn broker_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
         BROKER_ACTION_ENVELOPE_VERSION,
         valid_ulid,
     )
-    .map_err(|_| TextNotSignable)?;
+    .map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     let checked =
-        check_statement(&BASE64_URL_SAFE_NO_PAD.encode(statement)).map_err(|_| TextNotSignable)?;
+        check_statement(&BASE64_URL_SAFE_NO_PAD.encode(statement)).map_err(|_| Unreadable)?;
     need(checked.sha256() == envelope.statement_sha256)?;
     let read = checked.statement();
     need(read.request_id == envelope.request_id)?;
@@ -1127,11 +1303,11 @@ fn field_text(value: &FieldValue) -> String {
 
 fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope = passkey_phone::Envelope::read_unverified(input, known.fingerprint)
-        .map_err(|_| TextNotSignable)?;
+        .map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
     let read = passkey_phone::Statement::decode(&BASE64_URL_SAFE_NO_PAD.encode(statement))
-        .map_err(|_| TextNotSignable)?;
+        .map_err(|_| Unreadable)?;
     need(read.request_id == envelope.request_id)?;
     let mut parts = vec![
         words("Make a recovery file that your passkey opens, for the recovery key "),
@@ -1213,7 +1389,7 @@ mod tests {
         let question = two_names(16).unwrap();
         assert_eq!(question.chars().count(), 200);
         assert!(question.starts_with("aaaa…") && question.ends_with("…bbbb"));
-        assert_eq!(two_names(15), Err(TextNotSignable));
+        assert_eq!(two_names(15), Err(Unreadable));
     }
 
     #[test]

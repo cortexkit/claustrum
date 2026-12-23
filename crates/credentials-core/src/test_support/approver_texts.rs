@@ -31,12 +31,7 @@ pub const AGENT: &str = "agent_4444444444444444";
 const INCARNATION: &str = "00000000000000000000000000000149";
 const EXPIRY: i64 = NOW + 600_000;
 
-#[derive(Clone)]
-pub struct ApproverText {
-    pub input: Vec<u8>,
-    pub statements: Vec<Vec<u8>>,
-    pub payload: Option<Vec<u8>>,
-}
+pub use crate::store::approver_key::{ApprovalText as ApproverText, CardEnvelope};
 
 /// This computer's clock in the fixtures: one hour ahead of UTC.
 pub fn local_time(at_ms: i64) -> Option<chrono::NaiveDateTime> {
@@ -69,8 +64,86 @@ pub fn permission_at(fingerprint: &str, input: GrantInput, issued_at_ms: u64) ->
             },
         ),
         statements: vec![record.canonical_bytes().unwrap()],
-        payload: Some(payload),
+        payloads: Some(vec![payload]),
+        envelope: None,
     }
+}
+
+/// One card with several records, and the envelope for its connections if it has one.
+pub fn card(
+    fingerprint: &str,
+    grants: Vec<GrantInput>,
+    envelope: Option<ApproverText>,
+) -> ApproverText {
+    let mut card = ApproverText {
+        payloads: Some(Vec::new()),
+        envelope: envelope.map(|text| CardEnvelope {
+            envelope: text.input,
+            statements: text.statements,
+        }),
+        ..ApproverText::default()
+    };
+    for (index, mut input) in grants.into_iter().enumerate() {
+        input.grant_id = format!("{:032x}", index + 1);
+        let mut one = permission(fingerprint, input);
+        card.statements.append(&mut one.statements);
+        let payloads = card.payloads.as_mut().unwrap();
+        payloads.append(&mut one.payloads.unwrap());
+    }
+    relist(fingerprint, &mut card);
+    card
+}
+
+/// Make the text for the parts that `card` has now.
+pub fn relist(fingerprint: &str, card: &mut ApproverText) {
+    let envelope = card.envelope.iter().map(|part| &part.envelope);
+    let parts = card.statements.iter().chain(envelope);
+    let mut digests: Vec<_> = parts.map(|part| sha256_hex(part)).collect();
+    digests.sort();
+    card.input = list_text(fingerprint, &digests);
+}
+
+/// Written out, so that a change in how the vault makes this text shows up as a difference.
+pub fn list_text(fingerprint: &str, digests: &[String]) -> Vec<u8> {
+    format!(
+        r#"{{"digests":["{}"],"kind":"signature-list/v1","signer":{{"fingerprint":"{fingerprint}","key":"device"}}}}"#,
+        digests.join(r#"",""#)
+    )
+    .into_bytes()
+}
+
+/// One permission for a Fonso and five for automations.
+pub fn six_grants() -> Vec<GrantInput> {
+    let agent = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: Some(false),
+    };
+    let mut grants = vec![grant_of(vec![secret_row(agent, "api.hetzner.cloud")])];
+    grants.extend(automation_grants(5));
+    grants
+}
+
+pub fn automation_grants(count: usize) -> Vec<GrantInput> {
+    (1..=count)
+        .map(|n| {
+            let mut holder = flow_holder();
+            if let Holder::Flow { flow_id, .. } = &mut holder {
+                *flow_id = format!("report-{n}");
+            }
+            grant_of(vec![secret_row(holder, "api.hetzner.cloud")])
+        })
+        .collect()
+}
+
+/// An automation's card with three keys and one connection.
+pub fn keys_and_connection(fingerprint: &str) -> ApproverText {
+    let connection = secret_envelope(
+        fingerprint,
+        vec![flow_entry_statement(1, true, true)],
+        "allow",
+        "version",
+    );
+    card(fingerprint, automation_grants(3), Some(connection))
 }
 
 /// The delivery of a signed permission record, and the key the vault holds it under.
@@ -86,7 +159,13 @@ pub fn container(text: &ApproverText, fingerprint: &str, signature: &[u8]) -> (R
     let signer = Signer::Device {
         fingerprint: fingerprint.into(),
     };
-    let bytes = encode_container(&record, &signer, signature, text.payload.as_deref()).unwrap();
+    let bytes = {
+        let payload = text
+            .payloads
+            .as_ref()
+            .map(|payloads| payloads[0].as_slice());
+        encode_container(&record, &signer, signature, payload).unwrap()
+    };
     (key, bytes)
 }
 
@@ -355,7 +434,8 @@ pub fn secret_envelope(
             "device_fingerprint":fingerprint, "issued_at_ms":NOW,
         })),
         statements,
-        payload: None,
+        payloads: None,
+        envelope: None,
     }
 }
 
@@ -373,7 +453,8 @@ pub fn envelope(fingerprint: &str, tag: &str, id_member: &str, statement: Vec<u8
     ApproverText {
         input: jcs(&envelope),
         statements: vec![statement],
-        payload: None,
+        payloads: None,
+        envelope: None,
     }
 }
 
@@ -613,6 +694,8 @@ pub fn every_kind(fingerprint: &str) -> Vec<(&'static str, ApproverText)> {
             access(fingerprint, &added_access_statement()),
         ),
         ("one-time-action", broker(fingerprint, &broker_statement())),
+        ("card-six-records", card(fingerprint, six_grants(), None)),
+        ("card-keys-and-connection", keys_and_connection(fingerprint)),
         (
             "recovery-passkey",
             passkey(fingerprint, MEMBER, "0123456789abcdef"),

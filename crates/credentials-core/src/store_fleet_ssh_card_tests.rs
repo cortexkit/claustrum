@@ -573,7 +573,7 @@ fn a_once_answer_signs_one_ssh_request_and_the_next_needs_a_new_card() {
 #[test]
 fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
     use crate::store::{
-        approver_key::{NewApproverKey, Reader},
+        approver_key::{ApprovalText, NewApproverKey, Reader},
         fleet_records::{DesktopKeyChange, LocalDeviceObservation},
     };
     let (_root, store) = setup("fleet-ssh-vault-key", SSH_MACHINE);
@@ -619,9 +619,11 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
                 local_time: &crate::test_support::approver_texts::local_time,
                 fonso_name: &|_| None,
             },
-            answer.clone(),
-            &[statement],
-            None,
+            &ApprovalText {
+                input: answer.clone(),
+                statements: vec![statement],
+                ..ApprovalText::default()
+            },
         )
         .unwrap()
         .unwrap();

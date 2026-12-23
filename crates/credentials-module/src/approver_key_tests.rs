@@ -154,7 +154,9 @@ impl OperatorConfirmation for Service {
             let (open, withdrawn) = oneshot::channel();
             _open = Some(open);
             held.send(Held { answer, withdrawn }).unwrap();
-            let _ = wait.await;
+            if wait.await.is_err() {
+                return Err(ConfirmFailure::Unavailable("provider_error"));
+            }
         }
         let reply = self.reply.lock().unwrap().clone();
         if reply.get("code").is_some() {
@@ -427,18 +429,34 @@ impl Rig {
 }
 
 fn params(text: &ApproverText) -> Value {
+    let encode = |parts: &[Vec<u8>]| -> Vec<String> {
+        parts
+            .iter()
+            .map(|part| URL_SAFE_NO_PAD.encode(part))
+            .collect()
+    };
     let mut params = json!({
         "input_b64url": URL_SAFE_NO_PAD.encode(&text.input),
-        "statements_b64url": text
-            .statements
-            .iter()
-            .map(|statement| URL_SAFE_NO_PAD.encode(statement))
-            .collect::<Vec<_>>(),
+        "statements_b64url": encode(&text.statements),
     });
-    if let Some(payload) = &text.payload {
-        params["payload_b64url"] = json!(URL_SAFE_NO_PAD.encode(payload));
+    if let Some(payloads) = &text.payloads {
+        params["payloads_b64url"] = json!(encode(payloads));
+    }
+    if let Some(card) = &text.envelope {
+        params["envelope"] = json!({
+            "envelope_b64url": URL_SAFE_NO_PAD.encode(&card.envelope),
+            "statements_b64url": encode(&card.statements),
+        });
     }
     params
+}
+
+fn not_signable(detail: Value) -> Value {
+    let mut refused = error("text_not_signable", "permanent");
+    if !detail.is_null() {
+        refused["error"]["detail"] = detail;
+    }
+    refused
 }
 
 fn error(code: &str, class: &str) -> Value {
@@ -495,6 +513,11 @@ async fn approver_parameters_are_closed() {
         .unwrap()
         .remove("statements_b64url");
     let one = good["statements_b64url"][0].clone();
+    let with_envelope = |records: usize| {
+        let mut params = with("statements_b64url", json!(vec![one.clone(); records]));
+        params["envelope"] = json!({"envelope_b64url":"AA", "statements_b64url":vec!["AA"; 16]});
+        params
+    };
     for (method, params) in [
         (STATUS, json!({"extra":true})),
         (CREATE, json!({"extra":true})),
@@ -504,24 +527,47 @@ async fn approver_parameters_are_closed() {
         (SIGN, json!([])),
         (SIGN, without_statements),
         (SIGN, with("extra", json!(true))),
-        (SIGN, with("payload_b64url", Value::Null)),
+        (SIGN, with("payloads_b64url", Value::Null)),
+        (SIGN, with("payloads_b64url", json!(["not base64!"]))),
+        (
+            SIGN,
+            with("payload_b64url", good["payloads_b64url"][0].clone()),
+        ),
+        (SIGN, with("envelope", Value::Null)),
+        (SIGN, with("envelope", json!({"envelope_b64url":"AA"}))),
+        (
+            SIGN,
+            with(
+                "envelope",
+                json!({"envelope_b64url":"AA", "statements_b64url":[]}),
+            ),
+        ),
+        (
+            SIGN,
+            with(
+                "envelope",
+                json!({"envelope_b64url":"AA", "statements_b64url":vec!["AA"; 17]}),
+            ),
+        ),
+        (SIGN, with_envelope(32)),
         (SIGN, with("input_b64url", json!("not base64!"))),
         (SIGN, with("statements_b64url", json!([]))),
         (
             SIGN,
-            with("statements_b64url", json!(vec![one.clone(); 17])),
+            with("statements_b64url", json!(vec![one.clone(); 33])),
         ),
     ] {
         let (kind, body) = rig.call_on(DESKTOP, method, params.clone()).await;
         assert_eq!(kind, FrameType::Error, "{method} {params}");
         assert_eq!(body["code"], "invalid_params");
     }
-    // Sixteen are read, and refused for not belonging to this text.
-    assert_eq!(
-        rig.call(SIGN, with("statements_b64url", json!(vec![one; 16])))
-            .await,
-        error("text_not_signable", "permanent")
-    );
+    // As many as a card can have are read, and refused for not belonging to this text.
+    for params in [
+        with("statements_b64url", json!(vec![&one; 32])),
+        with_envelope(31),
+    ] {
+        assert_eq!(rig.call(SIGN, params).await, not_signable(Value::Null));
+    }
     assert!(rig.asked().is_empty());
     assert!(rig.signatures().is_empty());
 }
@@ -793,13 +839,68 @@ async fn approver_cancel_or_a_closed_route_withdraws_the_question_unsigned() {
     }
 }
 
+/// A card is one question and one signature, over all its parts as they were asked about.
+#[tokio::test]
+async fn approver_signs_a_whole_card_after_one_question() {
+    let mut rig = Rig::new(123);
+    let public_key = rig.create().await;
+    let fp = fingerprint(&public_key);
+    let card = texts::card(&fp, texts::six_grants(), None);
+    // The question can't tell these two apart: only the last record differs.
+    let mut grants = texts::six_grants();
+    grants[5].expires_at_ms = Some(NOW + 86_400_000);
+    let changed = texts::card(&fp, grants, None);
+    assert_eq!(card.statements[..5], changed.statements[..5]);
+    assert_ne!(card.input, changed.input);
+
+    let mut questions = rig.hold();
+    rig.request(DESKTOP, 7, SIGN, &params(&card)).await;
+    let question = questions.recv().await.unwrap();
+    rig.request(DESKTOP, 8, SIGN, &params(&changed)).await;
+    let other_question = questions.recv().await.unwrap();
+    let asked = rig.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["summary"], asked[1]["summary"]);
+    question.answer.send(()).unwrap();
+    let (_, body) = rig.reply().await;
+    assert_eq!(body["result"].as_object().unwrap().len(), 1);
+    let signature = verified(&body["result"], &card.input, &public_key);
+    assert!(credentials_core::agent_secret::verify_approval_signature(
+        &changed.input,
+        &signature,
+        &public_key
+    )
+    .is_err());
+    assert_eq!(rig.signatures().len(), 1);
+    assert!(rig.asked().is_empty() && questions.try_recv().is_err());
+    // Nobody answers the other question, and the first answer doesn't count for it.
+    drop(other_question);
+    let (_, body) = rig.reply().await;
+    assert_eq!(
+        body["result"],
+        error("operator_presence_unavailable", "transient")
+    );
+
+    // A changed record under the text that was made for the others is refused unasked, and
+    // nothing of the card is signed.
+    let mut mixed = card.clone();
+    mixed.statements[5] = changed.statements[5].clone();
+    mixed.payloads = changed.payloads.clone();
+    assert_eq!(rig.sign(&mixed).await, not_signable(Value::Null));
+    let mut bad = card.clone();
+    bad.payloads.as_mut().unwrap()[3].push(b' ');
+    assert_eq!(rig.sign(&bad).await, not_signable(json!({"index": 3})));
+    assert!(rig.asked().is_empty());
+    assert_eq!(rig.signatures().len(), 1);
+}
+
 /// The answer and the end of the route arrive together.
 #[tokio::test]
 async fn approver_does_not_sign_for_a_route_that_ended_during_the_answer() {
     let mut rig = Rig::new(108);
     let text = texts::permission(&fingerprint(&rig.create().await), texts::one_bot());
     let mut questions = rig.hold();
-    let decoded = SignParams::parse(&params(&text)).unwrap();
+    let decoded = sign_params(&params(&text)).unwrap();
     let header = Frame::build_with_version(
         subc_protocol::PROTOCOL_VERSION,
         FrameType::Request,
@@ -830,19 +931,19 @@ async fn approver_refuses_texts_before_any_question() {
     );
     let fp = fingerprint(&rig.create().await);
     for (name, foreign) in texts::every_kind(&"cd".repeat(32)) {
-        assert_eq!(
-            rig.sign(&foreign).await,
-            error("text_not_signable", "permanent"),
-            "{name}"
-        );
+        let detail = match foreign.envelope {
+            Some(_) => json!({"part": "envelope"}),
+            None => Value::Null,
+        };
+        assert_eq!(rig.sign(&foreign).await, not_signable(detail), "{name}");
     }
     for (name, mut wrong) in texts::every_kind(&fp) {
         wrong.statements[0].push(b' ');
-        assert_eq!(
-            rig.sign(&wrong).await,
-            error("text_not_signable", "permanent"),
-            "{name}"
-        );
+        let detail = match wrong.payloads {
+            Some(_) => json!({"index": 0}),
+            None => Value::Null,
+        };
+        assert_eq!(rig.sign(&wrong).await, not_signable(detail), "{name}");
     }
     assert!(rig.asked().is_empty());
     assert!(rig.signatures().is_empty());

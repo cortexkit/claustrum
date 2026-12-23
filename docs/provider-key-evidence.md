@@ -1557,6 +1557,7 @@ lists the parameters this row uses:
 | --- | --- | --- |
 | `name` | "Pre-fills the token's display name." (≤ 40 characters) | `CortexKit` |
 | `description` | "Pre-fills the description for the token." (≤ 1024 chars) | `Read-only access for CortexKit` |
+| `expires_in` | "Integer between 1 and 366, or none." | `365` |
 | `<permission>` | "The permissions the token should have." | the four below |
 
 The page's "Repository permissions" table confirms each permission name and that it
@@ -1573,11 +1574,11 @@ supports `read`:
 `contents=read`, the page says: "Try the URL to create a token with `contents:read` and
 `metadata:read`".
 
-The address leaves two optional fields to GitHub's defaults. For `target_name`, the owner
-of the repositories: "If not provided, defaults to the current user's account." A person
-who wants an organization's repositories must change the resource owner on the form. For
-`expires_in`: "If not provided, the default is 30 days, or less if the target has a token
-lifetime policy set."
+The address leaves `target_name`, the owner of the repositories, to GitHub's default: "If not
+provided, defaults to the current user's account." A person who wants an organization's
+repositories must change the resource owner on the form. `expires_in` is set because of its
+default: "If not provided, the default is 30 days, or less if the target has a token
+lifetime policy set." After that, the connector would stop without a visible reason.
 
 ### Checks
 

@@ -1918,6 +1918,7 @@ mod tests {
                 ("pull_requests", "read"),
                 ("contents", "read"),
                 ("actions", "read"),
+                ("expires_in", "365"),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );

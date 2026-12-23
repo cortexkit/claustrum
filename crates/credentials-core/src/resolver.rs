@@ -11,6 +11,8 @@
 //! - [`CredentialManager`] (Windows): a per-user DPAPI-protected generic credential.
 //! - [`SecretService`] (Linux): the unlocked default collection on the session bus.
 //!   No backend requests an interactive unlock or executes a Secret Service prompt.
+//! - [`PasswordStore`] (Linux server without a desktop): the key sealed in a file beside
+//!   the vault's folder, under a password entered once after each restart.
 //! - [`OperatorPathStore`] (headless/server): an operator-provisioned key file that
 //!   MUST live OUTSIDE the vault data tree. Co-locating the key beside `store.db` is
 //!   forbidden — a single backup that captured both the ciphertext and its key would
@@ -49,9 +51,13 @@ use zeroize::Zeroizing;
 
 use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
+mod key_folder;
 mod native;
+mod password;
 mod source_record;
 pub use native::{CredentialManager, SecretService};
+pub(crate) use password::install_recovered;
+pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
 use source_record::StoreKeyState;
 pub use source_record::{
     key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,
@@ -72,6 +78,9 @@ pub enum KeySource {
     CredentialManager,
     /// Linux Secret Service, in an already-unlocked default collection.
     SecretService,
+    /// A file beside the vault's folder, sealed with a password that a person enters once
+    /// after each restart of the computer. Linux only.
+    Password,
     /// An explicitly selected operator key file (headless/server). Must live OUTSIDE
     /// the vault data tree (enforced at resolve/bootstrap time).
     OperatorPath {
@@ -97,6 +106,16 @@ pub enum MasterKeyError {
     /// The key store is present but locked / unavailable without interaction
     /// (keychain locked, pre-login). Maps to the wire `vault_locked`.
     VaultLocked,
+    /// The key is sealed with a password that nobody has entered since the computer
+    /// started. Only the `password` source has this state, and only a person ends it.
+    /// Maps to the wire `vault_locked`.
+    PasswordNeeded,
+    /// The entered password doesn't open the sealed master key. Nothing was changed.
+    WrongPassword,
+    /// A new password is shorter than [`MIN_PASSWORD_CHARS`].
+    PasswordTooShort,
+    /// The kernel's key memory refuses to keep or return the wrapping key.
+    KeyMemoryUnavailable(String),
     /// No key has been provisioned yet (first run): caller may [`bootstrap`].
     NotBootstrapped,
     /// The source was recorded, but the initial bootstrap did not leave a readable key
@@ -176,6 +195,7 @@ impl MasterKeyError {
         matches!(
             self,
             MasterKeyError::VaultLocked
+                | MasterKeyError::PasswordNeeded
                 | MasterKeyError::NativeStoreUnavailable { .. }
                 | MasterKeyError::KeyMismatch { .. }
                 | MasterKeyError::NoSlotMatchesDb { .. }
@@ -183,6 +203,10 @@ impl MasterKeyError {
         )
     }
 }
+
+/// What a person has to do when the vault waits for its password. The vault's health and
+/// the commands use the same words.
+pub const LOCKED_SENTENCE: &str = "Locked. Enter the vault's password with `ck auth unlock`.";
 
 impl std::fmt::Display for MasterKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -208,6 +232,19 @@ impl std::fmt::Display for MasterKeyError {
                  `security unlock-keychain ~/Library/Keychains/login.keychain-db` and \
                  retry; --key-path / CK_MASTER_KEY_PATH can select an operator key file \
                  for a new vault, but cannot redirect a recorded keychain vault",
+            ),
+            MasterKeyError::PasswordNeeded => f.write_str(LOCKED_SENTENCE),
+            MasterKeyError::WrongPassword => {
+                f.write_str("the password is wrong; nothing was changed")
+            }
+            MasterKeyError::PasswordTooShort => write!(
+                f,
+                "the password is too short; use at least {MIN_PASSWORD_CHARS} characters"
+            ),
+            MasterKeyError::KeyMemoryUnavailable(m) => write!(
+                f,
+                "the Linux kernel's key memory isn't available to this account ({m}); the \
+                 vault needs it to stay open with a password"
             ),
             MasterKeyError::NotBootstrapped => f.write_str(
                 "no master key has been provisioned; run `ck auth bootstrap` for a new vault, \
@@ -506,6 +543,7 @@ impl KeySource {
             KeySource::Keychain => Box::new(KeychainCli),
             KeySource::CredentialManager => Box::new(CredentialManager),
             KeySource::SecretService => Box::new(SecretService),
+            KeySource::Password => Box::new(PasswordStore::system()),
             KeySource::OperatorPath { path } => Box::new(OperatorPathStore { path: path.clone() }),
         }
     }
@@ -736,7 +774,7 @@ fn key_source_is_supported(source: &KeySource, platform: &str) -> bool {
     match source {
         KeySource::Keychain => platform == "macos",
         KeySource::CredentialManager => platform == "windows",
-        KeySource::SecretService => platform == "linux",
+        KeySource::SecretService | KeySource::Password => platform == "linux",
         KeySource::OperatorPath { .. } => true,
     }
 }
@@ -772,6 +810,8 @@ pub enum RecoveryCustodyError {
 pub struct RecoveryCustody {
     pub config: ResolverConfig,
     pub current_matches: bool,
+    /// The password store writes its key under this new password.
+    pub(crate) new_password: Option<NewPassword>,
 }
 
 /// Inspect the destination for an authenticated recovery. The caller must hold
@@ -795,13 +835,22 @@ pub fn preflight_recovery_custody(
     if !key_source_is_supported(&source, platform) {
         return Err(Unavailable);
     }
-    let current_matches = inspect_recovery_slots(source.backend().as_ref(), data_dir, key_id)?;
+    let current_matches = match inspect_recovery_slots(source.backend().as_ref(), data_dir, key_id)
+    {
+        // Without a store of the system's, a password store that already has this key and
+        // is open stays in use. Otherwise the caller asks a person for a new password.
+        Err(Unavailable) if platform == "linux" && key_path.is_none() => {
+            return password::matching_custody(data_dir, key_id).ok_or(Unavailable);
+        }
+        result => result?,
+    };
     Ok(RecoveryCustody {
         config: ResolverConfig {
             data_dir: data_dir.to_owned(),
             source,
         },
         current_matches,
+        new_password: None,
     })
 }
 
@@ -839,10 +888,12 @@ fn bootstrap_with_backend(
     ensure_vault_dir(&config.data_dir)?;
     let recorded = source_record::check_record(config)?;
     refuse_unsupported_bootstrap(&config.source, recorded, std::env::consts::OS)?;
-    if backend
-        .load_slot(&config.data_dir, KeySlot::Current)?
-        .is_some()
-    {
+    // A locked password store has a key in this slot too; only its password is missing.
+    let occupied = match backend.load_slot(&config.data_dir, KeySlot::Current) {
+        Err(MasterKeyError::PasswordNeeded) => true,
+        result => result?.is_some(),
+    };
+    if occupied {
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));

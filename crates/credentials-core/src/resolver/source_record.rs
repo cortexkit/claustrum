@@ -42,6 +42,7 @@ fn name(source: &KeySource) -> Result<String, MasterKeyError> {
         KeySource::Keychain => Ok("keychain".into()),
         KeySource::CredentialManager => Ok("credential-manager".into()),
         KeySource::SecretService => Ok("secret-service".into()),
+        KeySource::Password => Ok("password".into()),
         KeySource::OperatorPath { path } => {
             let path = normalize_file_path(path)?;
             let raw = path
@@ -84,6 +85,8 @@ pub fn parse_key_source_record(raw: &str) -> Result<KeySource, MasterKeyError> {
         KeySource::CredentialManager
     } else if backend == "secret-service" {
         KeySource::SecretService
+    } else if backend == "password" {
+        KeySource::Password
     } else if let Some(raw_path) = backend.strip_prefix("file:") {
         let path = PathBuf::from(raw_path);
         if !path.is_absolute() {
@@ -375,52 +378,57 @@ impl RecoveryCustody {
     /// The copied record is not a custody authority; it is read only to avoid rewriting it
     /// when it already names the selected backend.
     pub fn replace_source_record(&self) -> Result<(), MasterKeyError> {
-        let data_dir = &self.config.data_dir;
-        let requested = name(&self.config.source)?;
-        if read_key_source(data_dir)
-            .ok()
-            .flatten()
-            .and_then(|recorded| name(&recorded).ok())
-            .as_ref()
-            == Some(&requested)
-        {
-            return Ok(());
-        }
-
-        let mut nonce = [0u8; 16];
-        getrandom::getrandom(&mut nonce).map_err(|_| MasterKeyError::Csprng)?;
-        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-        let temp = data_dir.join(format!(".key-source.{suffix}.tmp"));
-        let dest = data_dir.join("key-source");
-        #[cfg(windows)]
-        let mut file = {
-            subc_os::windows_acl::verify_private_dir(data_dir).map_err(MasterKeyError::Io)?;
-            subc_os::windows_acl::create_private_file(&temp).map_err(MasterKeyError::Io)?
-        };
-        #[cfg(not(windows))]
-        let mut file = {
-            let mut options = std::fs::OpenOptions::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            options
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(MasterKeyError::Io)?
-        };
-
-        use std::io::Write;
-        let written = writeln!(file, "{VERSION}\n{requested}").and_then(|()| file.sync_all());
-        drop(file);
-        let published = written.and_then(|()| cortexkit_lease::durable_replace(&temp, &dest));
-        if published.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        published.map_err(MasterKeyError::Io)
+        replace_source(&self.config.data_dir, &self.config.source)
     }
+}
+
+/// Replace the record as a whole. The caller holds the writer lease and has read the key
+/// back from the store that the new record names.
+pub(super) fn replace_source(data_dir: &Path, source: &KeySource) -> Result<(), MasterKeyError> {
+    let requested = name(source)?;
+    if read_key_source(data_dir)
+        .ok()
+        .flatten()
+        .and_then(|recorded| name(&recorded).ok())
+        .as_ref()
+        == Some(&requested)
+    {
+        return Ok(());
+    }
+
+    let mut nonce = [0u8; 16];
+    getrandom::getrandom(&mut nonce).map_err(|_| MasterKeyError::Csprng)?;
+    let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let temp = data_dir.join(format!(".key-source.{suffix}.tmp"));
+    let dest = data_dir.join("key-source");
+    #[cfg(windows)]
+    let mut file = {
+        subc_os::windows_acl::verify_private_dir(data_dir).map_err(MasterKeyError::Io)?;
+        subc_os::windows_acl::create_private_file(&temp).map_err(MasterKeyError::Io)?
+    };
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(MasterKeyError::Io)?
+    };
+
+    use std::io::Write;
+    let written = writeln!(file, "{VERSION}\n{requested}").and_then(|()| file.sync_all());
+    drop(file);
+    let published = written.and_then(|()| cortexkit_lease::durable_replace(&temp, &dest));
+    if published.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    published.map_err(MasterKeyError::Io)
 }
 
 #[cfg(test)]

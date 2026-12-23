@@ -2446,15 +2446,17 @@ async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
     commit_secret_switch(&db);
     writes.send(()).unwrap();
     let started = tokio::time::Instant::now();
-    let ask = json!({"method":"callosum.fleet_resync","params":{}});
-    assert_eq!(received.recv().await.unwrap(), ask);
-    assert_eq!(
-        started.elapsed(),
-        Duration::ZERO,
-        "asked right after the switch"
-    );
-    assert_eq!(received.recv().await.unwrap(), ask);
-    assert_eq!(started.elapsed(), super::lifecycle::RESYNC_INTERVAL);
+    for waited in [Duration::ZERO, super::lifecycle::RESYNC_INTERVAL] {
+        // Bounded, so that a vault that never asks fails here instead of hanging the test.
+        let asked = tokio::time::timeout(quiet, received.recv())
+            .await
+            .expect("a switched vault asks for the notice it waits for");
+        assert_eq!(
+            asked.unwrap(),
+            json!({"method":"callosum.fleet_resync","params":{}})
+        );
+        assert_eq!(started.elapsed(), waited);
+    }
 
     assert!(store.record_fleet_caught_up(Some(FLEET), 6).unwrap());
     writes.send(()).unwrap();

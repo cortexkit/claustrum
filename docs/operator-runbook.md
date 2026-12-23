@@ -3268,9 +3268,9 @@ An older binary cannot open the migrated store; roll forward or restore the snap
 with the older binary, losing subsequent writes.
 
 On A, B's Callosum vault-sharing switch turns on when the two computers pair. The switch
-means **B may use A's vault**, not the reverse. A's daemon creates two pairing-bound grants for
-`fed-computer:<B>`: `remote_read` on category `llm-provider` and selector-free
-`secret_use`. Turning the switch off removes those grants; disappearance, re-pairing
+means **B may use A's vault**, not the reverse. A's daemon creates four pairing-bound grants for
+`fed-computer:<B>`: `remote_read` on the categories `llm-provider` and `connector`, and
+selector-free `secret_use` and `transfer_deliver`. Turning the switch off removes those grants; disappearance, re-pairing
 or changing to a non-computer class removes obsolete switch grants too. A live switch
 can change when the vault's declared operations change; the daemon follows either
 direction without requiring another operator action. A failed discovery or malformed
@@ -3315,8 +3315,9 @@ grant to `reserved:callosum` are prepared automatically, exactly as by transfer 
 This step never changes member mapping or a self member id you set, and it never replaces
 an existing transfer key. `ck auth secret phone-gate status` shows member mapping.
 
-For a static credential, B manually grants A `transfer_deliver` without a selector;
-the sharing switch never creates that grant. Every key transfer remains manual. A runs
+For a static credential, B's vault-sharing switch for A already lets A deliver a sealed key
+to B's queue. With the switch off, B grants A `transfer_deliver` without a selector. Sending
+and accepting a key remain manual. A runs
 `ck auth transfer send --id <id> --to <B>`. B inspects `ck auth transfer receive` and runs
 `ck auth transfer accept <transfer-id> --from <A>` or `reject <transfer-id> --from <A>`.
 Nothing becomes a credential on B before accept. A uses

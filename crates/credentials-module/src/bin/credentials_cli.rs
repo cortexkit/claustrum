@@ -945,7 +945,6 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--no-browser",
             "--device",
             "--json",
-            "--sign-in-anyway",
         ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],

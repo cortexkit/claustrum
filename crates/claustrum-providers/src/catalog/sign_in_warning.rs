@@ -25,7 +25,8 @@ pub struct SignInWarning {
 ///
 /// Off until the product decision to turn it on. `login.providers` carries the warnings
 /// either way, and each app keeps its own switch. Turning it on brings back the question,
-/// so document `--sign-in-anyway` again and enable the tests ignored for this switch.
+/// so let `ck auth login` accept `--sign-in-anyway`, put it on the help page and in the
+/// runbook, and enable the tests ignored for this switch.
 pub const PLAN_RULES_SHOWN: bool = false;
 
 const SIGN_IN_WARNINGS: &[(&str, SignInWarning)] = &[

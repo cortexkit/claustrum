@@ -356,7 +356,7 @@ mod remote_watch {
         assert_eq!(AuditOp::LoginSharingSet.as_str(), "login_sharing_set");
         assert_eq!(changes.len(), 2);
         assert_eq!(changes.last().unwrap().actor, "config:claustrum.jsonc");
-        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 3);
+        assert_eq!(audit_rows(&store, AuditOp::MemberGrantRevoke).len(), 4);
         assert_eq!(audit_rows(&store, AuditOp::RemoteRemove).len(), 1);
         let audits = store.read_audit(None).unwrap();
         let writes = store.subscribe_writes();
@@ -403,7 +403,7 @@ mod remote_watch {
             .unwrap();
         assert_eq!(
             store.reconcile_vault_sharing_audited(&members).unwrap(),
-            (3, 0)
+            (4, 0)
         );
     }
 
@@ -4341,9 +4341,9 @@ fn sharing_reconcile_noop_does_not_signal_or_change_audit_or_generation() {
     }];
     for (wanted, expected) in [
         (&[][..], (0, 0)),
-        (&members[..], (3, 0)),
+        (&members[..], (4, 0)),
         (&members[..], (0, 0)),
-        (&[][..], (0, 3)),
+        (&[][..], (0, 4)),
         (&[][..], (0, 0)),
     ] {
         let grants = store.list_member_grants().unwrap();
@@ -4393,6 +4393,10 @@ fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
             MemberGrantSelector::Category("llm-provider".into()),
         ),
         (MemberGrantOperation::SecretUse, MemberGrantSelector::None),
+        (
+            MemberGrantOperation::TransferDeliver,
+            MemberGrantSelector::None,
+        ),
     ] {
         store
             .create_member_grant_audited(HOME, operation, &selector, "operator-pair")
@@ -4439,7 +4443,7 @@ fn sharing_reconcile_single_grant_changes_still_commit_and_audit() {
         }
     }
     let remaining = store.list_member_grants().unwrap();
-    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining.len(), 3);
     assert!(remaining
         .iter()
         .all(|grant| grant.source == crate::federation::MemberGrantSource::Operator));

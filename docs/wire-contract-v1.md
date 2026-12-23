@@ -3036,7 +3036,7 @@ The switch on computer A for peer B means **B may use A's vault**. At daemon sta
 and on each `callosum.paired_devices_watch` full snapshot, A reconciles grants for
 `fed-computer:<B>` at B's current `pairing_id`. An enabled `vault` share on a
 `computer` creates `remote_read` on categories `llm-provider` and `connector` and
-selector-free `secret_use`, with source `sharing_switch`. Switch-off, disappearance,
+selector-free `secret_use` and `transfer_deliver`, with source `sharing_switch`. Switch-off, disappearance,
 a non-computer class or a changed pairing revokes obsolete switch grants. Callosum reports `enabled`
 only while at least one operation the operator approved for the switch is still in this
 vault's manifest, so a vault build that stops declaring all of them reads as off, and a
@@ -3056,7 +3056,8 @@ are from `paired-devices-vectors-v1.5`.
 When any vault switch is on, the daemon prepares a missing `kem:vault-transfer:1` and
 its exact announce `read` for `reserved:callosum` through the same path as
 `ck auth transfer init`. It does not change the member-mapping gate or self member id.
-`transfer_deliver` grants and every key transfer remain manual operator steps.
+`transfer_deliver` only lets B put a sealed key in A's queue. Sending a key and accepting
+it on the other computer remain manual operator steps.
 
 `ck auth member list` shows each row's source. `ck auth member revoke` refuses a
 switch row with `member_grant_sharing_switch` and directs the operator to

@@ -1879,6 +1879,13 @@ impl EncryptedStore {
                     MemberGrantSelector::Category("connector".into()),
                 ),
                 (MemberGrantOperation::SecretUse, MemberGrantSelector::None),
+                // Setup shares keys between two new computers through transfers. The
+                // permission only lets the other computer put one in this vault's queue;
+                // nothing is stored before the person accepts it here.
+                (
+                    MemberGrantOperation::TransferDeliver,
+                    MemberGrantSelector::None,
+                ),
             ] {
                 wanted.push(MemberGrant {
                     member_id: member.member_id.clone(),

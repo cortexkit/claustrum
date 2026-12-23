@@ -11471,11 +11471,11 @@ mod tests {
                     .store()
                     .reconcile_vault_sharing_audited(&wanted)
                     .unwrap(),
-                if enabled { (3, 0) } else { (0, 0) }
+                if enabled { (4, 0) } else { (0, 0) }
             );
             assert_eq!(
                 surface.store().list_member_grants().unwrap().len(),
-                if enabled { 3 } else { 0 }
+                if enabled { 4 } else { 0 }
             );
             drop((surface, admin, poll));
         }

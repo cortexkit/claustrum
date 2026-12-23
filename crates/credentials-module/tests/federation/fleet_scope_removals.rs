@@ -113,7 +113,7 @@ impl<'a> Observer<'a> {
     async fn deliver_and_mark(&self, grant_marker: bool, removed: &[usize]) {
         // The watch reconciles grants after trying removals, even on a removal
         // write failure. A grant change acknowledges the attempt on a live watch.
-        let expected = if grant_marker { 3 } else { 0 };
+        let expected = if grant_marker { 4 } else { 0 };
         assert_ne!(
             self.vault.store.list_member_grants().unwrap().len(),
             expected

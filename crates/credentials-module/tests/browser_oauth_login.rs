@@ -746,13 +746,7 @@ fn anthropic_cli_requests_one_year_on_both_redirects() {
         let server = fixture.exchange(false);
         let mut login = Login::start(fixture.command(
             "anthropic",
-            &[
-                "--approve-on",
-                location,
-                "--browser",
-                "show",
-                "--sign-in-anyway",
-            ],
+            &["--approve-on", location, "--browser", "show"],
         ));
         let url = login.authorize_url();
         let redirect = param(&url, "redirect_uri");
@@ -838,8 +832,6 @@ fn interactive_browser_choice_precedes_the_link_and_callback_wait() {
         let (status, output) = terminal_cli::run(
             command,
             &[
-                // The API key is preselected; one step down is the plan.
-                ("Sign in anyway", &b"\x1b[B\r"[..], false),
                 ("Just show it", show, false),
                 (paste_prompt, b"not a callback\r", true),
                 ("Could not parse the login callback", b"\x04", true),
@@ -964,7 +956,7 @@ fn a_new_plan_sign_in_starts_without_a_question() {
         let shown = [output.stdout, output.stderr].concat();
         let shown = String::from_utf8_lossy(&shown);
         assert!(!shown.contains("doesn't allow"), "{provider}: {shown}");
-        assert!(shown.contains("https://"), "{provider}: {shown}");
+        assert!(shown.contains("/authorize?"), "{provider}: {shown}");
     }
 }
 
@@ -1040,13 +1032,7 @@ fn login_wait_reports_a_child_refusal_before_the_url() {
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut login = Login::start(fixture.command_with_callback(
         "antigravity",
-        &[
-            "--approve-on",
-            "this",
-            "--browser",
-            "show",
-            "--sign-in-anyway",
-        ],
+        &["--approve-on", "this", "--browser", "show"],
         occupied.local_addr().unwrap(),
     ));
     login.authorize_url();
@@ -1059,13 +1045,7 @@ fn google_busy_callback_port_refuses_without_authorization_url() {
     let output = fixture
         .command_with_callback(
             "antigravity",
-            &[
-                "--approve-on",
-                "this",
-                "--browser",
-                "show",
-                "--sign-in-anyway",
-            ],
+            &["--approve-on", "this", "--browser", "show"],
             occupied.local_addr().unwrap(),
         )
         .output()
@@ -1127,13 +1107,7 @@ fn google_reuses_concurrent_paste_and_other_device_listener_policy() {
         // An exchange refusal proves the real Google driver reached the fake token
         // server without proceeding to its unrelated userinfo/project APIs.
         let server = fixture.exchange(false);
-        let flags = [
-            "--approve-on",
-            location,
-            "--browser",
-            "show",
-            "--sign-in-anyway",
-        ];
+        let flags = ["--approve-on", location, "--browser", "show"];
         let command = if location == "this" {
             fixture.command("antigravity", &flags)
         } else {

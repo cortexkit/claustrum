@@ -219,8 +219,8 @@ pub fn help_text() -> &'static str {
       \x20                                or with a wildcard\n\
       \x20 local-programs on|off|status   use secrets in programs on this computer,\n\
       \x20                                such as sudo\n\
-      \x20 basic-auth on|off|status       create secrets for HTTP Basic sign-in, with\n\
-      \x20                                --location authorization_basic:<user>\n\
+      \x20 basic-auth on|off|status       create secrets for HTTP Basic sign-in, at\n\
+      \x20                                the location authorization_basic:<user>\n\
       This one is off unless you turn it on. It is only for developing Alfonso.\n\
       \x20 dev-desktop-approvals on|off|status\n\
       \x20                                accept unsigned approvals from Alfonso\n\

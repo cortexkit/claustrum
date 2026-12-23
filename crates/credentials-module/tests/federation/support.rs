@@ -1468,12 +1468,15 @@ async fn serve_one(
                 // A vault on the registration channel presents its claim before it opens
                 // a route.
                 Some("claim.present") => {
-                    let reply = response_on_channel(
+                    let reply = Frame::build(
+                        FrameType::Response,
+                        Flags::new(false, Priority::Interactive, false),
                         0,
                         0,
                         frame.header.corr,
-                        serde_json::to_value(subc_control::ClaimPresentReply::new()).unwrap(),
-                    );
+                        serde_json::to_vec(&subc_control::ClaimPresentReply::new()).unwrap(),
+                    )
+                    .unwrap();
                     let _ = write_frame(&mut *writer.lock().await, &reply).await;
                 }
                 _ => {

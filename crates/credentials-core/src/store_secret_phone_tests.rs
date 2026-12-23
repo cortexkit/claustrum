@@ -1371,7 +1371,8 @@ fn local_program_deposit_off_and_identical_resend_write_nothing() {
             )
         })
         .unwrap();
-    assert_eq!(audits, 2);
+    // Off (stored for the first time), on, off. The repeated "off" and "on" wrote nothing.
+    assert_eq!(audits, 3);
 }
 
 #[test]

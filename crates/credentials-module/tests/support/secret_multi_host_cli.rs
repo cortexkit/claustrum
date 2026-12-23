@@ -619,6 +619,9 @@ fn secret_basic_auth_setting_and_put_work_offline_online_with_lease_free_status(
         stdout_ok(vault.run(&["secret", "basic-auth", "off"])),
         "basic-auth setting off\n"
     );
+    // The first "off" is stored, or the next daemon start would turn the switch on. A
+    // second one has nothing to change.
+    stdout_ok(vault.run(&["secret", "basic-auth", "off"]));
     let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
     assert_eq!(
         conn.query_row(
@@ -627,7 +630,7 @@ fn secret_basic_auth_setting_and_put_work_offline_online_with_lease_free_status(
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        0
+        1
     );
     assert_eq!(
         conn.query_row("SELECT count(*) FROM agent_secrets", [], |r| r

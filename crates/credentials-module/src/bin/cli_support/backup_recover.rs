@@ -337,10 +337,14 @@ pub(crate) mod flow {
         }
     }
 
-    /// The ending of a request that somebody had to confirm, or `None` for any other refusal.
-    /// Engram asks the CortexKit service itself and passes that answer on (`operator_*`); a
-    /// refusal of the vault that Engram talks to has the `approval_*` codes.
     fn approval_detail(code: &str, reason: Option<&str>) -> Option<String> {
+        approval_sentence(code, reason).map(|sentence| format!("Not recovered. {sentence}"))
+    }
+
+    /// How a request ended that somebody had to confirm, or `None` for any other refusal.
+    /// A module asks the CortexKit service itself and passes that answer on (`operator_*`); a
+    /// refusal of the vault that a module talks to has the `approval_*` codes.
+    pub(crate) fn approval_sentence(code: &str, reason: Option<&str>) -> Option<String> {
         let (declined, reason) = match code {
             "operator_declined" => (matches!(reason, None | Some("person" | "backoff")), reason),
             "operator_presence_unavailable" | "operator_confirm_failed" => (false, reason),
@@ -361,11 +365,11 @@ pub(crate) mod flow {
             }
         };
         Some(if declined {
-            "Not recovered. You declined Verify it's you.".into()
+            "You declined Verify it's you.".into()
         } else if let Some(sentence) = reason.and_then(verify_refusal_sentence) {
-            format!("Not recovered. {sentence}")
+            sentence
         } else {
-            "Not recovered. Verifying it's you didn't complete.".into()
+            "Verifying it's you didn't complete.".into()
         })
     }
 

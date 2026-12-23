@@ -180,12 +180,18 @@ impl<'a> Cingulate<'a> {
     }
 
     async fn withdraw(&self, elicitation_id: &str) -> bool {
-        self.call::<CardId>(
+        self.withdraw_record(elicitation_id).await.is_some()
+    }
+
+    /// Withdraw a card and return its record. Withdrawing changes nothing about a card that
+    /// the person has already answered.
+    async fn withdraw_record(&self, elicitation_id: &str) -> Option<WithdrawReply> {
+        self.call::<WithdrawReply>(
             "consent.withdraw",
             json!({"elicitation_id": elicitation_id}),
         )
         .await
-        .is_some_and(|card| card.elicitation_id == elicitation_id)
+        .filter(|card| card.elicitation_id == elicitation_id)
     }
 }
 
@@ -292,15 +298,21 @@ pub(crate) async fn file_bot_grant_proposal(
     deadline: Instant,
 ) -> Result<(), GhManifestProposalError> {
     phone.wake().notify_one();
-    if let Some(old) = &proposal.superseded_grant_id {
-        withdraw_migration_cards(store, Some(outbound), Some(old), Some(deadline)).await;
-    }
-
     // Serialize attempts so a retry reads the feed after, not during, the previous request.
     let Ok(_filing) = tokio::time::timeout_at(deadline, phone.proposal_filing_lock.lock()).await
     else {
         return Ok(());
     };
+    let cingulate = Cingulate::new(outbound);
+    if !proposal.ended_grant_ids.is_empty() {
+        let ended = &proposal.ended_grant_ids;
+        // What the deadline cuts off, the background pass repeats.
+        let _ = tokio::time::timeout_at(
+            deadline,
+            withdraw_bot_cards(&cingulate, store, phone, Some(ended), false),
+        )
+        .await;
+    }
     let id = proposal.grant_id.clone();
     let clock = broker_action_clock();
     let current = proposal_store_call(store, move |store| {
@@ -329,7 +341,6 @@ pub(crate) async fn file_bot_grant_proposal(
         .as_ref()
         .is_ok_and(subject_names_advertised)
         .then_some(store);
-    let cingulate = Cingulate::new(outbound);
     if current.attempted
         && !matches!(
             tokio::time::timeout_at(deadline, read_feed(&cingulate, store, phone, &mut Some(0)),)
@@ -362,22 +373,7 @@ pub(crate) async fn file_bot_grant_proposal(
         ),
     )
     .await;
-    let outcome = match result {
-        Ok(Ok(body))
-            if body.pointer("/error/class").and_then(Value::as_str) == Some("transient") =>
-        {
-            GrantFilingReply::Unknown
-        }
-        Ok(Err(OutboundError::ModuleRefused { refusal, .. }))
-            if refusal
-                .as_ref()
-                .is_some_and(|body| body["class"] == "transient") =>
-        {
-            GrantFilingReply::Unknown
-        }
-        Ok(Err(OutboundError::Refused { .. })) | Err(_) => GrantFilingReply::Unknown,
-        Ok(result) => GrantFilingReply::from_result(result),
-    };
+    let outcome = result.map_or(GrantFilingReply::Unknown, card_filing_reply);
     let id = proposal.grant_id.clone();
     let clock = broker_action_clock();
     proposal.card_id = proposal_store_call(store, move |store| {
@@ -385,6 +381,117 @@ pub(crate) async fn file_bot_grant_proposal(
     })
     .await?;
     Ok(())
+}
+
+/// Take back bot cards that were ended without a new card in their place.
+pub(crate) async fn take_back_bot_cards(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+    ended: &[String],
+    deadline: Instant,
+) {
+    if ended.is_empty() {
+        return;
+    }
+    phone.wake().notify_one();
+    let cingulate = Cingulate::new(outbound);
+    // What the deadline cuts off, the background pass repeats.
+    let _ = tokio::time::timeout_at(deadline, async {
+        let _filing = phone.proposal_filing_lock.lock().await;
+        withdraw_bot_cards(&cingulate, store, phone, Some(ended), false).await;
+    })
+    .await;
+}
+
+/// Withdraw the bot cards that the vault still owes a withdrawal: the named ones, or all.
+/// The caller holds `proposal_filing_lock`, so no filing of these cards is in flight, and
+/// may stop this at any point: an entry stays until its card is known to be gone or its
+/// delivery deadline has passed. `feed_read` says that the feed has just been read.
+async fn withdraw_bot_cards(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    only: Option<&[String]>,
+    mut feed_read: bool,
+) {
+    let clock = broker_action_clock();
+    let Ok(entries) =
+        proposal_store_call(store, move |store| store.bot_card_withdrawals(clock())).await
+    else {
+        return;
+    };
+    for entry in entries {
+        if only.is_some_and(|ids| !ids.contains(&entry.grant_id)) {
+            continue;
+        }
+        let card_id = match entry.card_id {
+            Some(card_id) => card_id,
+            None => {
+                // Approvals recognizes a repeated request only while its card is open, so a
+                // settled card's result must be read first.
+                if !feed_read {
+                    if read_feed(cingulate, store, phone, &mut Some(0))
+                        .await
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    feed_read = true;
+                }
+                let Some(card_id) = find_lost_bot_card(cingulate, store, &entry.grant_id).await
+                else {
+                    continue;
+                };
+                card_id
+            }
+        };
+        let Some(record) = cingulate.withdraw_record(&card_id).await else {
+            continue;
+        };
+        // The answer the person gave first counts. The feed brings it and ends the entry.
+        if record.state.as_deref() == Some("answered") {
+            continue;
+        }
+        let grant_id = entry.grant_id;
+        let _ = migration_store_call(store, move |store| {
+            store.confirm_migration_withdrawal(&grant_id, &card_id)
+        })
+        .await;
+    }
+}
+
+/// Learn the id of a card whose filing reply was lost, by sending the same request again:
+/// Approvals answers it with the open card.
+async fn find_lost_bot_card(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    grant_id: &str,
+) -> Option<String> {
+    let catalog = cingulate
+        .0
+        .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+        .await
+        .ok()
+        .filter(grant_cards_advertised)?;
+    let id = grant_id.to_owned();
+    let clock = broker_action_clock();
+    let card = proposal_store_call(store, move |store| store.lost_bot_card(&id, clock()))
+        .await
+        .ok()??;
+    let names = subject_names_advertised(&catalog).then_some(store);
+    let reply = card_filing_reply(
+        cingulate
+            .request_grant(grant_id, card.record_bytes, card.payload_bytes, names)
+            .await,
+    );
+    let id = grant_id.to_owned();
+    let clock = broker_action_clock();
+    proposal_store_call(store, move |store| {
+        store.record_bot_grant_filing(&id, reply.outcome(), clock)
+    })
+    .await
+    .ok()?
 }
 
 async fn proposal_store_call<T: Send + 'static>(
@@ -400,6 +507,12 @@ async fn proposal_store_call<T: Send + 'static>(
 #[derive(Deserialize)]
 struct CardId {
     elicitation_id: String,
+}
+
+#[derive(Deserialize)]
+struct WithdrawReply {
+    elicitation_id: String,
+    state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -888,6 +1001,15 @@ pub(crate) async fn run_pass(
                 .await;
             }
         }
+    }
+    // A call that files or takes back a bot's card right now does this itself. The next pass
+    // repeats what is still owed.
+    if let Ok(_filing) = phone.proposal_filing_lock.try_lock() {
+        let _ = tokio::time::timeout(
+            CALL_TIMEOUT,
+            withdraw_bot_cards(cingulate, store, phone, None, caught_up),
+        )
+        .await;
     }
     for id in phone.withdrawals() {
         if cingulate.withdraw(&id).await {

@@ -1428,6 +1428,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: GRANT_REVOCATION_SCHEMA_VERSION,
         statements: include_str!("grant_revocation.sql"),
     },
+    Migration {
+        version: super::BOT_GRANT_CARDS_SCHEMA_VERSION,
+        statements: include_str!("bot_grant_cards.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

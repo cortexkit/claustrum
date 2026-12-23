@@ -115,6 +115,8 @@ const REMOTE_PERSON_ID_SCHEMA_VERSION: u32 = 79;
 pub const REMOTE_RESOURCE_SCHEMA_VERSION: u32 = 81;
 /// Card-made grants record their origin, and removals and their proofs are kept.
 const GRANT_REVOCATION_SCHEMA_VERSION: u32 = 82;
+/// One approval card for each GitHub bot, with all the repositories it asks for.
+const BOT_GRANT_CARDS_SCHEMA_VERSION: u32 = 83;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2159,7 +2161,10 @@ mod gh_proposals;
 
 #[path = "store_bot_grant_proposals.rs"]
 mod bot_grant_proposals;
-pub use bot_grant_proposals::{BotGrantCard, BotGrantProposal, BotGrantProposalOutcome};
+pub use bot_grant_proposals::{
+    BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
+    BotGrantRepositoryStatus, InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+};
 
 #[path = "store_bot_names.rs"]
 mod bot_names;

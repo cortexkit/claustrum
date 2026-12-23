@@ -782,12 +782,15 @@ async fn manifest_propose_permission_refusals_are_golden_and_match_contract() {
     let code = "installation_permissions_invalid";
     let doc = include_str!("../../../docs/wire-contract-v1.md");
     let section = doc.split("### Domain refusals").last().unwrap();
-    let permanent_row = section
-        .lines()
-        .find(|line| line.starts_with("| `manifest.propose_binding` | `permanent` |"))
-        .unwrap();
-    assert!(permanent_row.contains(&format!("`{code}`")));
-    assert_eq!(section.matches(&format!("`{code}`")).count(), 1);
+    // Both propose operations read the installation, and both refuse such a map for good.
+    for op in [OP_PROPOSE_BINDING, bindings::OP] {
+        let permanent_row = section
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{op}` | `permanent` |")))
+            .unwrap();
+        assert_eq!(permanent_row.matches(&format!("`{code}`")).count(), 1);
+    }
+    assert_eq!(section.matches(&format!("`{code}`")).count(), 2);
 
     let too_many: serde_json::Map<String, Value> = (0..65)
         .map(|index| (format!("permission_{index}"), json!("read")))
@@ -1079,8 +1082,8 @@ async fn manifest_propose_admitted_before_deadline_returns_committed_reply() {
     assert_eq!(snapshot(&rig)[1].len(), 1);
 }
 
-const GRANT_MACHINE: &str = "0000000000000000000000000000000a";
-const GRANT_FLEET: &str = "0000000000000000000000000000000f";
+pub(crate) const GRANT_MACHINE: &str = "0000000000000000000000000000000a";
+pub(crate) const GRANT_FLEET: &str = "0000000000000000000000000000000f";
 
 use crate::switch_samples;
 
@@ -1144,7 +1147,7 @@ async fn manifest_propose_cutover_after_preparation_never_inserts_a_manifest_pro
 
 /// Sign a filed card's record as a paired phone does when the person approves it, then
 /// deliver it to this vault.
-async fn deliver_approved(rig: &Rig, record: &[u8], payload: &[u8]) {
+pub(crate) async fn deliver_approved(store: &Arc<EncryptedStore>, record: &[u8], payload: &[u8]) {
     use credentials_core::{
         fleet_record_guard::{
             FleetRecordGuard, FleetReport, KeyBookSnapshot, ReportSink, ResultState,
@@ -1179,12 +1182,12 @@ async fn deliver_approved(rig: &Rig, record: &[u8], payload: &[u8]) {
         peer_versions: vec![],
         observed_at_ms: NOW as u64,
     }
-    .reconcile(&rig.store, &guard)
+    .reconcile(store, &guard)
     .unwrap();
     let signed = sign_filed_grant(record, payload, &key);
     let result = guard
         .deliver(
-            &rig.store,
+            store,
             &signed,
             || NOW as u64,
             std::future::ready(Some(keys)),
@@ -1360,7 +1363,7 @@ async fn manifest_propose_grants_mode_goes_from_proposal_to_plan_without_policy_
             )
         })
         .unwrap();
-    deliver_approved(&rig, &record, &payload).await;
+    deliver_approved(&rig.store, &record, &payload).await;
     assert_eq!(propose().await, json!({"status":"already_bound"}));
 
     let app = "github_app:plex-alfonso";
@@ -1687,7 +1690,7 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
     let record = URL_SAFE_NO_PAD
         .decode(requests()[0]["grant"]["record_b64url"].as_str().unwrap())
         .unwrap();
-    deliver_approved(&rig, &record, &old_payload).await;
+    deliver_approved(&rig.store, &record, &old_payload).await;
     let response = propose().await;
     assert_eq!(response, json!({"status":"already_bound"}));
     switch_samples::pin("proposal-already-bound", &crate::wrap_result(response));

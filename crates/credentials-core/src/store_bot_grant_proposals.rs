@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cingulate_grant::{
     Decision, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput, Subject,
@@ -8,7 +8,9 @@ use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{
-    agent_policy_migration::{MigrationFilingOutcome, MIGRATION_DELIVERY_WINDOW_MS},
+    agent_policy_migration::{
+        MigrationFilingOutcome, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
+    },
     fleet_records::{FleetRecordTransaction, RecordKey},
     gh_proposals::policy_mode_refusal,
     policy_token::{authorization_mode, bot_grant_row_key, AuthorizationMode},
@@ -17,8 +19,11 @@ use super::{
 };
 use crate::{
     agent_policy::github_vocabulary::DEFAULT_GITHUB_VOCABULARY,
-    fleet_record_guard::fleet_inventory_for,
+    fleet_record_guard::{fleet_inventory_for, FleetInventoryPair},
 };
+
+/// A card is one signed grant, and a grant holds at most this many rows.
+pub const MAX_BOT_GRANT_REPOSITORIES: usize = 64;
 
 #[derive(Debug)]
 pub enum BotGrantProposalOutcome {
@@ -32,7 +37,49 @@ pub struct BotGrantProposal {
     pub grant_id: String,
     pub card_id: Option<String>,
     pub attempted: bool,
-    pub superseded_grant_id: Option<String>,
+    /// Cards that this one replaced. The caller takes them back before it files this one.
+    pub ended_grant_ids: Vec<String>,
+}
+
+/// Every repository a bot's App can see and has no permission for, after the caller has
+/// checked the bot's identity and read the installation.
+#[derive(Debug, Clone)]
+pub struct BotGrantListInput {
+    pub agent_id: String,
+    pub app_id: i64,
+    pub app_slug: String,
+    /// Names without two that differ only in case, at most [`MAX_BOT_GRANT_REPOSITORIES`].
+    pub repos: Vec<(String, InstallationRepository)>,
+}
+
+/// What GitHub says about a requested repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallationRepository {
+    Usable,
+    Archived,
+    NotInstalled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotGrantRepositoryStatus {
+    Pending,
+    AlreadyBound,
+    Declined,
+    NotInstalled,
+    Archived,
+    BoundToOtherAgent,
+    /// Another Fonso's open card asks for it. One conflicting row makes the guard refuse
+    /// a whole approved card, so it stays off this one.
+    PendingOtherAgent,
+}
+
+#[derive(Debug)]
+pub struct BotGrantList {
+    /// The bot's open card, or `None` when nothing is left to ask.
+    pub card: Option<BotGrantProposal>,
+    pub ended_grant_ids: Vec<String>,
+    /// One status for each requested repository, in the order of the request.
+    pub repos: Vec<BotGrantRepositoryStatus>,
 }
 
 pub struct BotGrantCard {
@@ -83,8 +130,12 @@ impl EncryptedStore {
         machine: Option<&str>,
         now: i64,
     ) -> rusqlite::Result<Result<BotGrantProposalOutcome, Error>> {
-        let app_id = input.app_id.to_string();
-        if recorded_holder(tx, &app_id, &input.app_slug)?.as_deref() != Some(&input.agent_id) {
+        let bot = Bot {
+            agent_id: &input.agent_id,
+            app_id: input.app_id,
+            app_slug: &input.app_slug,
+        };
+        if !bot.is_recorded(tx)? {
             return Ok(Err(Error::HolderNotBound));
         }
         let records = FleetRecordTransaction::for_read(tx, self);
@@ -93,151 +144,157 @@ impl EncryptedStore {
             return Ok(Err(Error::FleetUnnamed));
         }
         let repo = input.repo.to_ascii_lowercase();
-        let key = bot_grant_row_key(&input.agent_id, &app_id, &repo);
-        let resource = format!("github:{repo}");
         let inventory =
             fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
-        let mut pairs = BTreeSet::new();
-        for pair in &inventory {
-            if pair.row.resource["key"] != resource {
-                continue;
-            }
-            if pair.row.holder["agent_id"] != input.agent_id {
-                return Ok(Err(Error::BoundToOtherAgent));
-            }
-            if pair.row.row_key == key {
-                pairs.extend(
-                    pair.row
-                        .actions
-                        .iter()
-                        .map(|action| (action.id.as_str(), action.definition_digest.as_str())),
-                );
-            }
-        }
-        let groups: Vec<_> = DEFAULT_GITHUB_VOCABULARY.migration_groups().collect();
-        if groups.is_empty() {
-            return Err(invalid());
-        }
-        if groups
-            .iter()
-            .flat_map(|group| &group.members)
-            .all(|member| pairs.contains(&(member.id, member.definition_digest.as_str())))
-        {
-            return Ok(Ok(BotGrantProposalOutcome::AlreadyBound));
+        match bot.binding(&inventory, &repo)? {
+            Binding::OtherAgent => return Ok(Err(Error::BoundToOtherAgent)),
+            Binding::Covered => return Ok(Ok(BotGrantProposalOutcome::AlreadyBound)),
+            Binding::None => {}
         }
 
         expire_bot_grant_proposals(tx, now)?;
-        let open = tx.query_row(
-            "SELECT proposal_id, grant_id, card_id, last_attempt_ms IS NOT NULL, agent_id, app_id, app_slug
-             FROM bot_grant_proposals WHERE repo = ?1 AND state IN ('pending', 'filed')",
-            [&repo],
-            |row| Ok((proposal(row)?, row.get::<_, String>(4)?, row.get::<_, i64>(5)?, row.get::<_, String>(6)?)),
-        ).optional()?;
-        let superseded_grant_id = if let Some((pending, agent, id, slug)) = open {
-            if agent != input.agent_id {
-                return Ok(Err(Error::RepositoryPendingOtherAgent));
+        if bot.asked_for_another(tx, &repo)? {
+            return Ok(Err(Error::RepositoryPendingOtherAgent));
+        }
+        let mut repos = BTreeSet::from([repo.clone()]);
+        let open = open_card(tx, &bot)?;
+        if let Some(open) = &open {
+            // An answered card can't change any more, and a full one can't grow. The
+            // repository is asked about at a later look.
+            if open.repos.contains(&repo)
+                || open.answered
+                || open.repos.len() >= MAX_BOT_GRANT_REPOSITORIES
+            {
+                return Ok(Ok(BotGrantProposalOutcome::Pending(
+                    open.clone().into_proposal(),
+                )));
             }
-            if id == input.app_id && slug == input.app_slug {
-                return Ok(Ok(BotGrantProposalOutcome::Pending(pending)));
-            }
-            if recorded_holder(tx, &id.to_string(), &slug)?.as_deref() == Some(&agent) {
-                return Ok(Err(Error::StaleBase));
-            }
-            Some(pending.grant_id)
-        } else {
-            None
-        };
-
+            repos.extend(open.repos.iter().cloned());
+        }
         let Some(machine) = machine else {
             return Ok(Err(Error::StoreError));
         };
-        let deliver_until_ms = now
-            .checked_add(MIGRATION_DELIVERY_WINDOW_MS)
-            .ok_or_else(invalid)?;
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).map_err(|_| invalid())?;
-        let grant_id = format!("{:032x}", u128::from_be_bytes(random));
-        let payload = GrantPayload::encode(
-            GrantInput {
-                grant_id: grant_id.clone(),
-                issuer: "claustrum".into(),
-                decision: Decision::Use,
-                rows: vec![RowInput {
-                    holder: Holder::Agent {
-                        agent_id: input.agent_id.clone(),
-                        workers: None,
-                    },
-                    subject: Subject {
-                        kind: SubjectKind::Bot,
-                        id: format!("github_app:{app_id}"),
-                        destination: None,
-                    },
-                    resource: Some(Resource {
-                        kind: ResourceKind::Repository,
-                        key: resource,
-                        label: repo.clone(),
-                    }),
-                    actions: Vec::new(),
-                    methods: None,
-                    groups: groups
-                        .into_iter()
-                        .map(|group| group.grant_group())
-                        .collect(),
-                }],
-                computers: vec![machine.into()],
-                expires_at_ms: None,
-                replaces: Vec::new(),
-            },
-            now,
-        )
-        .map_err(|_| invalid())?;
-        let record_bytes = Record::Grant(Grant {
-            id: grant_id.clone(),
-            fleet_id: fleet,
-            issuer: "claustrum".into(),
-            computers: Computers::Listed(vec![machine.into()]),
-            payload_digest: payload.payload_digest(),
-            issued_at_ms: now.try_into().map_err(|_| invalid())?,
-            deliver_until_ms: deliver_until_ms.try_into().map_err(|_| invalid())?,
-        })
-        .canonical_bytes()
-        .map_err(|_| invalid())?;
-        let proposal_id = crate::agent_secret::request_id(now).map_err(|_| invalid())?;
-        if let Some(old) = &superseded_grant_id {
-            tx.execute(
-                "UPDATE bot_grant_proposals SET state = 'superseded' WHERE grant_id = ?1",
-                [old],
-            )?;
-            tx.execute(
-                "INSERT INTO agent_policy_migration_withdrawals (grant_id, card_id, drop_after_ms)
-                 SELECT grant_id, card_id, deliver_until_ms FROM bot_grant_proposals
-                 WHERE grant_id = ?1 AND card_id IS NOT NULL AND card_state = 'open'",
-                [old],
-            )?;
+        let mut ended = end_replaced_app_cards(tx, &bot)?;
+        if let Some(open) = open {
+            ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
         }
-        tx.execute(
-            "INSERT INTO bot_grant_proposals (proposal_id, agent_id, app_id, app_slug, repo,
-                grant_id, record_bytes, payload_bytes, deliver_until_ms, filing, card_state, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', 'none', 'pending')",
-            params![
-                proposal_id,
-                input.agent_id,
-                input.app_id,
-                input.app_slug,
-                repo,
-                grant_id,
-                record_bytes,
-                payload.canonical_bytes(),
-                deliver_until_ms
-            ],
-        )?;
-        Ok(Ok(BotGrantProposalOutcome::Pending(BotGrantProposal {
-            proposal_id,
-            grant_id,
-            card_id: None,
-            attempted: false,
-            superseded_grant_id,
-        })))
+        let mut proposal = insert_card(tx, &bot, &repos, fleet, machine, now)?;
+        proposal.ended_grant_ids = ended;
+        Ok(Ok(BotGrantProposalOutcome::Pending(proposal)))
+    }
+
+    /// Make the bot's one open card ask for exactly the repositories of this list that
+    /// still need the person: keep the card, replace it, or take it back.
+    pub fn propose_bot_grants(
+        &self,
+        input: &BotGrantListInput,
+        machine: Option<&str>,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<BotGrantList, Error> {
+        self.fenced_write_or_rollback(|tx| {
+            if !before_deadline() {
+                return Ok(Err(Error::GithubUnavailable));
+            }
+            if let Err(error) = bot_grant_list_admitted(tx)? {
+                return Ok(Err(error));
+            }
+            self.propose_bot_grants_tx(tx, input, machine, clock())
+        })
+        .map_err(|_| Error::StoreError)?
+    }
+
+    /// Whether this vault answers bot grant lists: it holds the secrets, and approval cards
+    /// give the bots their permissions.
+    pub fn check_bot_grant_list_admitted(&self) -> Result<(), Error> {
+        self.store
+            .with_conn(bot_grant_list_admitted)
+            .map_err(|_| Error::StoreError)?
+    }
+
+    fn propose_bot_grants_tx(
+        &self,
+        tx: &Transaction<'_>,
+        input: &BotGrantListInput,
+        machine: Option<&str>,
+        now: i64,
+    ) -> rusqlite::Result<Result<BotGrantList, Error>> {
+        let bot = Bot {
+            agent_id: &input.agent_id,
+            app_id: input.app_id,
+            app_slug: &input.app_slug,
+        };
+        if !bot.is_recorded(tx)? {
+            return Ok(Err(Error::HolderNotBound));
+        }
+        let records = FleetRecordTransaction::for_read(tx, self);
+        let fleet = records.current_fleet()?;
+        // Taking a card back needs no fleet; only a new grant does.
+        if fleet.is_empty() && !input.repos.is_empty() {
+            return Ok(Err(Error::FleetUnnamed));
+        }
+        let names: BTreeMap<String, InstallationRepository> = input
+            .repos
+            .iter()
+            .map(|(name, state)| (name.to_ascii_lowercase(), *state))
+            .collect();
+        if names.len() != input.repos.len() || names.len() > MAX_BOT_GRANT_REPOSITORIES {
+            return Err(invalid());
+        }
+
+        expire_bot_grant_proposals(tx, now)?;
+        let declined = keep_declined(tx, bot.app_id, &names)?;
+        let inventory =
+            fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
+        let mut statuses = Vec::with_capacity(input.repos.len());
+        let mut pending = BTreeSet::new();
+        for (name, state) in &input.repos {
+            use BotGrantRepositoryStatus as Status;
+            let repo = name.to_ascii_lowercase();
+            let binding = bot.binding(&inventory, &repo)?;
+            let status = if binding == Binding::Covered {
+                Status::AlreadyBound
+            } else if declined.contains(&repo) {
+                Status::Declined
+            } else if *state == InstallationRepository::NotInstalled {
+                Status::NotInstalled
+            } else if *state == InstallationRepository::Archived {
+                Status::Archived
+            } else if binding == Binding::OtherAgent {
+                Status::BoundToOtherAgent
+            } else if bot.asked_for_another(tx, &repo)? {
+                Status::PendingOtherAgent
+            } else {
+                pending.insert(repo);
+                Status::Pending
+            };
+            statuses.push(status);
+        }
+
+        let mut ended = end_replaced_app_cards(tx, &bot)?;
+        let mut list = |card, ended| {
+            Ok(Ok(BotGrantList {
+                card,
+                ended_grant_ids: ended,
+                repos: std::mem::take(&mut statuses),
+            }))
+        };
+        if let Some(open) = open_card(tx, &bot)? {
+            // The signed record of an answered card is on its way. Another card now would
+            // ask the person about the same repositories again.
+            if open.answered || open.repos == pending {
+                return list(Some(open.into_proposal()), ended);
+            }
+            ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
+        }
+        if pending.is_empty() {
+            return list(None, ended);
+        }
+        let Some(machine) = machine else {
+            return Ok(Err(Error::StoreError));
+        };
+        let card = insert_card(tx, &bot, &pending, fleet, machine, now)?;
+        list(Some(card), ended)
     }
 
     pub fn open_bot_grant_proposal(
@@ -324,6 +381,9 @@ impl EncryptedStore {
             if changed == 1 && state == "failed" {
                 return Ok(Err(Error::StoreError));
             }
+            if changed == 0 {
+                record_ended_card_filing(tx, grant_id, filing, card_id, card_state)?;
+            }
             let card = tx.query_row(
                 "SELECT card_id FROM bot_grant_proposals WHERE grant_id = ?1",
                 [grant_id], |row| row.get(0),
@@ -331,6 +391,398 @@ impl EncryptedStore {
             Ok(Ok(card))
         }).map_err(|_| Error::StoreError)?
     }
+
+    /// Cards of bots that the vault still owes a withdrawal, until each card's own deadline.
+    pub fn bot_card_withdrawals(&self, now: i64) -> Result<Vec<MigrationWithdrawal>, Error> {
+        self.store
+            .with_conn(|conn| {
+                conn.prepare(
+                    "SELECT w.grant_id, w.card_id, w.drop_after_ms
+                     FROM agent_policy_migration_withdrawals AS w
+                     JOIN bot_grant_proposals AS p ON p.grant_id = w.grant_id
+                     WHERE w.drop_after_ms >= ?1 ORDER BY w.drop_after_ms, w.grant_id",
+                )?
+                .query_map([now], |row| {
+                    Ok(MigrationWithdrawal {
+                        grant_id: row.get(0)?,
+                        card_id: row.get(1)?,
+                        drop_after_ms: row.get(2)?,
+                    })
+                })?
+                .collect()
+            })
+            .map_err(|_| Error::StoreError)
+    }
+
+    /// The bytes of a card that must be taken back but whose filing reply was lost.
+    /// Approvals answers the same request with the id of the card it already shows.
+    pub fn lost_bot_card(&self, grant_id: &str, now: i64) -> Result<Option<BotGrantCard>, Error> {
+        self.store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT p.record_bytes, p.payload_bytes FROM bot_grant_proposals AS p
+                     JOIN agent_policy_migration_withdrawals AS w ON w.grant_id = p.grant_id
+                     WHERE p.grant_id = ?1 AND w.card_id IS NULL AND w.drop_after_ms >= ?2
+                       AND p.card_state = 'none'",
+                    params![grant_id, now],
+                    |row| {
+                        Ok(BotGrantCard {
+                            record_bytes: row.get(0)?,
+                            payload_bytes: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()
+            })
+            .map_err(|_| Error::StoreError)
+    }
+}
+
+struct Bot<'a> {
+    agent_id: &'a str,
+    app_id: i64,
+    app_slug: &'a str,
+}
+
+#[derive(PartialEq, Eq)]
+enum Binding {
+    None,
+    Covered,
+    OtherAgent,
+}
+
+impl Bot<'_> {
+    fn is_recorded(&self, conn: &Connection) -> rusqlite::Result<bool> {
+        let holder = recorded_holder(conn, &self.app_id.to_string(), self.app_slug)?;
+        Ok(holder.as_deref() == Some(self.agent_id))
+    }
+
+    fn binding(&self, inventory: &[FleetInventoryPair], repo: &str) -> rusqlite::Result<Binding> {
+        let key = bot_grant_row_key(self.agent_id, &self.app_id.to_string(), repo);
+        let resource = format!("github:{repo}");
+        let mut pairs = BTreeSet::new();
+        for pair in inventory {
+            if pair.row.resource["key"] != resource {
+                continue;
+            }
+            if pair.row.holder["agent_id"] != self.agent_id {
+                return Ok(Binding::OtherAgent);
+            }
+            if pair.row.row_key == key {
+                pairs.extend(
+                    pair.row
+                        .actions
+                        .iter()
+                        .map(|action| (action.id.as_str(), action.definition_digest.as_str())),
+                );
+            }
+        }
+        let mut members = DEFAULT_GITHUB_VOCABULARY
+            .migration_groups()
+            .flat_map(|group| &group.members)
+            .peekable();
+        if members.peek().is_none() {
+            return Err(invalid());
+        }
+        let covered =
+            members.all(|member| pairs.contains(&(member.id, member.definition_digest.as_str())));
+        Ok(if covered {
+            Binding::Covered
+        } else {
+            Binding::None
+        })
+    }
+
+    /// Whether an open card of another Fonso's bot asks for this repository.
+    fn asked_for_another(&self, conn: &Connection, repo: &str) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_grant_proposals JOIN bot_grant_proposal_repos USING (grant_id)
+             WHERE repo = ?1 AND state IN ('pending', 'filed') AND app_id <> ?2 AND agent_id <> ?3)",
+            params![repo, self.app_id, self.agent_id],
+            |row| row.get(0),
+        )
+    }
+}
+
+#[derive(Clone)]
+struct OpenCard {
+    proposal_id: String,
+    grant_id: String,
+    card_id: Option<String>,
+    attempted: bool,
+    answered: bool,
+    repos: BTreeSet<String>,
+}
+
+impl OpenCard {
+    fn into_proposal(self) -> BotGrantProposal {
+        BotGrantProposal {
+            proposal_id: self.proposal_id,
+            grant_id: self.grant_id,
+            card_id: self.card_id,
+            attempted: self.attempted,
+            ended_grant_ids: Vec::new(),
+        }
+    }
+}
+
+/// The bot's open card. A renamed App keeps its card, because the signed record names the
+/// App by id; filing checks the recorded slug, so the row follows the rename.
+fn open_card(tx: &Transaction<'_>, bot: &Bot<'_>) -> rusqlite::Result<Option<OpenCard>> {
+    let open = tx
+        .query_row(
+            "SELECT proposal_id, grant_id, card_id, last_attempt_ms IS NOT NULL,
+                    card_state = 'answered', app_slug
+             FROM bot_grant_proposals
+             WHERE app_id = ?1 AND agent_id = ?2 AND state IN ('pending', 'filed')",
+            params![bot.app_id, bot.agent_id],
+            |row| {
+                Ok((
+                    OpenCard {
+                        proposal_id: row.get(0)?,
+                        grant_id: row.get(1)?,
+                        card_id: row.get(2)?,
+                        attempted: row.get(3)?,
+                        answered: row.get(4)?,
+                        repos: BTreeSet::new(),
+                    },
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((mut open, slug)) = open else {
+        return Ok(None);
+    };
+    if slug != bot.app_slug {
+        tx.execute(
+            "UPDATE bot_grant_proposals SET app_slug = ?2 WHERE grant_id = ?1",
+            params![open.grant_id, bot.app_slug],
+        )?;
+    }
+    open.repos = tx
+        .prepare("SELECT repo FROM bot_grant_proposal_repos WHERE grant_id = ?1")?
+        .query_map([&open.grant_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(open))
+}
+
+enum EndedState {
+    /// The list changed. An answer the person has already given still counts.
+    Withdrawn,
+    /// The App or its Fonso was replaced. A late approval is refused.
+    Superseded,
+}
+
+/// Close an open card and remember to take it back if Approvals may show it, even when
+/// the vault never got its card id.
+fn end_card(tx: &Transaction<'_>, grant_id: String, state: EndedState) -> rusqlite::Result<String> {
+    let state = match state {
+        EndedState::Withdrawn => "withdrawn",
+        EndedState::Superseded => "superseded",
+    };
+    tx.execute(
+        "UPDATE bot_grant_proposals SET state = ?2 WHERE grant_id = ?1",
+        [&grant_id, state],
+    )?;
+    tx.execute(
+        "INSERT INTO agent_policy_migration_withdrawals (grant_id, card_id, drop_after_ms)
+         SELECT grant_id, card_id, deliver_until_ms FROM bot_grant_proposals
+         WHERE grant_id = ?1 AND last_attempt_ms IS NOT NULL AND card_state IN ('none', 'open')",
+        [&grant_id],
+    )?;
+    Ok(grant_id)
+}
+
+/// A Fonso has one App and an App has one Fonso. The caller has checked that this pair is
+/// the recorded one, so an open card with only one of the two is about a replaced pair.
+fn end_replaced_app_cards(tx: &Transaction<'_>, bot: &Bot<'_>) -> rusqlite::Result<Vec<String>> {
+    let stale: Vec<String> = tx
+        .prepare(
+            "SELECT grant_id FROM bot_grant_proposals
+             WHERE state IN ('pending', 'filed') AND (agent_id = ?1) <> (app_id = ?2)
+             ORDER BY grant_id",
+        )?
+        .query_map(params![bot.agent_id, bot.app_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    stale
+        .into_iter()
+        .map(|grant_id| end_card(tx, grant_id, EndedState::Superseded))
+        .collect()
+}
+
+/// Forget the declined repositories that are missing from the list, and return the others.
+fn keep_declined(
+    tx: &Transaction<'_>,
+    app_id: i64,
+    names: &BTreeMap<String, InstallationRepository>,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let declined: Vec<String> = tx
+        .prepare("SELECT repo FROM bot_grant_declined_repos WHERE app_id = ?1")?
+        .query_map([app_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (kept, gone): (BTreeSet<_>, BTreeSet<_>) = declined
+        .into_iter()
+        .partition(|repo| names.contains_key(repo));
+    for repo in gone {
+        tx.execute(
+            "DELETE FROM bot_grant_declined_repos WHERE app_id = ?1 AND repo = ?2",
+            params![app_id, repo],
+        )?;
+    }
+    Ok(kept)
+}
+
+/// A grant row's label holds 120 characters and GitHub's longest `owner/name` 140. The key
+/// beside the label always names the repository in full.
+fn row_label(repo: &str) -> String {
+    const LABEL_LENGTH: usize = 120;
+    const TAIL: usize = 40;
+    if repo.len() <= LABEL_LENGTH {
+        return repo.into();
+    }
+    // Repository names are ASCII, so every byte is a character.
+    let head = LABEL_LENGTH - TAIL - 1;
+    format!("{}…{}", &repo[..head], &repo[repo.len() - TAIL..])
+}
+
+/// Store a new open card. The payload sorts its rows by row key, and here only the
+/// repository name differs between them.
+fn insert_card(
+    tx: &Transaction<'_>,
+    bot: &Bot<'_>,
+    repos: &BTreeSet<String>,
+    fleet: String,
+    machine: &str,
+    now: i64,
+) -> rusqlite::Result<BotGrantProposal> {
+    let deliver_until_ms = now
+        .checked_add(MIGRATION_DELIVERY_WINDOW_MS)
+        .ok_or_else(invalid)?;
+    let mut random = [0; 16];
+    getrandom::getrandom(&mut random).map_err(|_| invalid())?;
+    let grant_id = format!("{:032x}", u128::from_be_bytes(random));
+    let row = |repo: &String| RowInput {
+        holder: Holder::Agent {
+            agent_id: bot.agent_id.into(),
+            workers: None,
+        },
+        subject: Subject {
+            kind: SubjectKind::Bot,
+            id: format!("github_app:{}", bot.app_id),
+            destination: None,
+        },
+        resource: Some(Resource {
+            kind: ResourceKind::Repository,
+            key: format!("github:{repo}"),
+            label: row_label(repo),
+        }),
+        actions: Vec::new(),
+        methods: None,
+        groups: DEFAULT_GITHUB_VOCABULARY
+            .migration_groups()
+            .map(|group| group.grant_group())
+            .collect(),
+    };
+    let payload = GrantPayload::encode(
+        GrantInput {
+            grant_id: grant_id.clone(),
+            issuer: "claustrum".into(),
+            decision: Decision::Use,
+            rows: repos.iter().map(row).collect(),
+            computers: vec![machine.into()],
+            expires_at_ms: None,
+            replaces: Vec::new(),
+        },
+        now,
+    )
+    .map_err(|_| invalid())?;
+    let record_bytes = Record::Grant(Grant {
+        id: grant_id.clone(),
+        fleet_id: fleet,
+        issuer: "claustrum".into(),
+        computers: Computers::Listed(vec![machine.into()]),
+        payload_digest: payload.payload_digest(),
+        issued_at_ms: now.try_into().map_err(|_| invalid())?,
+        deliver_until_ms: deliver_until_ms.try_into().map_err(|_| invalid())?,
+    })
+    .canonical_bytes()
+    .map_err(|_| invalid())?;
+    let proposal_id = crate::agent_secret::request_id(now).map_err(|_| invalid())?;
+    tx.execute(
+        "INSERT INTO bot_grant_proposals (proposal_id, agent_id, app_id, app_slug,
+            grant_id, record_bytes, payload_bytes, deliver_until_ms, filing, card_state, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', 'none', 'pending')",
+        params![
+            proposal_id,
+            bot.agent_id,
+            bot.app_id,
+            bot.app_slug,
+            grant_id,
+            record_bytes,
+            payload.canonical_bytes(),
+            deliver_until_ms
+        ],
+    )?;
+    let mut insert =
+        tx.prepare("INSERT INTO bot_grant_proposal_repos (grant_id, repo) VALUES (?1, ?2)")?;
+    for repo in repos {
+        insert.execute([&grant_id, repo])?;
+    }
+    Ok(BotGrantProposal {
+        proposal_id,
+        grant_id,
+        card_id: None,
+        attempted: false,
+        ended_grant_ids: Vec::new(),
+    })
+}
+
+/// A filing reply that arrives after its card was ended still names the card to take back.
+fn record_ended_card_filing(
+    tx: &Transaction<'_>,
+    grant_id: &str,
+    filing: &str,
+    card_id: Option<&str>,
+    card_state: &str,
+) -> rusqlite::Result<()> {
+    let changed = tx.execute(
+        "UPDATE bot_grant_proposals SET filing = ?2, card_id = ?3, card_state = ?4
+         WHERE grant_id = ?1 AND state IN ('withdrawn', 'superseded') AND card_state = 'none'
+         AND last_attempt_ms IS NOT NULL",
+        params![grant_id, filing, card_id, card_state],
+    )?;
+    if changed == 0 {
+        return Ok(());
+    }
+    if card_state == "open" {
+        tx.execute(
+            "UPDATE agent_policy_migration_withdrawals SET card_id = ?2 WHERE grant_id = ?1",
+            params![grant_id, card_id],
+        )?;
+    } else if filing != "unknown" {
+        tx.execute(
+            "DELETE FROM agent_policy_migration_withdrawals WHERE grant_id = ?1",
+            [grant_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Fonso bots get their permissions from cards only on the vault that holds the secrets and
+/// only in grants mode. Elsewhere the operation doesn't exist.
+fn bot_grant_list_admitted(conn: &Connection) -> rusqlite::Result<Result<(), Error>> {
+    Ok(match secret_home_role_conn(conn) {
+        SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
+            Err(Error::NotFound)
+        }
+        SecretHomeRole::StoreError => Err(Error::StoreError),
+        SecretHomeRole::Single | SecretHomeRole::Home { .. } => match authorization_mode(conn)? {
+            Some(AuthorizationMode::Grants) => Ok(()),
+            Some(AuthorizationMode::Policy) => Err(Error::NotFound),
+            None => Err(Error::StoreError),
+        },
+    })
 }
 
 fn recorded_holder(
@@ -358,7 +810,7 @@ fn proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotGrantProposal> {
         grant_id: row.get(1)?,
         card_id: row.get(2)?,
         attempted: row.get(3)?,
-        superseded_grant_id: None,
+        ended_grant_ids: Vec::new(),
     })
 }
 
@@ -378,16 +830,31 @@ pub(super) fn bot_grant_card_answer(
     grant: Option<&str>,
     card_state: &str,
 ) -> rusqlite::Result<usize> {
-    tx.execute(
-        "UPDATE bot_grant_proposals SET card_id = COALESCE(card_id, ?1), card_state = ?3,
-         filing = 'filed', state = CASE
-           WHEN state NOT IN ('pending', 'filed') THEN state
-           WHEN ?3 IN ('declined', 'expired') THEN ?3
-           WHEN ?3 = 'withdrawn' THEN 'failed' ELSE 'filed' END
-         WHERE card_state IN ('none', 'open') AND (
-           (card_id = ?1 AND (?2 IS NULL OR grant_id = ?2)) OR (card_id IS NULL AND grant_id = ?2))",
-        params![card, grant, card_state],
-    )
+    let answered: Vec<(String, i64, String)> = tx
+        .prepare(
+            "UPDATE bot_grant_proposals SET card_id = COALESCE(card_id, ?1), card_state = ?3,
+             filing = 'filed', state = CASE
+               WHEN state NOT IN ('pending', 'filed') THEN state
+               WHEN ?3 IN ('declined', 'expired') THEN ?3
+               WHEN ?3 = 'withdrawn' THEN 'failed' ELSE 'filed' END
+             WHERE card_state IN ('none', 'open') AND (
+               (card_id = ?1 AND (?2 IS NULL OR grant_id = ?2)) OR (card_id IS NULL AND grant_id = ?2))
+             RETURNING grant_id, app_id, state",
+        )?
+        .query_map(params![card, grant, card_state], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if card_state == "declined" {
+        for (grant_id, app_id, _) in answered.iter().filter(|(_, _, s)| s != "superseded") {
+            tx.execute(
+                "INSERT OR IGNORE INTO bot_grant_declined_repos (app_id, repo)
+                 SELECT ?1, repo FROM bot_grant_proposal_repos WHERE grant_id = ?2",
+                params![app_id, grant_id],
+            )?;
+        }
+    }
+    Ok(answered.len())
 }
 
 pub(super) fn proposal_record_superseded(
@@ -407,11 +874,18 @@ pub(super) fn settle_proposal_record(
     now: i64,
 ) -> rusqlite::Result<()> {
     if accepted {
-        tx.execute(
+        let applied = tx.execute(
             "UPDATE bot_grant_proposals SET state = 'applied'
-             WHERE grant_id = ?1 AND state IN ('pending', 'filed')",
+             WHERE grant_id = ?1 AND state IN ('pending', 'filed', 'withdrawn')",
             [&key.id],
         )?;
+        // The approval shows that the card is answered, so nothing is left to take back.
+        if applied == 1 {
+            tx.execute(
+                "DELETE FROM agent_policy_migration_withdrawals WHERE grant_id = ?1",
+                [&key.id],
+            )?;
+        }
     } else {
         let expected = tx
             .query_row(

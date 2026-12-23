@@ -251,6 +251,10 @@ const OPERATION_TITLES: &[(&str, &str)] = &[
     ("secret.use", "Use a secret"),
     ("secret.ssh_sign", "Sign with an SSH key"),
     ("manifest.propose_binding", "Propose bot repository changes"),
+    (
+        manifest_propose::bindings::OP,
+        "Ask to approve a bot's repositories",
+    ),
     ("manifest.latest", "Show the bot command list"),
     ("manifest.watch", "Watch the bot command list"),
     (
@@ -2623,10 +2627,12 @@ async fn dispatch_request(
             return send_route_result(writer, header, uniform_not_found()).await;
         }
     }
-    if method
-        .as_ref()
-        .is_some_and(|request| request.method == manifest_propose::OP_PROPOSE_BINDING)
-        && !matches!(&caller, federation::RouteCaller::Principal(context) if matches!(context.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "plexus"))
+    if method.as_ref().is_some_and(|request| {
+        matches!(
+            request.method.as_str(),
+            manifest_propose::OP_PROPOSE_BINDING | manifest_propose::bindings::OP
+        )
+    }) && !matches!(&caller, federation::RouteCaller::Principal(context) if matches!(context.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "plexus"))
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
@@ -3248,6 +3254,32 @@ async fn serve_read_request_inner(
                 admin.home().outbound(),
                 routes.phone_requests(),
                 surface.fleet_record_guard().map(|guard| guard.machine_id()),
+                principal.as_ref(),
+                &request.params,
+            )
+            .await
+            {
+                manifest_propose::ProposeAnswer::Reply(reply) => wrap_result(reply),
+                manifest_propose::ProposeAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid manifest proposal parameters",
+                    )
+                    .await
+                }
+            }
+        }
+        manifest_propose::bindings::OP => {
+            match manifest_propose::bindings::serve(
+                surface.store(),
+                admin.home().outbound(),
+                routes.phone_requests(),
+                surface.fleet_record_guard().map(|guard| guard.machine_id()),
+                surface.policy_tokens.github_http(),
                 principal.as_ref(),
                 &request.params,
             )
@@ -4523,6 +4555,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.propose_bindings".into(), description: Some("Keep one approval card for each Fonso's bot, with every repository it needs.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.latest".into(), description: Some("Show the newest signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.watch".into(), description: Some("Follow changes to the signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.report_active".into(), description: Some("Record which signed command list this computer's GitHub filter uses.".into()), kind: ManagementOperationKind::Mutate },
@@ -5279,6 +5312,7 @@ mod tests {
             "secret.use",
             "secret.ssh_sign",
             manifest_propose::OP_PROPOSE_BINDING,
+            manifest_propose::bindings::OP,
             "manifest.latest",
             "manifest.watch",
             "manifest.report_active",
@@ -5452,6 +5486,10 @@ mod tests {
             ("secret.use", "Use a secret"),
             ("secret.ssh_sign", "Sign with an SSH key"),
             ("manifest.propose_binding", "Propose bot repository changes"),
+            (
+                "manifest.propose_bindings",
+                "Ask to approve a bot's repositories",
+            ),
             ("manifest.latest", "Show the bot command list"),
             ("manifest.watch", "Watch the bot command list"),
             (

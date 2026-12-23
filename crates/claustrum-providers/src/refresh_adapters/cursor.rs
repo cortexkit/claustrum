@@ -312,7 +312,9 @@ impl RefreshAdapter for CursorAdapter {
                     scope: Default::default(),
                 })
             }
-            401 | 403 => Err(RefreshError::InvalidGrant(
+            // A 403 can also be a rate limit or a blocked network, and then the stored
+            // token still works.
+            401 => Err(RefreshError::InvalidGrant(
                 "Cursor refresh token was rejected".to_string(),
             )),
             status => Err(RefreshError::Status(
@@ -641,14 +643,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_401_and_403_are_invalid_grant() {
-        for status in [401, 403] {
-            let http = FixtureTransport::ok(status, b"rejected".to_vec());
-            assert!(matches!(
-                CursorAdapter::new().refresh(&cred(), &http).await,
-                Err(RefreshError::InvalidGrant(_))
-            ));
-        }
+    async fn refresh_401_ends_the_login_and_403_is_tried_again() {
+        let http = FixtureTransport::ok(401, b"rejected".to_vec());
+        assert!(matches!(
+            CursorAdapter::new().refresh(&cred(), &http).await,
+            Err(RefreshError::InvalidGrant(_))
+        ));
+        let http = FixtureTransport::ok(403, b"rejected".to_vec());
+        assert!(matches!(
+            CursorAdapter::new().refresh(&cred(), &http).await,
+            Err(RefreshError::Status(403, _))
+        ));
     }
 
     #[test]

@@ -486,6 +486,13 @@ subscription also latches `needs_reauth`, but its `subscription_required` event 
 **repair the subscription first**; re-login alone cannot fix payment. A 429 or server
 outage is transient.
 
+**GitHub Copilot and Cursor.** A 401 to a renewal means that the login has ended: sign in
+again. GitHub also answers 403 when it slows an account down, so a 403 alone doesn't end a
+login; the vault tries again at the next read. If GitHub's 403 says that the account has no
+Copilot subscription, the login latches `needs_reauth` with a `subscription_required`
+event: repair the subscription, then sign in again. If an older version of the vault latched
+one of these logins because of a 403, `ck auth reactivate --id <id>` brings it back.
+
 **Google Workspace MCP.** In Google's Workspace MCP setup instructions, choose
 **Personal** mode and create **your own Desktop app** OAuth client. This is
 separate from the public Gemini and Antigravity clients. Sign in once per Google

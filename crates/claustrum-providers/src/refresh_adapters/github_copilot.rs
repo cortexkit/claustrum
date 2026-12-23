@@ -27,6 +27,38 @@ struct CopilotTokenResponse {
     expires_at: i64,
 }
 
+#[derive(Deserialize)]
+struct Refusal {
+    error_details: RefusalDetails,
+}
+
+#[derive(Deserialize)]
+struct RefusalDetails {
+    notification_id: String,
+}
+
+/// Read a 403. GitHub also answers 403 while it slows an account down, and then the
+/// stored token still works. It only ends the login if the reply names a reason why this
+/// account has no Copilot. The names come from GitHub's own client, where they
+/// are listed as `TokenErrorNotificationId` (repository microsoft/vscode-copilot-chat).
+fn forbidden(body: &[u8]) -> RefreshError {
+    let reason = serde_json::from_slice::<Refusal>(body)
+        .map(|refusal| refusal.error_details.notification_id)
+        .unwrap_or_default();
+    match reason.as_str() {
+        "no_copilot_access" | "not_signed_up" | "subscription_ended" | "billing_locked" => {
+            RefreshError::SubscriptionRequired
+        }
+        "enterprise_managed_user_account"
+        | "feature_flag_blocked"
+        | "spammy_user"
+        | "trade_restricted" => {
+            RefreshError::InvalidGrant("GitHub doesn't allow Copilot for this account".into())
+        }
+        _ => RefreshError::Status(403, "Copilot bearer exchange failed".into()),
+    }
+}
+
 /// Refreshes a Copilot bearer from the durable GitHub OAuth token.
 #[derive(Debug, Default)]
 pub struct GithubCopilotAdapter;
@@ -70,9 +102,10 @@ impl RefreshAdapter for GithubCopilotAdapter {
                     scope: Default::default(),
                 })
             }
-            401 | 403 => Err(RefreshError::InvalidGrant(
+            401 => Err(RefreshError::InvalidGrant(
                 "GitHub OAuth token was rejected by Copilot".into(),
             )),
+            403 => Err(forbidden(&response.body)),
             status => Err(RefreshError::Status(
                 status,
                 "Copilot bearer exchange failed".into(),
@@ -125,15 +158,61 @@ mod tests {
             .any(|(name, value)| name == "User-Agent" && value == "cortexkit-credentials"));
     }
 
+    async fn refusal(status: u16, body: impl Into<Vec<u8>>) -> RefreshError {
+        GithubCopilotAdapter::new()
+            .refresh(&cred(), &FixtureTransport::ok(status, body))
+            .await
+            .unwrap_err()
+    }
+
     #[tokio::test]
-    async fn revoked_github_token_maps_401_and_403_to_invalid_grant() {
-        for status in [401, 403] {
-            let http = FixtureTransport::ok(status, b"forbidden".to_vec());
-            let error = GithubCopilotAdapter::new()
-                .refresh(&cred(), &http)
-                .await
-                .unwrap_err();
-            assert!(matches!(error, RefreshError::InvalidGrant(_)));
+    async fn a_revoked_github_token_ends_the_login() {
+        assert!(matches!(
+            refusal(401, "unauthorized").await,
+            RefreshError::InvalidGrant(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_403_ends_the_login_only_if_the_account_has_no_copilot() {
+        let named = |reason: &str| {
+            format!(
+                r#"{{"can_signup_for_limited":false,"message":"no","error_details":{{"notification_id":"{reason}"}}}}"#
+            )
+        };
+        for body in [
+            r#"{"message":"API rate limit exceeded for user ID 1.","documentation_url":"https://docs.github.com/rest"}"#.to_owned(),
+            r#"{"message":"You have exceeded a secondary rate limit."}"#.to_owned(),
+            "forbidden".to_owned(),
+            String::new(),
+            named("something_new"),
+        ] {
+            assert!(
+                matches!(refusal(403, body.as_str()).await, RefreshError::Status(403, _)),
+                "{body}"
+            );
+        }
+        for reason in [
+            "no_copilot_access",
+            "not_signed_up",
+            "subscription_ended",
+            "billing_locked",
+        ] {
+            assert!(matches!(
+                refusal(403, named(reason)).await,
+                RefreshError::SubscriptionRequired
+            ));
+        }
+        for reason in [
+            "enterprise_managed_user_account",
+            "feature_flag_blocked",
+            "spammy_user",
+            "trade_restricted",
+        ] {
+            assert!(matches!(
+                refusal(403, named(reason)).await,
+                RefreshError::InvalidGrant(_)
+            ));
         }
     }
 }

@@ -160,6 +160,10 @@ impl Vault {
         assert_eq!(self.callosum.watch_snapshot(Some(body)).await, 2);
     }
 
+    fn view_offline(&self, peers: &[Peer]) {
+        self.answer(peers);
+    }
+
     fn connect(&mut self, hub: &HubFixture) {
         assert!(self.tasks.is_none());
         self.tasks = Some(hub.start_vault(
@@ -2591,4 +2595,109 @@ async fn sync_edit_retires_both_owned_candidates_when_a_peer_value_is_served() {
         .sync_conflict_for("credential", KEY)
         .unwrap()
         .is_none());
+}
+
+fn state(vault: &Vault) -> String {
+    vault
+        .sql
+        .query_row(
+            "SELECT state FROM credentials WHERE credential_id=?1",
+            [KEY],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn set_category(vault: &Vault, category: &str) {
+    vault
+        .store
+        .set_categories_audited(
+            KEY,
+            SetCategoryMode::Add,
+            &[category.into()],
+            AuditCtx::admin(AuditOp::SetCategory),
+        )
+        .unwrap();
+}
+
+fn in_category(vault: &Vault, category: &str) -> bool {
+    vault
+        .store
+        .categories(KEY)
+        .unwrap()
+        .iter()
+        .any(|c| c == category)
+}
+
+/// A key switched off on one computer stays off there through a category change, a new
+/// value, and an edit on a third computer that arrives as a removal and a new item.
+#[tokio::test]
+async fn a_key_switched_off_here_stays_off_through_every_incoming_change() {
+    let mut rig = Rig::<3>::new("sync-switched-off").await;
+    rig.mesh(3).await;
+    let [a, b, c] = &mut rig.vaults;
+    a.create(KEY, "first");
+    values(&[b, c], KEY, Some("first")).await;
+    b.store
+        .retire_and_revoke_all_audited(KEY, AuditCtx::admin(AuditOp::Invalidate))
+        .unwrap();
+    assert_eq!(state(b), "retired");
+    set_category(a, "dev-tools");
+    wait_until(|| in_category(b, "dev-tools")).await;
+    assert_eq!(state(b), "retired");
+    let version = |vault: &Vault| -> i64 {
+        vault
+            .sql
+            .query_row(
+                "SELECT record_version FROM credentials WHERE credential_id=?1",
+                [KEY],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = version(b);
+    a.edit(KEY, "second");
+    values(&[c], KEY, Some("second")).await;
+    wait_until(|| version(b) > before).await;
+    assert_eq!(state(b), "retired");
+    assert_eq!((state(a), state(c)), ("active".into(), "active".into()));
+
+    // B sees the owner drop its item before it sees the item that replaced it.
+    b.disconnect();
+    c.edit(KEY, "third");
+    values(&[a], KEY, Some("third")).await;
+    wait_until(|| a.owned(KEY).is_empty()).await;
+    c.disconnect();
+    b.view_offline(&[a.peer()]);
+    b.connect(&rig.hub);
+    wait_until(|| b.backing(KEY).is_none()).await;
+    b.view(&[a.peer(), c.peer()]).await;
+    c.connect(&rig.hub);
+    wait_until(|| b.backing(KEY).is_some()).await;
+    assert_eq!(state(b), "retired");
+    // A person on this computer switches it on again.
+    b.edit(KEY, "own again");
+    assert_eq!(state(b), "active");
+}
+
+/// A key that waits for a new value is not declared usable by a category change.
+#[tokio::test]
+async fn a_key_that_needs_a_new_value_becomes_active_only_with_one() {
+    let mut rig = Rig::<2>::new("sync-needs-reauth").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.create(KEY, "first");
+    values(&[b], KEY, Some("first")).await;
+    b.sql
+        .execute(
+            "UPDATE credentials SET state='needs_reauth' WHERE credential_id=?1",
+            [KEY],
+        )
+        .unwrap();
+    set_category(a, "dev-tools");
+    wait_until(|| in_category(b, "dev-tools")).await;
+    assert_eq!(state(b), "needs_reauth");
+    a.edit(KEY, "second");
+    wait_until(|| state(b) == "active").await;
+    assert!(b.has(KEY, Some("second")));
 }

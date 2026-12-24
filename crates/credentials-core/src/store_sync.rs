@@ -28,7 +28,9 @@ pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
 pub use handover::SyncRemovalTarget;
-pub(super) use live::{inventory_from_snapshot, own_box, rebuild_live_peer_refs};
+pub(super) use live::{
+    forget_switched_off_tx, inventory_from_snapshot, own_box, rebuild_live_peer_refs,
+};
 pub use live::{SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory};
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{ReservedSyncWrite, SyncTransportCondition, SyncWrite, SyncWriteTarget};

@@ -2042,6 +2042,9 @@ expected reading.
 | delete permanently | `ck auth remove --id <id>` | the record, its refresh intent and its handles are gone; audited, not undoable |
 | take out of service (lower-level) | `ck auth invalidate --id <id>` | `needs_reauth` and every handle revoked |
 
+A saved key switched off with `logout` stays off on this computer when another of your
+computers changes it, even to a new value.
+
 A retired credential does not degrade health. `login --replace` or `reactivate` brings it
 back; consumers need freshly minted handles because `logout` revoked theirs.
 

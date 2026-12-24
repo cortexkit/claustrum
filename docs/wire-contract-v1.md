@@ -4144,6 +4144,9 @@ Local-only fields include row incarnation, `record_version`, `source`,
 created by sync uses source `sync` and creator `sync:<owner machine id>` where
 applicable, with no observations. Replacement keeps the row's source and
 creator. It keeps observed fields only if the credential payload is unchanged.
+The state is local too: a credential switched off here (`retired`) stays off through
+every incoming change, also a new value or a new item of the same name, and
+`needs_reauth` ends only with a new payload.
 Thus a sync-created cookie cannot be replaced by a local deposit
 (`DepositCookieNotPermitted`), but an existing locally deposited cookie remains
 replaceable by its original creator after a sync update. A local observation

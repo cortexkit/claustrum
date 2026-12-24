@@ -290,6 +290,11 @@ impl EncryptedStore {
             return Ok(());
         };
         let after = row_value(tx, &self.key, write.name)?;
+        if let SyncName::Credential(id) = write.name {
+            if !matches!(after, RowValue::Missing) {
+                sync::forget_switched_off_tx(tx, id)?;
+            }
+        }
         if matches!(before, RowValue::Ineligible) && matches!(after, RowValue::Missing) {
             return self.sync_uncover_collision_tx(tx, write.name);
         }

@@ -1124,7 +1124,12 @@ impl EncryptedStore {
                 return Ok(false);
             }
             let changed = match name.domain {
-                Domain::Credential => credentials::remove_credential_rows_tx(tx, id)?.is_some(),
+                Domain::Credential => {
+                    if is_switched_off(tx, id)? {
+                        edit_switched_off_tx(tx, |ids| ids.insert(id.to_owned()))?;
+                    }
+                    credentials::remove_credential_rows_tx(tx, id)?.is_some()
+                }
                 Domain::Secret => delete_secret_tx(tx, id)?,
             };
             let sync_name = name.as_name();
@@ -1292,15 +1297,21 @@ impl EncryptedStore {
             if !equal_payload {
                 super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
             }
+            // The state is this computer's own. Only a person here switches a key back
+            // on, and only a new value ends `needs_reauth`.
             tx.execute(
-                "UPDATE credentials SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, envelope = ?4, updated_at_ms = ?5
+                "UPDATE credentials SET record_version = ?2, key_id = ?3, envelope = ?4, updated_at_ms = ?5,
+                     state = CASE WHEN ?6 OR state = 'retired' THEN state ELSE 'active' END,
+                     stale_pending = CASE WHEN ?6 THEN stale_pending ELSE 0 END
                  WHERE credential_id = ?1",
-                params![id, sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now],
+                params![id, sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now, equal_payload],
             )?;
             write_token_end_tx(tx, id, &record)?;
             credentials::write_mcp_resource(tx, id, &record)?;
-            clear_intent_tx(tx, id)?;
-            delete_local_condition_tx(tx, id)?;
+            if !equal_payload {
+                clear_intent_tx(tx, id)?;
+                delete_local_condition_tx(tx, id)?;
+            }
             if existing.and_then(|old| old.categories.as_ref()) != Some(categories) {
                 tx.execute(
                     "DELETE FROM credential_categories WHERE credential_id = ?1",
@@ -1315,6 +1326,8 @@ impl EncryptedStore {
                 bump_grants_generation_tx(tx)?;
             }
         } else {
+            let switched_off =
+                is_switched_off(tx, id)? | edit_switched_off_tx(tx, |ids| ids.remove(id))?;
             credentials::remove_credential_rows_tx(tx, id)?;
             self.insert_prepared_record_in_tx(tx, id, &record, now, Some(categories))?
                 .map_err(|_| rusqlite_err("sync credential insert failed"))?;
@@ -1322,6 +1335,12 @@ impl EncryptedStore {
                 "UPDATE credentials SET created_by = ?2 WHERE credential_id = ?1",
                 params![id, format!("sync:{owner}")],
             )?;
+            if switched_off {
+                tx.execute(
+                    "UPDATE credentials SET state = 'retired' WHERE credential_id = ?1",
+                    [id],
+                )?;
+            }
         }
         tx.execute(
             "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
@@ -1382,6 +1401,45 @@ impl EncryptedStore {
         }
         Ok(true)
     }
+}
+
+/// Credentials a person switched off here whose rows sync then removed. Another
+/// computer's edit can arrive as a removal first and a new item later, so the
+/// choice has to outlive the row. A local write of the name ends it.
+const SWITCHED_OFF: &str = "sync.switched_off";
+
+fn is_switched_off(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND state = 'retired')",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+fn edit_switched_off_tx(
+    tx: &Transaction<'_>,
+    edit: impl FnOnce(&mut BTreeSet<String>) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut ids: BTreeSet<String> = federation_store::read_setting(tx, SWITCHED_OFF)?
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default();
+    let changed = edit(&mut ids);
+    if changed {
+        let stored = serde_json::to_string(&ids)
+            .map_err(|_| rusqlite_err("could not encode switched-off credentials"))?;
+        federation_store::write_setting_tx(tx, SWITCHED_OFF, &stored)?;
+    }
+    Ok(changed)
+}
+
+/// A person or module on this computer wrote the credential, so its new row stands.
+pub(in crate::store) fn forget_switched_off_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<()> {
+    // The person's write must not fail over this leftover.
+    let _ = edit_switched_off_tx(tx, |ids| ids.remove(id));
+    Ok(())
 }
 
 fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {

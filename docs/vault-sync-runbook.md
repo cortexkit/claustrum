@@ -45,6 +45,10 @@ row stops being eligible, the vault removes it from sync but keeps the local
 row. An ineligible local row can also block an incoming item of the same name;
 the item appears once the local row is gone.
 
+**A key you switched off stays off.** `ck auth logout --id <id>` applies to this
+computer. A change made on another computer, even a new value, does not switch the key
+on again here. Use `ck auth reactivate --id <id>`, or save the key here again.
+
 **To pause:** turning off mapping or login sharing stops sending item values and
 applying lists; it does not delete synced item rows. The last good lists stay
 frozen. If an empty abandonment list already has a reserved generation, the

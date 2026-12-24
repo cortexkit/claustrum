@@ -404,7 +404,9 @@ fn a_failed_install_after_a_sign_in_is_explained_in_words() {
 fn ctrl_c_at_the_question_or_the_download_keeps_the_sign_in_successful() {
     let shown = key_login_at_terminal(
         Some(vec![sample("status-not-installed")]),
-        &[("[y/N]", b"\x03", false)],
+        // Waits for echo to be off: the question is on the screen a moment before the CLI
+        // reads keys, and a Ctrl-C in between is a signal that doesn't answer it.
+        &[("[y/N]", b"\x03", true)],
     );
     assert!(shown.terminal.contains(NEED_OPENCODE), "{}", shown.terminal);
     assert_eq!(shown.methods, ["harness.status"]);

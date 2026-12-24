@@ -1799,6 +1799,8 @@ async fn desktop_confirm_summary_refuses_names_that_could_mislead() {
         vec![(BALCONY, "Balcony (Cedar)")],
         // The name and the end of the id would fit both.
         vec![(SAME_END, "Balcony"), (BALCONY, "Balcony")],
+        // The question shows a name without the spaces around it.
+        vec![(SAME_END, "Balcony "), (BALCONY, "Balcony")],
     ]
     .into_iter()
     .enumerate()

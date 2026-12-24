@@ -280,7 +280,30 @@ fn fleet_agent_card_head(scope: &str, epoch: u64) -> subc_protocol::scope::Scope
 }
 
 fn fleet_agent_card_use(f: &Fixture, stamp: impl serde::Serialize, coverage: &str, now: i64) {
-    assert!(review_key_use(f, stamp, coverage, now) == json!({"status":"approval_required"}));
+    waits_for_card(f, &review_key_use(f, stamp, coverage, now));
+}
+
+/// Check that `reply` is a fleet vault's `approval_required`: it names an open card and that
+/// card's end, and holds nothing else.
+fn waits_for_card(f: &Fixture, reply: &Value) {
+    let (active, ends_at_ms): (bool, i64) = f
+        .rig
+        .db()
+        .query_row(
+            "SELECT active, COALESCE(answer_until_ms, expires_at_ms) FROM secret_agent_cards
+              WHERE request_id = ?1",
+            [reply["request_id"]
+                .as_str()
+                .expect("the reply names a card")],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(active, "the reply names a card that is over");
+    assert_eq!(
+        *reply,
+        json!({"status":"approval_required", "request_id":reply["request_id"],
+            "expires_at_ms":ends_at_ms})
+    );
 }
 
 fn review_key_params(stamp: impl serde::Serialize, coverage: &str) -> Value {
@@ -697,10 +720,7 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
     fleet_agent_card_use(&f, child("W2", ScopeKind::Worker), "scope", now);
     fleet_agent_card_use(&f, child("E", ScopeKind::Ephemeral), "scope", now);
     for command in ["printf first", "printf second"] {
-        assert_eq!(
-            fleet_use_reply(&f, &sudo_params(&head, command), now),
-            json!({"status":"approval_required"})
-        );
+        waits_for_card(&f, &fleet_use_reply(&f, &sudo_params(&head, command), now));
     }
     f.answer(
         FILINGS,

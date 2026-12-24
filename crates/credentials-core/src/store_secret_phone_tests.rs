@@ -195,6 +195,7 @@ fn phone_deposit_checks_home_switch_member_and_proof_before_unusable_material() 
     let home = "fed-computer:33333333333333333333333333333333";
     let scope = SecretScope::ApiKeyRules {
         rules: vec![SecretRule {
+            port: None,
             host: "x.test".into(),
             path_prefix: None,
         }],
@@ -1164,10 +1165,12 @@ fn phone_extended_deposit_gate_replay_sent_order_canonical_storage_and_audit() {
     let rules = SecretScope::ApiKeyRules {
         rules: vec![
             SecretRule {
+                port: None,
                 host: "z.test".into(),
                 path_prefix: None,
             },
             SecretRule {
+                port: None,
                 host: "a.test".into(),
                 path_prefix: Some("/v1".into()),
             },
@@ -1284,6 +1287,7 @@ fn phone_extended_deposit_stores_the_rule_and_origin_caps_and_legacy_ignores_gat
     let rules = SecretScope::ApiKeyRules {
         rules: (0..MAX_SECRET_RULES)
             .map(|i| SecretRule {
+                port: None,
                 host: format!("h{i}.test"),
                 path_prefix: None,
             })
@@ -1715,6 +1719,7 @@ fn basic_auth_setting_off_refuses_deposit_and_put_without_rows_or_audit() {
     let password = SecretMaterial::ApiKey(b"p".to_vec().into());
     let d = deposit(&store, &sender, "basic", ID, basic, password.clone());
     let put = agent_secret::SecretPut {
+        port: None,
         name: "operator".into(),
         kind: "agent_api_key".into(),
         host: Some("x.test".into()),

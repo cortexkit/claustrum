@@ -1048,3 +1048,38 @@ async fn sync_change_sets_reclassify_is_atomic_on_conflict_and_works_after_resol
     assert_eq!(updated["result"]["credentials_reclassified"], 2);
     assert_ne!(rig.store.categories(id).unwrap(), ["custom"]);
 }
+
+#[tokio::test]
+async fn a_synced_cloudflare_key_is_listed_and_served_with_its_account_id() {
+    const ID: &str = "apikey:cloudflare-workers-ai";
+    const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+    let receiver = empty_rig("account-id-receiver");
+    let mut list = billing_list(
+        OWNER_BOX,
+        1,
+        json!({"kind":"api_key","payload":STANDARD.encode("public-sample"),
+            "categories":["llm-provider"],"provider_ids":[],"account_id":ACCOUNT}),
+    );
+    list["items"][0]["name"]["id"] = json!(ID);
+    apply_billing_list(&receiver, RECEIVER_BOX, OWNER_BOX, &list);
+    let reader = "sync-account-id-reader";
+    for operation in [GrantOperation::List, GrantOperation::Read] {
+        receiver
+            .store
+            .create_read_grant_audited(
+                "reserved",
+                reader,
+                credentials_core::SelectorKind::Exact,
+                ID,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    receiver.bind(EPOCH, reserved(reader), None, None).await;
+    let listing = request(&receiver, OP_LIST_SCOPED, json!({})).await;
+    assert_eq!(listing["result"]["credentials"][0]["id"], ID);
+    assert_eq!(listing["result"]["credentials"][0]["account_id"], ACCOUNT);
+    let served = request(&receiver, OP_GET_SCOPED, json!({"credential_id":ID})).await;
+    assert_eq!(served["result"]["account_id"], ACCOUNT);
+}

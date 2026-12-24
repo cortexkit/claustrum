@@ -81,6 +81,7 @@ impl Vault {
         store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: SECRET.into(),
                     kind: "agent_api_key".into(),
                     host: Some("api.search.test".into()),
@@ -280,6 +281,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: SUDO.into(),
                     kind: "local_program".into(),
                     host: None,

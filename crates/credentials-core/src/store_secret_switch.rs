@@ -416,7 +416,13 @@ impl FleetRecordTransaction<'_, '_> {
             let methods = parse_methods(raw_methods.as_deref());
             // Automations may use every scope a fleet row can sign; a local program has no
             // derived destination and is left off below.
-            let current = secret_scope(self.tx, &name)?;
+            let mut current = secret_scope(self.tx, &name)?;
+            // The new record signs what the automation's own card showed.
+            if let Some((_, scope)) = &mut current {
+                if let Some(narrowed) = scope.for_unrecorded_automation() {
+                    *scope = narrowed;
+                }
+            }
             let destination = current
                 .as_ref()
                 .filter(|(current, _)| *current == incarnation)

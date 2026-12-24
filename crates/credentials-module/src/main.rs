@@ -117,6 +117,7 @@ mod secret_call_route;
 #[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 mod secret_phone;
+mod secret_ports;
 mod secret_switch_preflight;
 mod secret_use;
 #[cfg(test)]
@@ -2456,7 +2457,7 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|r| {
         matches!(
             r.method.as_str(),
-            "secret.use" | "secret.ssh_sign" | "secret.flow_install_status"
+            "secret.use" | "secret.targets" | "secret.ssh_sign" | "secret.flow_install_status"
         )
     }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
@@ -3078,6 +3079,28 @@ async fn serve_read_request_inner(
                         epoch,
                         corr,
                         "invalid flow install status parameters",
+                    )
+                    .await;
+                }
+            }
+        }
+        "secret.targets" => {
+            match secret_call_route::serve_secret_targets(
+                surface,
+                principal.as_ref(),
+                &request.params,
+            )
+            .await?
+            {
+                secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
+                secret_use::UseAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid secret targets parameters",
                     )
                     .await;
                 }
@@ -4103,6 +4126,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
+            // Secret rules may name a port or an IP address.
+            credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -4121,6 +4146,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_CLEAR_CONDITION,
                 federation::ingress::OP_TRANSFER_DELIVER,
                 federation::ingress::OP_SECRET_USE,
+                federation::ingress::OP_SECRET_TARGETS,
                 federation::ingress::OP_SECRET_SSH_SIGN,
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
@@ -4317,6 +4343,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
             ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.targets".into(), description: Some("Name the services on other ports that some saved keys belong to.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_bindings".into(), description: Some("Keep one approval card for each Fonso's bot, with every repository it needs.".into()), kind: ManagementOperationKind::Mutate },
@@ -4626,6 +4653,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
+                name: federation::ingress::OP_SECRET_TARGETS.to_string(),
+                description: Some("Name the services on other ports for a paired computer.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
                 name: federation::ingress::OP_SECRET_SSH_SIGN.to_string(),
                 description: Some("Use a saved SSH key for an approved login from a paired computer.".to_string()),
                 kind: ManagementOperationKind::Query,
@@ -4784,6 +4816,9 @@ mod tests {
     include!("secret_flow_contract_tests.rs");
     mod secret_use_reason_samples {
         include!("../tests/support/secret_use_reason_samples.rs");
+    }
+    mod secret_rule_port_samples {
+        include!("../tests/support/secret_rule_port_samples.rs");
     }
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
@@ -5024,6 +5059,7 @@ mod tests {
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",
+                "secret-rule-port/v1",
                 "agent-data/v1",
             ]
         );
@@ -5078,6 +5114,7 @@ mod tests {
         for name in secret_phone::PHONE_OPS.into_iter().chain([
             "secret.home",
             "secret.use",
+            "secret.targets",
             "secret.ssh_sign",
             manifest_propose::OP_PROPOSE_BINDING,
             manifest_propose::bindings::OP,
@@ -5116,6 +5153,7 @@ mod tests {
                     | connect_describe::OP
                     | "secret.list"
                     | "secret.home"
+                    | "secret.targets"
                     | "secret.flow_install_status"
                     | "permissions.list"
                     | "manifest.latest"
@@ -5249,6 +5287,7 @@ mod tests {
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
             ("secret.use", "Use a secret"),
+            ("secret.targets", "Find a secret's service"),
             ("secret.ssh_sign", "Sign with an SSH key"),
             ("manifest.propose_binding", "Propose bot repository changes"),
             (
@@ -5418,6 +5457,10 @@ mod tests {
             ("federation.transfer_deliver", "Receive a transferred key"),
             ("federation.secret_use", "Share a secret with a computer"),
             (
+                "federation.secret_targets",
+                "Find a secret's service for a computer",
+            ),
+            (
                 "federation.secret_ssh_sign",
                 "Sign an SSH login for a computer",
             ),
@@ -5562,6 +5605,10 @@ mod tests {
             ),
             (
                 federation::ingress::OP_SECRET_USE,
+                ManagementOperationKind::Query,
+            ),
+            (
+                federation::ingress::OP_SECRET_TARGETS,
                 ManagementOperationKind::Query,
             ),
             (
@@ -24482,6 +24529,8 @@ mod tests {
     ///   warn/info! vault sync rounds paced, still asking again, or settled: fixed
     ///             text and fixed reason codes (`RunAgain::code`) with their counts
     ///             only; never item names, keys, values or peer ids
+    ///   debug!    vault sync features entry not written: fixed text and the hub error
+    ///             kind only
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24617,7 +24666,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 74, 0),
+            (3, 4, 1, 75, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

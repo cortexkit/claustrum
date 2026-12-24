@@ -1,12 +1,11 @@
 //! Select only effective, accepted rows. Callers must still check the concrete use.
 
 use super::secret_delivery::PUBLISHED_ACTION;
-use super::secret_permission::secret_destination;
 use super::secret_preparation::{is_checked_use, serves_on};
 use super::{effect, FleetRecordGuard, FleetSecretUse};
 use crate::agent_secret::{FlowIdentity, SecretScope, UseTarget};
 use crate::store::fleet_records::{
-    secrets::{PreparedSecret, SecretPin},
+    secrets::{expected_destination, PreparedSecret, SecretPin},
     AcceptedGrant, FleetRecordTransaction, GrantRow,
 };
 use cingulate_grant::{SecretDestination, SecretKind};
@@ -82,6 +81,7 @@ impl FleetSecretUse {
             subject: self.pin.clone(),
             destination: self.destination.clone(),
             resolved_provider: self.resolved_provider.clone(),
+            flow: self.row.holder["kind"] == "flow",
         }
     }
 
@@ -93,7 +93,8 @@ impl FleetSecretUse {
     }
 
     pub(crate) fn matches_scope(&self, scope: &SecretScope) -> bool {
-        secret_destination(scope).is_ok_and(|derived| {
+        let flow = self.row.holder["kind"] == "flow";
+        expected_destination(scope, &self.destination, flow).is_some_and(|derived| {
             derived.kind == self.destination.kind
                 && derived.r#use == self.destination.r#use
                 && derived.machine_id == self.destination.machine_id
@@ -113,23 +114,11 @@ impl FleetSecretUse {
     }
 }
 
-pub(super) fn signed_scope(destination: &SecretDestination) -> Option<SecretScope> {
-    let fields = &destination.r#use;
-    let (kind, extended) = match destination.kind {
-        SecretKind::AgentApiKey => ("agent_api_key", fields.get("rules")),
-        SecretKind::SiteLogin => ("site_login", fields.get("origins")),
+pub(crate) fn signed_scope(destination: &SecretDestination) -> Option<SecretScope> {
+    let kind = match destination.kind {
+        SecretKind::AgentApiKey => "agent_api_key",
+        SecretKind::SiteLogin => "site_login",
         _ => return None,
     };
-    let encoded = extended.map(serde_json::Value::to_string);
-    SecretScope::from_columns(
-        kind,
-        fields["host"].as_str(),
-        fields["path_prefix"]
-            .as_str()
-            .filter(|prefix| !prefix.is_empty()),
-        fields["location"].as_str(),
-        fields["origin"].as_str(),
-        encoded.as_deref(),
-    )
-    .ok()
+    SecretScope::from_use(kind, &destination.r#use).ok()
 }

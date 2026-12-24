@@ -67,8 +67,8 @@ use tokio::sync::watch;
 use super::ingress::{
     decode_peer_transfer_key, secret_call_sha256, Lookup, CALLOSUM_MODULE_ID, OP_CLEAR_CONDITION,
     OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE, OP_REPORT_CONDITION, OP_SECRET_REQUEST_FLOW_APPROVAL,
-    OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_SSH_SIGN, OP_SECRET_USE, REMOTE_TOKEN_INFO,
-    SECRET_RELEASE_INFO, SSH_SIGN_RELEASE_INFO,
+    OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_SSH_SIGN, OP_SECRET_TARGETS, OP_SECRET_USE,
+    REMOTE_TOKEN_INFO, SECRET_RELEASE_INFO, SSH_SIGN_RELEASE_INFO,
 };
 use super::outbound::{
     is_permanent_callosum_class, management_surface, OutboundClient, OutboundError, RouteCall,
@@ -1671,6 +1671,8 @@ pub enum SecretCall<'a> {
         sender: SecretSender,
         call: &'a Value,
     },
+    /// AFT's `secret.targets`.
+    Targets(&'a Value),
     /// basal's `secret.request_flow_approval`.
     RequestFlowApproval(&'a Value),
     /// basal's `secret.revoke_flow_grants`.
@@ -1680,7 +1682,7 @@ pub enum SecretCall<'a> {
 impl SecretCall<'_> {
     fn sender(&self) -> SecretSender {
         match self {
-            Self::SshSign(_) => SecretSender::Aft,
+            Self::SshSign(_) | Self::Targets(_) => SecretSender::Aft,
             Self::Use { sender, .. } => *sender,
             Self::RequestFlowApproval(_) | Self::RevokeFlowGrants(_) => SecretSender::Basal,
         }
@@ -1699,7 +1701,7 @@ impl SecretCall<'_> {
             Self::SshSign(_) => unreachable!(),
             Self::Use { call, .. } => call,
             Self::RequestFlowApproval(params) => params,
-            Self::RevokeFlowGrants(_) => return None,
+            Self::Targets(_) | Self::RevokeFlowGrants(_) => return None,
         };
         params
             .get("name")
@@ -1764,8 +1766,9 @@ fn sender_wire(sender: SecretSender) -> &'static str {
 
 /// Every §15 secret refusal code, so a home refusal in that vocabulary is relayed as
 /// the exact body this vault's own store would answer.
-const SECRET_ERRORS: [SecretError; 16] = [
+const SECRET_ERRORS: [SecretError; 17] = [
     SecretError::Ambiguous,
+    SecretError::SecretPortUnsupported,
     SecretError::SecretBasicAuthDisabled,
     SecretError::SecretLocalProgramsDisabled,
     SecretError::InvalidParams,
@@ -2036,7 +2039,11 @@ impl RemoteReader {
         call: SecretCall<'_>,
     ) -> SecretForwardAnswer {
         let budget = tokio::time::Instant::now() + SECRET_FORWARD_DEADLINE;
+        if let SecretCall::Targets(params) = &call {
+            return self.forward_targets(home, params, budget).await;
+        }
         let outcome = match &call {
+            SecretCall::Targets(_) => unreachable!("answered above"),
             SecretCall::Use { sender, call } => {
                 let params = match crate::secret_use::strip_forwarded_name_query(call) {
                     Ok(params) => params,
@@ -2152,6 +2159,40 @@ impl RemoteReader {
         }
     }
 
+    /// `secret.targets` as `federation.secret_targets`. It releases nothing, so the reply
+    /// crosses in the clear, like an approval statement, and no diagnostic row is written.
+    ///
+    /// A home that answers `not_found` holds nothing for this computer: it is too old to
+    /// store a port at all, or it doesn't let this computer use its secrets, which
+    /// `secret.use` then says itself. Neither may stop commands that use ordinary keys.
+    async fn forward_targets(
+        &self,
+        home: &str,
+        params: &Value,
+        budget: tokio::time::Instant,
+    ) -> SecretForwardAnswer {
+        let refused =
+            |refusal: RemoteRefusal| SecretForwardAnswer::Reply(json!({ "error": refusal.body() }));
+        let self_id = match self.store.federation_self_member() {
+            Ok(Some(self_id)) => self_id,
+            Ok(None) => return refused(Failure::transfer_key_missing(None).refusal),
+            Err(_) => return refused(Failure::store_error().refusal),
+        };
+        let request = json!({ "method": OP_SECRET_TARGETS, "params": params });
+        let fault = match self.call_home(home, &request, budget).await {
+            Ok(reply) if valid_targets(&reply) => return SecretForwardAnswer::Reply(reply),
+            Ok(reply) => classify_secret_refusal(&reply, home, &self_id),
+            Err(fault) => fault,
+        };
+        match fault {
+            SecretFault::InvalidParams => SecretForwardAnswer::InvalidParams,
+            SecretFault::Refused(refusal) if refusal.code == "not_found" => {
+                SecretForwardAnswer::Reply(json!({"targets": []}))
+            }
+            SecretFault::Refused(refusal) => refused(refusal),
+        }
+    }
+
     /// A flow consent op, forwarded with basal's params unchanged. Neither carries a
     /// sender, a stamp or material, so nothing is sealed either way.
     async fn forward_flow(
@@ -2222,6 +2263,20 @@ impl RemoteReader {
             tokio::time::sleep(SECRET_FORWARD_RETRY_PAUSE).await;
         }
     }
+}
+
+/// Whether a home's reply is exactly `{targets: [{host, port}, ...]}`.
+fn valid_targets(reply: &Value) -> bool {
+    reply.as_object().is_some_and(|members| members.len() == 1)
+        && reply["targets"].as_array().is_some_and(|targets| {
+            targets.iter().all(|target| {
+                target.as_object().is_some_and(|members| members.len() == 2)
+                    && target["host"].is_string()
+                    && target["port"]
+                        .as_u64()
+                        .is_some_and(|port| (1..=u64::from(u16::MAX)).contains(&port))
+            })
+        })
 }
 
 /// Open the home's sealed release over the aad bytes this vault sent, with this vault's

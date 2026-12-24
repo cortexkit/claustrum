@@ -67,6 +67,7 @@ crates/credentials-core/src/store_key_deposit.rs ck-key-deposit/v1 ck-key-deposi
 crates/credentials-core/src/store_secret_fleet_page_tests.rs ck-key-deposit/v1 ck-key-deposit/v1
 crates/credentials-core/src/store_tests.rs cortexkit-credentials/audit-payload-key/v1 cortexkit-credentials/audit-payload-key/v1
 crates/credentials-core/src/sync_key.rs claustrum/vault-sync-key/v1\0 claustrum/vault-sync-key/v1\0
+crates/credentials-core/src/sync_seal.rs ck-vault-hub/sync-features/v1\0 ck-vault-hub/sync-features/v1\0
 crates/credentials-core/src/sync_seal.rs ck-vault-hub/sync-key/v1\0 ck-vault-hub/sync-key/v1\0
 crates/credentials-core/src/sync_seal.rs ck-vault-hub/sync-list/v1\0 ck-vault-hub/sync-list/v1\0
 crates/credentials-core/src/sync_seal.rs cortexkit/claustrum/sync-key-id/v1 cortexkit/claustrum/sync-key-id/v1

@@ -1747,6 +1747,7 @@ impl EncryptedStore {
                     &updated,
                     ctx,
                 )?;
+                self.publish_set_account_id_tx(tx, credential_id)?;
                 append_audit_tx(
                     tx,
                     &audit_key,

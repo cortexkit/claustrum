@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use claustrum_module_probe::federation::ingress::{
     secret_call_sha256, OP_REMOTE_TOKEN, OP_SECRET_GRANT_STATES, OP_SECRET_REQUEST_FLOW_APPROVAL,
-    OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_USE, OP_TRANSFER_DELIVER, SECRET_RELEASE_INFO,
+    OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_TARGETS, OP_SECRET_USE, OP_TRANSFER_DELIVER,
+    SECRET_RELEASE_INFO,
 };
 use claustrum_module_probe::federation::remote_read::{
     fed_provider_module, SecretForwardAnswer, SecretRoute,
@@ -162,6 +163,7 @@ fn put_secret(store: &EncryptedStore, put: SecretPut) {
 
 fn api_key_put() -> SecretPut {
     SecretPut {
+        port: None,
         kind: "agent_api_key".into(),
         name: "key".into(),
         host: Some("x.test".into()),
@@ -181,6 +183,7 @@ fn api_key_put() -> SecretPut {
 
 fn site_login_put() -> SecretPut {
     SecretPut {
+        port: None,
         kind: "site_login".into(),
         name: "login".into(),
         host: None,
@@ -535,6 +538,7 @@ impl Rig {
         for method in [
             OP_SECRET_REQUEST_FLOW_APPROVAL,
             OP_SECRET_REVOKE_FLOW_GRANTS,
+            OP_SECRET_TARGETS,
             "secret.home",
         ] {
             route_to_home(&vaults.callosum, method, &line);
@@ -1510,6 +1514,94 @@ async fn the_catalogue_kinds_hold_and_the_member_route_serves_only_the_secret_op
         ]
     );
     rig.assert_reply_custody(&[]);
+}
+
+#[tokio::test]
+async fn targets_on_other_ports_are_asked_of_the_home_without_a_trace() {
+    assert_eq!(catalogue_kind(OP_SECRET_TARGETS), Some(OpKind::Query));
+    assert_eq!(catalogue_kind("secret.targets"), Some(OpKind::Query));
+    let rig = Rig::new("secret-forward-targets").await;
+    rig.a.store.set_approvals_show_ports(true);
+    let mut nas = api_key_put();
+    nas.name = "nas".into();
+    nas.host = Some("nas.home.example".into());
+    nas.port = Some(8443);
+    put_secret(&rig.a.store, nas);
+    let stamp = golden("use.request.api_key")["stamp"].clone();
+    let ask = |names: Value| json!({"names":names,"stamp":stamp});
+    let audited = rig.a.store.audit_tip().unwrap();
+    let every = ask(json!(["nas", "key", "login", "absent"]));
+    assert_eq!(
+        rig.on_b("aft", "secret.targets", &every).await,
+        json!({"targets":[{"host":"nas.home.example","port":8443}]})
+    );
+    for nothing in ["key", "login", "absent"] {
+        assert_eq!(
+            rig.on_b("aft", "secret.targets", &ask(json!([nothing])))
+                .await,
+            json!({"targets":[]}),
+            "{nothing}"
+        );
+    }
+    assert_eq!(rig.a.store.audit_tip().unwrap(), audited);
+
+    // A home that serves this computer nothing says so on `secret.use`, not here.
+    let home = &rig.vaults.callosum;
+    home.answer(TARGET_MODULE, OP_SECRET_TARGETS, Reply::Ok(not_found()));
+    assert_eq!(
+        rig.on_b("aft", "secret.targets", &every).await,
+        json!({"targets":[]})
+    );
+    // A reply that isn't exactly a target list never reaches Code Tools.
+    let more = json!({"targets":[{"host":"nas.home.example","port":8443,"name":"nas"}]});
+    home.answer(TARGET_MODULE, OP_SECRET_TARGETS, Reply::Ok(more));
+    let refused = rig.on_b("aft", "secret.targets", &every).await;
+    assert!(refused.get("targets").is_none(), "{refused}");
+    // While the home can't be reached the refusal is the one `secret.use` gives.
+    for op in [OP_SECRET_TARGETS, OP_SECRET_USE] {
+        home.answer(
+            TARGET_MODULE,
+            op,
+            Reply::RetrySafe("fed_unreachable".into()),
+        );
+    }
+    let targets = rig.on_b("aft", "secret.targets", &every).await;
+    let used = rig
+        .on_b("aft", "secret.use", &golden("use.request.api_key"))
+        .await;
+    assert_eq!(targets, used);
+    assert_eq!(targets["error"]["class"], "transient", "{targets}");
+}
+
+#[tokio::test]
+async fn a_forwarded_use_of_a_port_needs_the_homes_approvals_to_show_it() {
+    let rig = Rig::new("secret-forward-port-card").await;
+    rig.a.store.set_approvals_show_ports(true);
+    let mut nas = api_key_put();
+    nas.name = "nas".into();
+    nas.host = Some("nas.home.example".into());
+    nas.port = Some(8443);
+    put_secret(&rig.a.store, nas);
+    let mut call = golden("use.request.api_key");
+    call["name"] = json!("nas");
+    call["target"]["host"] = json!("nas.home.example");
+    call["target"]["port"] = json!(8443);
+    rig.a.store.set_approvals_show_ports(false);
+    let refused = rig.use_on_b("aft", &call).await;
+    assert_eq!(
+        refused,
+        json!({"error":{"code":"secret_port_unsupported","class":"permanent"}})
+    );
+    rig.a.store.set_approvals_show_ports(true);
+    let asked = rig.use_on_b("aft", &call).await;
+    let statement = statement(&asked);
+    assert_eq!(statement["v"], "ck-secret-use-statement/v2");
+    assert_eq!(statement["use"]["port"], 8443);
+    rig.grant(&asked, "hour");
+    assert_eq!(rig.use_on_b("aft", &call).await["status"], "released");
+    // A permission for the port says nothing about 443.
+    call["target"]["port"] = json!(443);
+    assert_eq!(error_code(&rig.use_on_b("aft", &call).await), "not_found");
 }
 
 /// The custody check would fail on what it exists to catch: a released object in the

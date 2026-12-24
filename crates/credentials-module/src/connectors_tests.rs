@@ -1366,6 +1366,7 @@ mod connectors_contract {
                 | "secret.revoke_grant"
                 | "secret.home"
                 | "secret.use"
+                | "secret.targets"
                 | "secret.ssh_sign"
                 | "manifest.propose_binding"
                 | "manifest.propose_bindings"
@@ -1419,6 +1420,7 @@ mod connectors_contract {
                 | federation::ingress::OP_CLEAR_CONDITION
                 | federation::ingress::OP_TRANSFER_DELIVER
                 | federation::ingress::OP_SECRET_USE
+                | federation::ingress::OP_SECRET_TARGETS
                 | federation::ingress::OP_SECRET_SSH_SIGN
                 | federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL
                 | federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS

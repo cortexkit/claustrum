@@ -705,6 +705,7 @@ async fn phone_synced_change_samples_are_pinned() {
         desk.store()
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: SYNCED.into(),
                     kind: "agent_api_key".into(),
                     host: Some("api.example.test".into()),

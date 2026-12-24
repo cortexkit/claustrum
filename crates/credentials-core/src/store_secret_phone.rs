@@ -28,6 +28,11 @@ pub(super) fn multi_host_enabled(conn: &rusqlite::Connection) -> bool {
     setting_enabled(conn, MULTI_HOST_SETTING)
 }
 
+/// Whether storing this scope needs the setting for several hosts.
+pub(super) fn needs_multi_host(scope: &SecretScope) -> bool {
+    !scope.is_flat() && !matches!(scope, SecretScope::LocalProgram { .. })
+}
+
 pub(super) fn basic_auth_enabled(conn: &rusqlite::Connection) -> bool {
     setting_enabled(conn, BASIC_AUTH_SETTING)
 }
@@ -497,10 +502,36 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
-        if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
-            return fleet_listing::fleet_list(self, tx, page, now);
+        let mut reply = if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
+            fleet_listing::fleet_list(self, tx, page, now)?
+        } else {
+            list(tx)?
+        };
+        self.mark_waiting_computers(tx, &mut reply)?;
+        // A phone can't read module capabilities, so the list says whether a deposit with a
+        // port or an IP address would be taken now. A vault that refuses deposits because
+        // the secrets live elsewhere refuses this list as well.
+        if self.approvals_shows_ports() && self.deposit_keys_tx(tx).is_ok() {
+            reply["rule_ports"] = json!(true);
         }
-        list(tx)
+        Ok(reply)
+    }
+
+    /// Name on each listed secret the paired computers that don't have it yet, because
+    /// their vault can't read a rule with a port or an IP address.
+    fn mark_waiting_computers(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        reply: &mut Value,
+    ) -> rusqlite::Result<()> {
+        let mut waiting = sync::waiting_computers(tx, &self.key)?;
+        let rows = reply["secrets"].as_array_mut().expect("listed secrets");
+        for row in rows {
+            if let Some(computers) = row["name"].as_str().and_then(|name| waiting.remove(name)) {
+                row["waiting_computers"] = json!(computers);
+            }
+        }
+        Ok(())
     }
 
     /// Read the approval key for a paired approver without recording an observation.
@@ -856,15 +887,14 @@ impl EncryptedStore {
                 Err(SecretError::DepositConflict)
             });
         }
-        if matches!(
-            d.scope,
-            SecretScope::ApiKeyRules { .. } | SecretScope::SiteLoginOrigins { .. }
-        ) && !multi_host_enabled(tx)
-        {
+        if needs_multi_host(&d.scope) && !multi_host_enabled(tx) {
             return Ok(Err(SecretError::SecretMultiHostDisabled));
         }
         if d.scope.is_basic_auth() && !basic_auth_enabled(tx) {
             return Ok(Err(SecretError::SecretBasicAuthDisabled));
+        }
+        if self.port_rule_unsupported(&d.scope) {
+            return Ok(Err(SecretError::SecretPortUnsupported));
         }
         if d.member_id != member {
             return Ok(Err(SecretError::NotFound));
@@ -1185,19 +1215,49 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
     let secrets = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
-        if let Some(raw) = r.get::<_,Option<String>>(8)? {
-            let kind: String = r.get(1)?;
-            let location: Option<String> = r.get(6)?;
-            let scope = SecretScope::from_scope_json(&kind, location.as_deref(), &raw)
-                .map_err(|_| rusqlite_err("invalid stored secret scope"))?;
-            let Value::Object(fields) = scope.use_fields() else {
-                return Err(rusqlite_err("invalid secret scope fields"));
-            };
-            for (key, field) in fields { value[key] = field; }
-        } else {
-            for (index,key) in [(4,"host"),(5,"path_prefix"),(6,"location"),(7,"origin")] {
-                if let Some(text) = r.get::<_,Option<String>>(index)? { value[key]=json!(text); }
+        let kind: String = r.get(1)?;
+        let [host, path_prefix, location, origin, scope_json] =
+            [4, 5, 6, 7, 8].map(|index| r.get::<_, Option<String>>(index));
+        let (host, path_prefix, location, origin, scope_json) =
+            (host?, path_prefix?, location?, origin?, scope_json?);
+        let columns = [&host, &path_prefix, &location, &origin, &scope_json].map(Option::as_deref);
+        let [host, path_prefix, location, origin, scope_json] = columns;
+        let scope = SecretScope::from_columns(&kind, host, path_prefix, location, origin, scope_json);
+        // An address that isn't allowed any more must not take the list away from the other
+        // secrets. The person still sees the row, learns why it can't be used, and can
+        // delete it.
+        let refused = SecretScope::address_refused(
+            &kind, host, path_prefix, location, origin, scope_json,
+        );
+        if refused {
+            value["state"] = json!("corrupt");
+            value["unusable_reason"] = json!("address_refused");
+        }
+        match scope {
+            Err(_) if scope_json.is_some() && !refused => {
+                return Err(rusqlite_err("invalid stored secret scope"));
             }
+            Ok(scope) if scope_json.is_some() => {
+                let flat = scope.is_flat();
+                let Value::Object(fields) = scope.use_fields() else {
+                    return Err(rusqlite_err("invalid secret scope fields"));
+                };
+                for (key, field) in fields {
+                    // A flat row leaves the prefix out when it covers every path.
+                    if !(flat && key == "path_prefix" && field == "") {
+                        value[key] = field;
+                    }
+                }
+            }
+            _ if scope_json.is_none() => {
+                let columns = [
+                    ("host", host), ("path_prefix", path_prefix), ("location", location), ("origin", origin),
+                ];
+                for (key, text) in columns {
+                    if let Some(text) = text { value[key] = json!(text); }
+                }
+            }
+            _ => {}
         }
         // Present only on a marked secret, never `false`, so unmarked rows keep the
         // bytes they had before the mark existed.

@@ -230,6 +230,7 @@ mod tests {
         };
         let extended = SecretScope::ApiKeyRules {
             rules: vec![SecretRule {
+                port: None,
                 host: HOST.into(),
                 path_prefix: Some(PREFIX.into()),
             }],

@@ -1181,6 +1181,8 @@ pub enum StoreOpError {
     /// An API key with multiple host rules or a wildcard, or a login with multiple
     /// origins, requires `secret.multi_host` to be on.
     SecretMultiHostDisabled,
+    /// A rule names a port or an IP address, and Approvals on this computer can't show it.
+    SecretPortUnsupported,
     SecretBasicAuthDisabled,
     SecretLocalProgramsDisabled,
     SecretKeyUnusable(crate::agent_secret::UnusableKeyReason),
@@ -1262,6 +1264,13 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::GrantIdAmbiguous => f.write_str("invalid_params: the grant id names grants on more than one computer"),
             StoreOpError::SecretSetupIncomplete => f.write_str("secret_setup_incomplete"),
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
+            StoreOpError::SecretPortUnsupported => {
+                write!(
+                    f,
+                    "secret_port_unsupported: {}",
+                    crate::agent_secret::SECRET_PORT_UNSUPPORTED_MESSAGE
+                )
+            }
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
             StoreOpError::SecretLocalProgramsDisabled => f.write_str("secret_local_programs_disabled: secret.local_programs is off or unreadable; enable it with ck auth secret local-programs on"),
             StoreOpError::SecretKeyUnusable(reason) => {
@@ -1487,6 +1496,7 @@ impl StoreOpError {
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
             StoreOpError::SecretSetupIncomplete => Some("secret_setup_incomplete"),
             StoreOpError::SecretMultiHostDisabled => Some("secret_multi_host_disabled"),
+            StoreOpError::SecretPortUnsupported => Some("secret_port_unsupported"),
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
@@ -1629,6 +1639,8 @@ pub struct EncryptedStore {
     policy_token_memo: policy_token::ParsedPolicyMemo,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
+    /// Whether Approvals on this computer can show a rule with a port or an IP address.
+    approvals_show_ports: AtomicBool,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -2381,6 +2393,7 @@ impl EncryptedStore {
             policy_token_memo: policy_token::ParsedPolicyMemo::default(),
             token_keys: Mutex::default(),
             active_sync_sends: Default::default(),
+            approvals_show_ports: AtomicBool::new(false),
             key,
             key_id,
             audit_key,

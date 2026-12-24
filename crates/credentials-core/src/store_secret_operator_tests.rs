@@ -27,6 +27,7 @@ const CANARY: &[u8] = b"material-canary-9f3a";
 
 fn api_key_put(name: &str, location: Option<&str>) -> SecretPut {
     SecretPut {
+        port: None,
         kind: "agent_api_key".into(),
         name: name.into(),
         host: Some("x.test".into()),

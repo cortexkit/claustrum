@@ -336,6 +336,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: AGENT.into(),
                     kind: "agent_api_key".into(),
                     host: Some("x.test".into()),
@@ -370,6 +371,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: AGENT.into(),
                     kind: "local_program".into(),
                     host: None,
@@ -1123,6 +1125,7 @@ fn put_marked_secret(vault: &Vault, material: &str) {
     let reply = admin_ops::apply(
         &vault.store,
         AdminOpBody::SecretPut {
+            port: None,
             v: ADMIN_OP_SCHEMA_V3,
             kind: "agent_api_key".into(),
             name: AGENT.into(),
@@ -1541,6 +1544,35 @@ async fn sync_basic_ownership_edit_delete_and_offline_return() {
     a.connect(&rig.hub);
     values(&[a], offline, None).await;
     wait_until(|| a.owned(offline).is_empty()).await;
+}
+
+/// The vaults learn from each other's features entry on the hub that both read the member.
+#[tokio::test]
+async fn sync_carries_the_account_id_of_a_cloudflare_key_to_the_second_computer() {
+    const ID: &str = "apikey:cloudflare-workers-ai";
+    const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+    let mut rig = Rig::<2>::new("sync-account-id").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.store
+        .create(
+            ID,
+            &key("first").with_identity(credentials_core::record::RecordIdentity {
+                account_id: Some(ACCOUNT.into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    wait_until(|| {
+        b.store
+            .get(ID)
+            .is_ok_and(|row| row.identity.account_id.as_deref() == Some(ACCOUNT))
+    })
+    .await;
+    assert_eq!(
+        outgoing(&rig.hub, a, b)["items"][0]["value"]["account_id"],
+        ACCOUNT
+    );
 }
 
 #[tokio::test]

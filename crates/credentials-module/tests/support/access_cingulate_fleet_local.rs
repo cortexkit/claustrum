@@ -32,6 +32,7 @@ pub(super) fn seed_site_login(f: &Fixture) {
         .store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: "review-login".into(),
                 kind: "site_login".into(),
                 host: None,

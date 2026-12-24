@@ -47,11 +47,15 @@ mod sync_conflict_listing_samples;
 
 fn historical_status_projection(result: &mut Value) {
     // Consumers pin the published v1 bytes. The recovery fleet samples cover the
-    // new fields; only these two additive members are outside the v1 projection.
+    // additive fields outside the v1 projection.
     let result = result.as_object_mut().unwrap();
     assert_eq!(result.remove("fleet_recovery_key_id"), Some(Value::Null));
     assert_eq!(
         result.remove("fleet_recovery_key_conflict"),
+        Some(json!(false))
+    );
+    assert_eq!(
+        result.remove("fleet_recovery_key_known"),
         Some(json!(false))
     );
 }
@@ -323,8 +327,15 @@ async fn admin_status_reports_the_current_fleet_recovery_key_state() {
     let rig = Rig::new(vec![]);
     rig.bind_desktop().await;
     const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    for (id, conflict) in [(None, false), (Some(ID), false), (None, true)] {
-        rig.admin.fleet_recovery().set_for_test(id, conflict);
+    for (id, conflict, known) in [
+        (None, false, false),
+        (None, false, true),
+        (Some(ID), false, true),
+        (None, true, true),
+    ] {
+        rig.admin
+            .fleet_recovery()
+            .set_status_for_test(id, conflict, known);
         let frame = rig
             .request(OP_OPERATOR_OP, json!({"op":"admin.status","v":1}))
             .await;
@@ -337,6 +348,10 @@ async fn admin_status_reports_the_current_fleet_recovery_key_state() {
         assert_eq!(
             body["result"].get("fleet_recovery_key_conflict"),
             Some(&json!(conflict))
+        );
+        assert_eq!(
+            body["result"].get("fleet_recovery_key_known"),
+            Some(&json!(known))
         );
     }
 }

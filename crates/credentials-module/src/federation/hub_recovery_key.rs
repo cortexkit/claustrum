@@ -7,6 +7,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use cortexkit_bus_client::ConnectionState;
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
     recovery::recovery_key_id,
@@ -39,14 +40,16 @@ struct Envelope {
 struct Body {
     v: u8,
     box_id: String,
-    recovery_key_id: String,
+    // A missing member is invalid, not a signed statement that no key is kept.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    recovery_key_id: Option<String>,
 }
 
 fn signing_input(body: &str) -> Vec<u8> {
     [RECOVERY_KEY_DOMAIN, body.as_bytes()].concat()
 }
 
-fn seal(box_id: &str, id: String, pem: &str) -> Result<Vec<u8>, StoreOpError> {
+fn seal(box_id: &str, id: Option<String>, pem: &str) -> Result<Vec<u8>, StoreOpError> {
     let encode_error = |_| StoreOpError::Encode("hub recovery key fingerprint".into());
     let body = serde_json::to_string(&Body {
         v: 1,
@@ -65,7 +68,10 @@ fn seal(box_id: &str, id: String, pem: &str) -> Result<Vec<u8>, StoreOpError> {
     .map_err(encode_error)
 }
 
-fn verify(entry: &HubEntry, bindings: Option<&HubBindings>) -> Result<String, &'static str> {
+fn verify(
+    entry: &HubEntry,
+    bindings: Option<&HubBindings>,
+) -> Result<Option<String>, &'static str> {
     let key = bindings
         .and_then(|b| b.by_box(&entry.key))
         .and_then(|b| b.fleet_record_ed25519.as_ref())
@@ -76,7 +82,12 @@ fn verify(entry: &HubEntry, bindings: Option<&HubBindings>) -> Result<String, &'
         return Err("invalid envelope");
     }
     let body: Body = serde_json::from_str(&envelope.body).map_err(|_| "invalid body")?;
-    if body.v != 1 || !is_lower_hex_16_bytes(&body.recovery_key_id) {
+    if body.v != 1
+        || body
+            .recovery_key_id
+            .as_deref()
+            .is_some_and(|id| !is_lower_hex_16_bytes(id))
+    {
         return Err("invalid body");
     }
     if body.box_id != entry.key || envelope.key_id != key_id_for_public(key) {
@@ -97,17 +108,14 @@ async fn prepare(
 ) -> Result<Option<Vec<u8>>, StoreOpError> {
     let (store, box_id) = (Arc::clone(store), box_id.to_owned());
     store_work(move || {
-        let Some(id) = store
-            .read_confirmed_recovery_key()
-            .map_err(|_| StoreOpError::Store("cannot read the confirmed recovery key".into()))?
-            .as_ref()
-            .map(recovery_key_id)
-        else {
-            return Ok(None);
-        };
         let Some(key) = SigningKeyCache::default().read(&store)? else {
             return Ok(None);
         };
+        let id = store
+            .read_confirmed_recovery_key()
+            .map_err(|_| StoreOpError::Store("cannot read the confirmed recovery key".into()))?
+            .as_ref()
+            .map(recovery_key_id);
         seal(&box_id, id, pem(&key.record)?).map(Some)
     })
     .await
@@ -224,20 +232,28 @@ async fn publish_current(
 #[path = "hub_recovery_key_tests.rs"]
 mod tests;
 
-pub(crate) struct FleetRecovery(watch::Sender<(Option<String>, bool)>);
+type RecoveryStatus = (Option<String>, bool, bool);
+const UNKNOWN: RecoveryStatus = (None, false, false);
+
+pub(crate) struct FleetRecovery(watch::Sender<RecoveryStatus>);
 
 impl Default for FleetRecovery {
     fn default() -> Self {
-        Self(watch::channel((None, false)).0)
+        Self(watch::channel(UNKNOWN).0)
     }
 }
 
 impl FleetRecovery {
     pub(crate) fn status(&self) -> (Option<String>, bool) {
+        let (id, conflict, _) = self.status_with_known();
+        (id, conflict)
+    }
+
+    pub(crate) fn status_with_known(&self) -> RecoveryStatus {
         self.0.borrow().clone()
     }
 
-    fn set(&self, status: (Option<String>, bool)) {
+    fn set(&self, status: RecoveryStatus) {
         self.0.send_if_modified(|current| {
             if *current == status {
                 return false;
@@ -249,14 +265,21 @@ impl FleetRecovery {
 
     #[cfg(test)]
     pub(crate) fn set_for_test(&self, id: Option<&str>, conflict: bool) {
-        self.set((id.map(str::to_owned), conflict));
+        self.set_status_for_test(id, conflict, false);
     }
 
     #[cfg(test)]
-    pub(super) async fn wait_for(&self, id: Option<&str>, conflict: bool) {
+    pub(crate) fn set_status_for_test(&self, id: Option<&str>, conflict: bool, known: bool) {
+        self.set((id.map(str::to_owned), conflict, known));
+    }
+
+    #[cfg(test)]
+    async fn wait_for(&self, id: Option<&str>, conflict: bool, known: bool) {
         self.0
             .subscribe()
-            .wait_for(|(current, differs)| current.as_deref() == id && *differs == conflict)
+            .wait_for(|(current, differs, complete)| {
+                current.as_deref() == id && *differs == conflict && *complete == known
+            })
             .await
             .unwrap();
     }
@@ -264,7 +287,7 @@ impl FleetRecovery {
 
 #[derive(Default)]
 struct Peers {
-    verified: BTreeMap<String, String>,
+    verified: BTreeMap<String, Option<String>>,
     warned: BTreeSet<(Option<String>, &'static str)>,
 }
 
@@ -300,15 +323,36 @@ impl Peers {
         }
     }
 
-    fn status(&self) -> (Option<String>, bool) {
-        let mut ids = self.verified.values();
+    fn status(&self, bindings: Option<&HubBindings>) -> RecoveryStatus {
+        // Each verified row maps to a distinct paired computer. The roster also
+        // counts computers for which there is not yet a binding or signed row.
+        let known = !self.verified.is_empty()
+            && bindings.is_some_and(|b| b.paired_computer_count() == self.verified.len());
+        let mut ids = self.verified.values().flatten();
         let first = ids.next();
         if ids.any(|id| Some(id) != first) {
-            (None, true)
+            (None, true, known)
         } else {
-            (first.cloned(), false)
+            (first.cloned(), false, known)
         }
     }
+}
+
+async fn connection_changed(
+    state: &mut Option<watch::Receiver<ConnectionState>>,
+    reseed: &watch::Sender<()>,
+) -> bool {
+    let Some(state) = state else {
+        return std::future::pending().await;
+    };
+    if state.changed().await.is_err() {
+        return false;
+    }
+    if matches!(*state.borrow(), ConnectionState::Connected) {
+        // A newly opened watch cannot identify a bucket replaced during the outage.
+        reseed.send_modify(|()| {});
+    }
+    true
 }
 
 pub(crate) async fn collect(
@@ -318,19 +362,24 @@ pub(crate) async fn collect(
     resets: watch::Sender<()>,
 ) {
     let mut connections = hub.connection_changes();
+    let mut state = hub.connection_state();
     let mut peers = Peers::default();
     let mut backoff = Backoff::default();
     'watch: loop {
         // A fresh history is authoritative after reconnect, re-pairing or a key
         // change. Do not report agreement until the full snapshot has arrived.
         peers.verified.clear();
-        fleet.set((None, false));
+        fleet.set(UNKNOWN);
         let joined = bindings.borrow_and_update().clone();
+        let connected = state
+            .as_ref()
+            .is_none_or(|state| matches!(*state.borrow(), ConnectionState::Connected));
         let opened = tokio::select! {
             biased;
             changed = connections.changed() => { if changed.is_err() { return; } continue; }
+            changed = connection_changed(&mut state, &resets) => { if !changed { return; } continue; }
             changed = bindings.changed() => { if changed.is_err() { return; } continue; }
-            opened = hub.watch_bucket(RECOVERY_KEY) => opened,
+            opened = hub.watch_bucket(RECOVERY_KEY), if connected => opened,
         };
         if let Ok(mut stream) = opened {
             let mut caught_up = false;
@@ -338,29 +387,33 @@ pub(crate) async fn collect(
                 tokio::select! {
                     biased;
                     changed = connections.changed() => {
-                        if changed.is_err() { fleet.set((None, false)); return; }
+                        if changed.is_err() { fleet.set(UNKNOWN); return; }
+                        continue 'watch;
+                    }
+                    changed = connection_changed(&mut state, &resets) => {
+                        if !changed { fleet.set(UNKNOWN); return; }
                         continue 'watch;
                     }
                     changed = bindings.changed() => {
-                        if changed.is_err() { fleet.set((None, false)); return; }
+                        if changed.is_err() { fleet.set(UNKNOWN); return; }
                         continue 'watch;
                     }
                     event = stream.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
                             peers.record(entry, hub.box_id(), joined.as_ref());
                             if caught_up {
-                                fleet.set(peers.status());
+                                fleet.set(peers.status(joined.as_ref()));
                             }
                         }
                         Some(Ok(HubEvent::CaughtUp)) => {
                             caught_up = true;
                             backoff.reset();
-                            fleet.set(peers.status());
+                            fleet.set(peers.status(joined.as_ref()));
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == RECOVERY_KEY => {
                             caught_up = false;
                             peers.verified.clear();
-                            fleet.set((None, false));
+                            fleet.set(UNKNOWN);
                             resets.send_modify(|()| {});
                         }
                         Some(Ok(HubEvent::BucketReset { .. })) => (),
@@ -369,9 +422,10 @@ pub(crate) async fn collect(
                 }
             }
         }
-        fleet.set((None, false));
+        fleet.set(UNKNOWN);
         tokio::select! {
             changed = connections.changed() => if changed.is_err() { return; },
+            changed = connection_changed(&mut state, &resets) => if !changed { return; },
             changed = bindings.changed() => if changed.is_err() { return; },
             _ = sleep(backoff.next_delay()) => {},
         }

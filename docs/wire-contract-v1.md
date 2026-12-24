@@ -11163,26 +11163,43 @@ Pinned request, response and derivation samples: [recovery-derived-key-v1](../cr
 
 ### Fleet recovery key fingerprints
 
-On startup, after moving to another hub, and when desktop confirm changes the
-kept recovery key, the vault publishes the key's public fingerprint to
-`vault-recovery-key` under its own hub box id. Vaults can read the whole bucket,
-write only their own key, and cannot delete entries. A vault with no kept key
-does not publish. The recovery key itself never leaves the vault on this path.
+On startup, after moving to another hub, and when the kept recovery key changes,
+a vault with a fleet record signing key publishes its recovery key state to
+`vault-recovery-key` under its own hub box id. It reports the public fingerprint
+of its confirmed key, or `null` if it keeps none. A pending change does not
+change the report until confirmed. A vault without a fleet record signing key
+does not publish. Vaults can read the whole bucket, write only their own row,
+and cannot delete entries. The recovery key itself never leaves the vault on
+this path.
 
 The JSON envelope has `v: 1`, `body` (a JSON string), `signature_b64` (RFC 4648
 standard base64), and `key_id` (the fleet record signing key's id). The body is
-`{"v":1,"box_id":"<box id>","recovery_key_id":"<32 lowercase hex>"}`. The Ed25519
-signature covers `ck-vault-hub/recovery-key/v1` followed by a NUL byte and the
-exact UTF-8 bytes of the body string. The receiver checks the body box id against
-the bucket key and uses the paired computer's bound fleet record public key,
-not a key supplied in the envelope. It ignores its own row and unverifiable rows.
+`{"v":1,"box_id":"<box id>","recovery_key_id":"<32 lowercase hex>"}`, or the same
+body with the required `recovery_key_id` member set to `null`. The Ed25519 signature
+covers `ck-vault-hub/recovery-key/v1` followed by a NUL byte and the exact UTF-8
+bytes of the body string. The receiver checks the body box id against the bucket
+key and uses the paired computer's bound fleet record public key, not a key
+supplied in the envelope. It ignores its own row and unverifiable rows. A
+verified `null` means the computer keeps no key; a missing, deleted, or
+unverifiable row means the computer has not reported. Older vaults expect a
+string and ignore a `null` row as an invalid body.
 
 Live `admin.status` includes `fleet_recovery_key_id` (the agreed id of at least
 one verified peer, otherwise `null`) and `fleet_recovery_key_conflict` (`true`
-when verified peers report different ids, otherwise `false`). `ck auth status
---json` appends these members after `recovery_wrap`, in that order; offline they
-are `null` and `false`. See the
-[signed record and CLI samples](../crates/credentials-module/tests/fixtures/recovery-key-fleet-v1/).
+when verified peers report different ids, otherwise `false`). Verified `null`
+rows do not count for agreement or conflict. `fleet_recovery_key_known` is
+`true` only after a complete bucket snapshot, with at least one paired peer
+computer and a verified row (id or `null`) for every paired peer computer. An
+unbound computer or a computer that has not reported keeps it `false`; phones
+and apps do not count. A disconnect, bucket reset, or changed bindings make it
+`false` until a complete snapshot meets those conditions again.
+
+`ck auth status --json` emits the three members after `recovery_wrap`, in that
+order; offline they are `null`, `false`, and `false`. The CLI also reports
+`fleet_recovery_key_known: false` when a live vault omits it. The human status
+and the desktop `recovery.status` reply are unchanged. See the
+[v1.1 signed record and CLI samples](../crates/credentials-module/tests/fixtures/recovery-key-fleet-v1.1/)
+and the [original v1 samples](../crates/credentials-module/tests/fixtures/recovery-key-fleet-v1/).
 
 ## 19b. Passkey recovery files (`recovery.passkey_prepare`, `recovery.passkey_seal`)
 

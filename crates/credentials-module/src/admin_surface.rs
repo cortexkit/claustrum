@@ -1978,9 +1978,10 @@ impl AdminSurface {
         });
         if let Ok(value) = &mut result {
             if is_status {
-                let (id, conflict) = self.fleet_recovery.status();
+                let (id, conflict, known) = self.fleet_recovery.status_with_known();
                 value["fleet_recovery_key_id"] = serde_json::json!(id);
                 value["fleet_recovery_key_conflict"] = serde_json::json!(conflict);
+                value["fleet_recovery_key_known"] = serde_json::json!(known);
             }
             if value
                 .get("declared_grants_incomplete")

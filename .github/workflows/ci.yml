@@ -67,6 +67,11 @@ jobs:
               label: windows-module
             - os: macos
               runner: macos-latest
+              macos_shard: core
+            - os: macos
+              runner: macos-latest
+              macos_shard: module
+              label: macos-module
     defaults:
       run:
         working-directory: claustrum
@@ -107,11 +112,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring
 
       - name: Bun typecheck
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: bun run typecheck
 
       - name: Bun test packages
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # A hung test held this step for over four hours on Windows (until the job's default
         # 360-minute limit), and with it every train waiting on CI. The whole step takes
         # under five minutes when healthy, so fail it well before then.
@@ -168,7 +173,7 @@ jobs:
       # which `cargo test` has no business depending on -- and because a drift is a
       # contract question for a human rather than a failing assertion to fix locally.
       - name: Inbound contract check
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # The Windows copy runs inside the shared Bash lane above.
         shell: bash
         run: ./scripts/check-inbound-contracts.sh ../subconscious/docs/push-sealed-payload.md
@@ -180,23 +185,23 @@ jobs:
       # an ordinary dead login, so it is worth failing the build over.
       # The shared Windows lane also uses Bash for these repository scans.
       - name: Endpoint hosts
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         shell: bash
         run: python3 scripts/endpoint-hosts.py
 
       - name: File size
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         shell: bash
         run: python3 scripts/check-file-size.py
 
       - name: Cortexkit layout
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # Only the allowlisted .cortexkit paths may be tracked; internal docs never are.
         shell: bash
         run: bash scripts/check-cortexkit-layout.sh
 
       - name: Path rendering
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # The scripts compare paths against posix literals in manifests. str(Path)
         # renders backslashes on Windows, which has broken this build twice --
         # both times in a script whose author had just fixed the other one.
@@ -204,20 +209,20 @@ jobs:
         run: python3 scripts/check-path-rendering.py
 
       - name: Outside path deps
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: python3 scripts/check-outside-path-deps.py
 
       - name: Check development binary execution names
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: python3 scripts/check-ckdev-execution.py
 
       - name: Design doc status claims
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: python3 scripts/check-doc-status.py
 
       # Operator shell scripts use POSIX subprocess paths and macOS deploy tooling.
       - name: Script contracts
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: python3 -m unittest discover -s scripts/tests -v
 
       - name: Linux Secret Service round trips and locked refusal
@@ -228,7 +233,7 @@ jobs:
         run: bash scripts/test-native-store.sh
 
       - name: macOS Keychain round trips
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.macos_shard != 'module'
         env:
           CK_NATIVE_STORE_TESTS: '1'
         timeout-minutes: 8
@@ -348,7 +353,7 @@ jobs:
           exit "$result"
 
       - name: Fixture line endings
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # Guards a defect only the Windows job can see: git rewrites LF to CRLF on
         # checkout, so a byte-exact assertion against a fixture fails there and only
         # there. Runs on every platform because the CHECK is about .gitattributes
@@ -357,7 +362,7 @@ jobs:
         run: python3 scripts/check-fixture-line-endings.py
 
       - name: Threshold boundary controls
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # Bash-pinned to match its siblings. NOTE the path rendering is handled in
         # the script via as_posix(), not by this pin: the separator comes from
         # Python, so the shell choice does not affect it.
@@ -365,7 +370,7 @@ jobs:
         run: python3 scripts/threshold-controls.py
 
       - name: Format check
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         # Scoped to workspace members. Before dependencies moved to crates.io,
         # --all also checked sibling sources no commit here could fix.
         # Their formatting is their CI's job. Members are DERIVED rather than typed,
@@ -382,7 +387,7 @@ jobs:
           cargo fmt $pkgs -- --check
 
       - name: Clippy
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       # Lint the feature-gated code (the kill-9 pre-commit seam, the rotation and login
@@ -391,7 +396,7 @@ jobs:
       # Without this the gated binaries would rot unnoticed until the next rename, which
       # is the worst moment to discover they no longer compile.
       - name: Clippy (conformance seams)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         run: cargo clippy --locked --workspace --all-targets --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
 
       - name: Select OpenSSL for the Ed25519 vector verifier
@@ -409,10 +414,24 @@ jobs:
         # Leave about twice the time of the slowest healthy platform's full job.
         timeout-minutes: 75
         # One run names every failing test, not only those in the first failing target.
-        run: cargo test --locked --no-fail-fast --workspace --all-targets
+        # On macOS one job needed more than 75 minutes in December 2026, so two share the
+        # tests, split like the Windows jobs. The module's dev-dependency enables core's
+        # test-support in a full workspace run; the core job must ask for it.
+        shell: bash
+        env:
+          MACOS_SHARD: ${{ matrix.macos_shard }}
+        run: |
+          set -euo pipefail
+          case "$MACOS_SHARD" in
+            '') packages=(--workspace) ;;
+            core) packages=(--workspace --exclude credentials-module --features credentials-core/test-support) ;;
+            module) packages=(-p credentials-module) ;;
+            *) echo "unknown macOS shard: $MACOS_SHARD" >&2; exit 1 ;;
+          esac
+          cargo test --locked --no-fail-fast "${packages[@]}" --all-targets
 
       - name: Client without transport
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         timeout-minutes: 20
         shell: bash
         run: |
@@ -468,7 +487,7 @@ jobs:
       # back to default features. Run these additional test targets rather than
       # repeating the workspace suite.
       - name: Security-conformance suite (crash-safety seams)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
         timeout-minutes: 75
         run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 

@@ -72,7 +72,10 @@ class WindowsLane(unittest.TestCase):
         # silently bypass the shared lane that the local gate runs.
         conditions = {None, "runner.os != 'Windows'", "runner.os == 'Windows'",
                       "runner.os == 'Linux'", "matrix.os == 'ubuntu'",
-                      "runner.os == 'macOS'", "always() && runner.os == 'macOS'"}
+                      "runner.os == 'macOS'", "always() && runner.os == 'macOS'",
+                      # The second macOS job only runs tests; none of these reach Windows.
+                      "runner.os != 'Windows' && matrix.macos_shard != 'module'",
+                      "runner.os == 'macOS' && matrix.macos_shard != 'module'"}
         run_steps = []
         for step in steps:
             if "run" not in step:

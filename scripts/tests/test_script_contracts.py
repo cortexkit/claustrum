@@ -1859,11 +1859,12 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
             {'os': 'ubuntu', 'runner': 'ubuntu-latest'},
             {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'core'},
             {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'module', 'label': 'windows-module'},
-            {'os': 'macos', 'runner': 'macos-latest'},
+            {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'core'},
+            {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'module', 'label': 'macos-module'},
         ])
         steps = {step.get('name'): step for step in job['steps']}
         native = steps['macOS Keychain round trips']
-        self.assertEqual(native['if'], "runner.os == 'macOS'")
+        self.assertEqual(native['if'], "runner.os == 'macOS' && matrix.macos_shard != 'module'")
         self.assertEqual(native['env']['CK_NATIVE_STORE_TESTS'], '1')
         self.assertEqual(native['timeout-minutes'], '8')
         self.assertIn("perl -e 'alarm 60; exec @ARGV' /usr/bin/security", native['run'])
@@ -1874,6 +1875,23 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertNotIn('continue-on-error', native)
         cleanup = steps['Restore macOS Keychain settings']
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
+
+    def test_the_two_macos_jobs_together_run_every_package(self):
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
+        step = next(step for step in workflow['jobs']['test']['steps'] if step.get('name') == 'Test')
+        self.assertEqual(step['if'], "runner.os != 'Windows'")
+        self.assertEqual(step['env'], {'MACOS_SHARD': '${{ matrix.macos_shard }}'})
+        self.assertNotIn('continue-on-error', step)
+        for shard, packages in [
+            ('', '--workspace'),
+            ('core', '--workspace --exclude credentials-module --features credentials-core/test-support'),
+            ('module', '-p credentials-module'),
+        ]:
+            run = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD=shard))
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertEqual(run.stdout.strip(), f'cargo test --locked --no-fail-fast {packages} --all-targets')
+        unknown = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD='modul'))
+        self.assertNotEqual(unknown.returncode, 0)
 
     def test_windows_runtime_workflows_are_a_required_ci_and_gate_arm(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))

@@ -5,7 +5,7 @@ These are test-only values. Never import these keys, reuse this entropy, or use
 this recovery file for a real vault.
 
 `phone_passkey_samples_match_the_live_handlers` runs the signed admin request
-and phone seal against the daemon's handlers with a fixed broker-action clock,
+and phone seal against the daemon's handlers with a fixed approval clock,
 request id, and raw PRF input. It captures the real card request with the Cingulate
 stand-in and checks that the live seal has the evaluated PRF input in its header,
 opens to the chosen recovery key, writes one audit row, and replays the same bytes.

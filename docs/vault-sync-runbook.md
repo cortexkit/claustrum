@@ -79,7 +79,6 @@ secret values. `sync_degraded` means at least one current condition holds.
 | `retained_unreadable`, `handover_unavailable` | See [Remove a computer](#remove-a-computer-hand-over) for what happens if a retained list can't be read. |
 | `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault takes over the removed computer's keys, but does not send an end marker to that address. |
 | `generation_exhausted` | The sender cannot advance that recipient's generation. Escalate rather than editing counters or hub entries. |
-| `presync_restore` | The restored copy predates sync and cannot publish. Follow the [restore instructions](#restore-a-vault-abandonment). |
 
 | Audit operation | When it is written |
 | --- | --- |
@@ -175,7 +174,8 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 
 ## Restore a vault (abandonment)
 
-1. Use a backup that includes sync state, not the pre-sync snapshot. Follow
+1. Prefer a recent backup. One from before the first exchange works too, but every
+   key changed since then becomes a duplicate. Follow
    [Restore the vault](operator-runbook.md#restore-the-vault) with the vault
    stopped and with the matching master key or recovery path. Never run the
    restored copy beside the original. Do not copy the restored store onto
@@ -205,10 +205,9 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 - **A late signal can't undo an omission already applied.** If the restored
   vault sent a list omitting some items before detecting the restore, those
   items stay deleted on the peers that applied the omission.
-- **A pre-sync snapshot is not a sync restore source.** If the vault detects
-  a pre-sync restore before publishing, it reports `presync_restore` and
-  publishes no item list. Restore a later backup, or remove the computer and
-  join again. If the signal comes only after it has published (for example,
-  after a hub reset removed the earlier entries), it abandons instead. The
-  restored rows and handed-over rows then merge where equal and can become
-  duplicates where they differ.
+- **A backup forgets "this computer only" marks made after it.** Marking a key told
+  the other computers to delete it. A backup from before the mark is then told that the
+  key was deleted, and removes it. Note the value before you restore such a backup.
+- **A backup from before the first exchange** has no record of what was shared. The
+  restored rows and handed-over rows merge where equal and become duplicates where they
+  differ.

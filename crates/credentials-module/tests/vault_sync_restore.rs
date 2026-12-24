@@ -892,8 +892,10 @@ async fn a_kept_only_copy_yields_to_the_newer_handover_from_an_absent_peer() {
     assert!(a.retired(&kept.id));
 }
 
+/// A backup from before the first exchange is cleaned up like any other: both values of
+/// a key changed since stay, and the exchange goes on in both directions.
 #[tokio::test]
-async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
+async fn a_backup_from_before_the_first_exchange_rejoins_with_new_ids() {
     let mut mesh = Mesh::<2>::new("restore-pre-migration", true).await;
     let a = &mut mesh.vaults[0];
     a.create(X, "before sync");
@@ -908,7 +910,6 @@ async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
     let old_hybrid_id = a.store.ensure_sync_key().unwrap().key_id();
     b.stop();
     a.stop();
-    let old_revision = mesh.hub.sync_revision(&a.box_id, &b.box_id).unwrap();
 
     a.restore(&backup);
     assert!(a.serves(X, Some("before sync")));
@@ -918,26 +919,26 @@ async fn pre_migration_snapshot_with_intact_hub_blocks_publication() {
     ));
     assert!(!a.scalar::<bool>("SELECT ever_published FROM sync_state", []));
 
-    // Leave the hub intact but keep B stopped: its old feedback cannot be
-    // opened with A's new hybrid key, and B cannot reseal it during the check.
+    // B's old feedback cannot be opened with A's new hybrid key, and B cannot reseal it
+    // while it is stopped. A's own previous list on the hub is the evidence.
     a.start(&mesh.hub);
+    until(|| a.abandon().is_some() && a.recovered()).await;
+    assert_ne!(a.store.ensure_sync_key().unwrap().key_id(), old_hybrid_id);
+    b.start(&mesh.hub);
+    a.create(Y, "from a");
+    b.create(Z, "from b");
+    values(&[a, b], Y, Some("from a")).await;
+    values(&[a, b], Z, Some("from b")).await;
     until(|| {
-        a.presync_restore() || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(old_revision)
+        [&*a, &*b].iter().all(|vault| {
+            vault
+                .store
+                .sync_conflict_for("credential", X)
+                .unwrap()
+                .is_some_and(|conflict| conflict.candidates.len() == 2)
+        })
     })
     .await;
-
-    assert!(a.scalar::<bool>(
-        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id=?1)",
-        [SYNC_KEY_RECORD_ID],
-    ));
-    assert_ne!(a.store.ensure_sync_key().unwrap().key_id(), old_hybrid_id);
-    assert_eq!(
-        mesh.hub.sync_revision(&a.box_id, &b.box_id),
-        Some(old_revision),
-        "a pre-sync restore must not replace its previous outgoing list",
-    );
-    assert!(a.presync_restore());
-    assert_eq!(a.abandon(), None);
 }
 
 #[tokio::test]

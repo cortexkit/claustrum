@@ -1576,7 +1576,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_publishes_key_but_keeps_presync_outgoing_restore_evidence() {
+    async fn startup_cleans_up_a_presync_restore_before_it_replaces_the_evidence() {
         let dir = TestTempDir::new("hub-sync-presync");
         let mut fixture = Lifecycle::new(&dir).await;
         fixture.worker.store.sync_recovery_token(true).unwrap();
@@ -1587,7 +1587,10 @@ mod tests {
             .await
             .unwrap();
         let original = fixture.outgoing().await.unwrap().revision;
-        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::RestoreAbandoned)
+        );
         assert!(fixture
             .remote
             .entry(SYNC_BUCKET, &format!("{A}.key"))
@@ -1595,8 +1598,13 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(fixture.outgoing().await.unwrap().revision, original);
-        assert!(fixture
-            .state::<bool>("SELECT active FROM sync_conditions WHERE reason = 'presync_restore'"));
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::EmptyAbandonSent)
+        );
+        let first = fixture.decode_to_b(&fixture.outgoing().await.unwrap());
+        assert_eq!(first["generation"], "11");
+        assert!(first["abandon_id"].is_string());
     }
 
     #[tokio::test]

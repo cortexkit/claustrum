@@ -170,7 +170,7 @@ pub(super) fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Res
         && conn.query_row(
             "SELECT recovery_id IS NULL AND (current_box IS NULL OR current_box = ?1)
                 AND NOT EXISTS (SELECT 1 FROM sync_conditions WHERE active = 1
-                                AND reason IN ('presync_restore', 'abandon_blocked_unreadable'))
+                                AND reason = 'abandon_blocked_unreadable')
          FROM sync_state WHERE singleton = 1",
             [own_box],
             |r| r.get(0),
@@ -824,7 +824,7 @@ mod tests {
         startup_complete(&store);
         assert!(snapshot(&store, &key, true).is_some());
         store
-            .fenced_write(|tx| set_active_once(tx, PEER, STREAM, "presync_restore"))
+            .fenced_write(|tx| set_active_once(tx, PEER, STREAM, "abandon_blocked_unreadable"))
             .unwrap();
         assert!(snapshot(&store, &key, true).is_none());
     }

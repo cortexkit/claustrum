@@ -142,9 +142,7 @@ pub(super) async fn check(
         (SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. }), _) => Check::Abandoned,
         (
             SyncRestoreOutcome::Paused
-            | SyncRestoreOutcome::Restore(
-                SyncAbandonOutcome::PresyncRestore | SyncAbandonOutcome::BlockedUnreadable,
-            ),
+            | SyncRestoreOutcome::Restore(SyncAbandonOutcome::BlockedUnreadable),
             _,
         ) => Check::Blocked,
     })

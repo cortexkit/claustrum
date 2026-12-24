@@ -4,6 +4,9 @@ use super::{apply, live, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::{params, Transaction};
 
+/// Earlier versions stopped the exchange for good with this condition when a backup from
+/// before the first exchange was restored. Such a backup is now cleaned up like any
+/// other, so the condition is never set, only cleared.
 const PRESYNC_RESTORE: &str = "presync_restore";
 const UNREADABLE: &str = "abandon_blocked_unreadable";
 
@@ -20,7 +23,6 @@ pub struct SyncAbandonPeer<'a> {
 #[derive(Debug, Eq, PartialEq)]
 pub enum SyncAbandonOutcome {
     Abandoned { abandon_id: String },
-    PresyncRestore,
     BlockedUnreadable,
     SupersededRecovery,
 }
@@ -100,6 +102,10 @@ impl EncryptedStore {
                 if recovery_id_tx(tx)?.as_deref() != recovery_id {
                     return Ok((SyncRestoreOutcome::Retry, Vec::new()));
                 }
+                tx.execute(
+                    "UPDATE sync_conditions SET active = 0 WHERE active = 1 AND reason = ?1",
+                    [PRESYNC_RESTORE],
+                )?;
                 let retained = apply::load_retained(tx, &self.key)?;
                 let Some(restored) = restore_signal(tx, peers, &retained)? else {
                     return Ok((SyncRestoreOutcome::Retry, Vec::new()));
@@ -155,13 +161,13 @@ impl EncryptedStore {
         Ok(outcome)
     }
 
-    /// A blocked or pre-sync restore is durable; the publisher must not write
-    /// lists after either outcome, including after a worker restarts.
+    /// A blocked restore is durable; the publisher must not write lists after it,
+    /// including after a worker restarts.
     pub fn sync_abandonment_blocks_lists(&self) -> Result<bool, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1 AND reason IN (?1, ?2))",
-                params![PRESYNC_RESTORE, UNREADABLE],
+                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1 AND reason = ?1)",
+                [UNREADABLE],
                 |r| r.get(0),
             )
         })?)
@@ -174,12 +180,7 @@ impl EncryptedStore {
         recovery_id: Option<&str>,
         peers: &[SyncAbandonPeer<'_>],
     ) -> rusqlite::Result<(SyncAbandonOutcome, Vec<String>)> {
-        let (active_recovery, ever_published) = tx.query_row(
-            "SELECT recovery_id, ever_published FROM sync_state WHERE singleton = 1",
-            [],
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
-        )?;
-        if active_recovery.as_deref() != recovery_id {
+        if recovery_id_tx(tx)?.as_deref() != recovery_id {
             return Ok((SyncAbandonOutcome::SupersededRecovery, Vec::new()));
         }
 
@@ -200,13 +201,6 @@ impl EncryptedStore {
         {
             return Err(rusqlite_err("invalid sync abandonment streams"));
         }
-        if !ever_published {
-            for peer in peers {
-                set_active_once(tx, peer.fingerprint, peer.stream_key, PRESYNC_RESTORE)?;
-            }
-            return Ok((SyncAbandonOutcome::PresyncRestore, Vec::new()));
-        }
-
         let retained = apply::load_retained(tx, &self.key)?;
         let Observations {
             generations,
@@ -1051,31 +1045,29 @@ mod tests {
     }
 
     #[test]
-    fn abandon_presync_restore_blocks_publication_without_changing_seeded_items() {
+    fn a_restore_from_before_the_first_exchange_gets_new_ids_and_ends_the_old_blockage() {
         let (_root, store) = rig("sync-abandon-presync", 64);
+        enable(&store);
         let id = add(&store, KEPT);
         let recovery = begin(&store, false);
+        // An earlier version stopped here and left this condition behind.
+        store
+            .fenced_write(|tx| set_active_once(tx, B, "pair", PRESYNC_RESTORE))
+            .unwrap();
         let mut b = peer(B, None);
         b.observed_own_generation = Some(99);
-        assert_eq!(
-            store.abandon_sync(OWN, Some(&recovery), &[b]).unwrap(),
-            SyncAbandonOutcome::PresyncRestore
-        );
-        assert!(store.sync_abandonment_blocks_lists().unwrap());
-        assert!(condition_is_active(&store, B, PRESYNC_RESTORE));
-        assert_eq!(backing(&store, KEPT), (id, 1));
-        assert_eq!(count(&store, "sync_retired_items"), 0);
-        assert_eq!(count(&store, "sync_peers"), 0);
-        store
-            .with_raw_conn(|conn| {
-                assert!(conn.query_row(
-                    "SELECT abandon_id IS NULL AND recovery_id = ?1 FROM sync_state",
-                    [&recovery],
-                    |r| r.get::<_, bool>(0)
-                )?);
-                Ok(())
-            })
-            .unwrap();
+        assert!(matches!(
+            store
+                .check_sync_restore(OWN, Some(&recovery), &[b], || true)
+                .unwrap(),
+            SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
+        ));
+        assert!(!condition_is_active(&store, B, PRESYNC_RESTORE));
+        assert!(store.sync_transport_ready(OWN).unwrap());
+        assert_eq!(retired(&store, &id), Some(1));
+        assert_ne!(backing(&store, KEPT).0, id);
+        assert_eq!(stream(&store, B).0, "100");
+        payload_is(&store, KEPT, b"before");
     }
 
     #[test]

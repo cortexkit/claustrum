@@ -1866,8 +1866,30 @@ fn served_payload(frame: &Frame) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Why there is no payload. Only the code and class of a refusal are repeated, and only if
+/// they look like ones: a reply that carries something else may hold secret bytes.
+fn missing_payload(frame: &Frame) -> String {
+    let value: Value = serde_json::from_slice(&frame.body).unwrap_or_default();
+    let error = value.pointer("/result/error").unwrap_or(&value);
+    let word = |name: &str| {
+        error[name].as_str().filter(|word| {
+            word.len() <= 64 && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+    };
+    let Some(code) = word("code") else {
+        return "the vault did not return a valid payload".into();
+    };
+    let class = word("class").map_or(String::new(), |class| format!(" ({class})"));
+    let meaning = if code == "not_found" {
+        ": this caller has no permission for it, or there is no such entry"
+    } else {
+        ""
+    };
+    format!("the vault refused with {code}{class}{meaning}")
+}
+
 fn write_payload_out(mut destination: File, frame: &Frame) -> Result<(), String> {
-    let payload = served_payload(frame).ok_or("the vault did not return a valid payload")?;
+    let payload = served_payload(frame).ok_or_else(|| missing_payload(frame))?;
     destination
         .write_all(&payload)
         .and_then(|()| destination.flush())
@@ -2520,6 +2542,32 @@ mod tests {
             let mut raw = Vec::new();
             reader.read_to_end(&mut raw).unwrap();
             assert_eq!(raw, expected.as_ref().map_or(&[][..], <[u8; 5]>::as_slice));
+        }
+    }
+
+    #[test]
+    fn a_refused_read_names_the_code_and_nothing_else_of_the_reply() {
+        use super::{missing_payload, Flags, Frame, FrameType, Priority};
+        let said = |body: &str| {
+            let flags = Flags::new(false, Priority::Interactive, false);
+            let body = body.as_bytes().to_vec();
+            missing_payload(&Frame::build(FrameType::Response, flags, 1, 1, 7, body).unwrap())
+        };
+        assert_eq!(
+            said(r#"{"result":{"error":{"code":"not_found","class":"permanent"}}}"#),
+            "the vault refused with not_found (permanent): \
+             this caller has no permission for it, or there is no such entry"
+        );
+        assert_eq!(
+            said(r#"{"code":"route_busy","message":"canary"}"#),
+            "the vault refused with route_busy"
+        );
+        for other in [
+            r#"{"result":{"payload":[99,97,110,256]}}"#,
+            r#"{"result":{"error":{"code":"Canary 1"}}}"#,
+            "canary",
+        ] {
+            assert_eq!(said(other), "the vault did not return a valid payload");
         }
     }
 

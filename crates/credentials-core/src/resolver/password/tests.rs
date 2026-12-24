@@ -153,7 +153,6 @@ fn a_password_that_opens_another_key_does_not_unlock_the_vault() {
     assert!(PasswordStore::system().is_locked(&vault.dir).unwrap());
 }
 
-#[cfg(unix)]
 #[test]
 fn the_sealed_file_is_private_and_a_file_that_others_can_read_is_refused() {
     use std::os::unix::fs::PermissionsExt;

@@ -568,5 +568,6 @@ pub(crate) fn install_recovered(
     install().map_err(|_: MasterKeyError| RecoveryCustodyError::Unavailable)
 }
 
-#[cfg(test)]
+// Windows has no key folder, so there is nothing to test there.
+#[cfg(all(test, unix))]
 mod tests;

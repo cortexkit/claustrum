@@ -3187,6 +3187,11 @@ vault; it is never written to a file, argv, environment variable or output. Both
 create-only by default; normal rotation of a key that verifiers pin by id is a new
 `<generation>` id.
 
+`kem:mac-push:<n>` seals the alerts for paired phones. Such a key is stored together with a
+random root, from which each phone's alert secret is derived. The root is never printed.
+Agent Coordination makes the next key and removes the old one itself
+([wire contract, section 13a](wire-contract-v1.md#13a-keys-and-secrets-for-phone-alerts-push)).
+
 ### Keys other machines see: rotate with `--replace`
 
 Some signing keys have their public half announced to other machines, which remember it

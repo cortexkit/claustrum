@@ -102,6 +102,7 @@ mod phone_sample_pin;
 mod plan_warnings;
 mod plugin_reads;
 mod policy_token;
+mod push_keys;
 mod read_surface;
 mod recovery_change_lock;
 mod recovery_create_route;
@@ -2383,6 +2384,11 @@ async fn dispatch_request(
             return send_route_result(writer, header, uniform_not_found()).await;
         }
     }
+    if method.is_some_and(|request| push_keys::is_sender_op(&request.method))
+        && !matches!(&caller, federation::RouteCaller::Principal(principal) if push_keys::admitted(principal.as_ref()))
+    {
+        return send_route_result(writer, header, uniform_not_found()).await;
+    }
     if let Some(request) = method.filter(|r| r.method == recovery_route::DERIVED_KEY) {
         return recovery_route::serve(
             writer,
@@ -2642,6 +2648,18 @@ async fn send_phone_answer(
     match answer {
         secret_phone::PhoneAnswer::Reply(reply) => {
             send_route_result(writer, header, wrap_result(reply)).await
+        }
+        // Encoded from its own type, so the secrets never lie in a printable value.
+        secret_phone::PhoneAnswer::PushSecrets(secrets) => {
+            #[derive(Serialize)]
+            struct Reply {
+                result: push_keys::PhoneSecrets,
+            }
+            send(
+                writer,
+                route_result_frame(header, Reply { result: secrets })?,
+            )
+            .await
         }
         secret_phone::PhoneAnswer::ConnectDescription {
             providers,
@@ -2942,6 +2960,30 @@ async fn serve_read_request_inner(
                     )
                 }
                 None => uniform_not_found(),
+            }
+        }
+        method if push_keys::is_sender_op(method) => {
+            if !push_keys::admitted(principal.as_ref()) {
+                return send_route_result(writer, header, uniform_not_found()).await;
+            }
+            let store = Arc::clone(surface.store());
+            match blocking_task(move || {
+                push_keys::serve_sender(&store, &request.method, &request.params)
+            })
+            .await?
+            {
+                Some(reply) => wrap_result(reply),
+                None => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid alert key parameters",
+                    )
+                    .await;
+                }
             }
         }
         method if fleet_ops::is_op(method) => {
@@ -4103,6 +4145,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
+            push_keys::CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -4391,6 +4434,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "module_secret.get".into(), description: Some("Return a saved secret to a CortexKit module that owns it.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "module_secret.delete".into(), description: Some("Delete a secret belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "push.secrets_read".into(), description: Some("Give a paired phone the secrets that protect its alerts from this computer.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "push.sender_keys_read".into(), description: Some("List the public keys this computer seals phone alerts with.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
@@ -4775,6 +4822,9 @@ mod tests {
     mod log_policy_tests {
         include!("log_policy_tests.rs");
     }
+    mod push_keys_tests {
+        include!("push_keys_tests.rs");
+    }
     include!("watch_scoped_tests.rs");
     include!("connectors_tests.rs");
     include!("federation/home_watch_route_tests.rs");
@@ -5024,6 +5074,7 @@ mod tests {
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",
+                "push-psk/v1",
                 "agent-data/v1",
             ]
         );
@@ -5100,6 +5151,9 @@ mod tests {
             "permissions.list",
             "permissions.revoke",
             OP_OPERATOR_OP,
+            push_keys::SENDER_KEYS_READ,
+            push_keys::SENDER_KEY_NEXT,
+            push_keys::SENDER_KEY_RETIRE,
         ]) {
             let matches = operations
                 .iter()
@@ -5130,6 +5184,8 @@ mod tests {
                     | github_app_present::OP
                     | "federation.manifest_latest"
                     | "federation.manifest_watch"
+                    | push_keys::SECRETS_READ
+                    | push_keys::SENDER_KEYS_READ
             ) {
                 ManagementOperationKind::Query
             } else {
@@ -5326,6 +5382,16 @@ mod tests {
             ("module_secret.get", "Read a module secret"),
             ("module_secret.delete", "Delete a module secret"),
             ("module_secret.list", "List module secrets"),
+            ("push.secrets_read", "Read the phone's alert secrets"),
+            ("push.sender_keys_read", "List the keys for phone alerts"),
+            (
+                "push.sender_key_next",
+                "Prepare the next key for phone alerts",
+            ),
+            (
+                "push.sender_key_retire",
+                "Remove an old key for phone alerts",
+            ),
             ("recovery.derived_key", "Get Engram's recovery-copy key"),
             (
                 "recovery.passkey_prepare",
@@ -9708,7 +9774,12 @@ mod tests {
         ];
         assert_eq!(
             calls.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
-            secret_phone::PHONE_OPS.to_vec()
+            // The alert secrets belong to this computer's own keys, so they don't
+            // depend on where the account's secrets live.
+            secret_phone::PHONE_OPS
+                .into_iter()
+                .filter(|op| *op != push_keys::SECRETS_READ)
+                .collect::<Vec<_>>()
         );
         for (method, params) in &calls {
             assert_eq!(

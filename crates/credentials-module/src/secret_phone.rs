@@ -1,5 +1,8 @@
 //! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
-use crate::federation::{self, Lookup, OutboundClient};
+use crate::{
+    federation::{self, Lookup, OutboundClient},
+    push_keys,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{self, SecretError, SecretScope},
@@ -39,7 +42,7 @@ const MAX_DESCRIBED_PROVIDERS: usize = 32;
 const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 12] = [
+pub const PHONE_OPS: [&str; 13] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
@@ -52,6 +55,7 @@ pub const PHONE_OPS: [&str; 12] = [
     LIST_OP,
     DELETE_OP,
     "secret.revoke_grant",
+    push_keys::SECRETS_READ,
 ];
 
 pub fn is_phone_op(method: &str) -> bool {
@@ -136,6 +140,7 @@ pub enum PhoneAnswer {
         resources: Option<Vec<String>>,
         connected: credentials_core::store::CatalogConnections,
     },
+    PushSecrets(push_keys::PhoneSecrets),
     InvalidParams(String),
     PermissionsOperatorRequired,
 }
@@ -477,7 +482,10 @@ async fn serve_with_pairing(
     }
     if !is_phone_route_op(method)
         || (device.class == ApproverClass::App
-            && matches!(method, "secret.deposit" | KEY_DEPOSIT_OP))
+            && matches!(
+                method,
+                "secret.deposit" | KEY_DEPOSIT_OP | push_keys::SECRETS_READ
+            ))
     {
         return answer(Err(SecretError::NotFound));
     }
@@ -520,6 +528,17 @@ async fn serve_with_pairing(
     };
     let op = match op {
         RoutedOperation::Store(op) => *op,
+        // This computer's own keys: neither the secrets home nor the keys the phone
+        // registered for secrets matter here.
+        RoutedOperation::PushSecrets => {
+            if pairing.is_none() {
+                return answer(Err(SecretError::PhoneNotRegistered));
+            }
+            return match push_keys::phone_secrets(store, device).await {
+                Ok(secrets) => PhoneAnswer::PushSecrets(secrets),
+                Err(error) => answer(Err(error)),
+            };
+        }
         RoutedOperation::Passkey(params) => {
             let Some(seal) = passkey_seal else {
                 return answer(Err(SecretError::NotFound));
@@ -662,7 +681,7 @@ fn keys(params: &Value, required: &[&str], optional: &[&str]) -> Result<(), Secr
     Ok(())
 }
 
-fn hex(value: &str, bytes: usize) -> Result<Vec<u8>, SecretError> {
+pub(crate) fn hex(value: &str, bytes: usize) -> Result<Vec<u8>, SecretError> {
     if value.len() != bytes * 2
         || !value
             .bytes()
@@ -748,6 +767,7 @@ pub(crate) fn parse_connect_describe(params: &Value) -> Result<ConnectDescribePa
 enum RoutedOperation {
     Store(Box<PhoneOperation>),
     Passkey(Box<SealParams>),
+    PushSecrets,
 }
 
 fn parse_phone_operation(
@@ -758,6 +778,9 @@ fn parse_phone_operation(
     let params_error = |error| answer(Err(error));
     let store_op = |op| RoutedOperation::Store(Box::new(op));
     match method {
+        push_keys::SECRETS_READ => keys(params, &[], &[])
+            .map(|()| RoutedOperation::PushSecrets)
+            .map_err(params_error),
         OP_PASSKEY_SEAL_PHONE => SealParams::parse(params)
             .map(|params| RoutedOperation::Passkey(Box::new(params)))
             .map_err(params_error),

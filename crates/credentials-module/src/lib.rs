@@ -41,6 +41,8 @@ pub mod operator_confirmation;
 #[path = "../tests/support/phone_sample_pin.rs"]
 mod phone_sample_pin;
 mod plan_warnings;
+#[allow(dead_code)] // The daemon binary also serves the alert sender's operations.
+mod push_keys;
 #[cfg(test)]
 #[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;

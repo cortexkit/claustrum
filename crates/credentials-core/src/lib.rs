@@ -62,6 +62,7 @@ pub mod plan_tier;
 mod process_hardening;
 pub mod provider_identity;
 pub mod provider_ids;
+pub mod push_key;
 pub use claustrum_model::record;
 pub mod recovery;
 pub use claustrum_providers::refresh_adapters;

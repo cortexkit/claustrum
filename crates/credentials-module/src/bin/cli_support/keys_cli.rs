@@ -263,15 +263,13 @@ pub(super) fn cmd_mint_kem_key(global: &GlobalArgs, args: &[String]) -> Result<(
     if !matches!(parse_credential_id(&id).method, Some(AuthMethod::Kem)) {
         return Err(CliError::Usage("mint-kem-key requires a kem: id".into()));
     }
-    let private_pem = credentials_core::kem::generate_key().map_err(CliError::Io)?;
-    let (public, key_id) =
-        credentials_core::kem::public_half(&private_pem).map_err(CliError::Io)?;
-    let record = VaultRecord::new_static(
-        AuthMethod::Kem.credential_kind(),
-        "operator",
-        private_pem.into_bytes(),
-        None,
-    );
+    // A sender key for phone alerts gets its root here, in the same record.
+    let record =
+        credentials_core::push_key::new_kem_record(&id, "operator").map_err(CliError::Io)?;
+    let (public, key_id) = std::str::from_utf8(record.payload.expose())
+        .map_err(|error| error.to_string())
+        .and_then(credentials_core::kem::public_half)
+        .map_err(CliError::Io)?;
     let mode = if has_flag(args, "--replace") {
         StoreMode::ReplaceUnconditional
     } else {

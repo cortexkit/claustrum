@@ -166,7 +166,7 @@ fn derivation(root: u8, scalar: u8, fingerprint: &str) -> Value {
     let raw: [u8; 16] = std::array::from_fn(|i| {
         u8::from_str_radix(&fingerprint[2 * i..2 * i + 2], 16).unwrap()
     });
-    let secret = derive_phone_secret(&SecretBytes::new(vec![root; ROOT_LEN]), &raw);
+    let secret = derive_phone_secret(&SecretBytes::new(vec![root; ROOT_LEN]), &raw).unwrap();
     let pem = credentials_core::kem::pem_from_scalar(&[scalar; 32]);
     let (public, key_id) = credentials_core::kem::public_half(&pem).unwrap();
     json!({
@@ -374,6 +374,74 @@ async fn the_push_sender_can_use_a_new_key_at_once() {
     assert_eq!(sealed["key_id"], next["key_id"], "{sealed}");
 }
 
+/// The phone opens the alert with its secret, the sender's public key and the header that
+/// the sender puts in front. Nothing else opens it.
+#[tokio::test]
+async fn a_seal_with_a_phones_secret_opens_with_that_secret_only() {
+    use credentials_core::push_key::open_for_phone;
+    let rig = Rig::new(228).await;
+    rig.store.create(FIRST, &fixed_key(0x31, Some(0xc1))).unwrap();
+    rig.store.create(SECOND, &fixed_key(0x32, Some(0xc2))).unwrap();
+    rig.grant_seal(SECOND);
+    let shared = |root: u8, fingerprint: u8| {
+        let root = SecretBytes::new(vec![root; ROOT_LEN]);
+        derive_phone_secret(&root, &[fingerprint; 16]).unwrap()
+    };
+    let secret = derivation(0xc2, 0x32, PHONE_FP);
+    let phone = json!({"fingerprint": PHONE_FP, "psk_id": secret["psk_id"]});
+    let own = shared(0xc2, 0x11);
+    let pem = |scalar: u8| credentials_core::kem::pem_from_scalar(&[scalar; 32]);
+    let public = |scalar: u8| credentials_core::kem::public_half(&pem(scalar)).unwrap().0;
+    let header =
+        credentials_core::push_key::alert_aad(secret["key_id"].as_str().unwrap()).unwrap();
+    let decode = |reply: &Value, member: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(reply[member].as_str().unwrap())
+            .unwrap()
+    };
+    let longest = [b'x'; 2048];
+    for text in [&b"A decision needs you"[..], b"", &longest] {
+        let params = alert(SECOND, &secret, V3_INFO, Some(phone.clone()), text);
+        let reply = rig.result(SENDER, OP_SEAL, params).await;
+        assert_eq!(reply["key_id"], secret["key_id"], "{reply}");
+        let (enc, ct) = (decode(&reply, "enc_b64"), decode(&reply, "ciphertext_b64"));
+        assert_eq!(header.len() + enc.len() + ct.len(), text.len() + 57);
+        assert_eq!(
+            open_for_phone(&pem(0x55), &public(0x32), &own, &header, &enc, &ct).unwrap(),
+            text
+        );
+        for (why, recipient, sender, secret) in [
+            ("another phone's secret", 0x55, 0x32, &shared(0xc2, 0x22)),
+            ("the secret of another key", 0x55, 0x32, &shared(0xc1, 0x11)),
+            ("another sender", 0x55, 0x31, &own),
+            ("another recipient", 0x56, 0x32, &own),
+        ] {
+            let opened =
+                open_for_phone(&pem(recipient), &public(sender), secret, &header, &enc, &ct);
+            assert!(opened.is_err(), "{why}");
+        }
+        // The two keys alone, which are enough for an alert of version 2, don't open it.
+        let info = V3_INFO.as_bytes();
+        let version_2 =
+            credentials_core::kem::open_auth(&pem(0x55), &public(0x32), &enc, &ct, info, &header);
+        assert!(version_2.is_err());
+    }
+    assert_eq!(
+        rig.store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .filter(|row| row.op == "seal" && row.actor == "reserved:prefrontal")
+            .count(),
+        3
+    );
+    // A recipient key whose shared secret would be all zeros.
+    let mut params = alert(SECOND, &secret, V3_INFO, Some(phone), b"text");
+    params["recipient_public_key_b64"] = json!(b64(&[0; 32]));
+    let reply = rig.result(SENDER, OP_SEAL, params).await;
+    assert_eq!(reply["error"]["code"], "invalid_recipient_key");
+}
+
 /// Every wrong way to ask for a seal with a phone's secret, on a key where the right way
 /// works. Nothing is sealed and no audit row is written.
 #[tokio::test]
@@ -446,16 +514,12 @@ async fn a_seal_with_a_phones_secret_is_refused_unless_everything_fits() {
         ),
         (
             "a text over the limit",
-            alert(SECOND, &secret, V3_INFO, right.clone(), &[b'x'; 2049]),
+            alert(SECOND, &secret, V3_INFO, right, &[b'x'; 2049]),
             refusal("seal_input_too_large", "context_overflow"),
         ),
     ] {
         assert_eq!(rig.result(SENDER, OP_SEAL, params).await, expected, "{why}");
     }
-    // The longest text passes every check. The seal itself isn't there yet.
-    let longest = alert(SECOND, &secret, V3_INFO, right, &[b'x'; 2048]);
-    let reply = rig.result(SENDER, OP_SEAL, longest).await;
-    assert_eq!(reply, refusal("corrupt", "permanent"));
     // Without the grant the secret's state doesn't show.
     assert_eq!(
         rig.result(MODULE, OP_SEAL, good.clone()).await,

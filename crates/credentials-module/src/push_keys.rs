@@ -18,6 +18,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 
+/// Announces every operation in this module, and `phone` in `credential.seal`.
+pub(crate) const CAPABILITY: &str = "push-psk/v1";
 pub(crate) const SECRETS_READ: &str = "push.secrets_read";
 pub(crate) const SENDER_KEYS_READ: &str = "push.sender_keys_read";
 pub(crate) const SENDER_KEY_NEXT: &str = "push.sender_key_next";

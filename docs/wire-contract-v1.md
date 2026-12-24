@@ -3158,8 +3158,7 @@ regardless of the requested key or its coverage. Both refusals count toward the 
 threshold. A `seal` grant authorizes no other operation, and no other grant authorizes `seal`.
 
 **A phone alert with the phone's secret.** `phone` is an optional member for a sender key
-for phone alerts (§ 13a) only. All its checks are in place, but the seal itself isn't yet:
-a request that passes them answers `corrupt`.
+for phone alerts (§ 13a) only:
 
 ```json
 {"phone":{"fingerprint":"<32 lowercase hex>","psk_id":"<16 lowercase hex>"}}
@@ -3206,9 +3205,8 @@ migration cannot read a store that holds a `seal` grant's operation name.
 
 ## 13a. Keys and secrets for phone alerts (`push.*`)
 
-The capability `push-psk/v1` stands for these four operations and for `phone` in
-`credential.seal` (§ 13). The vault doesn't announce it yet, because it can't seal with a
-phone's secret so far.
+A vault that announces `push-psk/v1` serves these four operations, and takes `phone` in
+`credential.seal` (§ 13).
 
 Agent Coordination seals phone alerts with the KEM key `kem:mac-push:<n>`, where `<n>` is
 a plain positive number. A key made by `ck auth mint-kem-key` (with `--replace` too) or by

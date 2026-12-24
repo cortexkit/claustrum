@@ -3759,7 +3759,7 @@ impl ReadSurface {
                 }
                 let secret = root
                     .as_ref()
-                    .map(|root| push_key::derive_phone_secret(root, &phone.fingerprint))
+                    .and_then(|root| push_key::derive_phone_secret(root, &phone.fingerprint))
                     .filter(|secret| secret.psk_id == phone.psk_id);
                 if secret.is_none() {
                     crate::push_keys::log_unknown_secret(phone.fingerprint);

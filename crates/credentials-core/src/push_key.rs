@@ -9,26 +9,21 @@
 use crate::kem;
 use crate::record::{CredentialKind, VaultRecord};
 use crate::secret::{Secret, SecretBytes};
-use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
+use cortexkit_push_seal::PresharedSecret;
 use zeroize::Zeroizing;
+
+/// The `info` of an alert sealed with a phone's secret (no other seal may use it), the
+/// first byte of its envelope, the longest text it takes, and the length of a phone's
+/// raw fingerprint.
+pub use cortexkit_push_seal::{
+    AUTH_PSK_INFO, FINGERPRINT_LEN, MAX_PLAINTEXT_BYTES as MAX_ALERT_TEXT,
+    VERSION_AUTH_PSK as AUTH_PSK_VERSION,
+};
 
 /// Every id under this prefix that ends in a plain number is a sender key.
 pub const SENDER_KEY_PREFIX: &str = "kem:mac-push:";
 /// The root of a sender key is exactly this many bytes.
-pub const ROOT_LEN: usize = 32;
-/// The raw fingerprint of a paired phone.
-pub const FINGERPRINT_LEN: usize = 16;
-
-/// The `info` of an alert that is sealed with a phone's secret. No other seal may use it.
-pub const AUTH_PSK_INFO: &[u8] = b"cortexkit-push-seal/v3/auth-psk";
-/// The first byte of the envelope of such an alert.
-pub const AUTH_PSK_VERSION: u8 = 3;
-/// The longest text of such an alert.
-pub const MAX_ALERT_TEXT: usize = 2048;
-
-const PSK_INFO: &[u8] = b"ck-push-psk-v1";
-const PSK_ID_LABEL: &[u8] = b"ck-push-psk-id-v1";
+pub const ROOT_LEN: usize = cortexkit_push_seal::SECRET_LEN;
 
 /// The number `n` of `kem:mac-push:<n>`. An id with leading zeros, a sign, or anything
 /// other than a positive number is an ordinary KEM key: it never gets a root and is in no
@@ -62,15 +57,59 @@ fn generate_root() -> Result<SecretBytes, String> {
 /// sender's static key. Returns `(enc, ciphertext)`. The associated data is
 /// [`alert_aad`] of the key, and `info` is [`AUTH_PSK_INFO`].
 ///
-/// This is the only place that seals with a phone's secret. It refuses every request until
-/// the shared crate `cortexkit-push-seal` offers this kind of seal.
+/// This is the only place that seals with a phone's secret.
 pub fn seal_for_phone(
-    _sender_pem: &str,
-    _recipient_public_key: &[u8],
-    _secret: &PhoneSecret,
-    _plaintext: &[u8],
+    sender_pem: &str,
+    recipient_public_key: &[u8],
+    secret: &PhoneSecret,
+    text: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), kem::SealError> {
-    Err(kem::SealError::Failed)
+    use cortexkit_push_seal::SealError;
+    // Some recipient keys give a shared secret of zeros that anybody knows. The crate
+    // refuses them with its general error, so name the reason here.
+    let recipient: &[u8; 32] = recipient_public_key
+        .try_into()
+        .map_err(|_| kem::SealError::InvalidRecipient)?;
+    if !kem::valid_recipient_public_key(recipient) {
+        return Err(kem::SealError::InvalidRecipient);
+    }
+    let unusable = |_| kem::SealError::UnusableKey;
+    let private = kem::private_scalar(sender_pem).map_err(unusable)?;
+    let (public, key_id) = kem::public_half(sender_pem).map_err(unusable)?;
+    let secret = PresharedSecret::from_bytes(secret.psk.expose());
+    let envelope =
+        cortexkit_push_seal::seal_auth_psk(private.as_slice(), &public, recipient, &secret, text)
+            .map_err(|error| match error {
+            SealError::PlaintextTooLarge { .. } => kem::SealError::TooLarge,
+            SealError::BadRecipientKey => kem::SealError::InvalidRecipient,
+            SealError::BadSenderKey => kem::SealError::UnusableKey,
+            SealError::Hpke => kem::SealError::Failed,
+        })?;
+    // The caller puts the same header in front again, so it has to be this one.
+    let header = alert_aad(&key_id).ok_or(kem::SealError::Failed)?;
+    let sealed = envelope
+        .strip_prefix(&header)
+        .ok_or(kem::SealError::Failed)?;
+    let (enc, ciphertext) = sealed
+        .split_at_checked(kem::X25519_PUBLIC_KEY_LEN)
+        .ok_or(kem::SealError::Failed)?;
+    Ok((enc.to_vec(), ciphertext.to_vec()))
+}
+
+/// Test-only: open what [`seal_for_phone`] returned, as the phone does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn open_for_phone(
+    recipient_pem: &str,
+    sender_public_key: &[u8],
+    secret: &PhoneSecret,
+    header: &[u8],
+    enc: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, cortexkit_push_seal::OpenError> {
+    let private = kem::private_scalar(recipient_pem).expect("recipient key");
+    let secret = PresharedSecret::from_bytes(secret.psk.expose());
+    let envelope = [header, enc, ciphertext].concat();
+    cortexkit_push_seal::open_auth_psk(private.as_slice(), sender_public_key, &secret, &envelope)
 }
 
 /// Whether a record may be sealed under this id: only a sender key can carry a root, and
@@ -139,21 +178,17 @@ pub struct PhoneSecret {
 /// psk    = HKDF-SHA256(salt = empty, ikm = root, info = "ck-push-psk-v1" || fingerprint, 32)
 /// psk_id = first 8 bytes of SHA-256("ck-push-psk-id-v1" || psk)
 /// ```
-pub fn derive_phone_secret(root: &SecretBytes, fingerprint: &[u8; FINGERPRINT_LEN]) -> PhoneSecret {
-    let mut psk = Zeroizing::new([0; 32]);
-    Hkdf::<Sha256>::new(None, root.expose())
-        .expand_multi_info(&[PSK_INFO, fingerprint], psk.as_mut_slice())
-        .expect("32 bytes are within HKDF's limit");
-    let digest = Sha256::new()
-        .chain_update(PSK_ID_LABEL)
-        .chain_update(psk.as_slice())
-        .finalize();
-    let mut psk_id = [0; 8];
-    psk_id.copy_from_slice(&digest[..8]);
-    PhoneSecret {
-        psk: Secret::new(*psk),
-        psk_id,
-    }
+///
+/// `None` if the root doesn't have its length, which no stored one can lack.
+pub fn derive_phone_secret(
+    root: &SecretBytes,
+    fingerprint: &[u8; FINGERPRINT_LEN],
+) -> Option<PhoneSecret> {
+    let secret = PresharedSecret::derive(root.expose().as_slice().try_into().ok()?, fingerprint);
+    Some(PhoneSecret {
+        psk: Secret::new(*secret.as_bytes()),
+        psk_id: secret.id(),
+    })
 }
 
 #[cfg(test)]
@@ -204,8 +239,8 @@ mod tests {
         }
     }
 
-    /// The expected values were computed with Python's `hmac` and `hashlib`, not with
-    /// this code.
+    /// The expected values were computed with Python's `hmac` and `hashlib`, not with the
+    /// crate that derives them here.
     #[test]
     fn a_phone_secret_matches_independently_computed_values() {
         let root = SecretBytes::new((0u8..32).collect());
@@ -222,11 +257,13 @@ mod tests {
                 "57b95a597bbe14ce",
             ),
         ] {
-            let secret = derive_phone_secret(&root, &fingerprint);
+            let secret = derive_phone_secret(&root, &fingerprint).unwrap();
             assert_eq!(hex(secret.psk.expose()), psk);
             assert_eq!(hex(&secret.psk_id), psk_id);
             assert!(!format!("{secret:?}").contains(psk));
             assert!(format!("{secret:?}").contains("<redacted>"));
         }
+        let short = SecretBytes::new(vec![0; ROOT_LEN - 1]);
+        assert!(derive_phone_secret(&short, &[0x11; 16]).is_none());
     }
 }

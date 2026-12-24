@@ -371,8 +371,11 @@ fn each_phone_gets_its_own_push_secret_and_no_debug_or_audit_row_shows_it() {
     let mine = store.push_phone_secrets(&PHONE).unwrap();
     let theirs = store.push_phone_secrets(&other).unwrap();
     assert_eq!(mine[0].key_id, next.key.key_id);
-    assert_eq!(mine[0].psk, derive_phone_secret(root, &PHONE).psk);
-    assert_eq!(theirs[0].psk, derive_phone_secret(root, &other).psk);
+    assert_eq!(mine[0].psk, derive_phone_secret(root, &PHONE).unwrap().psk);
+    assert_eq!(
+        theirs[0].psk,
+        derive_phone_secret(root, &other).unwrap().psk
+    );
     assert_ne!(mine[0].psk, theirs[0].psk);
 
     let shown = format!(

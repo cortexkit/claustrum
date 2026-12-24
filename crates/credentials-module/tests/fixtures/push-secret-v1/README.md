@@ -1,8 +1,7 @@
 # Secrets for phone alerts, v1
 
 These samples are for the authors of Connected Devices, Agent Coordination and both
-phone apps. A vault announces `push-psk/v1` once it can also seal with a phone's secret;
-this one can't yet.
+phone apps. A vault that serves all of this announces `push-psk/v1`.
 `cases.json` holds real requests and replies of the vault's own dispatch, made from fixed
 keys and roots. `SHA256SUMS` holds its SHA-256 digest, so that a copy in another
 repository can be checked.

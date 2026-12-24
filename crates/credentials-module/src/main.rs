@@ -4222,6 +4222,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "signature-list/v1".to_owned(),
             // Secret rules may name a port or an IP address.
             credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
+            push_keys::CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5163,6 +5164,7 @@ mod tests {
                 "backup-enable-token/v1",
                 "signature-list/v1",
                 "secret-rule-port/v1",
+                "push-psk/v1",
                 "agent-data/v1",
             ]
         );

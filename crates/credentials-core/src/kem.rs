@@ -70,6 +70,13 @@ pub fn parse_pkcs8_pem(pem: &str) -> Result<<K as hpke::Kem>::PrivateKey, String
         .map_err(|_| "invalid X25519 scalar".to_string())
 }
 
+/// The raw private scalar of a stored key, for an implementation with its own key type.
+pub(crate) fn private_scalar(pem: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let mut scalar = Zeroizing::new([0; 32]);
+    parse_pkcs8_pem(pem)?.write_exact(scalar.as_mut_slice());
+    Ok(scalar)
+}
+
 /// Publish the 32-byte public half and the existing Ed25519-derived key identifier.
 pub fn public_half(pem: &str) -> Result<(Vec<u8>, String), String> {
     let public = K::sk_to_pk(&parse_pkcs8_pem(pem)?).to_bytes().to_vec();

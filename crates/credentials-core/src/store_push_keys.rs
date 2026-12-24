@@ -166,7 +166,7 @@ impl EncryptedStore {
             .push_sender_keys()?
             .into_iter()
             .filter_map(|key| {
-                let psk = derive_phone_secret(key.root.as_ref()?, fingerprint).psk;
+                let psk = derive_phone_secret(key.root.as_ref()?, fingerprint)?.psk;
                 Some(PushPhoneSecret {
                     key_id: key.key_id,
                     psk,

@@ -382,6 +382,122 @@ fn status_says_in_one_line_why_secret_permissions_have_not_moved_and_what_to_run
     assert_eq!(line(), None);
 }
 
+/// Run `ck auth secret switch status` against a vault whose dry run reports `refusal`, and
+/// return the line about secret permissions.
+fn secret_permissions_line(vault: &Vault, refusal: Value) -> String {
+    let key_id = vault.store.key_id().to_hex();
+    let vault_id: String = vault_id_for(&vault.dir)
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // One connection for the status and one for the dry run.
+    let peer = route_daemon::spawn_route_server_for(&vault._root, 2, move |mut stream| {
+        let (key_id, vault_id, refusal) = (key_id.clone(), vault_id.clone(), refusal.clone());
+        async move {
+            while let Ok(Some(request)) = read_frame(&mut stream).await {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let reply = match (body["op"].as_str(), body["method"].as_str()) {
+                    (Some("catalog.list"), _) => json!({"modules": [{"module_id": MODULE_ID}]}),
+                    (Some("route.open"), _) => json!({"route_channel":7,"route_epoch":3}),
+                    (_, Some("admin.challenge")) => json!({"result": {
+                        "nonce_hex": "00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),
+                        "key_id_hex": key_id,
+                        "vault_id_hex": vault_id,
+                    }}),
+                    (_, Some("admin.op")) => {
+                        let op: Value =
+                            serde_json::from_str(body["params"]["op_body"].as_str().unwrap())
+                                .unwrap();
+                        match op["op"].as_str() {
+                            Some("admin.secret_switch_status") => {
+                                json!({"result": {"mode":"forwarded", "catch_up":"forwarded",
+                                    "card":null, "peers":[]}})
+                            }
+                            Some("admin.secret_switch_dry_run") => {
+                                // Nobody confirms readers for the vault's own move.
+                                assert_eq!(op["confirmed_readers"].as_array().unwrap().len(), 7);
+                                json!({"result": {"ready":refusal.is_null(), "refusal":refusal}})
+                            }
+                            _ => panic!("unexpected operation {op}"),
+                        }
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                let response = Frame::build(
+                    FrameType::Response,
+                    Flags::new(false, Priority::Passive, false),
+                    request.header.channel,
+                    request.header.epoch,
+                    request.header.corr,
+                    serde_json::to_vec(&reply).unwrap(),
+                )
+                .unwrap();
+                write_frame(&mut stream, &response).await.unwrap();
+            }
+        }
+    });
+    let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+    isolated_cli::isolate(&mut command);
+    isolated_cli::assert_isolated(&command);
+    let output = command
+        .arg("--data-dir")
+        .arg(&vault.dir)
+        .arg("--key-path")
+        .arg(vault._root.join("master.key"))
+        .arg("--subc")
+        .arg(&peer.connection)
+        .args(["secret", "switch", "status"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("secret permissions hold on this computer only:"))
+        .expect("a vault that did not move says so")
+        .to_owned()
+}
+
+#[test]
+fn status_names_what_the_running_vault_still_waits_for() {
+    const FLEET: &str = "0000000000000000000000000000000f";
+    let vault = Vault::with_source("secret-senders", true);
+    vault
+        .store
+        .set_authorization_mode_for_test("grants")
+        .unwrap();
+    vault.store.fleet_name_current(FLEET).unwrap();
+    vault.store.fleet_records_caught_up(FLEET, 1).unwrap();
+    assert_eq!(
+        secret_permissions_line(
+            &vault,
+            json!({"code":"sender_capability_missing", "module":"aft",
+                "capability":"secret-use-fleet/v1"})
+        ),
+        "secret permissions hold on this computer only: Code Tools on this computer can't \
+         wait for the vault's approval card yet. Update CortexKit, then try again."
+    );
+    assert_eq!(
+        secret_permissions_line(
+            &vault,
+            json!({"code":"apps_feature_missing", "kind":"desktop",
+                "feature":"grant-card-alternatives"})
+        ),
+        "secret permissions hold on this computer only: Alfonso on this computer can't show \
+         the vault's new cards yet. Update it, then try again."
+    );
+    // Only the command needs the live Fonsos, so they are not why the vault waits.
+    for other in [Value::Null, json!({"code":"agent_heads_unavailable"})] {
+        let line = secret_permissions_line(&vault, other);
+        assert!(line.contains("dry-run shows what is missing"), "{line}");
+    }
+}
+
 #[test]
 fn status_json_reports_secrets_sync_only_when_applied_off() {
     let vault = Vault::new("secrets-sync");

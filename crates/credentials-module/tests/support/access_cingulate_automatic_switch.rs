@@ -31,9 +31,12 @@ async fn new_vault() -> Fixture {
         .store
         .set_authorization_mode_for_test("grants")
         .unwrap();
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES,
+        &[waiting_sender("aft")],
+    ));
     f.answer(DEVICES, devices(vec![]));
+    f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     f
 }
 
@@ -61,7 +64,8 @@ fn moved(f: &Fixture) -> bool {
 }
 
 async fn attempt(f: &Fixture) -> bool {
-    wait_for_signal(automatic::attempt(&f.rig.surface, &f.rig.admin)).await
+    let attempt = wait_for_signal(automatic::attempt(&f.rig.surface, &f.rig.admin)).await;
+    matches!(attempt, automatic::Attempt::Moved)
 }
 
 async fn start(f: &Fixture) -> AbortOnDrop {
@@ -266,7 +270,10 @@ async fn a_permission_approved_while_the_other_modules_answer_is_kept() {
     asked.arrived_before(&mut attempt).await;
     approve_old_permission(&f);
     asked.release(devices(vec![]));
-    assert!(!wait_for_signal(attempt).await.unwrap());
+    assert!(matches!(
+        wait_for_signal(attempt).await.unwrap(),
+        automatic::Attempt::Waits(None)
+    ));
     assert!(!moved(&f));
     assert_eq!(count(&f, "SELECT count(*) FROM secret_grants"), 1);
     assert_eq!(count(&f, "SELECT count(*) FROM secret_switch_runs"), 0);
@@ -281,11 +288,15 @@ async fn the_vault_waits_for_approvals_connected_devices_and_paired_computers() 
         assert_eq!(count(&f, "SELECT count(*) FROM secret_switch_runs"), 0);
     };
 
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES[1..]));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES[1..],
+        &[waiting_sender("aft")],
+    ));
     stays("Approvals does not know every card").await;
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES,
+        &[waiting_sender("aft")],
+    ));
 
     f.answer(DEVICES, Reply::RouteRefusal("unavailable".into()));
     stays("Connected Devices does not answer").await;
@@ -296,6 +307,199 @@ async fn the_vault_waits_for_approvals_connected_devices_and_paired_computers() 
 
     f.answer(DEVICES, devices(vec![]));
     assert!(attempt(&f).await && moved(&f));
+}
+
+/// The catalog of a computer whose Approvals is ready, with `senders` as its other modules.
+fn catalog_with(f: &Fixture, senders: &[Value]) {
+    f.stand
+        .set_catalog_modules(switch_catalog(&REQUIRED_APPROVALS_CAPABILITIES, senders));
+}
+
+/// A module from before it could wait for a card the vault files itself.
+fn old_sender(module_id: &str) -> Value {
+    json!({"module_id": module_id, "capabilities": {"provides": ["x/v1"]}})
+}
+
+#[tokio::test]
+async fn the_vault_waits_for_code_tools_and_an_installed_browser_and_computer_use() {
+    let f = ready_vault().await;
+    for (why, senders) in [
+        ("Code Tools is not listed", vec![]),
+        ("Code Tools is too old", vec![old_sender("aft")]),
+        (
+            "Browser and Computer Use is too old",
+            vec![waiting_sender("aft"), old_sender("cerebellum")],
+        ),
+        (
+            "Browser and Computer Use is too old and stopped",
+            vec![
+                waiting_sender("aft"),
+                json!({"module_id": "cerebellum", "state": "disabled", "ready": false}),
+            ],
+        ),
+    ] {
+        catalog_with(&f, &senders);
+        assert!(!attempt(&f).await && !moved(&f), "{why}");
+        assert_eq!(count(&f, "SELECT count(*) FROM secret_switch_runs"), 0);
+    }
+    // A computer without Browser and Computer Use has nothing to wait for.
+    catalog_with(&f, &[waiting_sender("aft")]);
+    assert!(attempt(&f).await && moved(&f));
+
+    // Nothing takes a vault back, also not a module that is replaced by an older one.
+    catalog_with(&f, &[old_sender("aft")]);
+    assert!(attempt(&f).await && moved(&f));
+}
+
+#[tokio::test]
+async fn the_vault_waits_until_every_app_shows_its_new_cards() {
+    let f = ready_vault().await;
+    let lacking: &[&str] = &["grant-card-alternatives", "secret-use-envelope"];
+    for (why, answer) in [
+        ("no app has been seen", apps(&[])),
+        (
+            "this computer's app is too old",
+            apps(&[("desktop", lacking), ("phone", &[])]),
+        ),
+        (
+            "a phone is too old",
+            apps(&[("desktop", &[]), ("phone", lacking)]),
+        ),
+        (
+            "an app of a kind this build does not know is too old",
+            apps(&[("desktop", &[]), ("watch", lacking)]),
+        ),
+        ("the answer can't be read", Reply::Ok(json!({"apps":7}))),
+        (
+            "Approvals refuses to answer",
+            Reply::RouteRefusal("unavailable".into()),
+        ),
+    ] {
+        f.answer(APP_FEATURES, answer);
+        assert!(!attempt(&f).await && !moved(&f), "{why}");
+        assert_eq!(count(&f, "SELECT count(*) FROM secret_switch_runs"), 0);
+    }
+    assert_eq!(
+        f.requests(APP_FEATURES)[0],
+        json!({"features":["grant-card", "grant-card-secrets", "grant-card-alternatives",
+            "secret-use-envelope"]})
+    );
+
+    f.answer(APP_FEATURES, apps(&[("desktop", &[]), ("phone", &[])]));
+    assert!(attempt(&f).await && moved(&f));
+    // A vault that has moved does not ask again.
+    let asked = f.requests(APP_FEATURES).len();
+    let _ = wait_for_signal(start(&f)).await;
+    f.answer(APP_FEATURES, apps(&[]));
+    assert!(attempt(&f).await && moved(&f));
+    assert_eq!(f.requests(APP_FEATURES).len(), asked);
+}
+
+/// The `reason` of each line the automatic move logs.
+#[derive(Clone, Default)]
+struct Reasons(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Reasons {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Reason(Option<String>);
+        impl tracing::field::Visit for Reason {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "reason" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        if !event
+            .metadata()
+            .module_path()
+            .is_some_and(|path| path.ends_with("::automatic_secret_switch"))
+        {
+            return;
+        }
+        let mut reason = Reason(None);
+        event.record(&mut reason);
+        self.0.lock().unwrap().extend(reason.0);
+    }
+}
+
+#[tokio::test]
+async fn what_is_missing_is_logged_once_until_it_changes() {
+    let reasons = Reasons::default();
+    let _logs = tracing::subscriber::set_default(reasons.clone());
+    tracing::callsite::rebuild_interest_cache();
+    let logged = || reasons.0.lock().unwrap().clone();
+    let f = ready_vault().await;
+    f.answer(APP_FEATURES, apps(&[]));
+    tokio::time::pause();
+    let _task = wait_for_signal(start(&f)).await;
+    looked(&f, 0).await;
+    for _ in 0..3 {
+        at_the_next_look(&f).await;
+    }
+    assert_eq!(logged(), ["apps_not_seen/transient"]);
+
+    f.answer(APP_FEATURES, apps(&[("desktop", &["grant-card"])]));
+    for _ in 0..2 {
+        at_the_next_look(&f).await;
+    }
+    assert_eq!(
+        logged(),
+        [
+            "apps_not_seen/transient",
+            "apps_feature_missing/permanent: kind=desktop feature=grant-card"
+        ]
+    );
+}
+
+/// Wait until the running task has asked about the apps more than `earlier` times and has
+/// its answers. It asks Connected Devices last; these calls go over the same connection, so
+/// the task's own call is answered before them.
+async fn looked(f: &Fixture, earlier: usize) {
+    wait_until(|| f.requests(APP_FEATURES).len() > earlier).await;
+    for _ in 0..8 {
+        wait_for_signal(crate::federation::callosum_lookup(
+            f.rig.admin.home().outbound(),
+            DEVICES,
+            tokio::time::Instant::now() + crate::federation::ADMIN_OP_BUDGET,
+        ))
+        .await
+        .expect("Connected Devices answers");
+    }
+}
+
+/// Move the paused clock to the task's next look and let it finish.
+async fn at_the_next_look(f: &Fixture) {
+    let earlier = f.requests(APP_FEATURES).len();
+    tokio::time::advance(automatic::CHECK_INTERVAL).await;
+    looked(f, earlier).await;
+}
+
+#[tokio::test]
+async fn an_update_of_code_tools_moves_the_vault_without_a_restart() {
+    let f = ready_vault().await;
+    catalog_with(&f, &[old_sender("aft")]);
+    tokio::time::pause();
+    let _task = wait_for_signal(start(&f)).await;
+    looked(&f, 0).await;
+    for _ in 0..3 {
+        at_the_next_look(&f).await;
+        assert!(!moved(&f));
+    }
+
+    // Nothing writes to the store: only the task's own look can find the update.
+    catalog_with(&f, &[waiting_sender("aft")]);
+    at_the_next_look(&f).await;
+    wait_until(|| moved(&f)).await;
 }
 
 #[tokio::test]

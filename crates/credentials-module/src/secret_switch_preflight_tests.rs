@@ -75,6 +75,8 @@ fn passing(outgoing: &OutgoingObservations) -> Readiness<'_> {
             .iter()
             .map(|capability| capability.to_string())
             .collect()),
+        unready_sender: now(None),
+        apps: now(Apps::Ready),
         devices: now(PairedComputers {
             self_member: SELF_MEMBER.into(),
             computers: BTreeSet::from([PEER.to_owned()]),
@@ -137,6 +139,8 @@ fn a_switched_vault_reports_complete_with_its_catch_up_before_any_other_check() 
                 fleet_records_arrive: false,
             }),
             approvals_capabilities: None,
+            unready_sender: None,
+            apps: None,
             devices: None,
             sync: None,
             outgoing: &outgoing,
@@ -165,6 +169,8 @@ fn an_unusable_role_or_state_refuses_before_every_other_check() {
             fleet_records_arrive: false,
         }),
         approvals_capabilities: None,
+        unready_sender: None,
+        apps: None,
         devices: None,
         sync: None,
         outgoing: &outgoing,
@@ -269,6 +275,175 @@ fn each_missing_approvals_capability_is_named() {
         .unwrap()
         .observed_at_ms = NOW - MAX_SOURCE_AGE_MS - 1;
     assert_eq!(refusal(&readiness), first);
+}
+
+#[test]
+fn a_sender_that_cannot_wait_for_the_vaults_card_is_named_after_approvals() {
+    let outgoing = OutgoingObservations::default();
+    let mut readiness = passing(&outgoing);
+    // The next check fails too, so the order is visible.
+    readiness.devices = None;
+    let missing = |module| Refusal::SenderCapabilityMissing { module };
+    for module in ["aft", "cerebellum"] {
+        readiness.unready_sender = now(Some(module));
+        assert_eq!(refusal(&readiness), missing(module));
+        assert_eq!(refusal(&readiness).code(), "sender_capability_missing");
+    }
+    // Neither an unreadable catalog nor an old reading shows that every sender is ready.
+    readiness.unready_sender = None;
+    assert_eq!(refusal(&readiness), missing("aft"));
+    readiness.unready_sender = at(None, NOW - MAX_SOURCE_AGE_MS - 1);
+    assert_eq!(refusal(&readiness), missing("aft"));
+    readiness.unready_sender = now(None);
+    assert_eq!(refusal(&readiness).code(), "fleet_delivery_not_ready");
+    readiness.unready_sender = now(Some("aft"));
+    readiness.approvals_capabilities = None;
+    assert_eq!(refusal(&readiness).code(), "approvals_capability_missing");
+}
+
+#[test]
+fn apps_that_cannot_show_the_new_cards_refuse_after_the_senders() {
+    let outgoing = OutgoingObservations::default();
+    let mut readiness = passing(&outgoing);
+    // The checks before and after fail too, so the order is visible.
+    readiness.devices = None;
+    readiness.unready_sender = now(Some("cerebellum"));
+    readiness.apps = now(Apps::NotSeen);
+    assert_eq!(refusal(&readiness).code(), "sender_capability_missing");
+    readiness.unready_sender = now(None);
+    assert_eq!(refusal(&readiness).to_string(), "apps_not_seen/transient");
+    readiness.apps = now(Apps::Lacks {
+        kind: "phone",
+        feature: "grant-card-secrets",
+    });
+    assert_eq!(
+        refusal(&readiness).to_string(),
+        "apps_feature_missing/permanent: kind=phone feature=grant-card-secrets"
+    );
+    // Neither no answer nor an old one shows that the apps are ready.
+    readiness.apps = None;
+    assert_eq!(refusal(&readiness).to_string(), "apps_unreadable/transient");
+    readiness.apps = at(Apps::Ready, NOW - MAX_SOURCE_AGE_MS - 1);
+    assert_eq!(refusal(&readiness).to_string(), "apps_unreadable/transient");
+    readiness.apps = now(Apps::Ready);
+    assert_eq!(refusal(&readiness).code(), "fleet_delivery_not_ready");
+}
+
+#[test]
+fn an_answer_about_the_apps_names_the_first_one_that_lacks_a_feature() {
+    let lacks = |kind, feature| Some(Apps::Lacks { kind, feature });
+    for (apps, expected) in [
+        (json!([]), Some(Apps::NotSeen)),
+        (json!([{"kind":"desktop","lacks":[]}]), Some(Apps::Ready)),
+        (
+            json!([{"kind":"desktop","lacks":[],"seen_ms":5},{"kind":"watch","lacks":[]}]),
+            Some(Apps::Ready),
+        ),
+        (
+            json!([
+                {"kind":"desktop","lacks":[]},
+                {"kind":"other_computer","lacks":["secret-use-envelope","grant-card-secrets"]},
+                {"kind":"phone","lacks":["grant-card"]},
+            ]),
+            lacks("other_computer", "grant-card-secrets"),
+        ),
+        (
+            json!([{"kind":"watch","lacks":["grant-card"]}]),
+            lacks("unknown", "grant-card"),
+        ),
+        (
+            json!([{"lacks":["grant-card"]}]),
+            lacks("unknown", "grant-card"),
+        ),
+        // Not what was asked about, or not a list.
+        (json!([{"kind":"phone","lacks":["x"]}]), None),
+        (json!([{"kind":"phone"}]), None),
+        (json!([{"kind":"phone","lacks":[7]}]), None),
+        (json!({}), None),
+    ] {
+        assert_eq!(
+            decode_apps(&json!({"apps":apps, "more":1})),
+            expected,
+            "{apps}"
+        );
+    }
+    assert_eq!(
+        decode_apps(&json!({"error":{"code":"unknown_method"}})),
+        None
+    );
+}
+
+#[test]
+fn the_catalog_names_the_first_sender_that_does_not_declare_the_capability() {
+    let module =
+        |id: &str, provides: &[&str]| json!({"module_id":id, "capabilities":{"provides":provides}});
+    let ready = |id: &str| module(id, &["x/v1", "secret-use-fleet/v1"]);
+    // As the supervisor lists a module that is installed and not running.
+    let stopped = |id: &str, provides: &[&str]| {
+        let mut entry = module(id, provides);
+        entry["state"] = json!("stopped");
+        entry["ready"] = json!(false);
+        entry
+    };
+    for (modules, unready) in [
+        (vec![], Some("aft")),
+        (vec![ready("cerebellum")], Some("aft")),
+        (vec![module("aft", &["x/v1"])], Some("aft")),
+        (vec![json!({"module_id":"aft"})], Some("aft")),
+        // Another module's declaration does not count.
+        (vec![module("aft", &[]), ready("cingulate")], Some("aft")),
+        (
+            vec![module("cerebellum", &[]), module("aft", &[])],
+            Some("aft"),
+        ),
+        (vec![ready("aft")], None),
+        (
+            vec![ready("aft"), module("cerebellum", &[])],
+            Some("cerebellum"),
+        ),
+        (
+            vec![ready("aft"), stopped("cerebellum", &[])],
+            Some("cerebellum"),
+        ),
+        (
+            vec![
+                ready("aft"),
+                json!({"module_id":"cerebellum","state":"disabled"}),
+            ],
+            Some("cerebellum"),
+        ),
+        (
+            vec![
+                stopped("aft", &["secret-use-fleet/v1"]),
+                stopped("cerebellum", &["secret-use-fleet/v1"]),
+            ],
+            None,
+        ),
+        (vec![ready("aft"), ready("cerebellum")], None),
+    ] {
+        assert_eq!(
+            unready_sender(&json!({"modules":modules})),
+            unready,
+            "{modules:?}"
+        );
+        assert_eq!(
+            unready_sender(&json!({"catalog_complete":true, "modules":modules})),
+            unready,
+            "{modules:?}"
+        );
+    }
+    assert_eq!(unready_sender(&json!({})), Some("aft"));
+    // While the supervisor says that its list may leave out an installed module.
+    assert_eq!(
+        unready_sender(&json!({"catalog_complete":false, "modules":[ready("aft")]})),
+        Some("cerebellum")
+    );
+    assert_eq!(
+        unready_sender(
+            &json!({"catalog_complete":false, "modules":[ready("aft"), ready("cerebellum")]})
+        ),
+        None
+    );
 }
 
 #[test]
@@ -397,6 +572,8 @@ fn readiness_source_age_accepts_300000_ms_and_refuses_300001() {
         .as_mut()
         .unwrap()
         .observed_at_ms = oldest;
+    readiness.unready_sender.as_mut().unwrap().observed_at_ms = oldest;
+    readiness.apps.as_mut().unwrap().observed_at_ms = oldest;
     readiness.devices.as_mut().unwrap().observed_at_ms = oldest;
     readiness.sync.as_mut().unwrap().observed_at_ms = oldest;
     outgoing.record_at(PEER, STREAM, Some(true), oldest);
@@ -423,6 +600,12 @@ fn readiness_source_age_accepts_300000_ms_and_refuses_300001() {
         .as_mut()
         .unwrap()
         .observed_at_ms = oldest;
+    readiness.unready_sender.as_mut().unwrap().observed_at_ms = stale;
+    assert_eq!(refusal(&readiness).code(), "sender_capability_missing");
+    readiness.unready_sender.as_mut().unwrap().observed_at_ms = oldest;
+    readiness.apps.as_mut().unwrap().observed_at_ms = stale;
+    assert_eq!(refusal(&readiness).code(), "apps_unreadable");
+    readiness.apps.as_mut().unwrap().observed_at_ms = oldest;
     readiness.devices.as_mut().unwrap().observed_at_ms = stale;
     assert_eq!(refusal(&readiness).code(), "fleet_delivery_not_ready");
     readiness.devices.as_mut().unwrap().observed_at_ms = oldest;

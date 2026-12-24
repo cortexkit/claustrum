@@ -10,7 +10,7 @@
 //! The task ends when the vault has moved. Until then it looks again after a store write
 //! (the group of computers gets its name, its records arrive, a request is answered), when
 //! the last open request or temporary permission ends, and at [`CHECK_INTERVAL`] for what
-//! other modules report. It writes no log line for an attempt that finds something missing.
+//! other modules report. It logs what is missing once, and again only when that changes.
 
 use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 
@@ -24,7 +24,9 @@ use tokio::time::{sleep, sleep_until, Instant};
 use crate::{
     admin_surface::AdminSurface,
     federation::{sync_status::wall_ms, ADMIN_OP_BUDGET},
-    secret_switch_preflight::{self as preflight, Observed, Preflight, Readiness, READERS},
+    secret_switch_preflight::{
+        self as preflight, Observed, Preflight, Readiness, Refusal, READERS,
+    },
     ReadSurface,
 };
 
@@ -34,6 +36,15 @@ pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// A pause after a store write, so that a burst of writes is read once.
 pub(crate) const SETTLE: Duration = Duration::from_secs(1);
+
+/// What came of one attempt.
+pub(crate) enum Attempt {
+    /// The vault has moved, by this attempt or another way.
+    Moved,
+    /// Something is missing: what the readiness checks named, or `None` when the vault's own
+    /// state changed while the other modules were asked.
+    Waits(Option<Refusal>),
+}
 
 /// Clear what a crashed run of the command left behind, then return the task. `None` when
 /// this computer has no machine id yet: a permission record could not name it.
@@ -68,6 +79,7 @@ pub(crate) async fn start(
 async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {
     let mut writes = surface.subscribe_writes();
     let mut ask_others_at = Instant::now();
+    let mut logged = None;
     loop {
         // Before the read, so a write during it or during the attempt is not missed.
         writes.borrow_and_update();
@@ -80,8 +92,11 @@ async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {
             Ok(AutomaticSwitchState::Switched) => return,
             Ok(AutomaticSwitchState::Clear) => {
                 if now >= ask_others_at {
-                    if attempt(&surface, &admin).await {
-                        return;
+                    match attempt(&surface, &admin).await {
+                        Attempt::Moved => return,
+                        Attempt::Waits(refusal) => {
+                            log_when_changed(&mut logged, refusal);
+                        }
                     }
                     ask_others_at = Instant::now() + CHECK_INTERVAL;
                 }
@@ -106,6 +121,21 @@ async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {
     }
 }
 
+/// Log what the vault waits for, unless that is what the last line said.
+fn log_when_changed(logged: &mut Option<String>, refusal: Option<Refusal>) {
+    let Some(reason) = refusal.map(|refusal| refusal.to_string()) else {
+        return;
+    };
+    if logged.as_ref() != Some(&reason) {
+        tracing::info!(
+            target: "claustrum",
+            %reason,
+            "secret permissions hold on this computer only; the vault moves them when nothing is missing"
+        );
+        *logged = Some(reason);
+    }
+}
+
 /// Until the last open request or temporary permission has ended.
 fn time_left(hold: AutomaticSwitchHold) -> Duration {
     match hold {
@@ -118,18 +148,19 @@ fn time_left(hold: AutomaticSwitchHold) -> Duration {
     }
 }
 
-/// Make the readiness checks and move the vault if they all pass. Returns whether the vault
-/// has moved, by this attempt or another way.
-pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) -> bool {
+/// Make the readiness checks and move the vault if they all pass.
+pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) -> Attempt {
     let outgoing = admin.sync_outgoing();
     let Readiness {
         approvals_capabilities,
+        unready_sender,
+        apps,
         devices,
         confirmed_readers,
         ..
     } = match gather(surface, admin, &outgoing).await {
         Ok(readiness) => readiness,
-        Err(switched) => return switched,
+        Err(attempt) => return attempt,
     };
     let checked = Arc::clone(&outgoing);
     let moved = on_store(surface, move |surface| {
@@ -146,6 +177,8 @@ pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) ->
                     now_ms,
                     local: Some(local),
                     approvals_capabilities,
+                    unready_sender,
+                    apps,
                     devices,
                     sync: Some(Observed {
                         value: sync,
@@ -166,20 +199,19 @@ pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) ->
                 run_id,
                 "secret permissions now hold on all of the person's computers"
             );
-            true
+            Attempt::Moved
         }
-        Ok(AutomaticSwitch::AlreadySwitched) => true,
-        Ok(AutomaticSwitch::Held(_) | AutomaticSwitch::NotReady) | Err(_) => false,
+        Ok(AutomaticSwitch::AlreadySwitched) => Attempt::Moved,
+        Ok(AutomaticSwitch::Held(_) | AutomaticSwitch::NotReady) | Err(_) => Attempt::Waits(None),
     }
 }
 
-/// Read what the readiness checks need. `Err` when the vault is not ready, with whether it
-/// has moved already.
+/// Read what the readiness checks need. `Err` when the attempt ends here.
 async fn gather<'a>(
     surface: &ReadSurface,
     admin: &'a AdminSurface,
     outgoing: &'a crate::federation::sync_status::OutgoingObservations,
-) -> Result<Readiness<'a>, bool> {
+) -> Result<Readiness<'a>, Attempt> {
     let readiness = preflight::gather(preflight::Inputs {
         store: Arc::clone(surface.store()),
         outbound: admin.home().outbound(),
@@ -190,8 +222,8 @@ async fn gather<'a>(
     .await;
     match preflight::check(&readiness) {
         Preflight::Ready { .. } => Ok(readiness),
-        Preflight::Complete { .. } => Err(true),
-        Preflight::Refused { .. } => Err(false),
+        Preflight::Complete { .. } => Err(Attempt::Moved),
+        Preflight::Refused { refusal, .. } => Err(Attempt::Waits(Some(refusal))),
     }
 }
 

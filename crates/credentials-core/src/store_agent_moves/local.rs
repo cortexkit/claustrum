@@ -2,66 +2,70 @@ use super::*;
 
 impl EncryptedStore {
     pub fn agent_move_finish_local(&self, request: &Request) -> Result<LocalCommit, ErrorBody> {
-        self.fenced_write_or_rollback(|tx| {
-            let id = cut_id(request);
-            let mut cut = Cut::load(tx, id)?;
-            let mut released = Vec::new();
-            if let Some(reply) = cut.replay(request)? {
-                if matches!(request, Request::Release(_)) {
-                    released = checkpoint::app_ids(tx, id)?;
-                }
-                return Ok(reply.map(|reply| LocalCommit { reply, released }));
+        self.fenced_write_or_rollback(|tx| self.finish_local_tx(tx, request))
+            .map_err(|_| unavailable())?
+    }
+
+    pub(super) fn finish_local_tx(
+        &self,
+        tx: &Transaction<'_>,
+        request: &Request,
+    ) -> rusqlite::Result<Result<LocalCommit, ErrorBody>> {
+        let id = cut_id(request);
+        let mut cut = Cut::load(tx, id)?;
+        let mut released = Vec::new();
+        if let Some(reply) = cut.replay(request)? {
+            if matches!(request, Request::Release(_)) {
+                released = checkpoint::app_ids(tx, id)?;
             }
-            let step = match cut.check(request) {
-                Ok(step) => step,
-                Err(error) => return Ok(Err(error)),
-            };
-            let reply = match request {
-                Request::Activate(_) => {
-                    let staging = match open_staging(&self.key, id, &cut) {
-                        Ok(staging) => staging,
-                        Err(error) => return Ok(Err(error)),
-                    };
-                    if let Err(error) = self.check_receiver(tx, request, &staging)? {
-                        return Ok(Err(error));
-                    }
-                    for app in &staging {
-                        if let Some(local) =
-                            super::super::github_app_store::github_app_for_agent_conn(
-                                tx, &app.agent,
-                            )?
-                        {
-                            app::delete(tx, &local.id)?;
-                        }
-                        app::install(self, tx, id, app)?;
-                    }
-                    checkpoint::clear_released(tx, id)?;
-                    json!({})
+            return Ok(reply.map(|reply| LocalCommit { reply, released }));
+        }
+        let step = match cut.check(request) {
+            Ok(step) => step,
+            Err(error) => return Ok(Err(error)),
+        };
+        let reply = match request {
+            Request::Activate(_) => {
+                let staging = match open_staging(&self.key, id, &cut) {
+                    Ok(staging) => staging,
+                    Err(error) => return Ok(Err(error)),
+                };
+                if let Err(error) = self.check_receiver(tx, request, &staging)? {
+                    return Ok(Err(error));
                 }
-                Request::Release(release) => {
-                    released = checkpoint::app_ids(tx, id)?;
-                    for app_id in &released {
-                        app::delete(tx, app_id)?;
-                        app::audit(self, tx, app_id, id, crate::audit::AuditOp::AgentMoveOut)?;
+                for app in &staging {
+                    if let Some(local) =
+                        super::super::github_app_store::github_app_for_agent_conn(tx, &app.agent)?
+                    {
+                        app::delete(tx, &local.id)?;
                     }
-                    checkpoint::release_refs(tx, id, &release.target)?;
-                    json!({"enforced":true})
+                    app::install(self, tx, id, app)?;
                 }
-                Request::Abort(_) => {
-                    if let Err(error) = open_staging(&self.key, id, &cut) {
-                        return Ok(Err(error));
-                    }
-                    if !cut.exists() {
-                        checkpoint::insert(tx, request, "unknown", "aborted")?;
-                    }
-                    json!({})
+                checkpoint::clear_released(tx, id)?;
+                json!({})
+            }
+            Request::Release(release) => {
+                released = checkpoint::app_ids(tx, id)?;
+                for app_id in &released {
+                    app::delete(tx, app_id)?;
+                    app::audit(self, tx, app_id, id, crate::audit::AuditOp::AgentMoveOut)?;
                 }
-                _ => return Ok(Err(invalid(cut.step()))),
-            };
-            cut.finish(tx, request, step, &reply)?;
-            Ok(Ok(LocalCommit { reply, released }))
-        })
-        .map_err(|_| unavailable())?
+                checkpoint::release_refs(tx, id, &release.target)?;
+                json!({"enforced":true})
+            }
+            Request::Abort(_) => {
+                if let Err(error) = open_staging(&self.key, id, &cut) {
+                    return Ok(Err(error));
+                }
+                if !cut.exists() {
+                    checkpoint::insert(tx, request, "unknown", "aborted")?;
+                }
+                json!({})
+            }
+            _ => return Ok(Err(invalid(cut.step()))),
+        };
+        cut.finish(tx, request, step, &reply)?;
+        Ok(Ok(LocalCommit { reply, released }))
     }
 }
 

@@ -12,7 +12,7 @@ use cortexkit_role_agent_data::{
     ADMITTED_CALLER, REQUIRED_OPS, SERVICE_ID,
 };
 use credentials_core::store::{
-    agent_moves::{self, BusyReason, SourceWork},
+    agent_moves::{self, BusyReason, OpenMove, Settlement, SourceWork},
     EncryptedStore,
 };
 use serde::Deserialize;
@@ -380,4 +380,32 @@ async fn execute(
             Ok(result.reply)
         }
     }
+}
+
+/// Finish a move that its driver no longer finishes. It takes the same lock and runs the
+/// same transaction as the driver's own `activate` or `abort`. Returns `false` when the move
+/// was no longer open.
+pub(super) async fn settle(
+    open: &OpenMove,
+    settlement: Settlement,
+    store: &Arc<EncryptedStore>,
+    moves: &AgentAppWrites,
+) -> Result<bool, ErrorBody> {
+    let hold = match settlement {
+        Settlement::Activate => Some(
+            moves
+                .begin_prepare(open.agents.clone(), &open.cut_id)
+                .map_err(blocked_refusal)?,
+        ),
+        Settlement::Abort => None,
+    };
+    let store = Arc::clone(store);
+    let cut_id = open.cut_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let _hold = hold;
+        store.agent_move_settle(&cut_id, settlement)
+    })
+    .await
+    .map_err(|_| door::unavailable())?
+    .map(|done| done.is_some())
 }

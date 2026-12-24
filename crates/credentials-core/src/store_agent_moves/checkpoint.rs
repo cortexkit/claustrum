@@ -21,7 +21,7 @@ pub(super) struct Cut {
     pub staging: Option<Vec<u8>>,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: &str) -> rusqlite::Result<T> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &str) -> rusqlite::Result<T> {
     serde_json::from_str(value).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 

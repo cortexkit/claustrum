@@ -9070,6 +9070,12 @@ mod tests {
             include!("../tests/fixtures/recovery-passkey-phone-v3/live.rs");
         }
 
+        mod android {
+            use super::*;
+
+            include!("../tests/fixtures/recovery-passkey-phone-android-v1/live.rs");
+        }
+
         use super::*;
         use crate::{
             operator_op_tests::Rig,
@@ -9082,12 +9088,12 @@ mod tests {
             recovery::{
                 overwrite_confirmed_recovery_envelope_for_test,
                 passkey_phone::{
-                    evaluated_prf_input, seal_payload_for_test, statement_sha256, SealParams,
+                    evaluated_prf_input, seal_answer, statement_sha256, EnvelopeChecks, SealParams,
                     Statement,
                 },
-                recovery_key_id, PasskeyFile, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+                recovery_key_id, PasskeyFile, PrfOutput, RecoveryChange, RecoveryChangeActor,
+                RecoveryKey,
             },
-            secret::Secret,
             AuditEntry,
         };
         use federation_fixture_support::{
@@ -9117,6 +9123,12 @@ mod tests {
 
         impl PhoneRig {
             async fn new() -> Self {
+                Self::registered(SigningKey::from_bytes((&[7; 32]).into()).unwrap(), None).await
+            }
+
+            /// A phone that registered `signer`'s key. `roster` is the scripted Connected
+            /// Devices reply; without one the stand-in answers from its own pairing.
+            async fn registered(signer: SigningKey, roster: Option<Value>) -> Self {
                 let rig = Rig::new(vec![]);
                 let root = federation_fixture_support::temp_root("phone-passkey-route");
                 let stand = SharedCallosumStandIn::start(&root).await;
@@ -9135,12 +9147,15 @@ mod tests {
                     .unwrap();
                 let fixture = Self {
                     rig,
-                    signer: SigningKey::from_bytes((&[7; 32]).into()).unwrap(),
+                    signer,
                     stand,
                     _root: root,
                 };
                 fixture.bind(Some(json!("production"))).await;
                 fixture.pair(Some("phone-passkey-pair"));
+                if let Some(roster) = roster {
+                    fixture.answer_roster(roster);
+                }
                 let (ty, _, body) = unpack(fixture.rig.request("secret.phone_keys_register", json!({
                     "deposit_pub": sc_hex(&[7; 32]),
                     "approval_pub": sc_hex(fixture.signer.verifying_key().to_encoded_point(false).as_bytes()),
@@ -9168,6 +9183,14 @@ mod tests {
                 self.stand.set_pairing(&format!("fed-phone:{SC_FP}"), id);
             }
 
+            fn answer_roster(&self, roster: Value) {
+                self.stand.answer(
+                    TARGET_MODULE,
+                    "callosum.paired_devices_read",
+                    Reply::Ok(roster),
+                );
+            }
+
             fn install_key(&self, change: RecoveryChange, entropy: [u8; 32]) -> String {
                 let key = RecoveryKey::new(entropy);
                 self.rig.store.stage_recovery_key(change, &key).unwrap();
@@ -9192,16 +9215,7 @@ mod tests {
                 let statement = Statement::decode(&filing.statement_b64url).unwrap();
                 let id = format!("card-{}", statement.request_id);
                 filing.complete(Some(id.clone()), deadline).unwrap();
-                let payload = seal_payload_for_test(
-                    &BASE64_URL_SAFE_NO_PAD
-                        .decode(&statement.kem_public_b64url)
-                        .unwrap(),
-                    &statement_sha256(&bytes),
-                    CREDENTIAL_ID.to_vec(),
-                    &[3; 24],
-                    &Secret::new(PRF_OUTPUT),
-                )
-                .unwrap();
+                let payload = seal_answer(&bytes, CREDENTIAL_ID, &PRF_OUTPUT).unwrap();
                 let params = json!({
                     "envelope_b64url": "AA", "signature_b64url": "AA",
                     "credential_id_b64url": sc_b64(payload.credential_id()),
@@ -9223,7 +9237,7 @@ mod tests {
                 issued: i64,
                 edit: impl FnOnce(&mut Value),
             ) -> Value {
-                let payload_hash = SealParams::parse(&params).unwrap().payload.sha256();
+                let payload_hash = SealParams::parse(&params).unwrap().payload.payload_sha256();
                 let mut envelope = json!({
                     "v": "ck-vault-recovery-passkey-envelope/v1", "decision": "allow",
                     "device_fingerprint": SC_FP, "request_id": card.statement.request_id,
@@ -9472,7 +9486,7 @@ mod tests {
                 &evaluated_prf_input(&card.statement.computer, &raw_input)
             );
             assert_eq!(
-                recovery_key_id(&file.open(&Secret::new(PRF_OUTPUT)).unwrap()),
+                recovery_key_id(&file.open(&PrfOutput::new(PRF_OUTPUT)).unwrap()),
                 key_id
             );
             assert_eq!(phone.send(params, stale).await.1, bytes);

@@ -11832,6 +11832,12 @@ Pinned frame bodies and a seed-based ML-KEM transport example:
 [recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/)
 for the paired route, with the local desktop request, success and refusals in
 [recovery-passkey-phone-v3](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v3/).
+[recovery-passkey-phone-android-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-android-v1/)
+records a paired phone whose row says `attested_by: "android_key"`: sealed, refused with
+`approval_key_unproven` because the row names another key, and refused with
+`phone_not_registered`. The Rust crate
+[`cortexkit-recovery-file`](../crates/recovery-file/) decodes the statement, makes the
+transport payload and the envelope, and opens the file. It ships a copy of all three sets.
 
 ## 19e. Desktop recovery-key import (`recovery.key_import`)
 

@@ -58,7 +58,7 @@ async fn recovery_passkey_local_desktop_samples_match_the_live_handlers() {
     let inputs = &desktop["inputs"];
     let recovery: [u8; 32] = wire::unhex(&inputs["recovery_key_hex"]).try_into().unwrap();
     let input = wire::unhex(&inputs["prf_input_hex"]).try_into().unwrap();
-    let prf = Secret::new(wire::unhex(&inputs["prf_output_hex"]).try_into().unwrap());
+    let prf = PrfOutput::new(wire::unhex(&inputs["prf_output_hex"]).try_into().unwrap());
     let credential = wire::unhex(&inputs["credential_id_hex"]);
     let id = wire::unhex(&json!(wire::REQUEST_ID)).try_into().unwrap();
     Arc::get_mut(&mut phone.rig.routes).unwrap().4 =
@@ -67,14 +67,7 @@ async fn recovery_passkey_local_desktop_samples_match_the_live_handlers() {
         }));
     let key_id = phone.install_key(RecoveryChange::Created, recovery);
     let (_, _, card) = file_sample_card(&phone, &key_id).await;
-    let payload = seal_payload_for_test(
-        &wire::b64(&json!(card.statement.kem_public_b64url)),
-        &statement_sha256(&card.bytes),
-        credential.clone(),
-        &wire::NONCE,
-        &prf,
-    )
-    .unwrap();
+    let payload = seal_answer(&card.bytes, &credential, prf.expose()).unwrap();
     let paired = phone.sign(
         &card,
         seal_params(&credential, payload.kem_ciphertext(), payload.sealed_prf()),
@@ -252,7 +245,7 @@ async fn recovery_passkey_local_desktop_rsa_seal_requires_single_or_home_role() 
     assert_eq!(kind, FrameType::Response);
     assert_eq!(result["recovery_key_id"], card.statement.recovery_key_id);
     let file = PasskeyFile::from_bytes(wire::b64(&result["file_b64url"])).unwrap();
-    assert!(file.open(&Secret::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
+    assert!(file.open(&PrfOutput::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
     assert_eq!(phone.status(&card), Status::Sealed);
     assert_eq!(phone.exports().len(), 1);
 }

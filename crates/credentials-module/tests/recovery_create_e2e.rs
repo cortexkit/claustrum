@@ -13,7 +13,7 @@ use std::{fs, path::Path, process::ExitStatus};
 use cortexkit_store::open_sqlite;
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
-    recovery::{encode_words, recovery_key_id, RecoveryKey},
+    recovery::{encode_words, recovery_key_id, RecoveryKey, RecoveryWords},
     resolver::{self, KeySource},
     secret::Secret,
     store::EncryptedStore,
@@ -36,8 +36,8 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn wrong_last_word(words: &Secret<String>) -> Secret<String> {
-    let mut wrong = decode_words(words.expose()).into_inner();
+fn wrong_last_word(words: &Secret<String>) -> RecoveryWords {
+    let mut wrong = Secret::new(*decode_words(words.expose()).expose()).into_inner();
     // The last entropy bit and the checksum are both in word 24. Re-encode so
     // the wrong words pass the mnemonic checksum but cannot open the wrap.
     wrong[31] ^= 1;
@@ -48,7 +48,7 @@ fn wrong_last_word(words: &Secret<String>) -> Secret<String> {
     wrong
 }
 
-fn recover(vault: &Vault, words: &Secret<String>) -> (ExitStatus, Secret<String>) {
+fn recover(vault: &Vault, words: &str) -> (ExitStatus, Secret<String>) {
     let KeySource::OperatorPath { path } = &vault.config.source else {
         unreachable!("test vault uses file custody");
     };
@@ -61,7 +61,7 @@ fn recover(vault: &Vault, words: &Secret<String>) -> (ExitStatus, Secret<String>
         .arg(&vault.config.data_dir)
         .arg("--key-path")
         .arg(path);
-    let answer = Secret::new(format!("{}\n", words.expose()));
+    let answer = Secret::new(format!("{words}\n"));
     let (status, screen) = terminal_cli::run(
         cmd,
         &[(
@@ -71,10 +71,7 @@ fn recover(vault: &Vault, words: &Secret<String>) -> (ExitStatus, Secret<String>
         )],
     );
     let screen = Secret::new(screen);
-    assert!(
-        !screen.expose().contains(words.expose()),
-        "recover echoed its input"
-    );
+    assert!(!screen.expose().contains(words), "recover echoed its input");
     (status, screen)
 }
 
@@ -107,7 +104,7 @@ async fn desktop_words_recover_the_master_key_and_one_wrong_word_does_not() {
             .unwrap()
     };
     assert!(key_slot(&restored).is_none());
-    let (status, screen) = recover(&restored, &wrong_last_word(&prepared.words));
+    let (status, screen) = recover(&restored, wrong_last_word(&prepared.words).expose());
     assert_eq!(status.code(), Some(13));
     assert!(screen.expose().contains("refused: recovery_input_invalid"));
     assert!(
@@ -115,7 +112,7 @@ async fn desktop_words_recover_the_master_key_and_one_wrong_word_does_not() {
         "a wrong word must not install a key"
     );
 
-    let (status, screen) = recover(&restored, &prepared.words);
+    let (status, screen) = recover(&restored, prepared.words.expose());
     assert!(status.success(), "recover failed: {status}");
     assert!(screen
         .expose()
@@ -166,7 +163,7 @@ async fn desktop_imported_words_recover_the_master_key_on_a_copy() {
             .unwrap()
     };
     assert!(key_slot().is_none());
-    let (status, screen) = recover(&restored, &words);
+    let (status, screen) = recover(&restored, words.expose());
     assert!(status.success(), "recover failed: {status}");
     assert!(screen
         .expose()

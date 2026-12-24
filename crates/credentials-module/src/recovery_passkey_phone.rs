@@ -13,8 +13,8 @@ use credentials_core::{
     agent_secret::SecretError,
     federation::{is_lower_hex_16_bytes, ApproverClass, ApproverDevice},
     recovery::passkey_phone::{
-        evaluated_prf_input, statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload,
-        Statement, REQUEST_LIFETIME_MS,
+        evaluated_prf_input, statement_sha256, Answer, DecapsulationKey, Envelope, EnvelopeChecks,
+        SealParams, Statement, REQUEST_LIFETIME_MS,
     },
     recovery::recovery_key_id,
     store::{EncryptedStore, SecretHomeRole},
@@ -445,7 +445,7 @@ impl State {
 
 struct Replay {
     envelope: Vec<u8>,
-    payload: Arc<SealPayload>,
+    payload: Arc<Answer>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -908,7 +908,7 @@ pub(crate) struct ClaimMaterial {
     pub(crate) evaluated_prf_input: [u8; 32],
     pub(crate) recovery_key_id: String,
     pub(crate) statement_sha256: [u8; 32],
-    pub(crate) payload: Arc<SealPayload>,
+    pub(crate) payload: Arc<Answer>,
 }
 
 /// Move this guard into the blocking task, so it records the outcome even if the caller goes away.
@@ -1151,27 +1151,11 @@ mod admin_tests {
     }
 
     fn seal_params(statement: &str) -> Value {
-        use credentials_core::{recovery::passkey_phone::seal_payload_for_test, secret::Secret};
+        use credentials_core::recovery::passkey_phone::{envelope_bytes, seal_answer};
         let bytes = BASE64_URL_SAFE_NO_PAD.decode(statement).unwrap();
-        let statement = Statement::decode(statement).unwrap();
-        let hash = statement_sha256(&bytes);
-        let payload = seal_payload_for_test(
-            &BASE64_URL_SAFE_NO_PAD
-                .decode(&statement.kem_public_b64url)
-                .unwrap(),
-            &hash,
-            vec![1, 0, 3],
-            &[3; 24],
-            &Secret::new([19; 32]),
-        )
-        .unwrap();
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let envelope = serde_json::to_vec(&json!({
-            "decision":"allow", "device_fingerprint":PHONE, "issued_at_ms":statement.issued_at_ms,
-            "payload_sha256":hex(&payload.sha256()), "request_id":statement.request_id,
-            "statement_sha256":hex(&hash), "v":"ck-vault-recovery-passkey-envelope/v1",
-        }))
-        .unwrap();
+        let issued_at_ms = Statement::decode(statement).unwrap().issued_at_ms;
+        let payload = seal_answer(&bytes, &[1, 0, 3], &[19; 32]).unwrap();
+        let envelope = envelope_bytes(&bytes, &payload, PHONE, issued_at_ms).unwrap();
         let signature: Signature = signing_key().sign(&envelope);
         json!({
             "envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(&envelope),
@@ -1591,7 +1575,7 @@ pub(crate) mod tests {
         let payload = SealParams::parse(&wire).unwrap().payload;
         let bytes = serde_json::to_vec(&json!({
             "decision": "allow", "device_fingerprint": FINGERPRINT, "issued_at_ms": ISSUE,
-            "payload_sha256": hex(&payload.sha256()), "request_id": request_id,
+            "payload_sha256": hex(&payload.payload_sha256()), "request_id": request_id,
             "statement_sha256": hex(&statement_sha256(&bytes)), "v": "ck-vault-recovery-passkey-envelope/v1",
         })).unwrap();
         let signing_key = SigningKey::from_slice(&[0x72; 32]).unwrap();

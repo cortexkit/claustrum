@@ -156,7 +156,7 @@ impl Vault {
     }
 
     fn words(&self, key: &RecoveryKey) -> TerminalOutput {
-        let mut words = recovery::encode_words(key).into_inner();
+        let mut words = Secret::new(recovery::encode_words(key).expose().to_owned()).into_inner();
         words.push('\n');
         let terminal = self.terminal(&[], &[(WORDS_PROMPT, words.as_bytes(), true)]);
         assert!(

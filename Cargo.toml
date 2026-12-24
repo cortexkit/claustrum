@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client"]
+members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client", "crates/recovery-file"]
 
 [workspace.metadata.release]
 requires_core = "0.25.23"
@@ -30,6 +30,12 @@ store_format = 86
 #   credentials-module = the thin subc-wire binary: read surface + admin surface,
 #                        capability handles, fault isolation, audit.
 #   claustrum-client   = publishable Rust consumer for supervised modules.
+#
+# Shared with apps:
+#   recovery-file      = publishable. The recovery key and its words, the file a
+#                        passkey opens, and an app's answer to a recovery card.
+#                        credentials-core uses it too, so the format exists once.
+#                        No files, network, clock, or workspace dependencies.
 #
 # All published CortexKit crates come from crates.io, pinned by Cargo.lock.
 # Move forward deliberately with `cargo update -p <crate>`.

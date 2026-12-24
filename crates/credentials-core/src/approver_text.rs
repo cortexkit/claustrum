@@ -1204,12 +1204,11 @@ fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
 }
 
 fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
-    let envelope = passkey_phone::Envelope::read_unverified(input, known.fingerprint)
-        .map_err(|_| Unreadable)?;
+    let envelope =
+        passkey_phone::Envelope::from_bytes(input, known.fingerprint).map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
-    let read = passkey_phone::Statement::decode(&BASE64_URL_SAFE_NO_PAD.encode(statement))
-        .map_err(|_| Unreadable)?;
+    let read = passkey_phone::Statement::from_bytes(statement).map_err(|_| Unreadable)?;
     need(read.request_id == envelope.request_id)?;
     let mut parts = vec![
         words("Make a recovery file that your passkey opens, for the recovery key "),

@@ -87,7 +87,7 @@ impl Fixture {
         write_private(&account, jwt.expose().as_bytes());
         #[cfg(windows)]
         let passkey = {
-            let secret = Secret::new([43; 32]);
+            let secret = credentials_core::recovery::PrfOutput::new([43; 32]);
             let file = credentials_core::recovery::seal_passkey_file(
                 &key,
                 b"test credential",
@@ -105,7 +105,7 @@ impl Fixture {
             home,
             data,
             account,
-            words: encode_words(&key),
+            words: Secret::new(encode_words(&key).expose().to_owned()),
             #[cfg(windows)]
             passkey,
             derived: Secret::new(URL_SAFE_NO_PAD.encode(derive_engram_key(&key).expose())),

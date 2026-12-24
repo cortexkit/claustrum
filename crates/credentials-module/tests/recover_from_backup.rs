@@ -981,7 +981,7 @@ mod success {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        const WARNING_PREFIX: &[u8] = b"Engram restore warning: ";
+        const WARNING_PREFIX: &[u8] = b"Warning from Backup and Restore: ";
         // Larger than any pipe buffer on this host, so the CLI is still inside the
         // first warning write while the parent checks the terminal's echo flag.
         const WARNING_FILL: usize = 8 * 1024 * 1024;

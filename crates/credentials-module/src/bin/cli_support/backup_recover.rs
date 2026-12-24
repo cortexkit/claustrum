@@ -716,9 +716,9 @@ pub(crate) mod flow {
         for warning in reply.result.warnings {
             if warning.code != "restore_from_another_machine" {
                 if is_protocol_code(&warning.code) {
-                    eprintln!("Backup and Restore restore warning: {}", warning.code);
+                    eprintln!("Warning from Backup and Restore: {}", warning.code);
                 } else {
-                    eprintln!("Backup and Restore restore warning (no valid code)");
+                    eprintln!("Warning from Backup and Restore (no valid code)");
                 }
             }
         }

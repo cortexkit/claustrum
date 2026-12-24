@@ -85,7 +85,9 @@ pub fn declared_grant_approval_sentence(grant: &DeclaredGrant) -> Option<String>
         (SelectorKind::Exact, GrantOperation::InstallationToken) => {
             return Some(EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE.to_owned());
         }
-        (SelectorKind::Exact, GrantOperation::Read) => {
+        (SelectorKind::Exact, GrantOperation::Read)
+            if GITHUB_RELAY_RECORD_IDS.contains(&grant.selector.as_str()) =>
+        {
             return Some(EXACT_READ_APPROVAL_TEMPLATE.to_owned());
         }
         _ => return None,

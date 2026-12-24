@@ -8,7 +8,11 @@ use credentials_core::{
     },
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap},
+    future::Future,
+    sync::Arc,
+};
 use subc_protocol::{
     error_codes,
     session::{OperatorConfirmReply, OperatorConfirmRequest},
@@ -209,13 +213,19 @@ pub(crate) fn operation(method: &str, params: &Value) -> Option<DesktopApprovalO
     }
 }
 
-pub(crate) async fn serve(
+/// `fonso_names` looks up what people call the Fonsos with these ids. It's asked only when
+/// the person is about to read an id, and with no transaction open.
+pub(crate) async fn serve<Names>(
     store: Arc<EncryptedStore>,
     daemon: Option<&dyn OperatorConfirmation>,
     route: EnvelopeHeader,
     method: &str,
     params: &Value,
-) -> Option<PhoneAnswer> {
+    fonso_names: impl FnOnce(BTreeSet<String>) -> Names,
+) -> Option<PhoneAnswer>
+where
+    Names: Future<Output = HashMap<String, String>>,
+{
     let operation = operation(method, params)?;
     if matches!(operation, DesktopApprovalOp::Secret) && params.get("digests").is_some() {
         return serve_signed(store, params).await;
@@ -241,7 +251,12 @@ pub(crate) async fn serve(
         Err(error) => return Some(secret_phone::answer(Err(error))),
     };
 
-    let request = OperatorConfirmRequest::new(checked.summary(), route.channel, route.epoch);
+    let names = match checked.fonso() {
+        Some(id) => fonso_names(BTreeSet::from([id.to_owned()])).await,
+        None => HashMap::new(),
+    };
+    let question = checked.question(&|id| names.get(id).cloned());
+    let request = OperatorConfirmRequest::new(question, route.channel, route.epoch);
     if let Err(refusal) = require_confirmation(daemon, request, method).await {
         return Some(PhoneAnswer::Reply(refusal));
     }

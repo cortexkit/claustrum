@@ -1913,6 +1913,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         // Signs only approval texts it has read, and calls Connected Devices, not the
         // transfer sender.
         "approver_key.rs",
+        "fonso_names.rs", // Asks Agents and Projects for names, not the transfer sender.
         "approver_key_samples.rs",
         "approver_key_tests.rs",
         "broker_action.rs",

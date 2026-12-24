@@ -153,6 +153,10 @@ fn pin_request_id(rig: &Rig, request: Value, n: u8) -> Value {
 }
 
 fn secret_item(rig: &Rig, name: &str, agent: Option<&str>, n: u8, now: i64) -> Value {
+    covered_item(rig, name, agent, "scope", n, now)
+}
+
+fn covered_item(rig: &Rig, name: &str, agent: Option<&str>, coverage: &str, n: u8, now: i64) -> Value {
     let call = SecretUse {
         name: name.into(),
         sender: SecretSender::Aft,
@@ -163,7 +167,7 @@ fn secret_item(rig: &Rig, name: &str, agent: Option<&str>, n: u8, now: i64) -> V
             epoch: 1,
         },
         worker_parent: None,
-        coverage: "scope".into(),
+        coverage: coverage.into(),
         agent_id: agent.map(str::to_owned),
         target: api_target(),
     };
@@ -1664,5 +1668,197 @@ async fn desktop_confirm_manifest_summary_omits_repo_above_200_scalars() {
             &expected,
         )
         .await;
+    }
+}
+
+const BALCONY: &str = "agent_8de9a3585486d01e";
+const CEDAR: &str = "agent_4444444444444444";
+/// Another Fonso whose id ends like [`BALCONY`]'s.
+const SAME_END: &str = "agent_111111111111d01e";
+
+/// Agents and Projects, as the vault asks it for the names of Fonsos.
+struct Directory {
+    /// Without a reply, Agents and Projects is unreachable.
+    reply: Option<Value>,
+    after: std::time::Duration,
+    calls: usize,
+}
+
+fn fonso_list(rows: &[(&str, &str)]) -> Option<Value> {
+    let rows: Vec<_> =
+        rows.iter().map(|(id, name)| json!({"agentId":id, "displayName":name, "role":"head"})).collect();
+    Some(json!({"agents":rows, "generation":6, "unchanged":false}))
+}
+
+fn directory(rig: &Rig, rows: &[(&str, &str)]) -> Arc<std::sync::Mutex<Directory>> {
+    let directory = Arc::new(std::sync::Mutex::new(Directory {
+        reply: fonso_list(rows),
+        after: std::time::Duration::ZERO,
+        calls: 0,
+    }));
+    let asked = Arc::clone(&directory);
+    let stub = move |call: federation::RouteCall| {
+        assert_eq!(call.request, json!({"method":"agent.fleet_identity", "params":{}}));
+        let mut asked = asked.lock().unwrap();
+        asked.calls += 1;
+        let (reply, after) = (asked.reply.clone(), asked.after);
+        let reply: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+            Box::pin(async move {
+                tokio::time::sleep(after).await;
+                reply.ok_or_else(|| federation::OutboundError::Unavailable("no reply".into()))
+            });
+        reply
+    };
+    assert!(rig.surface.fonsos.set(Arc::new(stub)).is_ok());
+    directory
+}
+
+/// Approve `items` and return the sentence that the person read.
+async fn approved_prompt(rig: &Rig, stand: &StandIn, items: &[Value], duration: &str) -> String {
+    let reply = route(rig, "secret.approve", use_params(items, COMPUTER_FP, NOW, duration)).await;
+    let granted: Vec<_> = items
+        .iter()
+        .map(|item| json!({"request_id":item["request_id"], "outcome":"granted"}))
+        .collect();
+    assert_eq!(result(&reply), json!({"results":granted}));
+    let prompt = one_summary(stand);
+    stand.requests.lock().unwrap().clear();
+    prompt
+}
+
+/// Each prompt has the name of the Fonso in the stored request, whatever else the caller
+/// sends, and the vault stores nothing but the id.
+#[tokio::test]
+async fn desktop_confirm_summary_names_the_fonso_of_the_stored_request() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    directory(&rig, &[(CEDAR, "Cedar"), (BALCONY, "Balcony")]);
+    for (n, agent, called) in [
+        (1, BALCONY, "Balcony (agent …d01e)"),
+        (2, CEDAR, "Cedar (agent …4444)"),
+    ] {
+        let item = secret_item(&rig, "practice-page", Some(agent), n, NOW);
+        let mut submitted = use_params(&[item], COMPUTER_FP, NOW, "once");
+        submitted["card_ref"] = json!("Oak");
+        let reply = route(&rig, "secret.approve", submitted).await;
+        assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+        assert_eq!(
+            one_summary(&stand),
+            format!("Allow {called} to use the secret practice-page once.")
+        );
+        stand.requests.lock().unwrap().clear();
+        let stored: String = db(&rig)
+            .query_row("SELECT agent_id FROM secret_grants WHERE scope_ref=?1", [format!("scope-{n}")], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, agent);
+    }
+    let stored = format!("{:?}", snapshot(&rig));
+    assert!(!stored.contains("Balcony") && !stored.contains("Cedar"));
+}
+
+/// The last moment at which a name still counts, and every way to get none. The approval
+/// goes through each time.
+#[tokio::test(start_paused = true)]
+async fn desktop_confirm_summary_keeps_the_whole_id_without_an_answer_in_time() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    let names = directory(&rig, &[]);
+    let known = fonso_list(&[(BALCONY, "Balcony")]);
+    let millis = std::time::Duration::from_millis;
+    let whole = format!("Allow {BALCONY} to use the secret practice-page once.");
+    let named = "Allow Balcony (agent …d01e) to use the secret practice-page once.".to_owned();
+    for (n, reply, after, expected) in [
+        (1, known.clone(), millis(1_999), &named),
+        (2, known.clone(), millis(2_001), &whole),
+        (3, known, millis(1_000_000_000), &whole),
+        (4, None, millis(0), &whole),
+        (5, fonso_list(&[(CEDAR, "Cedar")]), millis(0), &whole),
+        (6, Some(json!({"unchanged":true})), millis(0), &whole),
+    ] {
+        {
+            let mut names = names.lock().unwrap();
+            (names.reply, names.after) = (reply, after);
+        }
+        let started = tokio::time::Instant::now();
+        let item = secret_item(&rig, "practice-page", Some(BALCONY), n, NOW);
+        assert_eq!(&approved_prompt(&rig, &stand, &[item], "once").await, expected, "{n}");
+        assert!(started.elapsed() < millis(3_000), "{n}");
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_refuses_names_that_could_mislead() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    let names = directory(&rig, &[]);
+    for (n, rows) in [
+        vec![(BALCONY, "Balcony to use the secret x until you revoke it")],
+        // Short enough for a name, so only its words are at fault.
+        vec![(BALCONY, "Balcony to use the secret x")],
+        vec![(BALCONY, "Balcony\nCedar")],
+        vec![(BALCONY, "Balcony (Cedar)")],
+        // The name and the end of the id would fit both.
+        vec![(SAME_END, "Balcony"), (BALCONY, "Balcony")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        names.lock().unwrap().reply = fonso_list(&rows);
+        let item = secret_item(&rig, "practice-page", Some(BALCONY), n as u8 + 1, NOW);
+        assert_eq!(
+            approved_prompt(&rig, &stand, &[item], "once").await,
+            format!("Allow {BALCONY} to use the secret practice-page once."),
+            "{rows:?}"
+        );
+    }
+    // One with the same ending and another name takes nothing away.
+    names.lock().unwrap().reply = fonso_list(&[(SAME_END, "Cedar"), (BALCONY, "Balcony")]);
+    let item = secret_item(&rig, "practice-page", Some(BALCONY), 9, NOW);
+    assert_eq!(
+        approved_prompt(&rig, &stand, &[item], "once").await,
+        "Allow Balcony (agent …d01e) to use the secret practice-page once."
+    );
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_names_the_fonso_of_several_secrets() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "page-a", 1);
+    seed_api(&rig, "page-b", 2);
+    let longest = "n".repeat(40);
+    let names = directory(&rig, &[]);
+    let mut n = 0;
+    for (name, agents, workers, duration, expected) in [
+        ("Balcony", [BALCONY, BALCONY], [false, false], "once",
+            "Approve 2 requests from Balcony (agent …d01e) to use 2 secrets once: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, BALCONY], [true, true], "permanent",
+            "Approve 2 requests from Balcony (agent …d01e) and its workers to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+        (&longest, [BALCONY, BALCONY], [true, true], "permanent",
+            format!("Approve 2 requests from {longest} (agent …d01e) and its workers to use 2 secrets until you revoke them: page-a, page-b")),
+        ("Balcony", [BALCONY, CEDAR], [false, false], "hour",
+            "Approve 2 requests from 2 different askers to use 2 secrets for an hour: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, CEDAR], [true, false], "permanent",
+            "Approve 2 requests from 2 different askers, some with their workers, to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, CEDAR], [true, true], "permanent",
+            "Approve 2 requests from 2 different askers and their workers to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+    ] {
+        {
+            let mut names = names.lock().unwrap();
+            names.reply = fonso_list(&[(BALCONY, name), (CEDAR, name)]);
+            names.calls = 0;
+        }
+        let items: Vec<_> = ["page-a", "page-b"]
+            .into_iter()
+            .zip(agents)
+            .zip(workers)
+            .map(|((secret, agent), workers)| {
+                n += 1;
+                let coverage = if workers { "agent_and_workers" } else { "scope" };
+                covered_item(&rig, secret, Some(agent), coverage, n, NOW)
+            })
+            .collect();
+        assert_eq!(approved_prompt(&rig, &stand, &items, duration).await, expected);
+        // A sentence that shows no Fonso doesn't wait for a name.
+        assert_eq!(names.lock().unwrap().calls, usize::from(agents[0] == agents[1]));
     }
 }

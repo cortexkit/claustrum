@@ -277,7 +277,7 @@ impl EncryptedStore {
             } else {
                 summary
             };
-            return Ok(Ok(DesktopPreview::Summary(summary)));
+            return Ok(Ok(DesktopPreview::summary(summary)));
         }
 
         let actor = authority.actor(fingerprint, true);

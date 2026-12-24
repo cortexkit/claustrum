@@ -34,7 +34,8 @@ use crate::{
     blocking_task,
     callosum_fleet::{self, Callosum},
     desktop_confirm::{confirm_here, HereRefusal},
-    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
+    federation::{OutboundClient, OutboundError},
+    fonso_names::fonso_names,
     invalid_params,
     operator_admission::{admitted_bind, valid_remove_summary, OperatorBind},
     route_result_frame, send_live_operator_frame, uniform_not_found, wrap_result, ModuleError,
@@ -52,9 +53,6 @@ pub(crate) const DELETE: &str = "approver.key_delete";
 
 const REGISTER: &str = "callosum.vault_approval_key_register";
 const REMOVE: &str = "callosum.vault_approval_key_remove";
-
-/// How long the question to the person may wait for the Fonso's name.
-const NAME_LOOKUP_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -85,9 +83,6 @@ pub(crate) struct Keeper {
     wake: Notify,
     #[cfg(test)]
     fixed_scalar: std::sync::OnceLock<[u8; 32]>,
-    /// Stands in for Agents and Projects.
-    #[cfg(test)]
-    fonsos: std::sync::OnceLock<callosum_fleet::Stub>,
     #[cfg(test)]
     pass_completed: Notify,
 }
@@ -504,56 +499,6 @@ fn local_time(at_ms: i64) -> Option<chrono::NaiveDateTime> {
     #[cfg(not(test))]
     chrono::DateTime::from_timestamp_millis(at_ms)
         .map(|at| at.with_timezone(&chrono::Local).naive_local())
-}
-
-/// What Agents and Projects calls these Fonsos. A name only helps the person to recognise
-/// the Fonso, so no answer in time gives no names and never stops the signature.
-async fn fonso_names(
-    surface: &Arc<ReadSurface>,
-    client: Option<&OutboundClient>,
-    ids: &BTreeSet<String>,
-) -> HashMap<String, String> {
-    let reply = tokio::time::timeout(NAME_LOOKUP_LIMIT, ask_fonso_names(surface, client)).await;
-    let Ok(Some(reply)) = reply else {
-        return HashMap::new();
-    };
-    let rows: Vec<(&str, &str)> = reply["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| Some((row["agentId"].as_str()?, row["displayName"].as_str()?)))
-        .collect();
-    let end = |id: &str| id.chars().rev().take(4).collect::<String>();
-    ids.iter()
-        .filter_map(|id| {
-            let (_, name) = rows.iter().find(|(row, _)| row == id)?;
-            // The question shows a name and the end of an id. If another Fonso has both,
-            // only the whole id tells them apart.
-            let unique = !rows
-                .iter()
-                .any(|(other, called)| other != id && called == name && end(other) == end(id));
-            unique.then(|| (id.clone(), (*name).to_owned()))
-        })
-        .collect()
-}
-
-async fn ask_fonso_names(
-    #[allow(unused_variables)] surface: &ReadSurface,
-    client: Option<&OutboundClient>,
-) -> Option<Value> {
-    let call = RouteCall {
-        target: management_surface("entorhinal"),
-        prelude: None,
-        request: json!({"method": "agent.fleet_identity", "params": {}}),
-    };
-    #[cfg(test)]
-    if let Some(stub) = surface.approver_key.fonsos.get() {
-        return stub(call).await.ok();
-    }
-    client?
-        .call("entorhinal-approver-names", call, NAME_LOOKUP_LIMIT)
-        .await
-        .ok()
 }
 
 // ---- Connected Devices ----------------------------------------------------------------

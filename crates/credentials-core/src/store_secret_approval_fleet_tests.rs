@@ -977,6 +977,44 @@ fn the_trusted_desktop_claims_the_current_generation_unsigned_once() {
     assert_eq!(grants(&store), 1);
 }
 
+/// The sentence takes the name that belongs to the id in the filed card, and only the
+/// person sees it.
+#[test]
+fn the_trusted_desktop_names_the_fonso_of_a_fleet_card() {
+    const BALCONY: &str = "agent_8de9a3585486d01e";
+    let (_root, store) = fleet_setup("fleet-desktop-name");
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let mut asked = call("head");
+    asked.agent_id = Some(BALCONY.into());
+    let card = file_card(&store, MACHINE, Some(BALCONY), &asked);
+    let check = store
+        .check_desktop_approval(
+            DesktopApprovalOp::Secret,
+            envelope(vec![item(&card)], "once", MACHINE),
+            None,
+            NOW,
+        )
+        .unwrap();
+    let DesktopApprovalCheck::Confirm(plan) = check else {
+        panic!("the trusted Desktop answers a head's local choice unsigned");
+    };
+    assert_eq!(plan.fonso(), Some(BALCONY));
+    assert_eq!(
+        plan.question(&|id| (id == BALCONY).then(|| "Balcony".into())),
+        "Allow Balcony (agent …d01e) to use the secret key once."
+    );
+    assert_eq!(
+        plan.summary(),
+        format!("Allow {BALCONY} to use the secret key once.")
+    );
+    assert_eq!(
+        store.commit_desktop_approval(plan, || NOW).unwrap(),
+        granted(&[&card])
+    );
+}
+
 #[path = "store_secret_switch_commit_tests.rs"]
 mod switch_commit;
 

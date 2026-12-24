@@ -1,4 +1,5 @@
 //! Desktop admission and the unsigned forms of the shared approval envelopes.
+use super::fonso_label::named_fonso;
 use super::*;
 use crate::agent_secret::{verify_approval_signature, ApprovalEnvelope, SecretError};
 use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
@@ -204,26 +205,53 @@ pub struct DesktopApproval {
     card_ref: Option<String>,
     computer: String,
     summary: String,
+    card: Option<SecretCard>,
 }
 
 impl DesktopApproval {
+    /// The sentence that describes the stored request, with whole Fonso ids.
     pub fn summary(&self) -> &str {
         &self.summary
+    }
+
+    /// The id of the Fonso that the sentence speaks of, if it speaks of one.
+    pub fn fonso(&self) -> Option<&str> {
+        self.card.as_ref()?.fonso()
+    }
+
+    /// The same sentence with the name that `fonso_name` knows for the Fonso's id. A name
+    /// that isn't fit for the sentence is left out, so the answer needs no check.
+    pub fn question(&self, fonso_name: &dyn Fn(&str) -> Option<String>) -> String {
+        match &self.card {
+            Some(card) => card.sentence(fonso_name),
+            None => self.summary.clone(),
+        }
     }
 }
 
 pub(in crate::store) enum DesktopPreview {
     Reply(Value),
     Replay(Value),
-    Summary(String),
-    AccessSummary { text: String, name: String },
+    Summary {
+        text: String,
+        /// What the text says, for the saved secrets of a card.
+        card: Option<SecretCard>,
+    },
+    AccessSummary {
+        text: String,
+        name: String,
+    },
 }
 
 impl DesktopPreview {
+    pub(in crate::store) fn summary(text: String) -> Self {
+        Self::Summary { text, card: None }
+    }
+
     pub(in crate::store) fn into_reply(self) -> Result<Value, SecretError> {
         match self {
             Self::Reply(reply) | Self::Replay(reply) => Ok(reply),
-            Self::Summary(_) | Self::AccessSummary { .. } => Err(SecretError::StoreError),
+            Self::Summary { .. } | Self::AccessSummary { .. } => Err(SecretError::StoreError),
         }
     }
 }
@@ -320,10 +348,65 @@ fn desktop_computer(
     Ok(computer)
 }
 
+/// Who asks for the use of a secret, as the stored request says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::store) enum Asker {
+    /// A Fonso's whole id.
+    Fonso(String),
+    /// The owner of a request that names no Fonso.
+    Owner(String),
+}
+
+impl Asker {
+    pub(in crate::store) fn new(agent_id: Option<&str>, owner: &str) -> Self {
+        match agent_id {
+            Some(id) => Self::Fonso(id.to_owned()),
+            None => Self::Owner(owner.strip_prefix("reserved:").unwrap_or(owner).to_owned()),
+        }
+    }
+
+    /// The part of the sentence that may be shortened, and the part after it that may not.
+    fn shown(&self, fonso_name: &dyn Fn(&str) -> Option<String>) -> (String, String) {
+        let id = match self {
+            Self::Fonso(id) => id,
+            Self::Owner(owner) => return (owner.clone(), String::new()),
+        };
+        match fonso_name(id).and_then(|name| named_fonso(id, &name)) {
+            Some(fonso) => (fonso.name, fonso.id_end),
+            None => (id.clone(), String::new()),
+        }
+    }
+}
+
+/// The saved secrets that one card asks for, and for how long.
+pub(in crate::store) struct SecretCard {
+    pub(super) items: Vec<DesktopSecretItem>,
+    pub(super) duration: String,
+}
+
+impl SecretCard {
+    pub(super) fn sentence(&self, fonso_name: &dyn Fn(&str) -> Option<String>) -> String {
+        secret_summary(&self.items, &self.duration, fonso_name)
+    }
+
+    /// The Fonso that the sentence shows. With several askers it shows only their number.
+    fn fonso(&self) -> Option<&str> {
+        let mut askers = self.items.iter().map(|item| match item {
+            DesktopSecretItem::Use {
+                who: Asker::Fonso(id),
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        });
+        let first = askers.next()??;
+        askers.all(|asker| asker == Some(first)).then_some(first)
+    }
+}
+
 pub(super) enum DesktopSecretItem {
     Use {
         name: String,
-        who: String,
+        who: Asker,
         /// Whether the permission also covers the workers of `who`.
         workers: bool,
     },
@@ -338,7 +421,11 @@ pub(super) enum DesktopSecretItem {
     },
 }
 
-pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> String {
+fn secret_summary(
+    items: &[DesktopSecretItem],
+    duration: &str,
+    fonso_name: &dyn Fn(&str) -> Option<String>,
+) -> String {
     use DesktopSecretItem::{Delete, Flow, Use};
     match items {
         [Use { name, who, workers }] => {
@@ -354,7 +441,9 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
             } else {
                 " to use the secret "
             };
-            summary(&["Allow ", use_it, duration], &[who, name])
+            let (who, id_end) = who.shown(fonso_name);
+            let use_it = format!("{id_end}{use_it}");
+            summary(&["Allow ", &use_it, duration], &[&who, name])
         }
         [Flow { name, flow }] => summary(
             &["Allow the automation ", " to use the secret ", "."],
@@ -379,7 +468,7 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
             &[name],
         ),
         items if matches!(items.first(), Some(Use { .. } | Flow { .. })) => {
-            uses_summary(items, duration)
+            uses_summary(items, duration, fonso_name)
         }
         items => {
             let mut seen = std::collections::HashSet::new();
@@ -416,16 +505,20 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
 /// The sentence for several requests. The person sees no other text that the app can't
 /// choose, so it says who gets the secrets, how many there are and for how long, also when
 /// the names don't fit.
-fn uses_summary(items: &[DesktopSecretItem], duration: &str) -> String {
+fn uses_summary(
+    items: &[DesktopSecretItem],
+    duration: &str,
+    fonso_name: &dyn Fn(&str) -> Option<String>,
+) -> String {
     use DesktopSecretItem::{Delete, Flow, Use};
     let mut askers = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     for item in items {
         let (asker, name) = match item {
-            Use { name, who, workers } => (("", who.as_str(), *workers), name),
-            Flow { name, flow } => (("the automation ", flow.as_str(), false), name),
+            Use { name, who, workers } => ((Some(who), "", *workers), name),
+            Flow { name, flow } => ((None, flow.as_str(), false), name),
             // Refused before a summary is made.
-            Delete { name, .. } => (("", "", false), name),
+            Delete { name, .. } => ((None, "", false), name),
         };
         if !askers.contains(&asker) {
             askers.push(asker);
@@ -449,14 +542,21 @@ fn uses_summary(items: &[DesktopSecretItem], duration: &str) -> String {
     let to_use = format!(" to use {secrets}{duration}: ");
     let names = names.join(", ");
     match askers.as_slice() {
-        [(kind, who, workers)] => summary(
-            &[
-                &format!("Approve {} requests from {kind}", items.len()),
-                &format!("{}{to_use}", if *workers { " and its workers" } else { "" }),
-                "",
-            ],
-            &[who, &names],
-        ),
+        [(who, flow, workers)] => {
+            let (kind, (who, id_end)) = match who {
+                Some(who) => ("", who.shown(fonso_name)),
+                None => ("the automation ", ((*flow).to_owned(), String::new())),
+            };
+            let workers = if *workers { " and its workers" } else { "" };
+            summary(
+                &[
+                    &format!("Approve {} requests from {kind}", items.len()),
+                    &format!("{id_end}{workers}{to_use}"),
+                    "",
+                ],
+                &[&who, &names],
+            )
+        }
         askers => {
             let workers = match askers.iter().filter(|asker| asker.2).count() {
                 0 => "",
@@ -597,14 +697,24 @@ impl EncryptedStore {
                         DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply) => {
                             DesktopApprovalCheck::Reply(reply)
                         }
-                        DesktopPreview::Summary(summary)
-                        | DesktopPreview::AccessSummary { text: summary, .. } => {
+                        DesktopPreview::Summary { text, card } => {
                             DesktopApprovalCheck::Confirm(DesktopApproval {
                                 op,
                                 bytes,
                                 card_ref,
                                 computer,
-                                summary,
+                                summary: text,
+                                card,
+                            })
+                        }
+                        DesktopPreview::AccessSummary { text, .. } => {
+                            DesktopApprovalCheck::Confirm(DesktopApproval {
+                                op,
+                                bytes,
+                                card_ref,
+                                computer,
+                                summary: text,
+                                card: None,
                             })
                         }
                     }))
@@ -630,13 +740,13 @@ impl EncryptedStore {
                 }
                 match self.desktop_preview(tx, plan.op, &computer, &plan.bytes, now)? {
                     Ok(
-                        DesktopPreview::Summary(summary)
+                        DesktopPreview::Summary { text: summary, .. }
                         | DesktopPreview::AccessSummary { text: summary, .. },
                     ) if summary == plan.summary => {}
                     Ok(DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply)) => {
                         return Ok(Err(Ok(reply)))
                     }
-                    Ok(DesktopPreview::Summary(_) | DesktopPreview::AccessSummary { .. }) => {
+                    Ok(DesktopPreview::Summary { .. } | DesktopPreview::AccessSummary { .. }) => {
                         return Ok(Err(Err(SecretError::ApprovalInvalid)))
                     }
                     Err(error) => return Ok(Err(Err(error))),
@@ -800,7 +910,7 @@ impl EncryptedStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{secret_summary, DesktopSecretItem, FleetSignature};
+    use super::{secret_summary, Asker, DesktopSecretItem, FleetSignature};
     use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -809,7 +919,7 @@ mod tests {
     fn requests_that_differ_in_who_how_many_or_how_long_have_different_sentences() {
         let uses = |name: &str, who: &str, workers| DesktopSecretItem::Use {
             name: name.into(),
-            who: who.into(),
+            who: Asker::Owner(who.into()),
             workers,
         };
         let flow = |name: &str, flow: &str| DesktopSecretItem::Flow {
@@ -831,17 +941,88 @@ mod tests {
         ];
         let mut seen = std::collections::HashSet::new();
         for (items, duration, sentence) in cases {
-            assert_eq!(secret_summary(&items, duration), sentence);
+            assert_eq!(secret_summary(&items, duration, &|_| None), sentence);
             assert!(seen.insert(sentence));
         }
         // Long names are cut, never what the person decides about.
         let cut = secret_summary(
             &[uses(&long, &long, true), uses("b", &long, true)],
             "permanent",
+            &|_| None,
         );
         assert!(cut.chars().count() <= 200, "{cut}");
         assert!(cut.starts_with("Approve 2 requests from nnn"));
         assert!(cut.contains("… and its workers to use 2 secrets until you revoke them: nnn"));
+    }
+
+    #[test]
+    fn a_fonsos_name_stands_with_the_end_of_its_id_that_is_never_cut() {
+        const BALCONY: &str = "agent_8de9a3585486d01e";
+        const CEDAR: &str = "agent_4444444444444444";
+        let uses = |name: &str, id: &str, workers| DesktopSecretItem::Use {
+            name: name.into(),
+            who: Asker::Fonso(id.into()),
+            workers,
+        };
+        let longest = "n".repeat(crate::display_name::MAX_DISPLAY_NAME_CHARS);
+        let long_secret = "s".repeat(300);
+        let ask = |items: &[DesktopSecretItem], duration: &str, called: &str| {
+            let sentence = secret_summary(items, duration, &|id| {
+                (id == BALCONY).then(|| called.to_owned())
+            });
+            assert!(sentence.chars().count() <= 200, "{sentence}");
+            sentence
+        };
+        assert_eq!(
+            ask(&[uses("practice-page", BALCONY, false)], "once", "Balcony"),
+            "Allow Balcony (agent …d01e) to use the secret practice-page once."
+        );
+        assert_eq!(
+            ask(
+                &[uses("practice-page", BALCONY, true)],
+                "permanent",
+                "Balcony"
+            ),
+            "Allow Balcony (agent …d01e) and its workers to use the secret practice-page until \
+             you revoke it."
+        );
+        // Nobody knows a name for this one.
+        assert_eq!(
+            ask(&[uses("practice-page", CEDAR, false)], "once", "Balcony"),
+            "Allow agent_4444444444444444 to use the secret practice-page once."
+        );
+        for (called, workers, words) in [
+            ("Balcony", false, ""),
+            ("Balcony", true, " and its workers"),
+            (longest.as_str(), false, ""),
+            (longest.as_str(), true, " and its workers"),
+        ] {
+            let one = ask(&[uses(&long_secret, BALCONY, workers)], "permanent", called);
+            assert_eq!(one.chars().count(), 200);
+            assert!(one.starts_with(&format!(
+                "Allow {called} (agent …d01e){words} to use the secret sss"
+            )));
+            assert!(one.ends_with("s… until you revoke it."));
+            let many: Vec<_> = (0..32)
+                .map(|n| uses(&format!("{long_secret}{n}"), BALCONY, workers))
+                .collect();
+            let many = ask(&many, "permanent", called);
+            assert_eq!(many.chars().count(), 200);
+            assert!(many.starts_with(&format!(
+                "Approve 32 requests from {called} (agent …d01e){words} to use 32 secrets until \
+                 you revoke them: sss"
+            )));
+        }
+        // An owner that isn't a Fonso gets no name, even if its text looks like an id.
+        let owner = DesktopSecretItem::Use {
+            name: "a".into(),
+            who: Asker::Owner(BALCONY.into()),
+            workers: false,
+        };
+        assert_eq!(
+            ask(&[owner], "once", "Balcony"),
+            format!("Allow {BALCONY} to use the secret a once.")
+        );
     }
 
     /// The library's cases for the reader of a document that a card approves together with

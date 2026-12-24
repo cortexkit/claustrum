@@ -8,6 +8,8 @@ pub use desktop::{
     DesktopBatchCheck, DesktopBatchItem, SignedDesktopApproval,
 };
 
+#[path = "store_fonso_label.rs"]
+pub(super) mod fonso_label;
 #[path = "store_key_deposit.rs"]
 mod key_deposit;
 #[path = "store_secret_phone.rs"]

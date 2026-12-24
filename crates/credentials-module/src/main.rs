@@ -4098,6 +4098,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "flow-install-grants/v1".to_owned(),
             "secret-flow-install-status/v1".to_owned(),
             callosum_fleet::CAPABILITY.to_owned(),
+            callosum_fleet::DENY_CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
             // Accepts one device signature over a list of digests, in fleet record
@@ -5021,6 +5022,7 @@ mod tests {
                 "flow-install-grants/v1",
                 "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
+                "fleet-deny-sign/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",

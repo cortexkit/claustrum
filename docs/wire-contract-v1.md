@@ -10625,9 +10625,10 @@ encoded as unpadded base64url.
 Refusals are `{"error":{"code":code,"class":class}}`. While fleet adoption is
 in progress, signing refuses with transient `store_error` before decoding the
 record. Otherwise the vault decodes and validates the canonical record first
-(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1` and
-`fleet-revoke/v1` are signable; any other decoded kind returns permanent
-`record_kind_not_signable`.
+(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1`,
+`fleet-revoke/v1` and `fleet-deny/v1` are signable; any other decoded kind returns permanent
+`record_kind_not_signable`. That includes `fleet-deny-lift/v1`: only one of the person's
+devices lifts a deny. A vault that signs denies advertises `fleet-deny-sign/v1`.
 
 For a revoke, the first failed check in this table decides the refusal:
 
@@ -10644,11 +10645,24 @@ removal of another computer's secret grant to `"fleet"`, because Connected Devic
 revoke only for the fleet or for the computer it runs on; the cancelled grant lists only its
 own computer, so nothing else is touched.
 
+A deny ("Don't allow") goes through the same checks in the same order, with two codes of its own:
+
+| Check | Code | Class | Failure |
+|---|---|---|---|
+| 1 | `machine_id_unavailable` | `transient` | As for a revoke. |
+| 2 | `deny_not_addressed` | `permanent` | `computers` is neither `"fleet"` nor exactly `[this machine id]`. |
+| 3 | `no_current_fleet` / `fleet_mismatch` | `permanent` | As for a revoke. |
+| 4 | `issued_in_future` | `permanent` | `issued_at_ms` is more than five minutes ahead of the vault's clock. |
+| 5 | `deny_not_requested` | `permanent` | The issuer is `claustrum`. The vault itself never denies anything, so it never asked for this record. |
+
+The request carries no payload: the record names it by its digest, and a guard that applies the
+deny checks it. The vault doesn't ask the person, because a deny only takes away.
+
 For another issuer, there is no intent or person check: Connected Devices
 admits live guard modules acting as their own issuer, and these records can
 only remove access. In particular, such a revoke may be fleet-wide if it
-passes the other checks. The vault signs a revoke over the pinned crate's
-`signing_input(record, signer)`.
+passes the other checks. The same holds for a deny. The vault signs both over the pinned
+crate's `signing_input(record, signer)`.
 
 For a result, the existing checks after decoding still run in this order:
 
@@ -10679,14 +10693,15 @@ Ed25519 signature uses unpadded base64url. This path calls the current
 the Agents and Projects prefix described above.
 
 An unavailable signing key is `not_found`, unusable key material is `corrupt`,
-and a stale master key is `vault_locked` (transient). Before signing either a
-result or a revoke, the vault records the current public key under the current
+and a stale master key is `vault_locked` (transient). Before signing any of the
+three kinds, the vault records the current public key under the current
 machine id in its append-only own-key history. If per-signature audit is
 required, it then appends the `sign` audit row with actor `reserved:callosum`
 and the SHA-256 of the exact signed bytes. A failed write returns transient
 `store_error` and produces no signature.
 
-`revoke_sign_checks_machine_address_fleet_time_and_intent_in_order` and
+`revoke_sign_checks_machine_address_fleet_time_and_intent_in_order`,
+`deny_sign_checks_machine_address_fleet_time_and_issuer_in_order` and
 `record_sign_commits_history_before_signing_and_never_signs_if_it_fails` in
 [`record_sign_tests.rs`](../crates/credentials-core/src/fleet_record_guard/record_sign_tests.rs)
 pin the checks and signature ordering. The same file's
@@ -10694,6 +10709,8 @@ pin the checks and signature ordering. The same file's
 Devices' producer [revoke queue cases](../crates/credentials-core/tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json).
 
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+
+Producer samples for denies: [`crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/`](../crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/), regenerate with `CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned`.
 
 ### This computer's desktop fleet key
 
@@ -10878,7 +10895,7 @@ permissions back until it has a `fleet.records_caught_up` newer than the switch.
 `callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
 
 A container is the JSON object `{record, signer, signature, digests?, payload?}` of
-`cortexkit-fleet-records` 0.2.2, at most 107,350 bytes with all its whitespace. Without
+`cortexkit-fleet-records` 0.2.3, at most 107,350 bytes with all its whitespace. Without
 `digests`, the signature covers this one record (`fleet-signature/v1`). With `digests`, the
 device signed a [list](#one-signature-for-a-whole-card) for a whole card, and this grant is one
 entry of it; only a grant signed by a device can have a list. The vault then requires the

@@ -1,10 +1,14 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_fleet_records::{signing_input, Computers, Record, Revoke, Signer};
+use cortexkit_fleet_records::{signing_input, Computers, Record, Signer};
 use serde::Serialize;
 
 use super::{effect::fleet_gate, FleetRecordGuard};
-use crate::{fleet::RECORD_KEY_ID, signing, CredentialKind, EncryptedStore, StoreOpError};
+use crate::{
+    contract::MODULE_ID, fleet::RECORD_KEY_ID, signing, CredentialKind, EncryptedStore,
+    StoreOpError,
+};
 
+/// How far ahead of the vault's clock a revoke or a deny may be dated.
 const MAX_REVOKE_FUTURE_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Debug, Serialize)]
@@ -95,10 +99,12 @@ pub(super) fn sign_record_with(
             check_fleet(store, &result.fleet_id)?;
             Err(RecordSignRefusal::transient("machine_id_unavailable"))
         }
-        (Record::Revoke(revoke), guard) => {
+        // These two only take access away, so a computer may sign them without asking the
+        // person. Lifting a deny gives access back, which takes one of the person's devices.
+        (Record::Revoke(_) | Record::Deny(_), guard) => {
             let guard =
                 guard.ok_or_else(|| RecordSignRefusal::transient("machine_id_unavailable"))?;
-            check_revoke(store, &guard.machine, revoke, &canonical, now_ms)?;
+            check_removal(store, &guard.machine, &record, &canonical, now_ms)?;
             let signer = Signer::Computer {
                 box_id: guard.machine.clone(),
             };
@@ -113,32 +119,53 @@ pub(super) fn sign_record_with(
     }
 }
 
-fn check_revoke(
+/// The checks of a revoke and a deny, in the order the wire contract lists them.
+fn check_removal(
     store: &EncryptedStore,
     machine: &str,
-    revoke: &Revoke,
+    record: &Record,
     canonical: &[u8],
     now_ms: u64,
 ) -> Result<(), RecordSignRefusal> {
-    if let Computers::Listed(boxes) = &revoke.computers {
+    let (computers, fleet_id, issued_at_ms, not_addressed) = match record {
+        Record::Revoke(revoke) => (
+            &revoke.computers,
+            &revoke.fleet_id,
+            revoke.issued_at_ms,
+            "revoke_not_addressed",
+        ),
+        Record::Deny(deny) => (
+            &deny.computers,
+            &deny.fleet_id,
+            deny.issued_at_ms,
+            "deny_not_addressed",
+        ),
+        _ => return Err(RecordSignRefusal::permanent("record_kind_not_signable")),
+    };
+    if let Computers::Listed(boxes) = computers {
         if !matches!(boxes.as_slice(), [box_id] if box_id == machine) {
-            return Err(RecordSignRefusal::permanent("revoke_not_addressed"));
+            return Err(RecordSignRefusal::permanent(not_addressed));
         }
     }
     let refusal = store
         .with_fleet_record_transaction(|tx| {
-            if let Some(code) = fleet_gate(&tx.current_fleet()?, &revoke.fleet_id) {
+            if let Some(code) = fleet_gate(&tx.current_fleet()?, fleet_id) {
                 return Ok(Some(code));
             }
-            if revoke.issued_at_ms > now_ms.saturating_add(MAX_REVOKE_FUTURE_MS) {
+            if issued_at_ms > now_ms.saturating_add(MAX_REVOKE_FUTURE_MS) {
                 return Ok(Some("issued_in_future"));
             }
-            if revoke.issuer == "claustrum"
-                && !tx.matches_signable_local_revoke(&revoke.id, canonical)?
-            {
-                return Ok(Some("revoke_not_requested"));
-            }
-            Ok(None)
+            Ok(match record {
+                Record::Revoke(revoke)
+                    if revoke.issuer == MODULE_ID
+                        && !tx.matches_signable_local_revoke(&revoke.id, canonical)? =>
+                {
+                    Some("revoke_not_requested")
+                }
+                // The vault itself never denies anything, so nobody can have asked for this.
+                Record::Deny(deny) if deny.issuer == MODULE_ID => Some("deny_not_requested"),
+                _ => None,
+            })
         })
         .map_err(|_| RecordSignRefusal::STORE_ERROR)?;
     refusal.map_or(Ok(()), |code| Err(RecordSignRefusal::permanent(code)))

@@ -14,22 +14,27 @@ use credentials_core::{
 };
 
 const CINGULATE: u16 = 82;
-const CALLOSUM: u16 = 83;
+pub(super) const CALLOSUM: u16 = 83;
 const GRANT_AT: u64 = 1_700_000_000_000;
 const REPLACEMENT_AT: u64 = GRANT_AT + 1_000;
 const REVOKE_AT: i64 = 1_700_000_002_000;
 const REVOKE_ID: &str = "00000000000000000000000000000003";
 const OTHER_FLEET: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-type Cases = BTreeMap<&'static str, Value>;
+pub(super) type Cases = BTreeMap<&'static str, Value>;
 
-struct Routes {
+pub(super) struct Routes {
     surface: Arc<ReadSurface>,
-    admin: Arc<AdminSurface>,
+    pub(super) admin: Arc<AdminSurface>,
 }
 
 impl Routes {
-    fn new(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) -> Self {
+    pub(super) fn new(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) -> Self {
+        Self::without_machine(ready_surface(surface), admin)
+    }
+
+    /// For a surface that hasn't been told this computer's id.
+    pub(super) fn without_machine(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) -> Self {
         for (channel, module) in [(CINGULATE, "cingulate"), (CALLOSUM, "callosum")] {
             admin.record_bind_at(
                 channel,
@@ -40,10 +45,7 @@ impl Routes {
                 "",
             );
         }
-        Self {
-            surface: ready_surface(surface),
-            admin,
-        }
+        Self { surface, admin }
     }
 
     async fn dispatch(&self, channel: u16, method: &str, params: Value) -> (FrameType, Value) {
@@ -52,7 +54,7 @@ impl Routes {
         (frame, serde_json::from_slice(&bytes).unwrap())
     }
 
-    async fn capture(
+    pub(super) async fn capture(
         &self,
         cases: &mut Cases,
         name: &'static str,
@@ -121,7 +123,7 @@ fn stub_callosum(
     calls
 }
 
-fn install_signing_key(store: &EncryptedStore) {
+pub(super) fn install_signing_key(store: &EncryptedStore) {
     // PKCS#8 v1 Ed25519 wrapping for a fixed, test-only 32-byte seed.
     let mut der = vec![
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
@@ -244,7 +246,7 @@ async fn fleet_revoke_producer_samples_are_pinned() {
 
     capture_signing(&routes, &mut cases, record, &canonical).await;
     capture_recovery(&mut cases, &phone, &container, &applied).await;
-    pin_cases(&cases);
+    pin_cases(&cases, "fleet-revoke-v1", "CK_EMIT_FLEET_REVOKE_VECTORS");
 }
 
 fn only_row(reply: &Value) -> &Value {
@@ -420,20 +422,22 @@ async fn capture_recovery(
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(43));
 }
 
-fn pin_cases(cases: &Cases) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fleet-revoke-v1");
+pub(super) fn pin_cases(cases: &Cases, set: &str, emit: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(set);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!("{}  cases.json\n", fingerprint(bytes.as_bytes()));
     for (name, expected) in [("cases.json", bytes), ("SHA256SUMS", sums)] {
         let path = dir.join(name);
-        if std::env::var("CK_EMIT_FLEET_REVOKE_VECTORS").as_deref() == Ok("1") {
+        if std::env::var(emit).as_deref() == Ok("1") {
             std::fs::write(path, expected).unwrap();
         } else {
             let actual = std::fs::read(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             assert!(
                 actual == expected.as_bytes(),
-                "{} differs from the fleet revoke producer output",
+                "{} differs from the producer output",
                 path.display()
             );
         }

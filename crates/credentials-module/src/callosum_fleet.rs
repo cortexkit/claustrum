@@ -27,6 +27,8 @@ mod tests;
 
 pub(crate) const RECORD_SIGN: &str = "fleet.record_sign";
 pub(crate) const CAPABILITY: &str = "fleet-record-sign/v1";
+/// `fleet.record_sign` also signs a `fleet-deny/v1` record.
+pub(crate) const DENY_CAPABILITY: &str = "fleet-deny-sign/v1";
 pub(crate) const ROLE: &str = "fleet-guard/v1";
 pub(crate) const DELIVER: &str = "fleet.record_deliver";
 pub(crate) const HELD: &str = "fleet.records_held";

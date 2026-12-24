@@ -2583,7 +2583,7 @@ mod tests {
                 serde_json::from_str(wrapper["body"].as_str().unwrap()).unwrap();
             assert_eq!(
                 body,
-                json!({"box":A,"machine_id":A,"capabilities":["secret-rule-port/v1"]})
+                json!({"box":A,"machine_id":A,"capabilities":["secret-rule-port/v1","sync-account-id/v1"]})
             );
             let rounds = rig.rounds();
             rig.release_live_events();

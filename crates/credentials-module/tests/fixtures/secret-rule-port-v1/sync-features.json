@@ -1,8 +1,8 @@
 {
   "entry": {
-    "body": "{\"box\":\"33333333333333333333333333333333\",\"machine_id\":\"33333333333333333333333333333333\",\"capabilities\":[\"secret-rule-port/v1\"]}",
+    "body": "{\"box\":\"33333333333333333333333333333333\",\"machine_id\":\"33333333333333333333333333333333\",\"capabilities\":[\"secret-rule-port/v1\",\"sync-account-id/v1\"]}",
     "key_id": "1f5fe64ec2f8c901",
-    "signature_b64": "bTnmB6gqeglio7Nk9zCn4vRwScCSfzI4xHTvLtalfbq603S/XGfbPIOeyUdn/8FLgE0v2xhq34u1zWsJGj+2Ag==",
+    "signature_b64": "+fUqfZdHhnUw0ragoM/EQLV+jPbW20PRKYor812WEz1regNCySEMjh7C00QLUTa45DppJo/5LwruIRUukY+pDQ==",
     "v": 1
   },
   "fleet_record_ed25519_hex": "43046bfe4092b3e94994eada15dcc20d8aaa07b658fd3954eb8e0efb8bdca5de",

@@ -1065,6 +1065,7 @@ async fn send_refuses_logins_and_vault_held_keys() {
             token_url: "https://token.test/oauth".into(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"access".to_vec(),
@@ -2170,6 +2171,7 @@ async fn send_refuses_an_allowed_kind_carrying_a_refresh_adapter_or_oauth_materi
         token_url: "https://token.test/oauth".into(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     });
     store

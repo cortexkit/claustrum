@@ -637,6 +637,7 @@ fn seed_inventory(rig: &Rig) {
         token_url: "https://example.invalid/token".into(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     let login = VaultRecord::new_oauth("test", "antigravity", login, KEY_CANARY.to_vec());

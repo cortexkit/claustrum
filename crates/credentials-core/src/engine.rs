@@ -1428,6 +1428,7 @@ fn apply_refreshed(
         token_url: old_oauth.token_url.clone(),
         client_id: old_oauth.client_id.clone(),
         client_secret: old_oauth.client_secret.clone(),
+        service_resource: old_oauth.service_resource.clone(),
         scopes: old_oauth.scopes.clone(),
     };
     let mut new_record = record.clone();
@@ -1716,6 +1717,7 @@ mod lock_registry_tests {
                         token_url: crate::refresh_adapters::xai::TOKEN_URL.into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: vec![],
                     },
                     b"old-access".to_vec(),
@@ -1753,6 +1755,7 @@ mod lock_registry_tests {
                 token_url: crate::refresh_adapters::xai::TOKEN_URL.into(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![],
             },
             b"fresh-access".to_vec(),

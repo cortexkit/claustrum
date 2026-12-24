@@ -95,7 +95,8 @@ mod long_lived_remote_token {
                 access_token: "synthetic-long-lived-access".to_owned().into(),
                 refresh_token: String::new().into(),
                 expires_at_ms: Some(clock.wall_ms() + REMAINING_MS),
-                token_url: String::new(), client_id: None, client_secret: None, scopes: vec![],
+                token_url: String::new(), client_id: None, client_secret: None,
+                service_resource: None, scopes: vec![],
             }, b"synthetic-long-lived-access".to_vec());
             home.store.create(id, &record).unwrap();
             home.store.create_member_grant_audited(member_id, MemberGrantOperation::RemoteRead,

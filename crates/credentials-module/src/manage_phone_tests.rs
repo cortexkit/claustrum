@@ -1028,6 +1028,7 @@ async fn signing_out_a_shared_login_applies_on_all_your_computers() {
         token_url: String::new(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     let record = VaultRecord::new_oauth("login", "anthropic", oauth, b"inert-access".to_vec());

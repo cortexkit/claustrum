@@ -53,6 +53,7 @@ fn save_by_hand(store: &EncryptedStore, slug: &str, pem: &str) -> String {
         token_url: String::new(),
         client_id: Some("fixture-client".into()),
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     store

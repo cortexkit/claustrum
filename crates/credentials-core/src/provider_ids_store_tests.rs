@@ -95,6 +95,7 @@ fn oauth_record() -> VaultRecord {
             token_url: "https://t.test/token".into(),
             client_id: Some("c".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec!["scope-a".into()],
         },
         b"payload-bytes".to_vec(),

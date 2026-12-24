@@ -622,6 +622,7 @@ pub(crate) async fn google_sign_in(
         token_url: google_login::TOKEN_URL.to_string(),
         client_id: Some(client_id),
         client_secret: None,
+        service_resource: None,
         scopes: provider
             .scopes()
             .iter()
@@ -1082,6 +1083,7 @@ pub(crate) async fn device_record(
                 token_url: github_copilot::TOKEN_URL.into(),
                 client_id: Some(github_copilot::CLIENT_ID.into()),
                 client_secret: None,
+                service_resource: None,
                 scopes: vec!["read:user".into()],
             };
             let exchanged = github_copilot::GithubCopilotAdapter::new()
@@ -1223,6 +1225,9 @@ fn wire_oauth_record(
         client_secret: registration
             .and_then(mcp::Registration::client_secret)
             .cloned(),
+        service_resource: registration
+            .and_then(mcp::Registration::service_resource)
+            .map(str::to_owned),
         scopes: if matches!(wire.exchange, ExchangeWire::GenericMcp) {
             registration
                 .and_then(mcp::Registration::scope)
@@ -1236,7 +1241,7 @@ fn wire_oauth_record(
     };
     let mut record = oauth_record(wire.adapter_name, oauth, identity);
     if matches!(wire.exchange, ExchangeWire::GenericMcp) {
-        record.resource = registration.map(|reg| reg.resource().to_owned());
+        record.resource = registration.map(|reg| reg.address().to_owned());
     }
     record.issuer = registration.map(|reg| reg.issuer().to_owned());
     record.granted_scopes = granted_scopes;

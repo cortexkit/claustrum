@@ -870,6 +870,7 @@ fn oauth_record(adapter: &str, expires_at_ms: Option<i64>) -> VaultRecord {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         },
         b"inert-access".to_vec(),

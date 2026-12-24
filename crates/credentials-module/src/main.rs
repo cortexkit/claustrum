@@ -5782,6 +5782,7 @@ mod tests {
                 token_url: "https://example.invalid/token".into(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             b"payload".to_vec(),
@@ -6078,6 +6079,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"stored-before-refresh".to_vec(),
@@ -8909,6 +8911,7 @@ mod tests {
                 token_url: "https://token.test".into(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![],
             },
             b"refresh-token".to_vec(),
@@ -12043,6 +12046,7 @@ mod tests {
                         token_url: "https://token.test".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: vec![],
                     },
                     payload.as_bytes().to_vec(),
@@ -14442,6 +14446,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"fixture-not-a-secret".to_vec(),
@@ -15862,6 +15867,7 @@ mod tests {
                 token_url: "https://oauth2.googleapis.com/token".to_string(),
                 client_id: Some("client".to_string()),
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             b"opaque-access".to_vec(),
@@ -16997,6 +17003,7 @@ mod tests {
             token_url: "https://api.anthropic.com/v1/oauth/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         VaultRecord::new_oauth("login", "anthropic", oauth, b"sk-ant-oat01-roster".to_vec())
@@ -17375,6 +17382,7 @@ mod tests {
             token_url: "https://example.invalid/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         VaultRecord::new_oauth("login", adapter, oauth, b"opaque-access".to_vec())
@@ -21549,6 +21557,7 @@ mod tests {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let record = VaultRecord::new_oauth("test", "no-such-adapter", oauth, Vec::new());
@@ -21722,6 +21731,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"locally-valid".to_vec(),
@@ -21900,6 +21910,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"locally-valid".to_vec(),
@@ -22349,6 +22360,7 @@ mod tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             Vec::new(),
@@ -22666,6 +22678,7 @@ mod tests {
                     token_url: "https://example.invalid/token".into(),
                     client_id: None,
                     client_secret: None,
+                    service_resource: None,
                     scopes: Vec::new(),
                 },
                 b"live".to_vec(),
@@ -23356,6 +23369,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"live".to_vec(),
@@ -23517,6 +23531,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     b"still-locally-valid".to_vec(),
@@ -23752,6 +23767,7 @@ mod tests {
             token_url: "https://auth.openai.com/oauth/token".to_string(),
             client_id: Some("app_x".to_string()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let record =
@@ -23857,6 +23873,7 @@ mod tests {
                 token_url: "https://auth.openai.com/oauth/token".to_string(),
                 client_id: Some("app_x".to_string()),
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             old_access.into_bytes(),
@@ -23927,6 +23944,7 @@ mod tests {
             token_url: "https://api.anthropic.com/v1/oauth/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let record = VaultRecord::new_oauth(
@@ -24023,6 +24041,7 @@ mod tests {
             token_url: "https://example.invalid/token".to_string(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         store

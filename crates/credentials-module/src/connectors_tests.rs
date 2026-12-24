@@ -148,7 +148,8 @@ mod connectors_contract {
     fn settings_oauth(adapter: &str) -> VaultRecord {
         VaultRecord::new_oauth("test", adapter, credentials_core::oauth::OAuthCredential {
             access_token: "synthetic".to_owned().into(), refresh_token: "synthetic".to_owned().into(), expires_at_ms: None,
-            token_url: String::new(), client_id: None, client_secret: None, scopes: vec![],
+            token_url: String::new(), client_id: None, client_secret: None,
+                service_resource: None, scopes: vec![],
         }, vec![2])
     }
 

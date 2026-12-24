@@ -118,6 +118,7 @@ enum Refusal {
     IdInUse,
     McpDiscovery(mcp::DiscoveryError),
     McpClientDocumentChanged,
+    RegistrationRefused,
     ProviderUnknown,
     ProviderUnsupported,
     UseKeyCreate,
@@ -170,6 +171,11 @@ impl Refusal {
                 "mcp_client_document_changed",
                 "permanent",
                 "The CortexKit client document changed unexpectedly.",
+            ),
+            Self::RegistrationRefused => (
+                "registration_refused",
+                "permanent",
+                credentials_core::oauth_login::REGISTRATION_REFUSED_MESSAGE,
             ),
             Self::ProviderUnknown => (
                 "login_provider_unknown",
@@ -1449,6 +1455,9 @@ pub(crate) fn as_published_before_plan_warnings(rows: &mut Vec<Value>) {
 fn mcp_start_refusal(error: mcp::GenericLoginError) -> Refusal {
     match error {
         mcp::GenericLoginError::Discovery(error) => Refusal::McpDiscovery(error),
+        mcp::GenericLoginError::Registration(LoginError::RegistrationRefused(_)) => {
+            Refusal::RegistrationRefused
+        }
         mcp::GenericLoginError::Registration(_) | mcp::GenericLoginError::DocumentUnavailable => {
             Refusal::StartFailed
         }

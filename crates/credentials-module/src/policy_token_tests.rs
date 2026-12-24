@@ -133,6 +133,7 @@ fn app_record(client_id: Option<&str>) -> VaultRecord {
                 .into(),
         ),
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     };
     VaultRecord::new_oauth(

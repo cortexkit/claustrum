@@ -1684,6 +1684,7 @@ mod get_scoped_tests {
                         token_url: String::new(),
                         client_id: own_client.map(|_| "test-client".to_owned()),
                         client_secret: own_client.map(|_| "test-client-secret".to_owned().into()),
+                        service_resource: None,
                         scopes: own_client
                             .map(|provider| {
                                 provider

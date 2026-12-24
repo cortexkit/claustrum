@@ -4690,6 +4690,7 @@ mod deposit_cli_tests {
                         token_url: String::new(),
                         client_id: Some("sample".into()),
                         client_secret: None,
+                        service_resource: None,
                         scopes: Vec::new(),
                     },
                     Vec::new(),

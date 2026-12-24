@@ -98,6 +98,7 @@ fn run_cursor(
         token_url: cursor::TOKEN_URL.to_string(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     Ok(SpecialLogin {
@@ -162,6 +163,7 @@ fn run_devin(
         token_url: devin::TOKEN_URL.to_string(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     Ok(SpecialLogin {
@@ -257,6 +259,7 @@ fn run_snowflake(
         token_url,
         client_id: Some(snowflake::CLIENT_ID.to_string()),
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     Ok(SpecialLogin {
@@ -319,6 +322,7 @@ fn run_digitalocean(
         token_url: digitalocean::AUTHORIZE_URL.to_string(),
         client_id: Some(digitalocean::CLIENT_ID.to_string()),
         client_secret: None,
+        service_resource: None,
         scopes: digitalocean::SCOPES
             .iter()
             .map(|scope| (*scope).to_string())

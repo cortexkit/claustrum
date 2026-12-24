@@ -269,6 +269,10 @@ pub struct ExchangeOrganization {
 pub(crate) const OTHER_SERVICE_MESSAGE: &str =
     "The sign-in page belongs to another service than the server you entered. Nothing was sent.";
 
+/// What a person reads when an MCP service doesn't let the vault register as a client.
+pub const REGISTRATION_REFUSED_MESSAGE: &str =
+    "This service only lets in programs it has approved, and CortexKit isn't one of them yet.";
+
 /// A login failure.
 #[derive(Debug)]
 pub enum LoginError {
@@ -281,6 +285,8 @@ pub enum LoginError {
     /// with, or doesn't say which although that server always says it. The code is not
     /// sent to anyone.
     OtherService,
+    /// An MCP service refused to register the vault as a client, with this HTTP status.
+    RegistrationRefused(u16),
     /// A transport/HTTP error reaching the token endpoint.
     Transport(String),
     /// The token endpoint returned a non-success status and a safe diagnostic.
@@ -299,6 +305,9 @@ impl std::fmt::Display for LoginError {
                 write!(f, "authorization state mismatch (forged or stale callback)")
             }
             LoginError::OtherService => f.write_str(OTHER_SERVICE_MESSAGE),
+            LoginError::RegistrationRefused(status) => {
+                write!(f, "{REGISTRATION_REFUSED_MESSAGE} (HTTP {status})")
+            }
             LoginError::Transport(m) => write!(f, "login transport error: {m}"),
             LoginError::Status(code, m) => {
                 write!(

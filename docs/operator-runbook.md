@@ -1335,6 +1335,14 @@ pass `--replace` and the original URL. `ck auth list --json` shows the exact URL
 as `resource` for both generic and built-in MCP logins. Service Connections uses
 that value to match the server, not just its host.
 
+A server may name itself by its whole host, such as `https://mcp.example.com` for
+`https://mcp.example.com/mcp`. The vault signs in with that name and goes on showing the
+URL you entered. A server that names another host, port or path is refused.
+
+"This service only lets in programs it has approved, and CortexKit isn't one of them yet."
+means that the service refused to register CortexKit; the HTTP status follows the message.
+Trying again doesn't help. The service has to approve CortexKit first.
+
 If you read "The sign-in page belongs to another service than the server you entered.
 Nothing was sent.", the server tried to use another service's sign-in page. A hostile
 server does this to get into your account at that service. The vault has sent it nothing.

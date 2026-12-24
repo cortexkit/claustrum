@@ -72,6 +72,7 @@ async fn the_vault_saves_a_running_renewal_before_it_stops() {
         token_url: "https://api.example.com/token".into(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     store

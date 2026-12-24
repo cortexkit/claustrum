@@ -935,6 +935,7 @@ async fn replay_and_no_diff_home_restart_preserve_rows_and_audit_but_advance_gen
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         vec![],

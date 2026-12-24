@@ -100,6 +100,7 @@ fn create_app(store: &EncryptedStore) {
         token_url: String::new(),
         client_id: Some(installations[0]["client_id"].as_str().unwrap().into()),
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     };
     store

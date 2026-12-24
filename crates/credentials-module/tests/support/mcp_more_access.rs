@@ -111,6 +111,7 @@ impl Case {
                 token_url: format!("{ISSUER}/discovered-token"),
                 client_id: Some("public-client".into()),
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![DISCOVERED.into()],
             },
             ACCESS.as_bytes().to_vec(),

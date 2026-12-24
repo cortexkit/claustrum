@@ -34,6 +34,7 @@ async fn renew(adapter: &dyn RefreshAdapter, reply: &Value) -> RefreshedTokens {
         token_url: "https://mcp.notion.com/token".into(),
         client_id: Some("client".into()),
         client_secret: Some("secret".to_owned().into()),
+        service_resource: None,
         scopes: Vec::new(),
     };
     let http = FixtureTransport::ok(200, reply.to_string());

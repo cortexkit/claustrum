@@ -315,6 +315,7 @@ fn status_names_a_login_that_could_not_be_renewed_for_more_than_a_day() {
         token_url: "https://mcp.example.test/token".into(),
         client_id: None,
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     let record = VaultRecord::new_oauth("login", "mcp", oauth, b"inert-access".to_vec());

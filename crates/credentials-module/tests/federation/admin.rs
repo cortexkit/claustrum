@@ -1402,6 +1402,7 @@ fn login_record(adapter: &str) -> VaultRecord {
             token_url: "https://token.test/oauth".into(),
             client_id: Some("client".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"access-home-1".to_vec(),

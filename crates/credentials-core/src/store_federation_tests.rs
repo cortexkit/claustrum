@@ -1705,6 +1705,7 @@ fn oauth_record() -> VaultRecord {
             token_url: "https://t.test/token".into(),
             client_id: Some("c".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"access".to_vec(),

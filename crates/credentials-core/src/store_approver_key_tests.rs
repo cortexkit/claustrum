@@ -17,6 +17,8 @@ use crate::{
     },
 };
 
+#[path = "store_approver_lift_tests.rs"]
+mod lift;
 #[path = "store_approver_tap_key_tests.rs"]
 mod tap_key;
 

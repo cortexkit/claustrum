@@ -380,6 +380,9 @@ fi
 #                              runs in-process, never against the artifact
 #   1  recovery.rs             fixed entropy for the password-file vector; its
 #                              fixture test runs in-process, never against the artifact
+#   1  system_credential.rs    another program in place of systemd-creds (Linux only);
+#                              tests/cli_key_way.rs always runs the Cargo-built debug
+#                              CLI, never the staged artifact
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
 #                              credentials_cli.rs; never compiled into this macOS build
 #
@@ -398,7 +401,7 @@ fi
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the
 # seam -- rather than discovering the narrowing at some later deploy.
-KNOWN_DEBUG_SEAMS=54
+KNOWN_DEBUG_SEAMS=55
 seams="$(grep -rcE 'cfg\(.*debug_assertions' crates/*/src --include='*.rs' 2>/dev/null \
   | awk -F: '{n += $2} END {print n + 0}')"
 if [ "$seams" -ne "$KNOWN_DEBUG_SEAMS" ]; then

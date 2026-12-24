@@ -77,9 +77,13 @@ fn save(store: &EncryptedStore, name: &str, fields: Value) {
 }
 
 fn declare(store: &EncryptedStore, capabilities: &[&str]) {
+    declare_for(store, STREAM, capabilities);
+}
+
+fn declare_for(store: &EncryptedStore, stream: &str, capabilities: &[&str]) {
     let capabilities = capabilities.iter().map(|name| (*name).to_owned()).collect();
     store
-        .record_sync_peer_features(vec![(PEER.into(), STREAM.into(), capabilities)], || true)
+        .record_sync_peer_features(vec![(PEER.into(), stream.into(), capabilities)], || true)
         .unwrap();
 }
 
@@ -172,6 +176,8 @@ fn a_vault_that_does_not_declare_ports_gets_everything_but_them() {
         "several",
         json!({"rules":[{"host":"x.test"},{"host":"y.test"}]}),
     );
+    // What the same computer declared for a former membership says nothing about this one.
+    declare_for(&store, "former-stream", &["secret-rule-port/v1"]);
     let first = prepare(&store, &key).unwrap();
     assert_eq!(names(&first), ["plain", "several"]);
     deliver(&store, &key, &first);

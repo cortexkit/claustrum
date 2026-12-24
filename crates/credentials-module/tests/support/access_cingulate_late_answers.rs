@@ -328,10 +328,11 @@ async fn an_answer_returned_by_detach_counts_once_beside_the_feed() {
 async fn an_expired_card_is_not_detached() {
     let mut t = Answers::with_detach().await;
     t.file(&fleet_agent_card_head("H", 1), "scope", t.now).await;
-    let expired = "UPDATE secret_agent_cards SET expires_at_ms = 1 WHERE active = 1";
-    assert_eq!(t.f.rig.db().execute(expired, []).unwrap(), 1);
-    t.pass_after(60 * SECOND).await;
-    assert_eq!(detach_calls(&t.f), [""; 0]);
+    tokio::time::advance(60 * SECOND).await;
+    let end = t.count("SELECT expires_at_ms FROM secret_agent_cards WHERE active = 1");
+    let unasked = |now| t.f.rig.store.unasked_agent_cards(now).unwrap().len();
+    assert_eq!(unasked(end - 1), 1);
+    assert_eq!(unasked(end), 0);
 }
 
 /// Approvals would refuse this card, so the caller must not wait for it.

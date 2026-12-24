@@ -776,6 +776,7 @@ impl EncryptedStore {
                 }
             }
             changed |= apply::prune_replace_notes(tx, &retained, recipients, &is_current_peer)?;
+            changed |= super::memory::forget_old_deletions_tx(tx, &retained, now_ms())?;
             Ok(changed)
         })?)
     }

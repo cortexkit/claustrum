@@ -114,9 +114,9 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ItemVersion {
-    item_id: String,
-    version: u64,
+pub(super) struct ItemVersion {
+    pub(super) item_id: String,
+    pub(super) version: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -142,7 +142,7 @@ enum RegressionKind {
 pub struct SyncFeedback {
     pub(super) floor: String,
     held: Vec<ItemVersion>,
-    deleted: Vec<ItemVersion>,
+    pub(super) deleted: Vec<ItemVersion>,
     notes_done: Vec<Note>,
     regressed: Vec<Regression>,
 }

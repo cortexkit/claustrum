@@ -10,6 +10,8 @@ mod apply;
 mod handover;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
+#[path = "store_sync_memory.rs"]
+mod memory;
 #[path = "store_sync_reread.rs"]
 mod reread;
 #[path = "store_sync_resolve.rs"]

@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, handover, live, status, *};
+use super::{apply, handover, live, memory, status, *};
 use crate::{
     hub_counters::HubGeneration,
     sync_seal::{PublicKey, SecretsMode},
@@ -394,7 +394,7 @@ impl EncryptedStore {
             if kind == Kind::List && !ordinary_preflight {
                 return Ok(None);
             }
-            let (mut plain, floor, digest) =
+            let (mut plain, floor, digest, left_out) =
                 match self.outgoing_content(tx, target, own_box, own_key_id, kind, abandon_id)? {
                     Outgoing::Unreadable => {
                         set_active_once(
@@ -409,7 +409,8 @@ impl EncryptedStore {
                         plain,
                         floor,
                         digest,
-                    } => (plain, floor, digest),
+                        left_out,
+                    } => (plain, floor, digest, left_out),
                 };
             if kind != Kind::EmptyAbandon && !force && stream.digest.as_deref() == Some(&digest) {
                 return Ok(None);
@@ -430,6 +431,9 @@ impl EncryptedStore {
                 )?;
                 return Ok(None);
             };
+            if left_out {
+                memory::record_left_out_tx(tx, target.fingerprint, target.stream_key)?;
+            }
             if let Plaintext::List(list) = &mut plain {
                 list.generation = generation.get().to_string();
                 list.for_you.floor = floor;
@@ -538,6 +542,12 @@ impl EncryptedStore {
             }
         };
         let floor = without_floor(&mut plain);
+        let left_out = match &mut plain {
+            Plaintext::List(list) => {
+                memory::fit_deletions(conn, &self.key, target.fingerprint, list)?
+            }
+            Plaintext::Ended {} => false,
+        };
         let content = Zeroizing::new(
             serde_json::to_vec(&(
                 own_box,
@@ -553,6 +563,7 @@ impl EncryptedStore {
             plain,
             floor,
             digest,
+            left_out,
         })
     }
 
@@ -657,6 +668,8 @@ enum Outgoing {
         plain: Plaintext,
         floor: String,
         digest: [u8; 32],
+        /// Remembered deletions were left out so that the list fits.
+        left_out: bool,
     },
 }
 

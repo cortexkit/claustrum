@@ -72,7 +72,7 @@ secret values. `sync_degraded` means at least one current condition holds.
 | Condition | What to check |
 | --- | --- |
 | `key_unverified` | Check the peer's binding and that it is publishing its sync key. No list is sent or applied before verification. |
-| `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. No partial list is sent. Check which local items can safely be retired; a delete can propagate. |
+| `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. The vault first leaves out the oldest remembered deletions that every current computer has confirmed (`old_deletions_left_out` counts that and needs no action). If the list is still too large, it isn't sent. Check which local items can safely be retired; a delete can propagate. |
 | `own_item_unreadable` | The writer can't open an owned item. It does not publish a list that silently omits the item; peers keep their last good list. Check vault health and the local backup before changing rows. |
 | `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |
 | `ineligible_collision` | The name matches an ineligible local row. Decide whether to retain that row; sync doesn't overwrite it. |
@@ -198,8 +198,8 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 
 - **An edit never received can't be recovered by sync.** A value written on
   the restored vault after the backup and never received by a peer is lost.
-- **A forgotten deletion can come back.** After 400 days, each vault can
-  forget a deletion unless a retained list still holds the item at or below
+- **A forgotten deletion can come back.** After 400 days, each vault
+  forgets a deletion unless a retained list still holds the item at or below
   that version. If no answering peer remembers the deletion, the restored
   vault can keep the old value as a new item. Check for retired credentials
   and delete any that have returned.

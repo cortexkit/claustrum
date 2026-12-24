@@ -4022,7 +4022,7 @@ are required; the last four are arrays, empty when there is nothing to report.
 |---|---|
 | `floor` | Highest generation of the recipient's list this writer applied, using the generation encoding above or `"0"` if none. |
 | `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds, leaving out items its deletion memory suppresses (memory at or above the held version). |
-| `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. |
+| `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. A list that would be too large leaves out the oldest ones that every current computer has confirmed. |
 | `notes_done` | The recipient's replace notes, each in the note shape above, whose target is in this writer's deletion memory at or above the note's version. |
 | `regressed` | `[{item_id, version, kind}]`: items that caused this writer to reject the recipient's latest list as `history_regressed`. `kind: "held"` reports the version this writer holds; `kind: "deleted"` reports the version at which the recipient had omitted the id. |
 

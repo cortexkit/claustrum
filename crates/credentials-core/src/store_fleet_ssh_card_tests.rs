@@ -261,14 +261,45 @@ fn sign_with(store: &EncryptedStore, call: &SecretSshSign) -> Value {
     sign_at(store, call, NOW).unwrap()
 }
 
+/// The reply to `call`. For `approval_required`, only the status is returned, after a check
+/// that the other members name the open card that asks for exactly this call.
 fn sign_at(
     store: &EncryptedStore,
     call: &SecretSshSign,
     now: i64,
-) -> Result<Value, agent_secret::SecretError> {
-    store
-        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &call.scope, || now)
-        .map(|outcome| outcome.reply)
+) -> Result<Value, agent_secret::SecretUseRefusal> {
+    let reply = store
+        .secret_ssh_sign_on_machine(call, SSH_MACHINE, &call.scope, || now)?
+        .reply;
+    if reply["status"] != "approval_required" {
+        return Ok(reply);
+    }
+    let (active, scope, ends, statement): (bool, String, i64, Vec<u8>) = store
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT c.active, c.asking_ref, COALESCE(c.answer_until_ms, c.expires_at_ms),
+                        f.statement_bytes
+                   FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
+                  WHERE c.request_id = ?1",
+                [reply["request_id"].as_str().unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        })
+        .unwrap();
+    let statement: Value = serde_json::from_slice(&statement).unwrap();
+    assert!(active);
+    assert_eq!(scope, call.scope.scope_ref);
+    assert_eq!(statement["agent_id"].as_str(), call.agent_id.as_deref());
+    for (member, value) in call.local_use.members().as_object().unwrap() {
+        assert_eq!(&statement[member], value, "{member}");
+    }
+    assert_eq!(
+        reply,
+        json!({"status":"approval_required", "request_id":statement["request_id"],
+            "expires_at_ms":ends})
+    );
+    Ok(approval_required())
 }
 
 /// The key may sign as `alice` on 127.0.0.1 at ports 22 and 2222.
@@ -699,10 +730,10 @@ fn fleet_ssh_without_a_member_refuses_to_file() {
         "DELETE FROM settings WHERE name='federation.self_member'",
     );
     let result = store.secret_ssh_sign_on_machine(&ssh_call(), SSH_MACHINE, &asking(), || NOW);
-    assert!(matches!(
-        result,
-        Err(agent_secret::SecretError::SecretSetupIncomplete)
-    ));
+    assert_eq!(
+        result.err(),
+        Some(agent_secret::SecretError::SecretSetupIncomplete.into())
+    );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_agent_cards"), 0);
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM secret_filed_requests"),
@@ -863,7 +894,7 @@ fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
             )
         })
         .unwrap();
-    assert_eq!(outcome, Err(agent_secret::SecretError::NotFound));
+    assert_eq!(outcome, Err(agent_secret::SecretError::NotFound.into()));
     assert_eq!(count(&store, "SELECT count(*) FROM secret_agent_cards"), 0);
     assert_eq!(
         count(&store, "SELECT count(*) FROM secret_filed_requests"),
@@ -1135,6 +1166,7 @@ fn seed_secret(
     store
         .secret_put_audited(
             &agent_secret::SecretPut {
+                port: None,
                 name: name.into(),
                 kind: kind.into(),
                 host: text("host"),
@@ -1737,7 +1769,7 @@ fn recorded_local_desktop_decline_closes_the_card_without_a_grant() {
         // The decline holds back the next card for 60 seconds, and no longer.
         assert_eq!(
             set.use_secret_at(&store, NOW + 59_999),
-            Err(agent_secret::SecretError::PendingLimit.into()),
+            Err(agent_secret::SecretUseRefusal::declined()),
             "{set:?}"
         );
         assert_eq!(open_cards(&store), 0, "{set:?}");
@@ -2014,7 +2046,7 @@ fn a_decline_pauses_the_same_agent_and_secret_for_60_seconds() {
             "answered_choice_id":"decline"}),
     );
     assert_eq!(open_cards(&store), 0);
-    let refused = Err(agent_secret::SecretError::PendingLimit);
+    let refused = Err(agent_secret::SecretUseRefusal::declined());
     // Whatever the key would be used for, the person isn't asked again before the pause ends.
     for call in [ssh_call(), ssh_call_to(2222, KEY_SEED)] {
         for now in [NOW, NOW + 59_999] {
@@ -2075,7 +2107,8 @@ fn request_from(scope: usize, use_index: usize) -> SecretSshSign {
 
 #[test]
 fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
-    let refused = Err(agent_secret::SecretError::PendingLimit);
+    // Too many open cards is not a decline, so no reason is given.
+    let refused = Err(agent_secret::SecretError::PendingLimit.into());
     let (_root, store) = setup("fleet-card-limits", SSH_MACHINE);
     for scope in 0..8 {
         for use_index in 0..8 {

@@ -57,6 +57,7 @@ pub struct FleetSecretUse {
     pub(crate) key: RecordKey,
     pub(crate) pin: SecretPin,
     pub(crate) first_released: bool,
+    pub(crate) expires_at_ms: Option<u64>,
 }
 
 /// A flow preparation and the request id its reply names. A repeat request for the same
@@ -323,8 +324,17 @@ impl FleetRecordGuard {
             let Some((incarnation, scope)) = tx.current_secret_scope(&call.name)? else {
                 return Ok(not_found());
             };
-            if !agent_secret::SecretSender::Basal.admits(&scope) || !call.target.matches(&scope) {
+            if !agent_secret::SecretSender::Basal.admits(&scope) {
                 return Ok(not_found());
+            }
+            let Some(scope) = scope
+                .for_automation(call.target.address())
+                .filter(|scope| call.target.matches(scope))
+            else {
+                return Ok(not_found());
+            };
+            if tx.port_rule_unsupported(&scope)? {
+                return Ok(Err(SecretError::SecretPortUnsupported.into()));
             }
             (
                 self.build_secret_permission(

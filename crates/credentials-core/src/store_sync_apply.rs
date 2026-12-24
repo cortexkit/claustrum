@@ -574,7 +574,8 @@ fn validate_list(
                     || item.created_at_ms != old.created_at_ms
                     || (item.version == version
                         && (item.from != old.from
-                            || live::decode_value(&old.name, &old.value).as_ref() != Some(&value)))
+                            || !live::decode_value(&old.name, &old.value)
+                                .is_some_and(|old| old.same_version_value(&value))))
                     || (item.version > version && live::kind_changed(&old.value, &item.value))
             });
             let kind = if omitted {

@@ -129,6 +129,7 @@ bun run build && bun test packages
 | read-surface and admin-surface operations | `crates/credentials-module/src/read_surface.rs`, `admin_surface.rs`, wired in `main.rs`; document wire changes in [`docs/wire-contract-v1.md`](docs/wire-contract-v1.md) |
 | an operator verb | `crates/credentials-module/src/bin/credentials_cli.rs` and `src/bin/cli_support/`; document it in [`docs/operator-runbook.md`](docs/operator-runbook.md) |
 | a new audit op, alarm reason or auth-event kind | the enum in `crates/credentials-core/src/audit.rs`, and its row in the operator runbook's vocabulary tables (tests enforce this) |
+| the recovery key, its words, the passkey file and the phone answer | `crates/recovery-file/src/`; its sample sets are copies, and tests in the vault crates compare them with the originals |
 | client decoders | `crates/claustrum-client` and `packages/client`, tested against the producer's fixtures |
 
 Public docs in `docs/` describe the code as it is now. Design history, measurements and

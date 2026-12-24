@@ -1,0 +1,527 @@
+use super::*;
+use crate::{store::taxonomy_tests::rig, sync_seal::PublicKey};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde_json::{json, Value};
+
+const ID: &str = "apikey:cloudflare-workers-ai:work";
+const OTHER: &str = "apikey:openai";
+const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+const SECOND: &str = "fedcba9876543210fedcba9876543210";
+const STREAM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+
+struct Vault {
+    _root: crate::test_support::TestTempDir,
+    store: EncryptedStore,
+    key: PublicKey,
+    /// Both the hub address and the fingerprint.
+    box_id: String,
+}
+
+fn vault(seed: u8) -> Vault {
+    let (root, store) = rig("sync-account-id", seed);
+    let key = store.ensure_sync_key().unwrap();
+    store
+        .fenced_write(|tx| {
+            federation_store::write_setting_tx(
+                tx,
+                crate::federation::MEMBER_MAPPING_SETTING,
+                "true",
+            )?;
+            let token = recovery_id_tx(tx)?.unwrap();
+            assert!(end_sync_recovery_tx(tx, &token)?);
+            Ok(())
+        })
+        .unwrap();
+    Vault {
+        _root: root,
+        store,
+        key,
+        box_id: format!("{seed:032x}"),
+    }
+}
+
+fn pair() -> (Vault, Vault) {
+    let (a, b) = (vault(61), vault(62));
+    for (vault, peer) in [(&a, &b), (&b, &a)] {
+        vault
+            .store
+            .record_verified_sync_target(&peer.target(), None, || true)
+            .unwrap();
+        vault.sees(peer, &[ACCOUNT_ID_CAPABILITY]);
+    }
+    (a, b)
+}
+
+fn record(payload: &str, account_id: Option<&str>) -> VaultRecord {
+    VaultRecord::new_static(
+        CredentialKind::ApiKey,
+        "fixture",
+        payload.as_bytes().to_vec(),
+        None,
+    )
+    .with_identity(identity(account_id))
+}
+
+fn identity(account_id: Option<&str>) -> RecordIdentity {
+    RecordIdentity {
+        account_id: account_id.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+impl Vault {
+    fn target(&self) -> SyncWriteTarget<'_> {
+        SyncWriteTarget {
+            fingerprint: &self.box_id,
+            stream_key: STREAM,
+            box_id: &self.box_id,
+            key: &self.key,
+        }
+    }
+
+    fn sees(&self, peer: &Vault, capabilities: &[&str]) {
+        let capabilities = capabilities.iter().map(|name| (*name).into()).collect();
+        self.store
+            .record_sync_peer_features(
+                vec![(peer.box_id.clone(), STREAM.into(), capabilities)],
+                || true,
+            )
+            .unwrap();
+    }
+
+    fn create(&self, id: &str, payload: &str, account_id: Option<&str>) {
+        self.store.create(id, &record(payload, account_id)).unwrap();
+    }
+
+    fn set_account(&self, account_id: &str) {
+        self.store
+            .set_identity_audited(
+                ID,
+                identity(Some(account_id)),
+                AuditCtx::admin(AuditOp::SetIdentity),
+            )
+            .unwrap();
+    }
+
+    fn set_categories(&self, category: &str) {
+        self.store
+            .set_categories_audited(
+                ID,
+                SetCategoryMode::Set,
+                &[category.to_owned()],
+                AuditCtx::admin(AuditOp::SetCategory),
+            )
+            .unwrap();
+    }
+
+    fn account(&self, id: &str) -> Option<String> {
+        self.store.get(id).unwrap().identity.account_id
+    }
+
+    fn row_version(&self) -> u64 {
+        self.store.get(ID).unwrap().record_version
+    }
+
+    /// Item id and version of this vault's own items of the Cloudflare key.
+    fn owned(&self) -> Vec<(String, u64)> {
+        self.store
+            .with_raw_conn(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT item_id, version FROM sync_owned_items WHERE name = ?1")?;
+                let rows = stmt.query_map([ID], |r| Ok((r.get(0)?, get_sql_uint(r, 1)?)))?;
+                rows.collect()
+            })
+            .unwrap()
+    }
+
+    /// Turn the own item into one that a vault from before the member wrote.
+    fn make_item_old(&self) {
+        let (item, version) = self.owned().pop().unwrap();
+        self.store
+            .fenced_write(|tx| {
+                let blob: Vec<u8> = tx.query_row(
+                    "SELECT envelope FROM sync_owned_items WHERE item_id = ?1",
+                    [&item],
+                    |r| r.get(0),
+                )?;
+                let name = ItemName {
+                    domain: Domain::Credential,
+                    id: ID.into(),
+                };
+                let (bytes, _) =
+                    live::open_owned_value(&self.store.key, &item, &name, version, &blob).unwrap();
+                let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(value
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("account_id")
+                    .is_some());
+                let bytes = serde_json::to_vec(&value).unwrap();
+                let blob =
+                    seal_owned_value(&self.store.key, name.as_name(), &item, version, &bytes)?;
+                tx.execute(
+                    "UPDATE sync_owned_items SET envelope = ?2 WHERE item_id = ?1",
+                    params![item, blob],
+                )
+            })
+            .unwrap();
+    }
+
+    /// One round of the sync writer towards `peer`. `None` when there is nothing new.
+    fn send(&self, peer: &Vault) -> Option<Value> {
+        let recipients = [(peer.box_id.as_str(), STREAM, peer.box_id.as_str())];
+        self.store
+            .prepare_sync_publish(&recipients, |_, _, _| true, || true)
+            .unwrap();
+        self.deliver(peer)
+    }
+
+    fn deliver(&self, peer: &Vault) -> Option<Value> {
+        let write = self
+            .store
+            .prepare_sync_write(
+                &peer.target(),
+                &self.box_id,
+                &self.key.key_id(),
+                true,
+                false,
+            )
+            .unwrap()?;
+        let _reserved = self
+            .store
+            .reserve_sync_write(&peer.target(), &self.box_id, &write)
+            .unwrap()
+            .unwrap();
+        self.store
+            .record_sync_delivery(&peer.target(), &self.box_id, &write)
+            .unwrap();
+        let list: Value = serde_json::from_slice(write.plaintext()).unwrap();
+        assert_eq!(self.apply_at(peer, &list), SyncApplyOutcome::Applied);
+        Some(list)
+    }
+
+    fn apply_at(&self, peer: &Vault, list: &Value) -> SyncApplyOutcome {
+        let generation = list["generation"].as_str().unwrap().parse().unwrap();
+        peer.store
+            .apply_current_sync_list(
+                &SyncReadContext {
+                    fingerprint: &self.box_id,
+                    stream_key: STREAM,
+                    writer_box: &self.box_id,
+                    own_box: &peer.box_id,
+                    generation,
+                },
+                &serde_json::to_vec(list).unwrap(),
+                || true,
+            )
+            .unwrap()
+            .unwrap()
+    }
+}
+
+/// Exchange lists until neither vault has anything new to say.
+fn settle(a: &Vault, b: &Vault) {
+    for _ in 0..12 {
+        let sent = [a.send(b), b.send(a)];
+        if sent.iter().all(Option::is_none) {
+            return;
+        }
+    }
+    panic!("the two vaults keep answering each other");
+}
+
+fn value<'a>(list: &'a Value, id: &str) -> &'a Value {
+    let items = list["items"].as_array().unwrap();
+    let mut of_id = items.iter().filter(|item| item["name"]["id"] == id);
+    let item = of_id.next().unwrap();
+    assert!(of_id.next().is_none());
+    &item["value"]
+}
+
+fn incoming(from: &Vault, generation: u64, items: &[(&str, u64, Value)]) -> Value {
+    let items: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(index, (id, version, value))| {
+            json!({"item_id":format!("{:032x}", index + 1),"owner":from.box_id,
+                "name":{"domain":"credential","id":id},"version":version,"created_at_ms":10,
+                "value":value})
+        })
+        .collect();
+    json!({"kind":"list","generation":generation.to_string(),"items":items,"notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}})
+}
+
+fn api_key(payload: &str, account_id: Option<Value>) -> Value {
+    let mut value = json!({"kind":"api_key","payload":STANDARD.encode(payload),"provider_ids":[]});
+    if let Some(account_id) = account_id {
+        value["account_id"] = account_id;
+    }
+    value
+}
+
+#[test]
+fn a_synced_cloudflare_key_has_its_account_id_on_the_second_vault() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    let list = a.send(&b).unwrap();
+    assert_eq!(value(&list, ID)["account_id"], ACCOUNT);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+}
+
+#[test]
+fn only_a_key_whose_login_asks_for_an_account_id_carries_it() {
+    let (a, b) = pair();
+    a.create(OTHER, "key", Some(ACCOUNT));
+    a.create(ID, "without", None);
+    a.create(
+        "apikey:cloudflare-workers-ai",
+        "misnamed",
+        Some("not-an-id"),
+    );
+    let list = a.send(&b).unwrap();
+    let members = |id: &str| -> Vec<String> {
+        value(&list, id)
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let before = ["categories", "kind", "payload", "provider_ids"];
+    assert_eq!(members(OTHER), before);
+    assert_eq!(members(ID), before);
+    // A stored label of another shape must not make the other vaults refuse the list.
+    assert_eq!(members("apikey:cloudflare-workers-ai"), before);
+    assert_eq!(b.account(OTHER), None);
+}
+
+#[test]
+fn an_account_id_that_login_would_refuse_is_refused_and_not_stored() {
+    let (a, b) = pair();
+    let refused = |id: &str, account_id: Value| {
+        let list = incoming(&a, 1, &[(id, 1, api_key("key", Some(account_id)))]);
+        assert_eq!(
+            a.apply_at(&b, &list),
+            SyncApplyOutcome::Rejected(SyncRejection::InvalidList)
+        );
+        assert!(matches!(b.store.get(id), Err(StoreOpError::NotFound)));
+    };
+    for bad in [
+        json!(""),
+        json!(ACCOUNT[1..]),
+        json!(format!("{ACCOUNT}0")),
+        json!(ACCOUNT.to_uppercase()),
+        json!(7),
+    ] {
+        refused(ID, bad);
+    }
+    refused(OTHER, json!(ACCOUNT));
+    refused("apikey:not-in-the-catalog", json!(ACCOUNT));
+    let list = incoming(&a, 1, &[(ID, 1, api_key("key", Some(json!(ACCOUNT))))]);
+    assert_eq!(a.apply_at(&b, &list), SyncApplyOutcome::Applied);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+}
+
+#[test]
+fn a_changed_account_id_alone_makes_a_new_row_version() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    settle(&a, &b);
+    let (item, _) = a.owned().pop().unwrap();
+    let before = b.row_version();
+    a.set_account(SECOND);
+    assert_eq!(a.owned(), [(item, 2)]);
+    settle(&a, &b);
+    assert_eq!(b.account(ID).as_deref(), Some(SECOND));
+    assert_eq!(b.row_version(), before + 1);
+}
+
+#[test]
+fn an_item_without_the_account_id_clears_it_only_with_another_key() {
+    let (a, b) = pair();
+    let receive = |generation: u64, value: Value| {
+        let list = incoming(&a, generation, &[(ID, generation, value)]);
+        assert_eq!(a.apply_at(&b, &list), SyncApplyOutcome::Applied);
+    };
+    receive(1, api_key("key", Some(json!(ACCOUNT))));
+    let version = b.row_version();
+    receive(2, api_key("key", None));
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+    assert_eq!(b.row_version(), version, "nothing changed");
+    let mut labelled = api_key("key", None);
+    labelled["label"] = json!("work");
+    receive(3, labelled);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+    assert_eq!(b.row_version(), version + 1);
+    receive(4, api_key("another key", None));
+    assert_eq!(b.account(ID), None);
+}
+
+#[test]
+fn an_already_synced_key_gets_its_account_id_without_a_person() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    a.make_item_old();
+    let (item, version) = a.owned().pop().unwrap();
+    // What `b` got before the update: the item as it was, without a repair before it.
+    let list = a.deliver(&b).unwrap();
+    assert!(value(&list, ID).get("account_id").is_none());
+    assert_eq!(b.account(ID), None);
+    let row = a.row_version();
+
+    a.send(&b).unwrap();
+    assert_eq!(a.owned(), [(item.clone(), version + 1)]);
+    assert_eq!(a.row_version(), row, "the row itself was right already");
+    settle(&a, &b);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+    assert_eq!(a.owned(), [(item, version + 1)]);
+    assert!(b.owned().is_empty());
+}
+
+#[test]
+fn two_vaults_that_know_the_same_account_id_settle_on_one_item() {
+    let (a, b) = pair();
+    for vault in [&a, &b] {
+        vault.create(ID, "key", Some(ACCOUNT));
+        vault.make_item_old();
+    }
+    settle(&a, &b);
+    let owned = [a.owned(), b.owned()].concat();
+    assert_eq!(owned.len(), 1, "{owned:?}");
+    let rows = (a.row_version(), b.row_version());
+    // Later rounds, as after any other change, leave the key alone.
+    for vault in [&a, &b] {
+        vault.create(&format!("{OTHER}:{}", vault.box_id), "unrelated", None);
+        settle(&a, &b);
+    }
+    assert_eq!([a.owned(), b.owned()].concat(), owned);
+    assert_eq!((a.row_version(), b.row_version()), rows);
+    for vault in [&a, &b] {
+        assert_eq!(vault.account(ID).as_deref(), Some(ACCOUNT));
+    }
+}
+
+#[test]
+fn an_owner_without_the_account_id_learns_it_and_keeps_its_own_edit() {
+    let (a, b) = pair();
+    a.create(ID, "key", None);
+    settle(&a, &b);
+    b.set_account(ACCOUNT);
+    // The owner publishes a later version before it hears of the account id.
+    a.set_categories("monitoring");
+    a.send(&b).unwrap();
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+    settle(&a, &b);
+    for vault in [&a, &b] {
+        assert_eq!(vault.account(ID).as_deref(), Some(ACCOUNT));
+        assert_eq!(vault.store.categories(ID).unwrap(), ["monitoring"]);
+    }
+}
+
+#[test]
+fn of_two_account_ids_for_one_key_the_earliest_items_wins() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    b.create(ID, "key", Some(SECOND));
+    b.store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE sync_owned_items SET created_at_ms = created_at_ms + 1000",
+                [],
+            )
+        })
+        .unwrap();
+    settle(&a, &b);
+    for vault in [&a, &b] {
+        assert_eq!(vault.account(ID).as_deref(), Some(ACCOUNT));
+        assert!(vault
+            .store
+            .sync_conflict_for("credential", ID)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn a_repair_does_not_choose_between_two_keys_of_one_name() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    b.create(ID, "another key", Some(SECOND));
+    a.make_item_old();
+    b.make_item_old();
+    settle(&a, &b);
+    for (vault, account_id) in [(&a, ACCOUNT), (&b, SECOND)] {
+        assert_eq!(vault.account(ID).as_deref(), Some(account_id));
+        assert_eq!(vault.owned().len(), 1);
+        assert_eq!(vault.owned()[0].1, 2);
+        let conflict = vault.store.sync_conflict_for("credential", ID).unwrap();
+        assert_eq!(conflict.unwrap().candidates.len(), 2);
+    }
+    a.set_account(SECOND);
+    settle(&a, &b);
+    let conflict = b.store.sync_conflict_for("credential", ID).unwrap();
+    assert_eq!(conflict.unwrap().candidates.len(), 2);
+}
+
+#[test]
+fn a_vault_that_does_not_declare_the_member_gets_the_key_without_it() {
+    let (a, b) = pair();
+    a.sees(&b, &[]);
+    a.create(ID, "key", Some(ACCOUNT));
+    let list = a.send(&b).unwrap();
+    assert!(value(&list, ID).get("account_id").is_none());
+    assert_eq!(b.account(ID), None);
+    let owned = a.owned();
+
+    // After its update the same version arrives with the member. That is no broken history.
+    a.sees(&b, &[ACCOUNT_ID_CAPABILITY]);
+    let list = a.send(&b).unwrap();
+    assert_eq!(value(&list, ID)["account_id"], ACCOUNT);
+    assert_eq!(a.owned(), owned);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+
+    // Another account id at the same version still is one.
+    let mut forged = list.clone();
+    forged["generation"] = json!("9");
+    forged["items"][0]["value"]["account_id"] = json!(SECOND);
+    assert_eq!(
+        a.apply_at(&b, &forged),
+        SyncApplyOutcome::Rejected(SyncRejection::HistoryRegressed)
+    );
+
+    a.sees(&b, &[]);
+    let list = a.send(&b).unwrap();
+    assert!(value(&list, ID).get("account_id").is_none());
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+}
+
+#[test]
+fn an_owner_that_does_not_declare_the_member_is_not_replaced_by_the_repair() {
+    let (a, b) = pair();
+    a.create(ID, "key", None);
+    settle(&a, &b);
+    let (item, _) = a.owned().pop().unwrap();
+    b.sees(&a, &[]);
+    b.store
+        .fenced_write(|tx| {
+            // As after an own login of the same key, which had nothing to publish then.
+            let mut record = record("key", Some(ACCOUNT));
+            record.record_version = 2;
+            let blob = b.store.seal_record(ID, &record).unwrap();
+            tx.execute(
+                "UPDATE credentials SET record_version = 2, envelope = ?2 WHERE credential_id = ?1",
+                params![ID, blob],
+            )
+        })
+        .unwrap();
+    settle(&a, &b);
+    assert!(b.owned().is_empty());
+    assert_eq!(a.owned()[0].0, item);
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+
+    // Once the owner is up to date, it gets the account id.
+    b.sees(&a, &[ACCOUNT_ID_CAPABILITY]);
+    settle(&a, &b);
+    assert_eq!(a.account(ID).as_deref(), Some(ACCOUNT));
+}

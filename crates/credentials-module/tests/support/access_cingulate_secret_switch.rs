@@ -213,6 +213,7 @@ async fn dry_run_reports_the_plan_and_each_refusal_by_code_and_writes_nothing() 
     assert_eq!(first["confirmed"], false);
 
     f.stand.forget_answers();
+    f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     f.answer(PAIRED_DEVICES, Reply::RetrySafe("unavailable".into()));
     let unread = dry_run(&f, &all_readers()).await.unwrap();
     assert_eq!(unread["refusal"]["code"], "fleet_delivery_not_ready");

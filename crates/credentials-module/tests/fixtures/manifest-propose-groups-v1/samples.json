@@ -1,0 +1,2828 @@
+[
+  {
+    "body": {
+      "result": {
+        "rows": 0,
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "nothing-to-ask",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-4",
+        "rows": 3,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "one-card-for-three-bots",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_three",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/gamma",
+              "kind": "repository",
+              "label": "example-org/gamma"
+            },
+            "subject": {
+              "id": "github_app:20420",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/beta",
+              "kind": "repository",
+              "label": "example-org/beta"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-4",
+        "rows": 3,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "same-call-keeps-the-open-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_three",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/gamma",
+              "kind": "repository",
+              "label": "example-org/gamma"
+            },
+            "subject": {
+              "id": "github_app:20420",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/beta",
+              "kind": "repository",
+              "label": "example-org/beta"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-4",
+        "rows": 2,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "added-bot-replaces-the-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/beta",
+              "kind": "repository",
+              "label": "example-org/beta"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "rows": 1,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "before-the-no",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-2",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "rows": 0,
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "after-the-no",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "rows": 1,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "before-the-yes",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-2",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "rows": 1,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "answered-card-waits-for-its-record",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "rows": 0,
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "after-the-yes",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "bindings": [
+          {
+            "agent": "agent_example_one",
+            "identity": "github_app:example-one-alfonso",
+            "resources": [
+              "example-org/alpha"
+            ],
+            "service": "github"
+          }
+        ],
+        "generation": 2,
+        "mode": "grants"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "bot-grants-active-after-the-yes",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "bot_grants.active",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "rows": 0,
+        "status": "none"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "installation-without-actions-write",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-3",
+        "rows": 64,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "more-than-64-rows",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-3",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-00",
+              "kind": "repository",
+              "label": "example-org/repo-00"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-01",
+              "kind": "repository",
+              "label": "example-org/repo-01"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-02",
+              "kind": "repository",
+              "label": "example-org/repo-02"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-03",
+              "kind": "repository",
+              "label": "example-org/repo-03"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-04",
+              "kind": "repository",
+              "label": "example-org/repo-04"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-05",
+              "kind": "repository",
+              "label": "example-org/repo-05"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-06",
+              "kind": "repository",
+              "label": "example-org/repo-06"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-07",
+              "kind": "repository",
+              "label": "example-org/repo-07"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-08",
+              "kind": "repository",
+              "label": "example-org/repo-08"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-09",
+              "kind": "repository",
+              "label": "example-org/repo-09"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-10",
+              "kind": "repository",
+              "label": "example-org/repo-10"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-11",
+              "kind": "repository",
+              "label": "example-org/repo-11"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-12",
+              "kind": "repository",
+              "label": "example-org/repo-12"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-13",
+              "kind": "repository",
+              "label": "example-org/repo-13"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-14",
+              "kind": "repository",
+              "label": "example-org/repo-14"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-15",
+              "kind": "repository",
+              "label": "example-org/repo-15"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-16",
+              "kind": "repository",
+              "label": "example-org/repo-16"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-17",
+              "kind": "repository",
+              "label": "example-org/repo-17"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-18",
+              "kind": "repository",
+              "label": "example-org/repo-18"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-19",
+              "kind": "repository",
+              "label": "example-org/repo-19"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-20",
+              "kind": "repository",
+              "label": "example-org/repo-20"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-21",
+              "kind": "repository",
+              "label": "example-org/repo-21"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-22",
+              "kind": "repository",
+              "label": "example-org/repo-22"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-23",
+              "kind": "repository",
+              "label": "example-org/repo-23"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-24",
+              "kind": "repository",
+              "label": "example-org/repo-24"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-25",
+              "kind": "repository",
+              "label": "example-org/repo-25"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-26",
+              "kind": "repository",
+              "label": "example-org/repo-26"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-27",
+              "kind": "repository",
+              "label": "example-org/repo-27"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-28",
+              "kind": "repository",
+              "label": "example-org/repo-28"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-29",
+              "kind": "repository",
+              "label": "example-org/repo-29"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-30",
+              "kind": "repository",
+              "label": "example-org/repo-30"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-31",
+              "kind": "repository",
+              "label": "example-org/repo-31"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-32",
+              "kind": "repository",
+              "label": "example-org/repo-32"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-33",
+              "kind": "repository",
+              "label": "example-org/repo-33"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-34",
+              "kind": "repository",
+              "label": "example-org/repo-34"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-35",
+              "kind": "repository",
+              "label": "example-org/repo-35"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-36",
+              "kind": "repository",
+              "label": "example-org/repo-36"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-37",
+              "kind": "repository",
+              "label": "example-org/repo-37"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-38",
+              "kind": "repository",
+              "label": "example-org/repo-38"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-39",
+              "kind": "repository",
+              "label": "example-org/repo-39"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-40",
+              "kind": "repository",
+              "label": "example-org/repo-40"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-41",
+              "kind": "repository",
+              "label": "example-org/repo-41"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-42",
+              "kind": "repository",
+              "label": "example-org/repo-42"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-43",
+              "kind": "repository",
+              "label": "example-org/repo-43"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-44",
+              "kind": "repository",
+              "label": "example-org/repo-44"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-45",
+              "kind": "repository",
+              "label": "example-org/repo-45"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-46",
+              "kind": "repository",
+              "label": "example-org/repo-46"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-47",
+              "kind": "repository",
+              "label": "example-org/repo-47"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-48",
+              "kind": "repository",
+              "label": "example-org/repo-48"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-49",
+              "kind": "repository",
+              "label": "example-org/repo-49"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-50",
+              "kind": "repository",
+              "label": "example-org/repo-50"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-51",
+              "kind": "repository",
+              "label": "example-org/repo-51"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-52",
+              "kind": "repository",
+              "label": "example-org/repo-52"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-53",
+              "kind": "repository",
+              "label": "example-org/repo-53"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-54",
+              "kind": "repository",
+              "label": "example-org/repo-54"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-55",
+              "kind": "repository",
+              "label": "example-org/repo-55"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-56",
+              "kind": "repository",
+              "label": "example-org/repo-56"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-57",
+              "kind": "repository",
+              "label": "example-org/repo-57"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-58",
+              "kind": "repository",
+              "label": "example-org/repo-58"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-59",
+              "kind": "repository",
+              "label": "example-org/repo-59"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-60",
+              "kind": "repository",
+              "label": "example-org/repo-60"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-61",
+              "kind": "repository",
+              "label": "example-org/repo-61"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-62",
+              "kind": "repository",
+              "label": "example-org/repo-62"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-63",
+              "kind": "repository",
+              "label": "example-org/repo-63"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-4",
+        "rows": 10,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "the-rest-after-the-first-64",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-4",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-64",
+              "kind": "repository",
+              "label": "example-org/repo-64"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-65",
+              "kind": "repository",
+              "label": "example-org/repo-65"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-66",
+              "kind": "repository",
+              "label": "example-org/repo-66"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-67",
+              "kind": "repository",
+              "label": "example-org/repo-67"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-68",
+              "kind": "repository",
+              "label": "example-org/repo-68"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-69",
+              "kind": "repository",
+              "label": "example-org/repo-69"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-70",
+              "kind": "repository",
+              "label": "example-org/repo-70"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-71",
+              "kind": "repository",
+              "label": "example-org/repo-71"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-72",
+              "kind": "repository",
+              "label": "example-org/repo-72"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          },
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_two",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/repo-73",
+              "kind": "repository",
+              "label": "example-org/repo-73"
+            },
+            "subject": {
+              "id": "github_app:20419",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": null,
+        "rows": 1,
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "approvals-has-not-taken-the-card",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-2",
+        "rows": [
+          {
+            "groups": [
+              {
+                "digest": "548a193a0774c3803dde70cbe363f0c2780fcd11ade5263d51f18a34ee4562ef",
+                "effect": "send",
+                "id": "github.group.start_runs",
+                "label": "Start test runs and releases"
+              },
+              {
+                "digest": "a36129ee22d4b649d86c2bbd671ea497c6dfa1dc7e4cc088f0e1aacba8877f84",
+                "effect": "send",
+                "id": "github.group.test_runs",
+                "label": "Cancel and repeat test runs"
+              }
+            ],
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "resource": {
+              "key": "github:example-org/alpha",
+              "kind": "repository",
+              "label": "example-org/alpha"
+            },
+            "subject": {
+              "id": "github_app:20418",
+              "kind": "bot"
+            }
+          }
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "grant_revocations_pending"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-grant-revocations-pending",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    "caller": "reserved:aft",
+    "case": "refused-another-caller",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  },
+  {
+    "body": {
+      "code": "invalid_params",
+      "message": "params not decodable: invalid manifest proposal parameters"
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-invalid-params",
+    "frame": "Error",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {
+        "agent_id": "agent_example_one"
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "refused-not-found-in-policy-mode",
+    "frame": "Response",
+    "open_cards_after": [],
+    "request": {
+      "method": "manifest.propose_groups",
+      "params": {}
+    }
+  }
+]

@@ -3,16 +3,16 @@ use std::{fmt, io};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::secret::Secret;
-
-use super::{bip39_english::ENGLISH, RecoveryKey, ENTROPY_BYTES};
+use crate::{bip39_english::ENGLISH, key::RecoveryWords, RecoveryKey, SECRET_BYTES};
 
 const WORD_COUNT: usize = 24;
 const WORD_BITS: usize = 11;
-const PACKED_BYTES: usize = ENTROPY_BYTES + 1;
+const PACKED_BYTES: usize = SECRET_BYTES + 1;
 const LONGEST_WORD_BYTES: usize = 8;
 
-/// A refusal that does not retain any of the input or the reader's error.
+/// The words, or the PRF output used on a file, are not the right ones.
+///
+/// It says nothing about which word was wrong and keeps none of the input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryInputInvalid;
 
@@ -26,10 +26,10 @@ impl std::error::Error for RecoveryInputInvalid {}
 
 /// Encode the key as 24 lowercase English BIP39 words. This encodes entropy
 /// and its checksum only; there is no BIP39 seed derivation.
-pub fn encode_words(key: &RecoveryKey) -> Secret<String> {
+pub fn encode_words(key: &RecoveryKey) -> RecoveryWords {
     let mut packed = Zeroizing::new([0; PACKED_BYTES]);
-    packed[..ENTROPY_BYTES].copy_from_slice(key.expose());
-    packed[ENTROPY_BYTES] = checksum(key.expose());
+    packed[..SECRET_BYTES].copy_from_slice(key.expose());
+    packed[SECRET_BYTES] = checksum(key.expose());
 
     // Reserve room for every word so growing the string never abandons a copy.
     let mut words = String::with_capacity(WORD_COUNT * (LONGEST_WORD_BYTES + 1) - 1);
@@ -44,7 +44,21 @@ pub fn encode_words(key: &RecoveryKey) -> Secret<String> {
         }
         words.push_str(ENGLISH[index]);
     }
-    Secret::new(words)
+    RecoveryWords(Zeroizing::new(words))
+}
+
+/// Read a recovery key from words that a person typed or pasted into one text field.
+///
+/// Upper and lower case and any white space between the words are accepted. The text must
+/// hold exactly 24 words of the list with the right checksum. The caller owns `text` and
+/// should wipe it.
+pub fn parse_words(text: &str) -> Result<RecoveryKey, RecoveryInputInvalid> {
+    let mut text = Some(text);
+    read_words(|line| {
+        let text = text.take().unwrap_or_default();
+        line.push_str(text);
+        Ok(text.len())
+    })
 }
 
 /// Read a recovery key using the caller's no-echo line reader. The callback
@@ -84,8 +98,8 @@ pub fn read_words(
         line.zeroize();
     }
 
-    let entropy = &packed[..ENTROPY_BYTES];
-    if count != WORD_COUNT || !known_words || checksum(entropy) != packed[ENTROPY_BYTES] {
+    let entropy = &packed[..SECRET_BYTES];
+    if count != WORD_COUNT || !known_words || checksum(entropy) != packed[SECRET_BYTES] {
         return Err(RecoveryInputInvalid);
     }
     Ok(RecoveryKey::new(
@@ -144,6 +158,7 @@ mod tests {
         let key = RecoveryKey::new(REFERENCE_ENTROPY);
         let phrase = encode_words(&key);
         assert!(phrase.expose() == REFERENCE_PHRASE);
+        assert_eq!(parse_words(REFERENCE_PHRASE), Ok(key.clone()));
         assert_eq!(from_lines(&[REFERENCE_PHRASE]), Ok(key));
         assert_eq!(format!("{phrase:?}"), "<redacted>");
     }
@@ -174,7 +189,19 @@ mod tests {
         assert_eq!(RecoveryInputInvalid.to_string(), "recovery_input_invalid");
         for invalid in ["", prefix, &too_many, &unknown_word, &wrong_checksum] {
             assert_eq!(from_lines(&[invalid]), Err(RecoveryInputInvalid));
+            assert_eq!(parse_words(invalid), Err(RecoveryInputInvalid));
         }
+    }
+
+    #[test]
+    fn parse_words_uses_a_short_text_only_once() {
+        // Find twelve words that form a valid phrase when they are read twice.
+        let half = ENGLISH
+            .iter()
+            .map(|last| format!("{}{last}", "abandon ".repeat(11)))
+            .find(|half| parse_words(&format!("{half} {half}")).is_ok())
+            .expect("one in 256 endings has the right checksum");
+        assert_eq!(parse_words(&half), Err(RecoveryInputInvalid));
     }
 
     #[test]

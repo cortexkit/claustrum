@@ -23,7 +23,7 @@ fn no_fonso() -> Value {
     json!({"error":{"code":"not_found","class":"permanent","reason":"no_fonso"}})
 }
 
-fn seed_site_login(f: &Fixture) {
+pub(super) fn seed_site_login(f: &Fixture) {
     use credentials_core::{
         agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
         secret::Secret,
@@ -32,6 +32,7 @@ fn seed_site_login(f: &Fixture) {
         .store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: "review-login".into(),
                 kind: "site_login".into(),
                 host: None,
@@ -105,17 +106,13 @@ async fn fleet_secret_use_refuses_agentless_api_key_sudo_and_site_login_without_
     // The API key worker has only on_behalf_of_agent, not agent_id.
     for (kind, caller, params) in &cases {
         let filings = t.filings();
-        assert_eq!(
-            call(&t, caller, params),
-            json!({"status":"approval_required"}),
-            "{kind}"
-        );
+        waits_for_card(&t.f, &call(&t, caller, params));
         t.pass().await;
         assert_eq!(t.filings(), filings + 1, "{kind}");
     }
 }
 
-async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> {
+pub(super) async fn settle_local(t: &mut Answers, body: &Value, duration: &str) -> Vec<u8> {
     let signed = envelope(body, duration, t.now, &t.fingerprint(), &t.device);
     // A local-only card is answered `allow`; its signed envelope names the duration.
     let choice = if body["kind"] == "secret_use" {
@@ -498,10 +495,7 @@ async fn fleet_local_statement_samples_from_real_handlers() {
         ),
     ] {
         let filed = t.filings();
-        assert_eq!(
-            fleet_use_reply(&t.f, &call, t.now),
-            json!({"status":"approval_required"})
-        );
+        waits_for_card(&t.f, &fleet_use_reply(&t.f, &call, t.now));
         t.pass().await;
         assert_eq!(t.filings(), filed + 1);
         let body = t.f.requests(FILINGS).pop().unwrap();

@@ -629,6 +629,7 @@ fn home_set(home: SecretHomeTarget) -> AdminOpBody {
 fn secret_put_op(name: &str) -> AdminOpBody {
     let put = api_key_put(name);
     AdminOpBody::SecretPut {
+        port: None,
         v: ADMIN_OP_SCHEMA_V2,
         kind: put.kind,
         name: put.name,
@@ -649,6 +650,7 @@ fn secret_put_op(name: &str) -> AdminOpBody {
 fn api_key_put(name: &str) -> SecretPut {
     use base64::Engine;
     SecretPut {
+        port: None,
         kind: "agent_api_key".into(),
         name: name.into(),
         host: Some("x.test".into()),
@@ -1879,6 +1881,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "access_switches_tests.rs",
         "access_cingulate.rs", // Talks to the consent service, not the vault transfer sender.
         "access_cingulate_agent_cards.rs",
+        "access_cingulate_join.rs",
         "access_approval_samples_tests.rs",
         "login_shared.rs",
         "login_daemon.rs",
@@ -1908,6 +1911,10 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "manifest_propose_bindings.rs",
         "manifest_propose_bindings_samples.rs",
         "manifest_propose_bindings_tests.rs",
+        "manifest_propose_groups.rs",
+        "manifest_propose_groups_samples.rs",
+        "manifest_propose_groups_tests.rs",
+        "permissions_start_row_tests.rs",
         "manifest_propose_tests.rs",
         "manifest_tests.rs",
         // Signs only approval texts it has read, and calls Connected Devices, not the
@@ -1963,6 +1970,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "secret_use.rs",
         "secret_use_tests.rs",
         "secret_phone_tests.rs",
+        "secret_ports.rs",
         "secret_contract_tests.rs",
         "credential_permissions_tests.rs",
         "connectors.rs",

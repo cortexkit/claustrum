@@ -24,6 +24,7 @@ crates/credentials-module/tests/fixtures/backup-enable-token-v1/** -text
 crates/credentials-module/tests/fixtures/backup-enable-vectors-v1/** -text
 crates/credentials-core/tests/vectors/** -text
 crates/credentials-module/tests/vectors/** -text
+crates/recovery-file/tests/vectors/** -text
 test-vectors/** -text
 # The agent-secret contract tests read golden JSON blocks out of this doc byte for
 # byte, so a CRLF checkout would hide every golden on Windows.

@@ -7,23 +7,116 @@ use super::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn advertised(catalog: &Value) -> bool {
+/// Whether the installed Approvals declares every one of `required`.
+fn declares(catalog: &Value, required: &[&str]) -> bool {
     catalog["modules"].as_array().is_some_and(|modules| {
         modules.iter().any(|entry| {
             entry["module_id"] == "cingulate"
                 && entry["capabilities"]["provides"]
                     .as_array()
                     .is_some_and(|provides| {
-                        [
-                            "grant-card-alternatives/v1",
-                            "secret-use-envelope/v1",
-                            "secret-use-statement-fleet/v1",
-                        ]
-                        .iter()
-                        .all(|required| provides.iter().any(|cap| cap == *required))
+                        required
+                            .iter()
+                            .all(|required| provides.iter().any(|cap| cap == *required))
                     })
         })
     })
+}
+
+fn advertised(catalog: &Value) -> bool {
+    declares(
+        catalog,
+        &[
+            "grant-card-alternatives/v1",
+            "secret-use-envelope/v1",
+            "secret-use-statement-fleet/v1",
+        ],
+    )
+}
+
+/// Refusals of `consent.detach` that the same call would only get again. Approvals gives
+/// others, such as `consent_unavailable`, while it can't use its store.
+const LASTING_DETACH_REFUSALS: &[&str] = &[
+    "elicitation_invalid_request",
+    "elicitation_not_found",
+    "elicitation_not_owner",
+    "elicitation_requester_refused",
+];
+
+/// What `consent.detach` did for one card.
+enum DetachOutcome {
+    /// Approvals tells the chat when an answer comes, or never will: don't call again.
+    Done,
+    /// The card was settled already, and this is its record.
+    Settled(Value),
+    /// Nothing is known, so a later pass calls again.
+    Unknown,
+}
+
+impl DetachOutcome {
+    fn from_reply(reply: Result<Value, OutboundError>, card_id: &str) -> Self {
+        let refused = |code: Option<&str>| {
+            if code.is_some_and(|code| LASTING_DETACH_REFUSALS.contains(&code)) {
+                Self::Done
+            } else {
+                Self::Unknown
+            }
+        };
+        match reply {
+            Err(OutboundError::ModuleRefused { code, .. }) => refused(Some(&code)),
+            Err(_) => Self::Unknown,
+            Ok(body) if body.get("error").is_some() => refused(body["error"]["code"].as_str()),
+            Ok(card) if card["elicitation_id"] != card_id => Self::Unknown,
+            Ok(card) => match card["state"].as_str() {
+                Some("pending") if card["detached"] == true => Self::Done,
+                Some("answered" | "expired" | "withdrawn") => Self::Settled(card),
+                _ => Self::Unknown,
+            },
+        }
+    }
+}
+
+/// Tell Approvals about the cards that no call waits for any more. It then gives a later
+/// answer to the chat that asked.
+async fn detach_unasked_cards(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>) {
+    let clock = approval_clock();
+    let Ok(cards) = store_call(store, move |store| store.unasked_agent_cards(clock())).await else {
+        return;
+    };
+    if cards.is_empty()
+        || !cingulate
+            .0
+            .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+            .await
+            .as_ref()
+            .is_ok_and(|catalog| declares(catalog, &["consent-detach-vault/v1"]))
+    {
+        return;
+    }
+    for card in cards {
+        // A call may have asked again while an earlier card was handled.
+        if !store.agent_card_is_unasked(&card.request_id) {
+            continue;
+        }
+        let reply = cingulate
+            .call_raw("consent.detach", json!({"elicitation_id": card.card_id}))
+            .await;
+        match DetachOutcome::from_reply(reply, &card.card_id) {
+            DetachOutcome::Done => {}
+            DetachOutcome::Settled(record) => {
+                let clock = approval_clock();
+                let applied = store_call(store, move |store| {
+                    store.apply_agent_card_record(&record, clock())
+                })
+                .await;
+                if applied.is_err() {
+                    continue;
+                }
+            }
+            DetachOutcome::Unknown => continue,
+        }
+        store.agent_card_detached(&card.request_id);
+    }
 }
 
 pub(super) async fn run_pass(
@@ -50,14 +143,21 @@ pub(super) async fn run_pass(
     else {
         return;
     };
-    if !candidates.is_empty()
-        && cingulate
+    let catalog = if candidates.is_empty() {
+        None
+    } else {
+        let request = json!({"op":"catalog.list"});
+        cingulate
             .0
-            .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+            .control_request(&request, CALL_TIMEOUT)
             .await
-            .as_ref()
-            .is_ok_and(advertised)
-    {
+            .ok()
+    };
+    if let Some(catalog) = &catalog {
+        // Approvals may have been replaced by an older version since the last look.
+        crate::secret_ports::note_catalog(store, Some(catalog));
+    }
+    if catalog.as_ref().is_some_and(advertised) {
         for id in candidates {
             let claim_id = id.clone();
             let clock = approval_clock();
@@ -120,4 +220,5 @@ pub(super) async fn run_pass(
             let _ = store_call(store, move |store| store.confirm_agent_card_withdrawal(&id)).await;
         }
     }
+    detach_unasked_cards(cingulate, store).await;
 }

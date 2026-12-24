@@ -985,6 +985,12 @@ bot permission. A proposal in grants mode does need a current fleet: if it repor
 `fleet_unnamed`, Agents and Projects has not named the fleet yet. Service Connections
 tries again by itself.
 
+Bots that got their permissions before GitHub vocabulary v1.5 can't cancel, repeat or start
+test runs. Give each GitHub App "Actions: Read and write" at GitHub and accept it for the
+installation. Within about an hour one card asks for all these bots. If you said no to it, or
+removed "Start test runs and releases" on the Permissions page, and want it after all, remove
+the bot's row for the repository there and approve the card for that repository that follows.
+
 1. **Snapshot.** Take and verify a restorable vault backup using
    [Backups and restore](#10-backups-and-restore) before starting. Confirm that
    you also have the Service Connections recovery procedure in case you must
@@ -1072,6 +1078,14 @@ The [bot-grants switch producer samples](../crates/credentials-module/tests/fixt
 show dry-run, status and grant delivery replies from a test vault, without
 requiring a live migration to inspect their shapes.
 
+**After this computer joins another group.** Its bots can't write until you answer one card,
+"Keep these permissions?", which the vault files by itself shortly after the join. One yes
+gives the bots back exactly what they had. If the card doesn't appear, look for
+`the card for the permissions from before the join changed` in the vault's log: a line with
+`code=filed` says that Approvals has it. Without such a line, update Approvals and check that
+Connected Devices is running; the vault tries again every minute. After a no, a bot isn't
+asked about again for the same repository. An unanswered card comes again for 14 days.
+
 ### Fonso secrets: keys a Fonso uses without seeing them
 
 Fonso secrets are a separate record kind that no credential id, handle, credential grant
@@ -1112,6 +1126,8 @@ production-build attestation before trying an approval.
 ```sh
 ck auth secret put ops-github --kind api-key --host api.github.com \
   --path-prefix /repos --location header:X-Api-Key --material-file ~/.config/gh.key
+ck auth secret put ops-nas --kind api-key --host nas.home.example:8443 \
+  --material-file ~/.config/nas.key
 ck auth secret put ops-board --kind site-login --origin https://board.example.com \
   --material-file ~/.config/board.login
 ck auth secret list
@@ -1231,7 +1247,8 @@ card. It waits until:
   (`ck auth secret home show`).
 
 The vault looks again after each change in its store and every five minutes. It writes
-one log line when what it waits for changes, one when it moves, and an audit row `secret_permission_switch` with
+one log line when what it lacks changes, also while a temporary permission or an open
+request still has to end, one when it moves, and an audit row `secret_permission_switch` with
 `secret-permissions|automatic|<run id>`. A switch by command writes
 `secret-permissions|operator|<run id>`.
 
@@ -1276,6 +1293,13 @@ After the switch, a device whose approval key this vault sees for the first time
 requests that were already waiting. A device that was removed and paired again can't: signing
 such a request gets `pairing_revoked` and ends the request, so ask for the secret again and
 answer the new card.
+
+**After this computer joins another group**, Fonsos and automations can't use saved keys until
+you answer the card "Keep these permissions?", the same one that is about the bots. The
+permissions from before the join stay in the vault but don't count in the new group; if the
+computer goes back to its former group before you answer, the card disappears and they count
+again. After a no, a key is asked for again when a Fonso next needs it. An "allow for an hour"
+isn't on the card.
 
 ### Operator-terminal signing keys
 

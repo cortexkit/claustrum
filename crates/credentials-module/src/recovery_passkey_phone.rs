@@ -13,8 +13,8 @@ use credentials_core::{
     agent_secret::SecretError,
     federation::{is_lower_hex_16_bytes, ApproverClass, ApproverDevice},
     recovery::passkey_phone::{
-        evaluated_prf_input, statement_sha256, DecapsulationKey, Envelope, SealParams, SealPayload,
-        Statement, REQUEST_LIFETIME_MS,
+        evaluated_prf_input, statement_sha256, Answer, DecapsulationKey, Envelope, EnvelopeChecks,
+        SealParams, Statement, REQUEST_LIFETIME_MS,
     },
     recovery::recovery_key_id,
     store::{EncryptedStore, SecretHomeRole},
@@ -445,7 +445,7 @@ impl State {
 
 struct Replay {
     envelope: Vec<u8>,
-    payload: Arc<SealPayload>,
+    payload: Arc<Answer>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -908,7 +908,7 @@ pub(crate) struct ClaimMaterial {
     pub(crate) evaluated_prf_input: [u8; 32],
     pub(crate) recovery_key_id: String,
     pub(crate) statement_sha256: [u8; 32],
-    pub(crate) payload: Arc<SealPayload>,
+    pub(crate) payload: Arc<Answer>,
 }
 
 /// Move this guard into the blocking task, so it records the outcome even if the caller goes away.
@@ -1151,27 +1151,13 @@ mod admin_tests {
     }
 
     fn seal_params(statement: &str) -> Value {
-        use credentials_core::{recovery::passkey_phone::seal_payload_for_test, secret::Secret};
+        use credentials_core::recovery::passkey_phone::{envelope_bytes, seal_answer};
         let bytes = BASE64_URL_SAFE_NO_PAD.decode(statement).unwrap();
-        let statement = Statement::decode(statement).unwrap();
-        let hash = statement_sha256(&bytes);
-        let payload = seal_payload_for_test(
-            &BASE64_URL_SAFE_NO_PAD
-                .decode(&statement.kem_public_b64url)
-                .unwrap(),
-            &hash,
-            vec![1, 0, 3],
-            &[3; 24],
-            &Secret::new([19; 32]),
-        )
-        .unwrap();
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let envelope = serde_json::to_vec(&json!({
-            "decision":"allow", "device_fingerprint":PHONE, "issued_at_ms":statement.issued_at_ms,
-            "payload_sha256":hex(&payload.sha256()), "request_id":statement.request_id,
-            "statement_sha256":hex(&hash), "v":"ck-vault-recovery-passkey-envelope/v1",
-        }))
-        .unwrap();
+        let issued_at_ms = Statement::decode_for_any_computer(statement)
+            .unwrap()
+            .issued_at_ms;
+        let payload = seal_answer(&bytes, &[1, 0, 3], &[19; 32]).unwrap();
+        let envelope = envelope_bytes(&bytes, &payload, PHONE, issued_at_ms).unwrap();
         let signature: Signature = signing_key().sign(&envelope);
         json!({
             "envelope_b64url":BASE64_URL_SAFE_NO_PAD.encode(&envelope),
@@ -1184,7 +1170,9 @@ mod admin_tests {
 
     async fn seal_statement(f: &Fixture, statement: &str, params: &Value) -> Result<Value, Value> {
         let approval = signing_key().verifying_key().to_encoded_point(false);
-        let issued = Statement::decode(statement).unwrap().issued_at_ms as i64;
+        let issued = Statement::decode_for_any_computer(statement)
+            .unwrap()
+            .issued_at_ms as i64;
         seal(
             Arc::clone(&f.rig.store),
             &f.rig.routes,
@@ -1217,7 +1205,7 @@ mod admin_tests {
         };
         let before = store_observation();
         let reply = result(f.call(request_body()).await);
-        let statement = Statement::decode(&f.latest_statement()).unwrap();
+        let statement = Statement::decode_for_any_computer(&f.latest_statement()).unwrap();
         let Lookup::Found(computer) =
             federation::decode_self_member(&paired_devices("pair-A", true))
         else {
@@ -1371,7 +1359,7 @@ mod admin_tests {
             roster.release(Reply::Ok(paired_devices("pair-A", true)));
             filing.arrived_before(&mut call).await;
             tokio::time::advance(Duration::from_millis(1_999)).await;
-            let statement = Statement::decode(&f.latest_statement()).unwrap();
+            let statement = Statement::decode_for_any_computer(&f.latest_statement()).unwrap();
             if overrun {
                 assert!(poll_once(&mut call).await.is_none());
                 assert_refused(
@@ -1445,14 +1433,18 @@ mod admin_tests {
         f.answer(FILE, Reply::RouteRefusal("kind_unavailable".into()));
         assert_refused(f.call(request_body()).await, "card_unavailable/transient");
         let statement = f.latest_statement();
-        let id = Statement::decode(&statement).unwrap().request_id;
+        let id = Statement::decode_for_any_computer(&statement)
+            .unwrap()
+            .request_id;
         assert_refused(f.status(&id).await, "request_unknown/permanent");
 
         let filing = f.hold_filing();
         let mut cancelled = wait_for_signal(f.launch_cancellable()).await;
         filing.arrived_before(&mut cancelled).await;
         let statement = f.latest_statement();
-        let id = Statement::decode(&statement).unwrap().request_id;
+        let id = Statement::decode_for_any_computer(&statement)
+            .unwrap()
+            .request_id;
         assert_eq!(result(f.status(&id).await), json!({"outcome":"pending"}));
         cancelled.abort();
         assert!(matches!(wait_for_signal(cancelled).await, Err(error) if error.is_cancelled()));
@@ -1476,7 +1468,9 @@ mod admin_tests {
         let mut cancelled = wait_for_signal(f.launch_cancellable()).await;
         filing.arrived_before(&mut cancelled).await;
         let statement = f.latest_statement();
-        let id = Statement::decode(&statement).unwrap().request_id;
+        let id = Statement::decode_for_any_computer(&statement)
+            .unwrap()
+            .request_id;
         let params = seal_params(&statement);
         let (locked, wait_for_lock) = tokio::sync::oneshot::channel();
         let (release, held) = std::sync::mpsc::channel();
@@ -1524,7 +1518,7 @@ mod admin_tests {
         let filings = f.filings();
         assert_eq!(filings.len(), 4);
         for params in filings {
-            let statement = Statement::decode(
+            let statement = Statement::decode_for_any_computer(
                 params["vault_recovery_passkey"]["statement_b64url"]
                     .as_str()
                     .unwrap(),
@@ -1582,7 +1576,9 @@ pub(crate) mod tests {
             bytes.iter().map(|b| format!("{b:02x}")).collect()
         }
         let bytes = BASE64_URL_SAFE_NO_PAD.decode(statement).unwrap();
-        let request_id = &Statement::decode(statement).unwrap().request_id;
+        let request_id = &Statement::decode_for_any_computer(statement)
+            .unwrap()
+            .request_id;
         let mut wire = json!({
             "envelope_b64url": "AA", "signature_b64url": "AA", "credential_id_b64url": "AQ",
             "kem_ciphertext_b64url": BASE64_URL_SAFE_NO_PAD.encode([2; KEM_CIPHERTEXT_BYTES]),
@@ -1591,7 +1587,7 @@ pub(crate) mod tests {
         let payload = SealParams::parse(&wire).unwrap().payload;
         let bytes = serde_json::to_vec(&json!({
             "decision": "allow", "device_fingerprint": FINGERPRINT, "issued_at_ms": ISSUE,
-            "payload_sha256": hex(&payload.sha256()), "request_id": request_id,
+            "payload_sha256": hex(&payload.payload_sha256()), "request_id": request_id,
             "statement_sha256": hex(&statement_sha256(&bytes)), "v": "ck-vault-recovery-passkey-envelope/v1",
         })).unwrap();
         let signing_key = SigningKey::from_slice(&[0x72; 32]).unwrap();

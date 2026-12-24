@@ -635,8 +635,10 @@ fn manifest_policy_unavailable() -> StoreOpError {
 }
 
 fn github_app_manifest_permissions(rules: Option<&RuleSet>) -> BTreeMap<&str, &str> {
+    // A permission card can offer cancelling, repeating and starting test runs, which older
+    // stored rules don't mention. The App needs `actions: write` for them.
     let mut permissions = BTreeMap::from([
-        ("actions", "read"),
+        ("actions", "write"),
         ("contents", "read"),
         ("issues", "read"),
         ("pull_requests", "read"),

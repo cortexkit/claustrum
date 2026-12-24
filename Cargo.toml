@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client"]
+members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client", "crates/recovery-file"]
 
 [workspace.metadata.release]
 requires_core = "0.25.23"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
-store_format = 87
+store_format = 90
 
 # cortexkit-credentials — a subc-supervised module that holds credentials
 # (OAuth tokens, API keys, DSNs) encrypted at rest and serves each consumer the
@@ -30,6 +30,12 @@ store_format = 87
 #   credentials-module = the thin subc-wire binary: read surface + admin surface,
 #                        capability handles, fault isolation, audit.
 #   claustrum-client   = publishable Rust consumer for supervised modules.
+#
+# Shared with apps:
+#   recovery-file      = publishable. The recovery key and its words, the file a
+#                        passkey opens, and an app's answer to a recovery card.
+#                        credentials-core uses it too, so the format exists once.
+#                        No files, network, clock, or workspace dependencies.
 #
 # All published CortexKit crates come from crates.io, pinned by Cargo.lock.
 # Move forward deliberately with `cargo update -p <crate>`.
@@ -74,7 +80,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-aft-secret-rules = "=0.63.6"
+aft-secret-rules = "=0.74.1"
 proptest = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process"] }
 async-trait = "0.1"
@@ -101,11 +107,13 @@ async-trait = "0.1"
 # the computer's own list only for an unknown issuer, and set ALPN themselves.
 # Install the AWS-LC provider in our code. The Message Bus dependency also enables ring,
 # so rustls cannot pick automatically.
-cortexkit-tls = "0.1.0"
+cortexkit-tls = "0.1.1"
 reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls-manual-roots-no-provider",
   "json",
   "http2",
+  # A proxy in the computer's network settings can be a SOCKS5 one.
+  "socks",
 ] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

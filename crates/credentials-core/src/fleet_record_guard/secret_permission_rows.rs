@@ -9,7 +9,7 @@ use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
 use super::{fleet_permission_id, secret_release::signed_scope, secret_removal::live_own_grants};
-use crate::agent_secret::SecretScope;
+use crate::agent_secret::{refused_address_label, shown_address, SecretRule, SecretScope};
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, GrantRow};
 use cingulate_grant::{SecretDestination, SecretKind};
 
@@ -118,13 +118,13 @@ fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
         SecretScope::ApiKey {
             host, path_prefix, ..
         } => format!(
-            "use {name} on {host}{}",
-            path_prefix.as_deref().unwrap_or("")
+            "use {name} on {}",
+            shown_address(host, None, path_prefix.as_deref())
         ),
         SecretScope::ApiKeyRules { rules, .. } => {
             let targets = rules
                 .iter()
-                .map(|rule| format!("{}{}", rule.host, rule.path_prefix.as_deref().unwrap_or("")))
+                .map(SecretRule::shown)
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("use {name} on {targets}")
@@ -161,9 +161,21 @@ fn render(
     let subject_id = text(&row.subject, "id")?;
     let (subject_label, scope_label) = match text(&row.subject, "kind")? {
         "secret" => {
-            let scope = signed_scope(&destination).ok_or(rusqlite::Error::InvalidQuery)?;
-            let label =
-                secret_scope_label(subject_id, &scope).ok_or(rusqlite::Error::InvalidQuery)?;
+            let label = match signed_scope(&destination) {
+                Some(scope) => {
+                    secret_scope_label(subject_id, &scope).ok_or(rusqlite::Error::InvalidQuery)?
+                }
+                // The permission stays listed, so the person can still remove it.
+                None if api_key
+                    && SecretScope::use_names_refused_address(
+                        "agent_api_key",
+                        &destination.r#use,
+                    ) =>
+                {
+                    refused_address_label(subject_id)
+                }
+                None => return Err(rusqlite::Error::InvalidQuery),
+            };
             (subject_id, label)
         }
         // An automation's saved key: the subject names the key id, and the destination is

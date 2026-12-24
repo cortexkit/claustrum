@@ -45,6 +45,7 @@ mod plan_warnings;
 #[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 pub mod secret_phone;
+mod secret_ports;
 pub mod secret_use;
 
 // Left out of this library's own unit-test build: the module's unit tests need the
@@ -60,7 +61,6 @@ mod agent_residence;
 // list of installed readers. Its unit tests run in the daemon binary's test build.
 #[cfg(not(test))]
 pub mod secret_switch_preflight;
-#[cfg(not(test))]
 mod supervisor_catalog;
 
 /// Expose only mapped member IDs to the external Callosum test harness.

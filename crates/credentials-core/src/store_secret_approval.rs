@@ -194,9 +194,10 @@ impl EncryptedStore {
                 let kind: String = r.get(5)?;
                 let label = if let Some(raw) = r.get::<_,Option<String>>(14)? {
                     let location: Option<String> = r.get(13)?;
-                    extended_permission_scope_label(&name, &kind, location.as_deref(), &raw)?
+                    extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, false)?
                 } else if kind == "agent_api_key" {
-                    format!("use {name} on {}{}",r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?.unwrap_or_default())
+                    let (host, prefix): (String, Option<String>) = (r.get(6)?, r.get(7)?);
+                    format!("use {name} on {}", agent_secret::shown_address(&host, None, prefix.as_deref()))
                 } else {
                     format!("fill {name} on {}",r.get::<_,String>(8)?)
                 };
@@ -1157,6 +1158,10 @@ impl EncryptedStore {
         ) else {
             return Ok(false);
         };
+        // The card showed the scope as an automation may get it.
+        let Some(scope) = scope.for_unrecorded_automation() else {
+            return Ok(false);
+        };
         let flow = agent_secret::FlowIdentity {
             flow_id: flow_id.clone(),
             version,
@@ -1165,7 +1170,7 @@ impl EncryptedStore {
         };
         // Extended statements reserve both v3 tags. Forwarded requests also retain
         // the v2 reservations; local requests may still use a v2 tag as their flow id.
-        if (scope.is_extended() && agent_secret::flow_id_is_v3_statement_tag(&flow.flow_id))
+        if (!scope.is_flat() && agent_secret::flow_id_is_v3_statement_tag(&flow.flow_id))
             || (!p.asking_member.is_empty()
                 && agent_secret::flow_id_is_v2_statement_tag(&flow.flow_id))
         {
@@ -1187,7 +1192,7 @@ impl EncryptedStore {
             &p.incarnation,
             &p.name,
             &flow,
-            scope,
+            &scope,
             methods.as_deref(),
             p.expiry,
             &p.asking_member,
@@ -1411,14 +1416,32 @@ fn extended_permission_scope_label(
     kind: &str,
     location: Option<&str>,
     raw: &str,
+    flow: bool,
 ) -> rusqlite::Result<String> {
-    let scope = SecretScope::from_scope_json(kind, location, raw)
-        .map_err(|_| rusqlite_err("invalid stored secret scope"))?;
+    let scope = match SecretScope::from_scope_json(kind, location, raw) {
+        Ok(scope) => scope,
+        // The permission stays listed, so the person can still remove it.
+        Err(_) if SecretScope::address_refused(kind, None, None, location, None, Some(raw)) => {
+            return Ok(agent_secret::refused_address_label(name))
+        }
+        Err(_) => return Err(rusqlite_err("invalid stored secret scope")),
+    };
+    // A flow's permission covers only what its card showed.
+    let scope = match flow.then(|| scope.for_unrecorded_automation()).flatten() {
+        Some(narrowed) => narrowed,
+        None => scope,
+    };
     match scope {
+        SecretScope::ApiKey {
+            host, path_prefix, ..
+        } => Ok(format!(
+            "use {name} on {}",
+            agent_secret::shown_address(&host, None, path_prefix.as_deref())
+        )),
         SecretScope::ApiKeyRules { rules, .. } => {
             let targets = rules
                 .iter()
-                .map(|rule| format!("{}{}", rule.host, rule.path_prefix.as_deref().unwrap_or("")))
+                .map(agent_secret::SecretRule::shown)
                 .collect::<Vec<_>>()
                 .join(", ");
             Ok(format!("use {name} on {targets}"))
@@ -1445,9 +1468,10 @@ fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Val
             let api_key = kind == "agent_api_key";
             let label = if let Some(raw) = r.get::<_,Option<String>>(13)? {
                 let location: Option<String> = r.get(12)?;
-                extended_permission_scope_label(&name, &kind, location.as_deref(), &raw)?
+                extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, true)?
             } else if api_key {
-                format!("use {name} on {}{}", r.get::<_,String>(6)?, r.get::<_,Option<String>>(7)?.unwrap_or_default())
+                let (host, prefix): (String, Option<String>) = (r.get(6)?, r.get(7)?);
+                format!("use {name} on {}", agent_secret::shown_address(&host, None, prefix.as_deref()))
             } else {
                 format!("fill {name} on {}", r.get::<_,String>(8)?)
             };
@@ -2387,7 +2411,7 @@ console.log('2 Node Ed25519 verification checks passed');
                 store.secret_use(&local, || V2_NOW),
                 Err(agent_secret::SecretUseRefusal {
                     error: SecretError::NotFound,
-                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                    reason: Some(agent_secret::UseRefusalReason::OtherDestination)
                 })
             ));
             let mut https = v2_call();
@@ -2396,7 +2420,7 @@ console.log('2 Node Ed25519 verification checks passed');
                 store.secret_use(&https, || V2_NOW),
                 Err(agent_secret::SecretUseRefusal {
                     error: SecretError::NotFound,
-                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                    reason: Some(agent_secret::UseRefusalReason::OtherDestination)
                 })
             ));
             assert!(agent_secret::validate_flow_methods(&sudo("apt").target, None).is_err());
@@ -3162,10 +3186,12 @@ console.log('2 Node Ed25519 verification checks passed');
                 agent_secret::SecretScope::ApiKeyRules {
                     rules: vec![
                         agent_secret::SecretRule {
+                            port: None,
                             host: "x.test".into(),
                             path_prefix: Some("/repos/a".into()),
                         },
                         agent_secret::SecretRule {
+                            port: None,
                             host: "y.test".into(),
                             path_prefix: None,
                         },

@@ -176,6 +176,8 @@ struct Entry {
 pub(crate) struct PolicyTokens {
     entries: Mutex<HashMap<Arc<Key>, Entry>>,
     live_http: OnceLock<Result<Arc<dyn HttpTransport>, Refusal>>,
+    /// What GitHub last said about each App's installation, for the permission cards.
+    pub(crate) installations: crate::manifest_propose::groups::InstallationReads,
     #[cfg(test)]
     pub(crate) http: Mutex<Option<Arc<dyn HttpTransport>>>,
     #[cfg(test)]

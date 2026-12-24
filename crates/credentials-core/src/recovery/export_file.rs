@@ -2,8 +2,8 @@
 //! so it can commit the audit row before releasing the file.
 
 use super::{
-    open_secret, seal_secret, RecoveryInputInvalid, RecoveryKey, ENTROPY_BYTES, NONCE_BYTES,
-    SEALED_BYTES,
+    open_secret, seal_secret, RecoveryFileInvalid, RecoveryInputInvalid, RecoveryKey,
+    ENTROPY_BYTES, NONCE_BYTES, SEALED_BYTES,
 };
 use crate::secret::Secret;
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -40,19 +40,6 @@ const SALT_START: usize = TAG.len() + PARAMETERS.len();
 const NONCE_START: usize = SALT_START + SALT_BYTES;
 const SEALED_START: usize = NONCE_START + NONCE_BYTES;
 const FILE_BYTES: usize = SEALED_START + SEALED_BYTES;
-
-/// A preflight refusal. Neither the file contents nor the underlying I/O error
-/// are retained, and no password derivation has run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RecoveryFileInvalid;
-
-impl fmt::Display for RecoveryFileInvalid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("recovery_file_invalid")
-    }
-}
-
-impl std::error::Error for RecoveryFileInvalid {}
 
 /// Failure to seal an export in memory. This error contains no password or key material.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,7 +84,12 @@ pub(super) fn seal_export_file_with_entropy(
     bytes[TAG.len()..SALT_START].copy_from_slice(&PARAMETERS);
     bytes[SALT_START..NONCE_START].copy_from_slice(salt);
     bytes[NONCE_START..SEALED_START].copy_from_slice(nonce);
-    let sealed = seal_secret(&key, nonce, &bytes[..NONCE_START], recovery_key.expose());
+    let sealed = seal_secret(
+        key.expose(),
+        nonce,
+        &bytes[..NONCE_START],
+        recovery_key.expose(),
+    );
     bytes[SEALED_START..].copy_from_slice(&sealed);
     Ok(bytes)
 }
@@ -159,7 +151,7 @@ impl ExportFile {
             .expect("fixed nonce length");
         let sealed = self.0.last_chunk().expect("fixed sealed key length");
         let key = kdf(password, salt).map_err(|_| RecoveryInputInvalid)?;
-        let opened = open_secret(&key, nonce, &self.0[..NONCE_START], sealed)?;
+        let opened = open_secret(key.expose(), nonce, &self.0[..NONCE_START], sealed)?;
         Ok(RecoveryKey::new(*opened))
     }
 }
@@ -195,7 +187,7 @@ mod tests {
         );
         bytes[35..51].fill(5);
         bytes[51..75].fill(6);
-        let sealed = seal_secret(&Secret::new([7; 32]), &[6; 24], &bytes[..51], &[8; 32]);
+        let sealed = seal_secret(&[7; 32], &[6; 24], &bytes[..51], &[8; 32]);
         bytes[75..].copy_from_slice(&sealed);
         bytes
     }

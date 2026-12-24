@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     fleet_record_guard::{effective_revoke_pairs, is_secret_row},
-    store::{fleet_records::FleetRecordTransaction, store_agent_secrets::phone, AuditOp},
+    store::{
+        bot_grant_proposals::remember_removed_start, fleet_records::FleetRecordTransaction,
+        store_agent_secrets::phone, AuditOp,
+    },
     EncryptedStore,
 };
 
@@ -14,7 +17,7 @@ pub(super) fn apply(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
     request: &GrantRevokeRequest<'_>,
-    row_key: &str,
+    (row_key, action): (&str, Option<&str>),
     machine: Option<&str>,
     now: i64,
 ) -> LocalApplyResult {
@@ -23,7 +26,7 @@ pub(super) fn apply(
     let records = FleetRecordTransaction::for_read(tx, store);
     let fleet = records.current_fleet()?;
     let now = u64::try_from(now).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let effective = effective_revoke_pairs(&records, &fleet, row_key, now)?;
+    let effective = effective_revoke_pairs(&records, &fleet, row_key, action, now)?;
     let any_effective = !effective.is_empty();
     let candidates = effective.into_iter().filter(|grant| {
         i64::try_from(grant.accepted_at_ms)
@@ -46,7 +49,7 @@ pub(super) fn apply(
                 || !records.queue_durable_local_revoke(
                     &fleet,
                     &grant.key.id,
-                    row_key,
+                    (row_key, action),
                     secret,
                     machine,
                     now,
@@ -57,13 +60,20 @@ pub(super) fn apply(
         } else {
             // Previously accepted permissions are local authority even after a machine
             // change. Narrow the pair here without asking another computer to sign it.
-            records.narrow_durable_local_pair(&grant.key.id, row_key)?;
+            records.narrow_durable(&grant.key.id, row_key, action)?;
         }
-        tx.execute(
-            "INSERT INTO grant_revoke_narrowed_pairs (account, revoke_id, fleet_id, grant_id, row_key)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![request.account, request.revoke_id, fleet, grant.key.id, row_key],
-        )?;
+        if action.is_some() {
+            for row in grant.rows.iter().filter(|row| row.row_key == row_key) {
+                remember_removed_start(tx, row)?;
+            }
+        } else {
+            // These pairs stay narrowed as a whole, also when the grant is accepted again.
+            tx.execute(
+                "INSERT INTO grant_revoke_narrowed_pairs (account, revoke_id, fleet_id, grant_id, row_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![request.account, request.revoke_id, fleet, grant.key.id, row_key],
+            )?;
+        }
         removed = true;
     }
     let outcome = if removed {

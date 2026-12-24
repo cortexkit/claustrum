@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
-        read_words, recovery_key_id, ExportFile, PasskeyFile, RecoveryChange, RecoveryChangeActor,
-        RecoveryKey, RecoveryRowError,
+        read_words, recovery_key_id, ExportFile, PasskeyFile, PrfOutput, RecoveryChange,
+        RecoveryChangeActor, RecoveryKey, RecoveryRowError,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -46,7 +46,7 @@ pub(crate) struct ImportHooks {
 enum Source {
     Words(Secret<String>),
     Password(Secret<Vec<u8>>, Secret<String>),
-    Passkey(Secret<Vec<u8>>, Secret<[u8; IMPORT_PRF_BYTES_LIMIT]>),
+    Passkey(Secret<Vec<u8>>, PrfOutput),
 }
 
 struct ImportRequest {
@@ -74,7 +74,7 @@ fn decode_file(encoded: Secret<String>) -> Option<Secret<Vec<u8>>> {
     Some(Secret::new(std::mem::take(&mut *decoded)))
 }
 
-fn decode_prf(encoded: Secret<String>) -> Option<Secret<[u8; IMPORT_PRF_BYTES_LIMIT]>> {
+fn decode_prf(encoded: Secret<String>) -> Option<PrfOutput> {
     let encoded = encoded.expose();
     if encoded.len() != (IMPORT_PRF_BYTES_LIMIT * 4).div_ceil(3) {
         return None;
@@ -83,7 +83,7 @@ fn decode_prf(encoded: Secret<String>) -> Option<Secret<[u8; IMPORT_PRF_BYTES_LI
     if URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut_slice()) != Ok(IMPORT_PRF_BYTES_LIMIT) {
         return None;
     }
-    Some(Secret::new(std::mem::take(&mut *decoded)))
+    Some(PrfOutput::new(*decoded))
 }
 
 fn parse_params(params: Value) -> Option<ImportRequest> {
@@ -959,7 +959,7 @@ mod daemon_tests {
             key,
             b"test credential id",
             &[19; 32],
-            &Secret::new([23; 32]),
+            &PrfOutput::new([23; 32]),
         )
         .unwrap()
     }

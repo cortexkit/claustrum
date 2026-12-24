@@ -1448,6 +1448,18 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "DROP TABLE broker_action_requests;",
     },
     Migration {
+        version: super::BOT_GROUP_CARDS_SCHEMA_VERSION,
+        statements: include_str!("bot_group_cards.sql"),
+    },
+    Migration {
+        version: super::FLEET_ACTION_REMOVALS_SCHEMA_VERSION,
+        statements: include_str!("fleet_action_removals.sql"),
+    },
+    Migration {
+        version: super::FLEET_JOIN_SCHEMA_VERSION,
+        statements: include_str!("fleet_join.sql"),
+    },
+    Migration {
         version: super::APPROVER_TAP_KEY_SCHEMA_VERSION,
         statements: include_str!("approver_tap_key.sql"),
     },

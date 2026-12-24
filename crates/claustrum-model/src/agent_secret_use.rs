@@ -195,8 +195,18 @@ impl UseTarget {
         }
     }
 
+    /// The host, if it is an IP address.
+    pub fn address(&self) -> Option<&str> {
+        match self {
+            Self::ApiKey { host, .. } => {
+                Some(host.as_str()).filter(|host| host.parse::<std::net::IpAddr>().is_ok())
+            }
+            Self::SiteLogin { .. } | Self::LocalProgram(_) => None,
+        }
+    }
+
     pub fn matches(&self, scope: &SecretScope) -> bool {
-        use secret_rules::scope::{SecretScope as RuleScope, UseTarget as RuleTarget};
+        use secret_rules::scope::UseTarget as RuleTarget;
         let normalized_origin;
         let target = match self {
             Self::LocalProgram(local) => return local.matches_scope(scope),
@@ -224,7 +234,8 @@ impl UseTarget {
             }
         };
         // Stored secrets remain usable when the Public Suffix List changes.
-        RuleScope::decode_stored(scope.kind(), &scope.stored_rule_fields())
+        scope
+            .stored_rules()
             .is_ok_and(|scope| scope.matches(target))
     }
 }
@@ -245,7 +256,8 @@ fn origin_parts(origin: &str) -> Result<(&str, &str, u16), ValidationError> {
     } else {
         (authority, if scheme == "https" { 443 } else { 80 })
     };
-    super::validate_host(host)?;
+    // A login origin names a host, never an IP address.
+    super::canonical_origin(&format!("https://{host}"))?;
     Ok((scheme, host, port))
 }
 

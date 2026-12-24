@@ -11,7 +11,7 @@ use crate::{
 };
 use credentials_core::{
     audit::{AlarmReason, AuditEntry},
-    recovery::{seal_export_file, ExportFile, PasskeyFile},
+    recovery::{seal_export_file, ExportFile, PasskeyFile, PrfOutput},
     secret::Secret,
 };
 
@@ -196,7 +196,7 @@ async fn both_file_kinds_open_to_prepared_key_and_only_confirm_records_them() {
     let passkey = passkey_file(&rig, &create, &mut prompts).await;
     let opened = PasskeyFile::from_bytes(file_bytes(&passkey))
         .unwrap()
-        .open(&Secret::new(PASSKEY_PRF))
+        .open(&PrfOutput::new(PASSKEY_PRF))
         .unwrap();
     assert_eq!(recovery_key_id(&opened), id);
     assert_eq!(passkey["recovery_key_id"], id);

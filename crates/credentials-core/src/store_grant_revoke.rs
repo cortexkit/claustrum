@@ -4,7 +4,10 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::{now_ms, sha256_hex_of_bytes, sql_i64, EncryptedStore, StoreOpError};
-use crate::{fleet_record_guard::fleet_permission_id, MODULE_ID};
+use crate::{
+    fleet_record_guard::{fleet_permission_id, fleet_permission_target},
+    MODULE_ID,
+};
 use cortexkit_fleet_records::Computers;
 use intents::{Evidence, FleetRevokeFailure, FleetRevokeProof, IntentReference};
 
@@ -195,8 +198,8 @@ impl EncryptedStore {
                         self, tx, request, target, machine, now,
                     ));
                 }
-                if let Some(row_key) = request.grant_id.strip_prefix("fleet:") {
-                    return fleet::apply(self, tx, request, row_key, machine, now);
+                if let Some(target) = fleet_permission_target(request.grant_id) {
+                    return fleet::apply(self, tx, request, target, machine, now);
                 }
                 let outcome = super::store_agent_secrets::revoke_local_permission(
                     tx,

@@ -161,6 +161,14 @@ pub(crate) fn discard_for_recovery(
          DELETE FROM fleet_peer_key_versions;
          DELETE FROM fleet_desktop_key;",
     )?;
+    if super::super::read_schema_version(tx)? >= super::super::FLEET_ACTION_REMOVALS_SCHEMA_VERSION
+    {
+        // A removal that an event asked for counts for the same grant when it comes back.
+        tx.execute(
+            "DELETE FROM fleet_local_action_removals WHERE durable = 0",
+            [],
+        )?;
+    }
     super::super::sync::forget_computer_for_recovery_tx(tx)?;
     let current: Option<String> = tx
         .query_row(

@@ -11,6 +11,8 @@ mod approvals_list_replay_tests;
 mod flow_binding_tests;
 #[path = "install_revoke_tests.rs"]
 mod install_revoke_tests;
+#[path = "join_keep_tests.rs"]
+mod join_keep_tests;
 #[path = "off_target_tests.rs"]
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]

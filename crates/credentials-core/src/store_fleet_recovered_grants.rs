@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use super::super::{read_schema_version, FLEET_ACTION_REMOVALS_SCHEMA_VERSION};
 use super::{secrets::secret_permission_schema_present, FleetRecordTransaction, RecordKey};
 
 /// One settings row holding a JSON object of record id to record digest. It is absent when no
@@ -60,11 +61,16 @@ pub(super) fn remember_accepted(tx: &Transaction<'_>, now: i64) -> rusqlite::Res
     } else {
         ""
     };
+    let action_removed = if read_schema_version(tx)? >= FLEET_ACTION_REMOVALS_SCHEMA_VERSION {
+        "AND NOT EXISTS (SELECT 1 FROM fleet_local_action_removals a WHERE a.grant_id = g.grant_id)"
+    } else {
+        ""
+    };
     let mut stmt = tx.prepare(&format!(
         "SELECT grant_id, record_digest FROM fleet_accepted_grants g
          WHERE (expires_at_ms IS NULL OR expires_at_ms > ?1)
            AND NOT EXISTS (SELECT 1 FROM fleet_local_removals r WHERE r.grant_id = g.grant_id)
-           {held}"
+           {action_removed} {held}"
     ))?;
     let accepted = stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?;
     for grant in accepted {

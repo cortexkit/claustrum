@@ -127,6 +127,12 @@ Production deletions from `fleet_local_removals` are exhaustive:
 | `core/store_fleet_local_revokes.rs::prepare_local_revokes` | Drops the narrowing of an old-machine intent that has no newer same-pair rowid; the scan crosses fleets. |
 | `core/store_fleet_record_keys.rs::discard_for_recovery` | Clears all local removals in the same transaction as accepted records and queue state. Retained application/first-verification state does not belong to this cleanup. |
 
+`fleet_local_action_removals` does the same for one action of a row, which the Permissions
+page's row for starting test runs uses. `complete_local_revoke` deletes an entry when the
+signed removal of that action is delivered. `prepare_local_revokes` and
+`discard_for_recovery` delete only entries with `durable = 0`: those that no removal event
+asked for.
+
 ## Production consumption and handler fixtures
 
 In this table **pending** means the exact proposed gated refusal

@@ -25,6 +25,8 @@ crates/claustrum-model/src/agent_secret_extended_tests.rs INLINE_013 x.test
 crates/claustrum-model/src/agent_secret_extended_tests.rs INLINE_014 x.test
 crates/claustrum-model/src/agent_secret_extended_tests.rs INLINE_015 y.test
 crates/claustrum-model/src/agent_secret_extended_tests.rs INLINE_016 x.test
+crates/claustrum-model/src/agent_secret_ports_tests.rs INLINE_001 192.0.2.10
+crates/claustrum-model/src/agent_secret_ports_tests.rs INLINE_002 192.0.2.10
 crates/claustrum-model/src/agent_secret_tests.rs INLINE_001 a.test
 crates/claustrum-model/src/plan_detection.rs INLINE_001 api.openai.com
 crates/claustrum-providers/src/catalog/media_tests.rs INLINE_001 docs.speechify.ai
@@ -1443,6 +1445,7 @@ crates/credentials-core/src/store_secret_phone_tests.rs INLINE_002 z.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_003 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_004 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_005 z.test
+crates/credentials-core/src/store_secret_ports_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_002 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_003 x.test:443

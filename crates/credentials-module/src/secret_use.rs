@@ -4,7 +4,7 @@ use credentials_core::{
     agent_secret::*,
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
-    store::{EncryptedStore, FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease},
+    store::{EncryptedStore, FleetAgentUse, ForwardedUse, OpenCard, ReleaseRequest, SealedRelease},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,11 +36,11 @@ pub enum UseAnswer {
 /// stays beside the answer until the local agent `secret.use` adds it.
 struct Refused {
     answer: UseAnswer,
-    reason: Option<NotFoundReason>,
+    reason: Option<UseRefusalReason>,
 }
 
 impl Refused {
-    fn not_found(reason: NotFoundReason) -> Self {
+    fn not_found(reason: UseRefusalReason) -> Self {
         Self {
             answer: UseAnswer::Reply(SecretError::NotFound.body()),
             reason: Some(reason),
@@ -64,7 +64,7 @@ impl From<UseAnswer> for Refused {
     }
 }
 
-fn with_reason(mut body: Value, reason: Option<NotFoundReason>) -> Value {
+fn with_reason(mut body: Value, reason: Option<UseRefusalReason>) -> Value {
     if let Some(reason) = reason {
         body["error"]["reason"] = reason.as_str().into();
     }
@@ -265,7 +265,7 @@ fn local_scope(
         Ok(s) => s,
         Err(StampError::Unmapped) => {
             store.record_secret_use_refusal(SecretSender::Aft, Some(name), "unmapped");
-            return Err(Refused::not_found(NotFoundReason::NoFonso));
+            return Err(Refused::not_found(UseRefusalReason::NoFonso));
         }
         Err(StampError::Invalid) => {
             return Err(local_error(store, name, SecretError::InvalidParams).into())
@@ -273,7 +273,7 @@ fn local_scope(
     };
     let Some((scope, parent)) = asking(&stamp) else {
         store.record_secret_use_refusal(SecretSender::Aft, Some(name), "unmapped");
-        return Err(Refused::not_found(NotFoundReason::NoFonso));
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
     };
     Ok((scope, parent, stamp_agent(&stamp).map(str::to_owned)))
 }
@@ -394,13 +394,13 @@ pub(crate) fn serve_ssh_sign_attempt(
     let signed = match machine.zip(asking.as_ref()) {
         fleet if fresh_card => store.secret_ssh_sign_fresh_card(&call, fleet, clock),
         Some((machine, asking)) => store.secret_ssh_sign_on_machine(&call, machine, asking, clock),
-        None => store.secret_ssh_sign(&call, clock),
+        None => store.secret_ssh_sign(&call, clock).map_err(Into::into),
     };
     match signed {
         Ok(outcome) => UseAnswer::Reply(outcome.reply),
-        Err(error) => match error {
+        Err(refusal) => match refusal.error {
             SecretError::InvalidParams => UseAnswer::InvalidParams,
-            _ => UseAnswer::Reply(local_body(error)),
+            error => UseAnswer::Reply(with_reason(local_body(error), refusal.reason)),
         },
     }
 }
@@ -454,6 +454,72 @@ pub(crate) fn serve_ssh_sign_forwarded_attempt<E>(
         seal,
         clock,
     ))
+}
+
+// THRESHOLD: names one `secret.targets` may ask about.
+pub const MAX_SECRET_TARGET_NAMES: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetsParams {
+    names: Vec<String>,
+    stamp: Value,
+}
+
+impl TargetsParams {
+    fn parse(params: &Value) -> Option<Self> {
+        let params: Self = serde_json::from_value(params.clone()).ok()?;
+        (params.names.len() <= MAX_SECRET_TARGET_NAMES
+            && params.names.iter().all(|name| validate_name(name).is_ok()))
+        .then_some(params)
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "only the daemon forwards a call from its own route"
+)]
+pub(crate) fn well_formed_targets(params: &Value) -> bool {
+    TargetsParams::parse(params).is_some()
+}
+
+/// `secret.targets` from Code Tools on this computer. It admits the caller and the stamp
+/// as `secret.use` does, but records nothing: it releases nothing and files no card.
+pub fn serve_targets(
+    store: &EncryptedStore,
+    principal: Option<&Principal>,
+    params: &Value,
+) -> UseAnswer {
+    if !aft(principal) {
+        return UseAnswer::Reply(SecretError::NotFound.body());
+    }
+    answer_targets(store, params).unwrap_or_else(Refused::explained)
+}
+
+/// [`serve_targets`] for a paired computer that forwarded its Code Tools' call. The caller
+/// has already authenticated that computer and checked its `secret_use` member grant.
+pub fn serve_targets_forwarded(store: &EncryptedStore, params: &Value) -> UseAnswer {
+    answer_targets(store, params).unwrap_or_else(|refused| refused.answer)
+}
+
+fn answer_targets(store: &EncryptedStore, params: &Value) -> Result<UseAnswer, Refused> {
+    let params = TargetsParams::parse(params).ok_or(UseAnswer::InvalidParams)?;
+    admit_agent_stamp(store, &serde_json::json!({"stamp": params.stamp}))?;
+    let stamp = decode_stamp(params.stamp).map_err(|error| match error {
+        StampError::Unmapped => Refused::not_found(UseRefusalReason::NoFonso),
+        StampError::Invalid => UseAnswer::InvalidParams.into(),
+    })?;
+    if asking(&stamp).is_none() {
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
+    }
+    let targets = store
+        .secret_port_targets(&params.names)
+        .map_err(|error| UseAnswer::Reply(error.body()))?;
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(|(host, port)| serde_json::json!({"host": host, "port": port}))
+        .collect();
+    Ok(UseAnswer::Reply(serde_json::json!({"targets": targets})))
 }
 
 pub(crate) fn preflight_forward(
@@ -546,7 +612,7 @@ fn admit_agent_stamp(
         {
             // Refuse before observing the scope or looking up the secret, even if a
             // local grant would match the scope alone.
-            return Err(Refused::not_found(NotFoundReason::NoFonso));
+            return Err(Refused::not_found(UseRefusalReason::NoFonso));
         }
     }
     Ok(stamp)
@@ -647,8 +713,9 @@ pub fn serve(
 /// Caller admission precedes all parsing and all diagnostics, including malformed params.
 ///
 /// AFT and Cerebellum are told why a use is `not_found`: one that knows whether to correct
-/// the name, the destination or the stamp can say so to the person waiting. No other
-/// caller learns anything beyond the uniform refusal.
+/// the name, the destination or the stamp can say so to the person waiting. They are also
+/// told that the person has just declined, so that they stop waiting for an answer. No
+/// other caller learns anything beyond the uniform refusal.
 pub fn serve_on_machine(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
@@ -722,7 +789,7 @@ pub(crate) fn serve_agent_use_attempt(
             store.fleet_agent_use_by_target_fresh_card(machine, stamp, asking, call, &clock)
         }
         (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
-            Ok(true) => return UseAnswer::Reply(serde_json::json!({"status":"approval_required"})),
+            Ok(true) => return UseAnswer::Reply(OpenCard::approval_required(None)),
             Ok(false) => Ok(FleetAgentUse::ForwardedMode),
             Err(_) => Err(SecretError::StoreError.into()),
         },
@@ -747,9 +814,9 @@ pub(crate) fn serve_agent_use_attempt(
             ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
         },
         Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
-        Ok(FleetAgentUse::ApprovalRequired { .. }) => {
-            // The vault files fleet cards separately; callers still receive today's status.
-            return UseAnswer::Reply(serde_json::json!({"status": "approval_required"}));
+        // The vault files the card itself; the caller learns only which one to wait for.
+        Ok(FleetAgentUse::ApprovalRequired { card, .. }) => {
+            return UseAnswer::Reply(OpenCard::approval_required(card.as_ref()));
         }
         Err(error) => Err(error),
     };
@@ -791,6 +858,7 @@ pub fn sender_call<'a>(
     }
     match (method, module_id.as_str()) {
         ("secret.ssh_sign", "aft") => Some(SecretCall::SshSign(params)),
+        ("secret.targets", "aft") => Some(SecretCall::Targets(params)),
         ("secret.use", "aft") => Some(SecretCall::Use {
             sender: SecretSender::Aft,
             call: params,
@@ -862,13 +930,13 @@ fn parse_use(
         Ok(s) => s,
         Err(StampError::Unmapped) => {
             store.record_secret_use_refusal(sender, None, "unmapped");
-            return Err(Refused::not_found(NotFoundReason::NoFonso));
+            return Err(Refused::not_found(UseRefusalReason::NoFonso));
         }
         Err(StampError::Invalid) => return Err(invalid(ValidationError::InvalidParams)),
     };
     let Some((scope, worker_parent)) = asking(&stamp) else {
         store.record_secret_use_refusal(sender, None, "unmapped");
-        return Err(Refused::not_found(NotFoundReason::NoFonso));
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
     };
     if params.coverage == "agent_and_workers" && scope.kind != "head" {
         store.record_secret_use_refusal(sender, None, "coverage");
@@ -891,7 +959,7 @@ fn parse_use(
         }
         // Only Basic sign-in keys can be used without a name, and none of those covers
         // a site login.
-        None => Err(Refused::not_found(NotFoundReason::UnknownName)),
+        None => Err(Refused::not_found(UseRefusalReason::UnknownName)),
     }
 }
 
@@ -1050,7 +1118,7 @@ mod fleet_head_stamp_tests {
             let UseAnswer::Reply(reply) = serve(&store, Some(&aft), call, || 1000) else {
                 panic!("expected a refusal reply");
             };
-            let unknown = Some(NotFoundReason::UnknownName);
+            let unknown = Some(UseRefusalReason::UnknownName);
             assert_eq!(reply, with_reason(SecretError::NotFound.body(), unknown));
         };
         refused(&call);

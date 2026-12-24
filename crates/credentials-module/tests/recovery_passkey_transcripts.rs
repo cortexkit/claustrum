@@ -146,7 +146,7 @@ impl Inputs {
     fn new(root: &Path) -> Self {
         let key = recovery::generate_recovery_key().unwrap();
         let id = recovery::recovery_key_id(&key);
-        let prf = Secret::new([0x42; 32]);
+        let prf = recovery::PrfOutput::new([0x42; 32]);
         let passkey = root.join("passkey.ckrec");
         fs::write(
             &passkey,

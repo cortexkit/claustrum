@@ -10,7 +10,9 @@
 //! The task ends when the vault has moved. Until then it looks again after a store write
 //! (the group of computers gets its name, its records arrive, a request is answered), when
 //! the last open request or temporary permission ends, and at [`CHECK_INTERVAL`] for what
-//! other modules report. It logs what is missing once, and again only when that changes.
+//! other modules report. It logs what is missing once, and again only when that changes. It
+//! asks the other modules also while the vault itself waits for something that ends without
+//! help, so that the person can repair what they lack in the meantime.
 
 use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 
@@ -79,6 +81,7 @@ pub(crate) async fn start(
 async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {
     let mut writes = surface.subscribe_writes();
     let mut ask_others_at = Instant::now();
+    let mut ask_while_held_at = ask_others_at;
     let mut logged = None;
     loop {
         // Before the read, so a write during it or during the attempt is not missed.
@@ -105,7 +108,11 @@ async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {
             Ok(AutomaticSwitchState::Held(hold)) => {
                 // The other modules are asked at once when the vault itself becomes ready.
                 ask_others_at = now;
-                now + time_left(hold).min(CHECK_INTERVAL)
+                if hold.ends_by_itself() && now >= ask_while_held_at {
+                    log_when_changed(&mut logged, missing_while(hold, &surface, &admin).await);
+                    ask_while_held_at = Instant::now() + CHECK_INTERVAL;
+                }
+                Instant::now() + time_left(hold).min(CHECK_INTERVAL)
             }
             Err(_) => now + CHECK_INTERVAL,
         };
@@ -140,7 +147,7 @@ fn log_when_changed(logged: &mut Option<String>, refusal: Option<Refusal>) {
 fn time_left(hold: AutomaticSwitchHold) -> Duration {
     match hold {
         AutomaticSwitchHold::RequestOpen { ends_at_ms }
-        | AutomaticSwitchHold::PermissionsEnding { ends_at_ms } => {
+        | AutomaticSwitchHold::PermissionsEnding { ends_at_ms, .. } => {
             Duration::from_millis(ends_at_ms.saturating_sub(wall_ms()).max(0).unsigned_abs())
                 .max(SETTLE)
         }
@@ -203,6 +210,29 @@ pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) ->
         }
         Ok(AutomaticSwitch::AlreadySwitched) => Attempt::Moved,
         Ok(AutomaticSwitch::Held(_) | AutomaticSwitch::NotReady) | Err(_) => Attempt::Waits(None),
+    }
+}
+
+/// What will still be missing when `hold` has ended, as far as it can be known now.
+async fn missing_while(
+    hold: AutomaticSwitchHold,
+    surface: &ReadSurface,
+    admin: &AdminSurface,
+) -> Option<Refusal> {
+    let outgoing = admin.sync_outgoing();
+    match gather(surface, admin, &outgoing).await {
+        // Until the group of computers has its name and its records, this refusal says the
+        // same as the hold.
+        Err(Attempt::Waits(Some(Refusal::FleetDeliveryNotReady { computer: Some(_) })))
+            if matches!(
+                hold,
+                AutomaticSwitchHold::FleetUnnamed | AutomaticSwitchHold::NothingDelivered
+            ) =>
+        {
+            None
+        }
+        Err(Attempt::Waits(refusal)) => refusal,
+        Err(Attempt::Moved) | Ok(_) => None,
     }
 }
 

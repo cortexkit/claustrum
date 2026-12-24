@@ -74,6 +74,8 @@ pub enum GhManifestProposalError {
     StaleBase,
     NotReproducible,
     GithubUnavailable,
+    /// Removals made while this vault was off may not have arrived yet.
+    GrantRevocationsPending,
     StoreError,
 }
 

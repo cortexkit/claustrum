@@ -351,16 +351,16 @@ fn approver_tap_key_shows_in_no_inventory_and_no_other_table() {
 }
 
 #[test]
-fn approver_migration_87_keeps_the_first_key_and_a_second_run_changes_nothing() {
-    let root = TestTempDir::new("approver-migration-87");
+fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() {
+    let root = TestTempDir::new("approver-migration-90");
     let path = root.canonicalize().unwrap().join("store.db");
     let sqlite = open_sqlite(&descriptor(&path)).unwrap();
-    migrate_through_for_test(&sqlite, 86).unwrap();
+    migrate_through_for_test(&sqlite, 89).unwrap();
     let store = EncryptedStore::open(sqlite, master()).unwrap();
     let key = NewApproverKey::from_scalar_for_test(&SCALAR);
     let public_key = public_half(&key.0);
     let (key_id, envelope) = seal(&master(), Purpose::Check, MACHINE, &key.0).unwrap();
-    // As the release with schema 86 wrote them.
+    // As the release with schema 89 wrote them.
     store
         .fenced_write(|tx| {
             tx.execute(

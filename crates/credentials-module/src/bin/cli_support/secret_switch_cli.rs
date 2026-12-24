@@ -87,7 +87,7 @@ pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                 .ok()
                 .and_then(|db| automatic_state(&db))
                 .and_then(|state| {
-                    let refusal = (state == AutomaticSwitchState::Clear)
+                    let refusal = asks_the_running_vault(state)
                         .then(|| running_vault_refusal(global))
                         .flatten();
                     explain_automatic(state, refusal.as_ref())
@@ -164,12 +164,28 @@ fn running_vault_refusal(global: &GlobalArgs) -> Option<Value> {
     }
 }
 
-/// Whether the vault waits for what `refusal` names. Only the command needs the live
-/// Fonsos, and a vault that has switched since then waits for nothing.
+/// Whether something outside the vault can keep it from moving, now or when the vault itself
+/// is ready.
+fn asks_the_running_vault(state: AutomaticSwitchState) -> bool {
+    match state {
+        AutomaticSwitchState::Switched => false,
+        AutomaticSwitchState::Held(hold) => hold.ends_by_itself(),
+        AutomaticSwitchState::Clear => true,
+    }
+}
+
+/// Whether the vault waits for what `refusal` names. Only the command needs the live Fonsos
+/// and puts permissions on a card, and a vault that has switched since then waits for nothing.
 fn waits_for(refusal: &Value) -> bool {
-    refusal["code"]
-        .as_str()
-        .is_some_and(|code| !matches!(code, "agent_heads_unavailable" | "already_switched"))
+    refusal["code"].as_str().is_some_and(|code| {
+        !matches!(
+            code,
+            "agent_heads_unavailable"
+                | "already_switched"
+                | "batch_too_large"
+                | "inventory_changed"
+        )
+    })
 }
 
 fn ready(report: &Value) -> Result<(), CliError> {
@@ -490,15 +506,53 @@ fn automatic_state(db: &rusqlite::Connection) -> Option<AutomaticSwitchState> {
     AutomaticSwitchState::read(db, now).ok()
 }
 
+/// What must end first in `hold`, when `refusal` names something else that the vault will still
+/// wait for then. `None` when the hold alone explains why the vault has not moved.
+fn ends_first(hold: AutomaticSwitchHold, refusal: &Value) -> Option<String> {
+    use AutomaticSwitchHold as Hold;
+    // Until the group of computers has its name and its records, these say the same as the hold.
+    let same_as_hold = match refusal["code"].as_str() {
+        Some("fleet_delivery_not_ready") => refusal["computer"].is_string(),
+        code => code == Some("no_current_fleet"),
+    };
+    Some(match hold {
+        Hold::PermissionsEnding { count: 1, .. } => "1 temporary permission must end first".into(),
+        Hold::PermissionsEnding { count, .. } => {
+            format!("{count} temporary permissions must end first")
+        }
+        Hold::RequestOpen { .. } => "the open secret requests must be answered or end first".into(),
+        Hold::RunInProgress => "a switch that was started must finish first".into(),
+        Hold::FleetUnnamed if !same_as_hold => {
+            "Agents and Projects must name your group of computers first".into()
+        }
+        Hold::NothingDelivered if !same_as_hold => {
+            "Connected Devices must deliver your computers' records here first".into()
+        }
+        _ => return None,
+    })
+}
+
 /// `refusal` is what the running vault still waits for, when that is known.
 fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Option<String> {
     use AutomaticSwitchHold as Hold;
+    let sentence = |refusal: &Value| {
+        explain(text(&refusal["code"]), refusal)
+            .trim_end()
+            .replace('\n', " ")
+    };
+    if let (AutomaticSwitchState::Held(hold), Some(refusal)) = (state, refusal) {
+        if let Some(first) = ends_first(hold, refusal) {
+            return Some(format!(
+                "secret permissions hold on this computer only, because {first}, and then this \
+                 is still missing: {}",
+                sentence(refusal)
+            ));
+        }
+    }
     let reason = match state {
         AutomaticSwitchState::Switched => return None,
         AutomaticSwitchState::Clear => match refusal {
-            Some(refusal) => explain(text(&refusal["code"]), refusal)
-                .trim_end()
-                .replace('\n', " "),
+            Some(refusal) => sentence(refusal),
             None => "the vault moves them by itself when Approvals, Connected Devices and your \
                  paired computers are ready; ck auth secret switch dry-run shows what is missing"
                 .to_owned(),
@@ -683,7 +737,10 @@ mod tests {
                 "ck auth secret switch start",
             ),
             (
-                Hold::PermissionsEnding { ends_at_ms: 1 },
+                Hold::PermissionsEnding {
+                    count: 1,
+                    ends_at_ms: 1,
+                },
                 "temporary permission has ended",
             ),
             (Hold::RunInProgress, "ck auth secret switch start again"),
@@ -769,10 +826,78 @@ mod tests {
                 format!("secret permissions hold on this computer only: {sentence}")
             );
         }
-        for code in ["agent_heads_unavailable", "already_switched"] {
+        for code in [
+            "agent_heads_unavailable",
+            "already_switched",
+            "batch_too_large",
+            "inventory_changed",
+        ] {
             assert!(!waits_for(&serde_json::json!({"code": code})));
         }
         assert!(!waits_for(&Value::Null));
+    }
+
+    #[test]
+    fn a_vault_that_waits_for_an_end_also_names_what_is_missing_after_it() {
+        use AutomaticSwitchHold as Hold;
+        let approvals = serde_json::json!({"code": "approvals_capability_missing",
+            "capability": "consent-app-features/v1"});
+        let undelivered = serde_json::json!({"code": "fleet_delivery_not_ready",
+            "computer": "fed-computer:11"});
+        let ending = |count| Hold::PermissionsEnding {
+            count,
+            ends_at_ms: 1,
+        };
+        for (hold, first) in [
+            (ending(1), "1 temporary permission must end first"),
+            (ending(3), "3 temporary permissions must end first"),
+            (
+                Hold::RequestOpen { ends_at_ms: 1 },
+                "the open secret requests must be answered or end first",
+            ),
+            (
+                Hold::RunInProgress,
+                "a switch that was started must finish first",
+            ),
+            (
+                Hold::FleetUnnamed,
+                "Agents and Projects must name your group of computers first",
+            ),
+            (
+                Hold::NothingDelivered,
+                "Connected Devices must deliver your computers' records here first",
+            ),
+        ] {
+            let state = AutomaticSwitchState::Held(hold);
+            assert!(asks_the_running_vault(state));
+            assert_eq!(
+                explain_automatic(state, Some(&approvals)).unwrap(),
+                format!(
+                    "secret permissions hold on this computer only, because {first}, and then \
+                     this is still missing: Approvals does not declare consent-app-features/v1. \
+                     Update Approvals."
+                )
+            );
+        }
+        // What the hold itself says is not repeated.
+        for hold in [Hold::FleetUnnamed, Hold::NothingDelivered] {
+            let state = AutomaticSwitchState::Held(hold);
+            assert_eq!(
+                explain_automatic(state, Some(&undelivered)),
+                explain_automatic(state, None)
+            );
+        }
+        // These need somebody's command or setting, which their own words name.
+        for hold in [
+            Hold::PermissionsHeld { count: 1 },
+            Hold::SecretHomeUnusable,
+            Hold::BotPermissionsNotMoved,
+            Hold::SecretsSyncOff,
+        ] {
+            assert!(!asks_the_running_vault(AutomaticSwitchState::Held(hold)));
+        }
+        assert!(asks_the_running_vault(AutomaticSwitchState::Clear));
+        assert!(!asks_the_running_vault(AutomaticSwitchState::Switched));
     }
 
     #[test]

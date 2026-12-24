@@ -387,11 +387,10 @@ async fn the_vault_waits_until_every_app_shows_its_new_cards() {
 
     f.answer(APP_FEATURES, apps(&[("desktop", &[]), ("phone", &[])]));
     assert!(attempt(&f).await && moved(&f));
-    // A vault that has moved does not ask again.
+    // On a vault that has moved the task ends without asking anybody.
     let asked = f.requests(APP_FEATURES).len();
-    let _ = wait_for_signal(start(&f)).await;
-    f.answer(APP_FEATURES, apps(&[]));
-    assert!(attempt(&f).await && moved(&f));
+    let task = automatic::start(&f.rig.surface, &f.rig.admin).await;
+    wait_for_signal(task.unwrap()).await;
     assert_eq!(f.requests(APP_FEATURES).len(), asked);
 }
 
@@ -461,12 +460,69 @@ async fn what_is_missing_is_logged_once_until_it_changes() {
     );
 }
 
-/// Wait until the running task has asked about the apps more than `earlier` times and has
-/// its answers. It asks Connected Devices last; these calls go over the same connection, so
+#[tokio::test]
+async fn what_is_missing_is_logged_also_while_a_temporary_permission_lasts() {
+    let reasons = Reasons::default();
+    let _logs = tracing::subscriber::set_default(reasons.clone());
+    tracing::callsite::rebuild_interest_cache();
+    let logged = || reasons.0.lock().unwrap().clone();
+    let f = ready_vault().await;
+    approve_old_permission(&f);
+    let ends_at_ms = wall_now_ms() + 86_400_000;
+    f.rig
+        .db()
+        .execute(
+            "UPDATE secret_grants SET duration = 'session', expires_at_ms = ?1",
+            [ends_at_ms],
+        )
+        .unwrap();
+    assert!(held(
+        &f,
+        AutomaticSwitchHold::PermissionsEnding {
+            count: 1,
+            ends_at_ms
+        }
+    ));
+    tokio::time::pause();
+    let _task = wait_for_signal(start(&f)).await;
+    looked(&f, 0).await;
+    assert!(logged().is_empty(), "nothing else is missing");
+
+    f.answer(APP_FEATURES, apps(&[]));
+    for _ in 0..3 {
+        at_the_next_look(&f).await;
+    }
+    assert_eq!(logged(), ["apps_not_seen/transient"]);
+    catalog_with(&f, &[old_sender("aft")]);
+    for _ in 0..2 {
+        at_the_next_look(&f).await;
+    }
+    assert_eq!(
+        logged(),
+        [
+            "apps_not_seen/transient",
+            "sender_capability_missing/permanent: module=aft capability=secret-use-fleet/v1"
+        ]
+    );
+    assert!(!moved(&f));
+    assert_eq!(count(&f, "SELECT count(*) FROM secret_grants"), 1);
+}
+
+/// How often Connected Devices was asked for the paired computers.
+fn devices_asked(f: &Fixture) -> usize {
+    f.stand
+        .ledger()
+        .iter()
+        .filter(|event| matches!(event, Ledger::Request { method, .. } if method == DEVICES))
+        .count()
+}
+
+/// Wait until the running task has asked Connected Devices, which it asks last, more than
+/// `earlier` times and has the answer. The calls made here go over the same connection, so
 /// the task's own call is answered before them.
 async fn looked(f: &Fixture, earlier: usize) {
-    wait_until(|| f.requests(APP_FEATURES).len() > earlier).await;
-    for _ in 0..8 {
+    wait_until(|| devices_asked(f) > earlier).await;
+    for _ in 0..3 {
         wait_for_signal(crate::federation::callosum_lookup(
             f.rig.admin.home().outbound(),
             DEVICES,
@@ -477,10 +533,11 @@ async fn looked(f: &Fixture, earlier: usize) {
     }
 }
 
-/// Move the paused clock to the task's next look and let it finish.
+/// Move the paused clock to the task's next look and let it finish. A sleep ends at a whole
+/// millisecond, so the clock goes one further.
 async fn at_the_next_look(f: &Fixture) {
-    let earlier = f.requests(APP_FEATURES).len();
-    tokio::time::advance(automatic::CHECK_INTERVAL).await;
+    let earlier = devices_asked(f);
+    tokio::time::advance(automatic::CHECK_INTERVAL + std::time::Duration::from_millis(1)).await;
     looked(f, earlier).await;
 }
 

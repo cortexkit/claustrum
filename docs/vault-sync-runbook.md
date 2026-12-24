@@ -31,7 +31,8 @@ computer, or bring a restored vault back into sync. For the on-wire format, see
 or OAuth. Sudo secrets, SSH signing keys, OAuth logins, other signing and KEM
 keys, module secrets, capability handles, enrollments, grants, pending requests,
 settings, deposit receipts, and master and recovery keys don't sync. Observed
-identity and plan details stay local too. OAuth refresh and serving, `secret.use`,
+identity and plan details stay local too, except the account id of a key that is
+useless without it (Cloudflare Workers AI). OAuth refresh and serving, `secret.use`,
 forwarding, `secret.home`, grants, approvals and phone deposit rules are unchanged.
 An incoming change applies without a local approval prompt; safety levels still
 govern local `ck auth` operations.
@@ -76,7 +77,7 @@ secret values. `sync_degraded` means at least one current condition other than
 | `key_unverified` | A published key could not be verified. Update CortexKit on both computers. No list is sent or applied before verification. |
 | `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. The vault first leaves out the oldest remembered deletions that every current computer has confirmed (`old_deletions_left_out` counts that and needs no action). If the list is still too large, it isn't sent. Check which local items can safely be retired; a delete can propagate. |
 | `own_item_unreadable` | The writer can't open an owned item. It does not publish a list that silently omits the item; peers keep their last good list. Check vault health and the local backup before changing rows. |
-| `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |
+| `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. `list_rejected` can also mean that the other computer runs a newer CortexKit: update this one. A valid applied list clears the condition. |
 | `ineligible_collision` | The name matches an ineligible local row. Decide whether to retain that row; sync doesn't overwrite it. |
 | `retained_unreadable`, `handover_unavailable` | See [Remove a computer](#remove-a-computer-hand-over) for what happens if a retained list can't be read. |
 | `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault takes over the removed computer's keys, but does not send an end marker to that address. |
@@ -201,6 +202,16 @@ shares its keys as a new participant and receives the others' keys. Remove the l
 computer in Connected Devices, before or after. Until you do, a key that was changed on the
 lost computer after the backup can be missing on the new one, although another computer has
 it.
+
+## Go back to an older vault version
+
+Vaults that don't know ports and IP addresses in a secret's rules refuse a whole list that
+contains one. The others don't send them such secrets until they are updated. After a step
+back they still do, because the newer vault's features entry stays on the hub. Before
+installing an older version, delete every secret with a port or an IP address, or mark it
+with `ck auth secret this-computer-only --name <name>`. The same holds for a Cloudflare
+Workers AI key with its account id: delete it, or mark it with
+`ck auth this-computer-only --id <id>`.
 
 ## Restore a vault (abandonment)
 

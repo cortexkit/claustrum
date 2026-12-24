@@ -22,6 +22,7 @@ are easy to break. The consumer-facing wire surface is specified in
 | `ck-claustrum` | `crates/credentials-module/src/main.rs` | The daemon. Registers with the supervisor as the reserved `claustrum` management surface and serves the read surface (`read_surface.rs`), the authenticated admin surface (`admin_surface.rs`) and the health probe. Per-connection rate limits live in `limiter.rs`. |
 | `ck-auth` | `crates/credentials-module/src/bin/credentials_cli.rs` | The operator CLI, run as `ck auth <verb>`. It is the only write surface an operator uses: login, import, put, grants, handles, enrollment, audit. Helpers live in `src/bin/cli_support/`. |
 | `cortexkit-claustrum-client` | `crates/claustrum-client` | The Rust client for supervised modules. |
+| `cortexkit-recovery-file` | `crates/recovery-file` | The recovery key and its 24 words, the file a passkey opens, and the answer an app sends for a phone recovery card. No storage, network or clock. `credentials-core` uses it for its own formats, and apps outside this repository build on it. |
 | `@cortexkit/claustrum-client` | `packages/client` | The TypeScript client. Both clients live here so their decoders are tested against the producer's own serialized replies. |
 | `ck_key_verify`, `ck_key_move` | `crates/credentials-core/src/bin/` | Feature-gated operator tools for checking and moving the master key. |
 

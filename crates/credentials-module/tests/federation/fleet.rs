@@ -92,6 +92,7 @@ impl Vault {
             Some(&Principal::Reserved {
                 module_id: module.into(),
             }),
+            None,
             method,
             &params,
         )
@@ -602,6 +603,7 @@ async fn fleet_batch_item_count_accepts_256_refuses_257_and_empty_before_store_a
                         Some(&Principal::Reserved {
                             module_id: "prefrontal".into()
                         }),
+                        None,
                         method,
                         &json!({"items":vec![item.clone();count]})
                     )
@@ -654,6 +656,7 @@ async fn fleet_batch_bytes_accept_eight_mib_refuse_one_byte_more_before_store_ac
                     Some(&Principal::Reserved {
                         module_id: "prefrontal".into()
                     }),
+                    None,
                     method,
                     &json!({"items":items})
                 )
@@ -723,6 +726,7 @@ async fn fleet_batch_shared_store_failures_return_no_partial_items() {
                 Some(&Principal::Reserved {
                     module_id: "prefrontal".into()
                 }),
+                None,
                 batch,
                 &json!({"items":[malformed]})
             )
@@ -827,6 +831,7 @@ async fn fleet_batch_grammar_and_each_item_caps_refuse_whole_call_before_store_a
                         Some(&Principal::Reserved {
                             module_id: "prefrontal".into()
                         }),
+                        None,
                         method,
                         &params
                     )
@@ -893,6 +898,7 @@ async fn fleet_positional_arrays_refuse_at_request_item_and_wrap_level_before_st
                     Some(&Principal::Reserved {
                         module_id: "entorhinal".into()
                     }),
+                    None,
                     method,
                     &params
                 )

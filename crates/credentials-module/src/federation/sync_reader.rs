@@ -5,7 +5,7 @@ use credentials_core::{
     hub_counters::HubGeneration,
     signing::{key_id_for_public, sign_ed25519},
     store::{EncryptedStore, StoreOpError, SyncApplyOutcome, SyncReadContext, SyncRestoreFeedback},
-    sync_seal::{self, KeyEntry, Plaintext, PublicKey, SecretsMode},
+    sync_seal::{self, FeaturesEntry, KeyEntry, Plaintext, PublicKey, SecretsMode},
 };
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -96,6 +96,21 @@ pub(super) fn sign_key(
     )
 }
 
+/// Sign what this vault declares it can read, for the other computers' vaults.
+pub(super) fn sign_features(box_id: &str, pem: &str) -> Result<Vec<u8>, StoreOpError> {
+    sign(
+        &FeaturesEntry::own(box_id),
+        sync_seal::features_entry_signing_input,
+        pem,
+    )
+}
+
+/// Sign an arbitrary features body, for a test that plays a vault this build is not.
+#[cfg(test)]
+pub(super) fn sign_features_body(body: &serde_json::Value, pem: &str) -> Vec<u8> {
+    sign(body, sync_seal::features_entry_signing_input, pem).unwrap()
+}
+
 /// Sign an arbitrary key entry body, so a test can present an entry that this
 /// build never writes, such as one that states no secrets mode or an unknown one.
 #[cfg(test)]
@@ -133,6 +148,22 @@ impl VerifiedPeer {
             secrets_mode: key.secrets_mode,
             fleet_key,
         })
+    }
+
+    /// What the peer's features entry declares, or nothing if the entry is missing, doesn't
+    /// verify under the peer's own key or names another computer.
+    pub(super) fn capabilities(&self, entry: Option<&HubEntry>) -> Vec<String> {
+        entry
+            .filter(|entry| entry.key == format!("{}.features", self.box_id))
+            .and_then(|entry| {
+                verify::<FeaturesEntry>(
+                    entry,
+                    sync_seal::features_entry_signing_input,
+                    &self.fleet_key,
+                )
+            })
+            .and_then(|entry| entry.capabilities_of(&self.box_id))
+            .unwrap_or_default()
     }
 
     pub(super) fn seal_for(

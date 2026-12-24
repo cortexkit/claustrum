@@ -1,0 +1,132 @@
+[
+  {
+    "case": "every-form",
+    "reply": {
+      "rule_ports": true,
+      "secrets": [
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "192.0.2.10",
+          "incarnation": "00000000000000000000000000000002",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "ipv4",
+          "state": "active"
+        },
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "2001:db8::1",
+          "incarnation": "00000000000000000000000000000003",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "ipv6-and-port",
+          "path_prefix": "/v1",
+          "port": 8443,
+          "state": "active"
+        },
+        {
+          "flow_grants": [],
+          "grants": [],
+          "incarnation": "00000000000000000000000000000004",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "mixed",
+          "rules": [
+            {
+              "host": "192.0.2.10",
+              "path_prefix": ""
+            },
+            {
+              "host": "2001:db8::1",
+              "path_prefix": "/v1",
+              "port": 8443
+            },
+            {
+              "host": "api.example",
+              "path_prefix": "/v1"
+            },
+            {
+              "host": "nas.home.example",
+              "path_prefix": "",
+              "port": 80
+            },
+            {
+              "host": "nas.home.example",
+              "path_prefix": ""
+            },
+            {
+              "host": "nas.home.example",
+              "path_prefix": "",
+              "port": 8443
+            }
+          ],
+          "state": "active"
+        },
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "nas.home.example",
+          "incarnation": "00000000000000000000000000000001",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "name-and-port",
+          "port": 8443,
+          "state": "active"
+        }
+      ]
+    },
+    "request": {
+      "method": "secret.list",
+      "params": {}
+    }
+  },
+  {
+    "case": "a-port-would-be-refused-now",
+    "reply": {
+      "secrets": []
+    }
+  },
+  {
+    "case": "not-on-another-computer-yet",
+    "reply": {
+      "rule_ports": true,
+      "secrets": [
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "nas.home.example",
+          "incarnation": "00000000000000000000000000000001",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "name-and-port",
+          "port": 8443,
+          "state": "active",
+          "waiting_computers": [
+            "fed-computer:33333333333333333333333333333333"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "case": "an-address-refused-now",
+    "reply": {
+      "rule_ports": true,
+      "secrets": [
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "127.1",
+          "incarnation": "00000000000000000000000000000002",
+          "kind": "agent_api_key",
+          "location": "header:x-api-key",
+          "name": "ipv4",
+          "state": "corrupt",
+          "unusable_reason": "address_refused"
+        }
+      ]
+    }
+  }
+]

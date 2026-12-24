@@ -119,6 +119,8 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         Value::Text(r#"["machine"]"#.into()),
         Value::Null,
         Value::Null,
+        Value::Null,
+        Value::Null,
     ]);
     assert_eq!(snapshot(), expected);
     db.with_conn(|conn| {
@@ -247,9 +249,16 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "agent_moves",
                 "approver_key",
                 "approver_key_withdrawals",
+                "bot_grant_declined_groups",
                 "bot_grant_declined_repos",
+                "bot_grant_proposal_groups",
                 "bot_grant_proposal_repos",
                 "first_verified_fleet",
+                "fleet_join",
+                "fleet_join_card_records",
+                "fleet_join_cards",
+                "fleet_join_keep",
+                "fleet_local_action_removals",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",

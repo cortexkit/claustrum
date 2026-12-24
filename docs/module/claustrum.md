@@ -81,11 +81,13 @@ What you turn off stays off, also after an update. Run the same command with `on
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
 - **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
 
+**Warnings about your account.** When this computer is signed in to a CortexKit account, the vault looks about once an hour whether somebody asked to add or remove a device, link another account or delete the account. `ck status`, `ck doctor` and the computer's page in Alfonso then show it, with what to do if it wasn't you. The vault itself neither approves nor stops such a request.
+
 ## Security
 
 **What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\claustrum\` on Windows. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key is never in that folder, and the backups that CortexKit makes don't contain it. On a Linux server the encrypted key is in the folder beside it, `~/.local/share/cortexkit/claustrum-key/`. A copy of your home folder can't be opened on another computer. A copy of the whole disk can't either, if the computer has a security chip (TPM); without one, encrypt the disk.
 
-**What it can reach.** The sign-in and token addresses of the providers it supports and, for sharing, your paired computers through Connected Devices.
+**What it can reach.** The sign-in and token addresses of the providers it supports; for sharing, your paired computers through Connected Devices; and, when you are signed in to a CortexKit account, the account service.
 
 **Who gets what.** Modules and plugins get only what a grant allows, and no grant implies another. Signing and encryption keys never leave the vault; modules ask it to sign or open instead. A refusal looks the same whether a credential doesn't exist or isn't granted, so it never reveals what you store. Changes need the master key, which `ck auth` uses for you, or your approval.
 

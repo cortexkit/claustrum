@@ -2179,6 +2179,17 @@ keeps trying, and the line goes away when a renewal succeeds. The service may be
 this computer may be offline. If the service works and programs still can't use the login,
 sign in again with `--replace`; `ck auth events` shows the errors.
 
+**A request about your account** also makes `ck health` and `ck doctor` report `degraded`,
+but not `ck auth status`. They show when somebody asked to add or remove a device, link
+another account or delete the account this computer is signed in to. If it wasn't you, stop
+it in Alfonso or with the command in the line: `ck account devices list`, or
+`ck account delete --cancel` for a deletion. The vault itself neither approves nor stops
+anything. It looks about once an hour, and every 5 minutes while a request is open, so the
+warning goes away a few minutes after somebody answers the request. It also goes away when
+the account is deleted or this computer's key is no longer valid there. If the vault can't read the notices for any
+other reason, its health stays as it was. One log line under `claustrum.account` gives the
+reason.
+
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.
 

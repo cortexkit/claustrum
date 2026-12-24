@@ -179,7 +179,7 @@ struct Deadline {
 }
 
 impl Deadline {
-    /// The time that is left, or `None` from the limit on.
+    /// The time that is left, or `None` once the limit is reached.
     fn left(&self, now: Instant) -> Option<Duration> {
         self.limit
             .checked_sub(now.saturating_duration_since(self.started))

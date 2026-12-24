@@ -26,6 +26,7 @@ use tokio::time::sleep;
 use crate::{
     agent_move,
     agent_move_writes::AgentAppWrites,
+    agent_residence::Residence,
     federation::{management_surface, OutboundClient, OutboundError, RouteCall, ADMIN_OP_BUDGET},
 };
 
@@ -185,20 +186,19 @@ async fn by_residence(agents: &impl AgentsAndProjects, open: &OpenMove) -> Verdi
             }
             Answer::Reply(place) => place,
         };
-        // Usual for a short time after a start, until the shared records are read.
-        if place["stale"] == true {
-            return Verdict::AskAgain("where the Fonso lives is not confirmed yet");
-        }
-        if place["known"] != true || place["stale"] != false {
-            return Verdict::Unclear("where the Fonso lives is unknown");
-        }
-        if !place["moving"].is_null() {
-            return Verdict::Unclear("the Fonso is in another move");
-        }
-        let here = match place["status"].as_str() {
-            Some("held_here") => true,
-            Some("held_elsewhere" | "archived") => false,
-            _ => return Verdict::Unclear("no computer holds the Fonso"),
+        let here = match Residence::read(&place) {
+            Residence::HeldHere => true,
+            Residence::Elsewhere => false,
+            Residence::Unconfirmed => {
+                return Verdict::AskAgain("where the Fonso lives is not confirmed yet")
+            }
+            Residence::Unknown => return Verdict::Unclear("where the Fonso lives is unknown"),
+            Residence::Moving => return Verdict::Unclear("the Fonso is in another move"),
+            // A computer that doesn't share its Fonsos has no moves. An open move there is a
+            // contradiction, so it stays open.
+            Residence::Unshared | Residence::NoHolder => {
+                return Verdict::Unclear("no computer holds the Fonso")
+            }
         };
         if *all_here.get_or_insert(here) != here {
             return Verdict::Unclear("the Fonsos of this move live on different computers");

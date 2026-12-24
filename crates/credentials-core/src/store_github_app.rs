@@ -268,6 +268,38 @@ impl EncryptedStore {
             .ok_or(StoreOpError::NotFound)
     }
 
+    /// Whether this vault still has a record of an App, in any state. `ids` are the
+    /// credential ids the App may be saved under. A record whose App id was never learned
+    /// counts too: it can be that App.
+    pub fn github_app_held(&self, app_id: u64, ids: [&str; 2]) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE github_app_id = ?1 \
+                     OR (credential_id IN (?2, ?3) AND github_app_id IS NULL)) \
+                 OR EXISTS(SELECT 1 FROM remote_records WHERE credential_id IN (?2, ?3))",
+                params![app_id.to_string(), ids[0], ids[1]],
+                |row| row.get(0),
+            )
+        })?)
+    }
+
+    /// The Fonso recorded for a GitHub App and the App's id at GitHub.
+    pub fn github_app_recorded_fonso(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, u64)>, StoreOpError> {
+        let row = self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT github_app_agent, github_app_id FROM credentials WHERE credential_id = ?1 \
+                 AND github_app_agent IS NOT NULL AND github_app_id IS NOT NULL",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+        })?;
+        Ok(row.and_then(|(agent, app_id)| Some((agent, app_id.parse().ok()?))))
+    }
+
     /// Only a published, vault-attested App held on this computer counts.
     pub fn github_app_present(&self, app_id: u64) -> Result<bool, StoreOpError> {
         Ok(self.store.with_read(|conn| {

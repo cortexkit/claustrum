@@ -1862,6 +1862,11 @@ impl AdminSurface {
             ) => Some(machine.clone()),
             _ => None,
         };
+        let new_app_agent = match &op {
+            AdminOpBody::GitHubAppManifestPrepare { agent, .. } => Some(agent.clone()),
+            _ => None,
+        };
+        let outbound = self.home.outbound().cloned();
         let actor = actor.to_owned();
         let spawn = move |effects: Option<WideningEffects>,
                           flow_pins: Option<FlowPinCarryPlan>,
@@ -1871,6 +1876,13 @@ impl AdminSurface {
                 // the credential before this mutation commits.
                 let _guard = guard;
                 let actor = actor.as_str();
+                // The removal deletes who the App belonged to, so read that first.
+                let removed_app = match &op {
+                    AdminOpBody::Remove { id, .. } => {
+                        github_app_admin::RemovedApp::read(&store, id)
+                    }
+                    _ => None,
+                };
                 let mut result = with_approval(&binds, effects.as_ref(), |context| {
                     if let Some(incarnation) = incarnation.as_deref() {
                         credentials_core::admin_ops::apply_fenced(
@@ -1899,6 +1911,9 @@ impl AdminSurface {
                         apply_unlocked(&store, op, actor, context)
                     }
                 });
+                if let (Ok(_), Some(app)) = (&result, removed_app) {
+                    github_app_admin::clear_after_removal(outbound, app);
+                }
                 if let (Ok(value), Some((dir, fleet))) = (&mut result, recovery_status) {
                     let (fleet_id, conflict) = fleet.status();
                     if let Ok(status) =
@@ -1976,6 +1991,19 @@ impl AdminSurface {
                 "admin store task failed".into(),
             )))
         });
+        if let (Ok(value), Some(agent)) = (&mut result, new_app_agent) {
+            if value["status"] == "absent" {
+                match self
+                    .github_apps
+                    .check_new_app(self.engine.store(), self.home.outbound(), &agent)
+                    .await
+                {
+                    Ok(Some(slug)) => value["replaces"] = serde_json::json!(slug),
+                    Ok(None) => {}
+                    Err(refusal) => return AdminDispatch::Daemon(refusal),
+                }
+            }
+        }
         if let Ok(value) = &mut result {
             if is_status {
                 let (id, conflict) = self.fleet_recovery.status();

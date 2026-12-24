@@ -14,11 +14,17 @@ use serde_json::{json, Value};
 use subc_protocol::{FrameType, Principal};
 use tokio::sync::{Barrier, Notify};
 
+use super::identity::{
+    call_entorhinal_identity, clear_identity, confirm_entorhinal_identity_write,
+};
 use super::*;
 use crate::{admin_surface::AdminSurface, read_surface::ReadSurface, OP_ADMIN_OP};
 
 #[path = "github_installations_tests.rs"]
 mod installation_tests;
+
+#[path = "github_app_identity_tests.rs"]
+mod identity_tests;
 
 const SEED: u8 = 196;
 const ACCOUNT: &str = "01K00000000000000000000080";
@@ -371,7 +377,14 @@ impl HttpTransport for RecordedHttp {
                 serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
             assert_eq!(claims["iss"], "fixture-client-id");
         } else {
-            assert_eq!(url, "https://api.github.com/users/created-app%5Bbot%5D");
+            assert!(
+                [
+                    "https://api.github.com/users/created-app%5Bbot%5D",
+                    "https://api.github.com/users/managed-app%5Bbot%5D",
+                ]
+                .contains(&url),
+                "{url}"
+            );
             assert!(!headers.iter().any(|(name, _)| *name == "Authorization"));
         }
         self.requests.lock().unwrap().push(format!("GET {url}"));
@@ -822,6 +835,7 @@ async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_befo
     );
     let prepare: AdminOpBody = serde_json::from_str(PREPARE).unwrap();
     assert!(!prepare.requires_daemon());
+    let _agents = attach_agents_without_identity(&rig).await;
     let (frame, reply) = rig.call(PREPARE).await;
     assert_eq!(frame, FrameType::Response);
     assert_eq!(reply["result"]["status"], "absent");
@@ -1199,9 +1213,9 @@ fn installation_for(slug: &str) -> Step {
 }
 
 const ENTORHINAL_IDENTITY_READS: &str =
-    include_str!("../tests/fixtures/entorhinal/github-identity.json");
+    include_str!("../tests/vectors/agent-github-identity-v1.1/github-identity.json");
 const ENTORHINAL_VAULT_WRITES: &str =
-    include_str!("../tests/fixtures/entorhinal/vault-writes.json");
+    include_str!("../tests/vectors/agent-github-identity-v1.1/vault-writes.json");
 
 fn entorhinal_records(bytes: &str) -> Vec<Value> {
     serde_json::from_str(bytes).unwrap()
@@ -1244,6 +1258,16 @@ async fn github_app_entorhinal_write_replays_the_published_responses_and_errors(
         ("vault-retired", Err("gone")),
         ("vault-merged", Err("gone")),
         ("vault-set", Err("identity_unavailable")),
+        ("vault-replace", Ok(())),
+        ("vault-replace-retry", Ok(())),
+        ("vault-replace-other-app", Err("github_identity_conflict")),
+        ("vault-replace-token", Err("github_identity_conflict")),
+        ("vault-clear-other-app", Err("github_identity_conflict")),
+        ("vault-clear-token", Err("github_identity_conflict")),
+        ("vault-clear-retired", Err("gone")),
+        ("vault-clear-app", Ok(())),
+        ("vault-clear-app-retry", Ok(())),
+        ("vault-replace-unset", Err("github_identity_conflict")),
     ];
     assert_eq!(records.len(), cases.len());
     for (record, (key, expected)) in records.iter().zip(cases) {
@@ -1322,11 +1346,13 @@ async fn github_app_entorhinal_identity_updates_the_same_app_from_a_recorded_rea
         entorhinal_reply(&update["reply"]),
     );
     let agent = read["request"]["agent_id"].as_str().unwrap();
+    let (_surface, store, _db, _store_root) = crate::tests::tmp_surface_with_store(SEED);
     let identity: GithubIdentity =
         serde_json::from_value(update["request"]["github_identity"].clone()).unwrap();
     assert_eq!(
         record_entorhinal_identity(
             &vault,
+            &store,
             agent,
             314159,
             &identity,
@@ -1366,6 +1392,7 @@ fn github_app_entorhinal_unconfirmed_write_replies_are_unavailable() {
         json!({"saved": true}),
         json!({"error": {"code": "github_identity_conflict"}}),
         json!({"code": "gone"}),
+        json!({"changed": true, "generation": 1, "github_identity": null, "incarnation": "a"}),
         wrong_identity,
     ] {
         assert_eq!(
@@ -1373,6 +1400,39 @@ fn github_app_entorhinal_unconfirmed_write_replies_are_unavailable() {
             Err("identity_unavailable")
         );
     }
+    // A clear is confirmed only by an explicit null.
+    for reply in [
+        json!({"changed": true, "generation": 1, "incarnation": "a"}),
+        result,
+    ] {
+        assert_eq!(
+            confirm_entorhinal_identity_write(Ok(reply), None),
+            Err("identity_unavailable")
+        );
+    }
+}
+
+/// Agents and Projects without a GitHub identity for any Fonso.
+async fn attach_agents_without_identity(
+    rig: &Rig,
+) -> (
+    crate::tests::federation_fixture_support::SharedCallosumStandIn,
+    TestTempDir,
+) {
+    use crate::tests::federation_fixture_support::{self as support, SharedCallosumStandIn};
+    let root = support::temp_root("github-app-no-identity");
+    let peer = SharedCallosumStandIn::start(&root).await;
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(&entorhinal_records(ENTORHINAL_IDENTITY_READS)[3]["reply"]),
+    );
+    assert!(rig.admin.home().attach_outbound(OutboundClient::for_daemon(
+        peer.connection_file(),
+        "claustrum",
+        Some("fixture-nonce")
+    )));
+    (peer, root)
 }
 
 #[tokio::test]
@@ -2114,6 +2174,7 @@ async fn github_app_create_and_rotate_work_on_a_non_home_fleet_vault() {
     let mut steps = vec![reply(201, conversion("managed-app"))];
     steps.extend(put_steps(reply(200, json!({}))));
     steps.push(installation_for("managed-app"));
+    steps.push(reply(200, json!({"id": 99})));
     steps.extend(put_steps(reply(200, json!({}))));
     steps.push(reply(200, json!({})));
     let rig = Rig::new(steps, true);
@@ -2135,6 +2196,7 @@ async fn github_app_create_and_rotate_work_on_a_non_home_fleet_vault() {
             [],
         )
         .unwrap();
+    let _agents = attach_agents_without_identity(&rig).await;
     assert_eq!(
         rig.call(&move_fixture_app_op("admin.github_app_manifest_prepare"))
             .await

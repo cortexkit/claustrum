@@ -1,0 +1,379 @@
+{
+  "cases": [
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.sync_resolve",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Keep the copy of OpenAI (manage-fixture) saved on Work MacBook on 1 Jan 2024 and replace the copy saved on Home iMac."
+      },
+      "given": "Two computers saved different values; keep this computer's own version; the phone confirms.",
+      "name": "keep_own",
+      "reply": {
+        "body": {
+          "result": {
+            "status": "resolved"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.sync_resolve",
+        "params": {
+          "candidates": [
+            {
+              "item_id": "<item_id:own>",
+              "version": 1
+            },
+            {
+              "item_id": "<item_id:peer-a>",
+              "version": 1
+            }
+          ],
+          "id": "credential:apikey:openai:manage-fixture",
+          "keep": "<item_id:own>"
+        }
+      },
+      "row_after": {
+        "added_at_ms": 1704067200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:own>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 2
+            }
+          ]
+        }
+      },
+      "row_before": {
+        "added_at_ms": 1704067200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:own>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 1
+            },
+            {
+              "created_at_ms": 1700000000000,
+              "in_use": false,
+              "item_id": "<item_id:peer-a>",
+              "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "version": 1
+            }
+          ]
+        },
+        "sync_conflict": {
+          "candidates": [
+            {
+              "created_at_ms": 1700000000000,
+              "item_id": "<item_id:peer-a>",
+              "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "version": 1
+            },
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:own>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.sync_resolve",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Keep the copy of OpenAI (manage-fixture) saved on another computer on 14 Nov 2023 and replace the copy saved on Work MacBook."
+      },
+      "given": "Keep the other computer's version; the phone confirms (the reply is then lost).",
+      "name": "keep_other_computer",
+      "reply": {
+        "body": {
+          "result": {
+            "status": "resolved"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.sync_resolve",
+        "params": {
+          "candidates": [
+            {
+              "item_id": "<item_id:own>",
+              "version": 2
+            },
+            {
+              "item_id": "<item_id:peer-b>",
+              "version": 1
+            }
+          ],
+          "id": "credential:apikey:openai:manage-fixture",
+          "keep": "<item_id:peer-b>"
+        }
+      },
+      "row_after": {
+        "added_at_ms": 1704067200000,
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "custom"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:new>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 1
+            }
+          ]
+        }
+      },
+      "row_before": {
+        "added_at_ms": 1704067200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:own>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 2
+            },
+            {
+              "created_at_ms": 1700000001000,
+              "in_use": false,
+              "item_id": "<item_id:peer-b>",
+              "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "version": 1
+            }
+          ]
+        },
+        "sync_conflict": {
+          "candidates": [
+            {
+              "created_at_ms": 1700000001000,
+              "item_id": "<item_id:peer-b>",
+              "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "version": 1
+            },
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:own>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "given": "The reply to the previous request was lost; the phone sends the same request again.",
+      "name": "retry_after_lost_reply",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.sync_resolve",
+        "params": {
+          "candidates": [
+            {
+              "item_id": "<item_id:own>",
+              "version": 2
+            },
+            {
+              "item_id": "<item_id:peer-b>",
+              "version": 1
+            }
+          ],
+          "id": "credential:apikey:openai:manage-fixture",
+          "keep": "<item_id:peer-b>"
+        }
+      },
+      "row_after": {
+        "added_at_ms": 1704067200000,
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "custom"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:new>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 1
+            }
+          ]
+        }
+      },
+      "row_before": {
+        "added_at_ms": 1704067200000,
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "custom"
+        ],
+        "id": "apikey:openai:manage-fixture",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "label": "manage-fixture",
+        "name": "OpenAI",
+        "permission_labels": [],
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        },
+        "sync": {
+          "items": [
+            {
+              "created_at_ms": 1704067200000,
+              "in_use": true,
+              "item_id": "<item_id:new>",
+              "owner": "cccccccccccccccccccccccccccccccc",
+              "version": 1
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "list_request": {
+    "method": "connectors.list",
+    "params": {}
+  },
+  "v": "ck-manage-resolve-after-samples/v1"
+}

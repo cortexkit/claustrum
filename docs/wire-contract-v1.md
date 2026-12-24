@@ -4383,6 +4383,17 @@ Example request parameters and complete success response body:
 {"result":{"status":"resolved"}}
 ```
 
+After a lost `sync.resolve` reply, reread the row (in `connectors.list` or
+`secret.list`) and apply the same rule as [`manage.sync_resolve`](#phone-changes-manage):
+once the row has no `sync_conflict` member (no choice open any more), a
+`sync.items` `item_id` that isn't among the sent `candidates` item ids, or is `keep`,
+means the choice is made, while an `item_id` of one of the candidates that weren't
+chosen means somebody decided differently. Sending the same request again is
+harmless (with `candidates` sent, once they no longer match live state it is refused
+`not_found` and writes nothing, as above). The same row transitions recorded on the
+phone route are in
+[`manage-resolve-after-v1`](../crates/credentials-module/tests/fixtures/manage-resolve-after-v1/README.md).
+
 #### Changing a synced name
 
 A person replacing or removing a synced credential, deleting a synced secret,
@@ -5220,6 +5231,19 @@ synced name and refused `invalid_params` when it isn't. `items` on `logout`,
 `reactivate` or `clear_condition` is `invalid_params`. The phone sends `items`
 exactly when the `connectors.list` row it acts on carries a `sync` member, copying
 `sync.items` as `{item_id, version}`; a this-computer-only row has no `sync`.
+
+After a lost `manage.sync_resolve` reply, read `connectors.list` again (recorded
+before/after rows are in
+[`manage-resolve-after-v1`](../crates/credentials-module/tests/fixtures/manage-resolve-after-v1/README.md)).
+The choice is made once the row has no same-name choice open any more (no
+`sync_conflict` member): a `sync.items` `item_id` that isn't among the request's
+`candidates` item ids, or is `keep`, means it's made (keeping this computer's own
+item keeps its `item_id` and raises `version` by one; keeping another computer's
+item mints a new `item_id` at version 1), while one of the `candidates` item ids
+that weren't chosen (one other than `keep`) means somebody decided differently.
+Sending the same request again is harmless: once the choice is closed it answers
+`not_found` without asking the phone to confirm and without changing the row, and
+if the reviewed candidates are still open it applies that choice.
 
 `manage.set_charge_basis` takes the counterpart's `charge_basis` values:
 `subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,

@@ -11,6 +11,9 @@ use tokio::sync::mpsc;
 use super::sync_fixture::{apply_copy, apply_copy_generation, assert_no_material, KEY_ID};
 use super::*;
 
+#[path = "manage_resolve_after_samples.rs"]
+mod resolve_after;
+
 const SET: &str = "manage-phone-v1";
 /// Recorded in place of every real row incarnation, which a fresh vault draws at random.
 const INCARNATION: &str = "<incarnation>";
@@ -32,16 +35,29 @@ const ROW_OPS: [&str; 6] = [
     CLEAR_CONDITION,
 ];
 
-/// Every case recorded so far, by operation, and the drawn-at-random values to replace.
+/// Cases recorded so far, by operation or in order, and the random values that
+/// will be replaced by placeholders.
 #[derive(Default)]
 struct Recorder {
     ops: Map<String, Value>,
+    /// Cases of a set that are ordered steps rather than per-operation results.
+    cases: Vec<Value>,
     incarnations: Vec<String>,
     /// The sync item ids this vault minted for its own rows, recorded as [`ITEM_ID`].
     item_ids: Vec<String>,
 }
 
 impl Recorder {
+    /// Append one ordered case under `name`.
+    fn case(&mut self, name: &str, mut case: Value) {
+        assert!(
+            self.cases.iter().all(|recorded| recorded["name"] != name),
+            "{name} recorded twice"
+        );
+        case["name"] = json!(name);
+        self.cases.push(case);
+    }
+
     /// File `case` under `op`'s `success` or `refusals` map as `name`.
     fn put(&mut self, op: &str, section: &str, name: &str, case: Value) {
         let entry = self
@@ -971,9 +987,14 @@ fn assert_items_follow_the_listing(corpus: &Value) {
 /// Compare `files` with the sample directory, or write them when
 /// `CK_EMIT_SECRET_VECTORS=1`, and the same for their `SHA256SUMS`.
 fn pin(files: &[(&str, &[u8])]) {
+    pin_set(SET, files);
+}
+
+/// [`pin`] for another sample set directory under `tests/fixtures`.
+fn pin_set(set: &str, files: &[(&str, &[u8])]) {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
-        .join(SET);
+        .join(set);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     let mut sums = String::new();
     for (filename, bytes) in files {

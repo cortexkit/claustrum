@@ -222,6 +222,11 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
+    /// Whether the credential carries the mark. False when there is no such row.
+    pub fn is_this_computer_only(&self, id: &str) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(|conn| marked(conn, id))?)
+    }
+
     /// Check the setter's target before asking the person. Returns whether the row
     /// already carries the mark, in which case setting it again changes nothing.
     pub fn check_this_computer_only_target(

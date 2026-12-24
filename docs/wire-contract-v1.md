@@ -3051,7 +3051,10 @@ migration cannot read a store that holds a `seal` grant's operation name.
 A rotating OAuth login stays on one **home** vault A. Vault B keeps a remote record and
 fetches only an access token; it never stores the token in its database or receives an
 OAuth struct or refresh token. Static credentials instead use an explicitly accepted sealed
-transfer. There is no automatic static-credential synchronization or remote-record chaining.
+transfer, or travel through [vault item sync](#vault-item-sync-v1) between a person's own
+paired computers. A transferred key that is not marked "this computer only" on the receiving
+vault takes part in that sync there like any other key. A remote record's home always holds the login
+itself, never another remote record.
 
 ### Callosum vault-sharing switches and member grants
 
@@ -3752,7 +3755,7 @@ Error, as described in § 2.
 | `callosum_unavailable` | transient | Required admin/transfer pairing or key lookup failed. |
 | `federation_requires_daemon` | permanent | Outbound admin op attempted through the synchronous offline path; no write. |
 | `transfer_body_invalid` | permanent | Ineligible or invalid transfer body. |
-| `transfer_ineligible` | permanent | Send refused an ineligible kind/OAuth payload/adapter or a gateway credential; optional `reason` describes the eligibility failure (`gateway` for a gateway). |
+| `transfer_ineligible` | permanent | Send refused an ineligible kind/OAuth payload/adapter, a gateway credential, or a key marked "this computer only"; optional `reason` describes the eligibility failure (`gateway` for a gateway, `this_computer_only` for a marked key, also on resume). |
 | `transfer_gone` | permanent | Resume names an outgoing row no longer stored. |
 | `transfer_abandoned` | permanent | Resume names an envelope abandoned when its sender key was replaced; send afresh. |
 | `credential_exists` | permanent | Accept would replace an existing local id without `--replace`. |

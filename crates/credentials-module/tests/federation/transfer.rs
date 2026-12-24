@@ -1050,6 +1050,53 @@ async fn an_envelope_replayed_to_a_third_vault_does_not_open() {
 // Eligibility and receive-side validation
 // ---------------------------------------------------------------------------------
 
+/// A key marked "this computer only" would be shared by the receiving vault with every
+/// other computer, so neither a new send nor a resumed one delivers it.
+#[tokio::test]
+async fn a_key_kept_on_this_computer_only_is_not_transferred() {
+    let rig = Rig::new("transfer-this-computer-only").await;
+    let id = "opaque:kept-here";
+    let store = rig.a.store();
+    store
+        .create(
+            id,
+            &VaultRecord::new_static(CredentialKind::Opaque, "fixture", b"own".to_vec(), None),
+        )
+        .unwrap();
+    let mark = |on: bool| {
+        credentials_core::admin_ops::apply(
+            store,
+            credentials_core::admin_ops::AdminOpBody::SetThisComputerOnly {
+                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1,
+                credential_id: id.into(),
+                this_computer_only: on,
+                incarnation: None,
+                items: None,
+            },
+            "fixture",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
+    };
+    mark(true);
+    let refused = rig.a.transfers.send(id, &rig.b.member).await.unwrap_err();
+    assert_eq!(
+        refused.body(),
+        json!({"code":"transfer_ineligible","class":"permanent","reason":"this_computer_only"})
+    );
+    assert!(store.list_outgoing_transfers().unwrap().is_empty());
+    assert!(rig.deliveries().is_empty());
+
+    // Marked after the transfer was sealed but before anyone accepted it.
+    mark(false);
+    let sent = rig.a.transfers.send(id, &rig.b.member).await.unwrap();
+    let delivered = rig.deliveries().len();
+    mark(true);
+    let refused = rig.a.transfers.resume(&sent.transfer_id).await.unwrap_err();
+    assert_eq!(refused.reason, Some("this_computer_only"));
+    assert_eq!(rig.deliveries().len(), delivered);
+}
+
 /// `send` refuses every ineligible record before anything is looked up or committed.
 #[tokio::test]
 async fn send_refuses_logins_and_vault_held_keys() {

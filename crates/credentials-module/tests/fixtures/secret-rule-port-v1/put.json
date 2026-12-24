@@ -1,0 +1,138 @@
+[
+  {
+    "case": "name-and-port",
+    "op_body": {
+      "host": null,
+      "kind": "agent_api_key",
+      "location": "header:x-api-key",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGV4YW1wbGUtc2VydmljZS1rZXktMDAwMQ",
+      "name": "name-and-port",
+      "op": "admin.secret_put",
+      "origin": null,
+      "path_prefix": null,
+      "rules": [
+        {
+          "host": "nas.home.example",
+          "port": 8443
+        }
+      ],
+      "v": 2
+    },
+    "reply": {
+      "incarnation": "00000000000000000000000000000001",
+      "status": "stored"
+    }
+  },
+  {
+    "case": "ipv4",
+    "op_body": {
+      "host": "192.0.2.10",
+      "kind": "agent_api_key",
+      "location": "header:x-api-key",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGV4YW1wbGUtc2VydmljZS1rZXktMDAwMQ",
+      "name": "ipv4",
+      "op": "admin.secret_put",
+      "origin": null,
+      "path_prefix": null,
+      "v": 2
+    },
+    "reply": {
+      "incarnation": "00000000000000000000000000000002",
+      "status": "stored"
+    }
+  },
+  {
+    "case": "ipv6-and-port",
+    "op_body": {
+      "host": null,
+      "kind": "agent_api_key",
+      "location": "header:x-api-key",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGV4YW1wbGUtc2VydmljZS1rZXktMDAwMQ",
+      "name": "ipv6-and-port",
+      "op": "admin.secret_put",
+      "origin": null,
+      "path_prefix": null,
+      "rules": [
+        {
+          "host": "2001:db8::1",
+          "path_prefix": "/v1",
+          "port": 8443
+        }
+      ],
+      "v": 2
+    },
+    "reply": {
+      "incarnation": "00000000000000000000000000000003",
+      "status": "stored"
+    }
+  },
+  {
+    "case": "mixed",
+    "op_body": {
+      "host": null,
+      "kind": "agent_api_key",
+      "location": "header:x-api-key",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGV4YW1wbGUtc2VydmljZS1rZXktMDAwMQ",
+      "name": "mixed",
+      "op": "admin.secret_put",
+      "origin": null,
+      "path_prefix": null,
+      "rules": [
+        {
+          "host": "nas.home.example",
+          "port": 8443
+        },
+        {
+          "host": "nas.home.example"
+        },
+        {
+          "host": "2001:db8::1",
+          "path_prefix": "/v1",
+          "port": 8443
+        },
+        {
+          "host": "nas.home.example",
+          "port": 80
+        },
+        {
+          "host": "api.example",
+          "path_prefix": "/v1"
+        },
+        {
+          "host": "192.0.2.10"
+        }
+      ],
+      "v": 2
+    },
+    "reply": {
+      "incarnation": "00000000000000000000000000000004",
+      "status": "stored"
+    }
+  },
+  {
+    "case": "old-approvals",
+    "op_body": {
+      "host": null,
+      "kind": "agent_api_key",
+      "location": "header:x-api-key",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEYAAAAAAAAAGV4YW1wbGUtc2VydmljZS1rZXktMDAwMQ",
+      "name": "old-approvals",
+      "op": "admin.secret_put",
+      "origin": null,
+      "path_prefix": null,
+      "rules": [
+        {
+          "host": "nas.home.example",
+          "port": 8443
+        }
+      ],
+      "v": 2
+    },
+    "reply": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_port_unsupported"
+      }
+    }
+  }
+]

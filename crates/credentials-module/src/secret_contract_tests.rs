@@ -1799,6 +1799,7 @@ secret_error_golden! {
     NameExists => "name_exists", "permanent", "result error";
     SecretSetupIncomplete => "secret_setup_incomplete", "permanent", "result error";
     SecretMultiHostDisabled => "secret_multi_host_disabled", "permanent", "result error";
+    SecretPortUnsupported => "secret_port_unsupported", "permanent", "result error";
     SecretBasicAuthDisabled => "secret_basic_auth_disabled", "permanent", "result error";
     SecretLocalProgramsDisabled => "secret_local_programs_disabled", "permanent", "result error or refused `secret.approve` item";
     ApprovalInvalid => "approval_invalid", "permanent", "result error, or the `code` of a refused `results` item";
@@ -2167,6 +2168,13 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                     check_refusal(SecretCell::InvalidParams, &answer, "secret.use grammar");
                 } else {
                     check_refusal(expected[1], &answer, "secret.use");
+                }
+                // secret.targets: only `reserved:aft` reaches the grammar.
+                let answer = call("secret.targets", json!({})).await;
+                if principal_name == "aft" {
+                    check_refusal(SecretCell::InvalidParams, &answer, "secret.targets grammar");
+                } else {
+                    check_refusal(SecretCell::NotFound, &answer, "secret.targets");
                 }
                 // permissions.list and permissions.revoke.
                 for (method, params, served) in [

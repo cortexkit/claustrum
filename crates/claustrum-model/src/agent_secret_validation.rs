@@ -470,9 +470,12 @@ impl<'a> UseColumns<'a> {
 }
 
 /// The stored rules with every host replaced by a plain name, keeping wildcards and the
-/// order of the hosts.
+/// order of the hosts. Text that isn't in the stored form is damaged, whatever its hosts.
 fn with_other_hosts(raw: &str) -> Option<String> {
     let mut rules: Vec<Value> = serde_json::from_str(raw).ok()?;
+    if serde_json::to_string(&rules).ok()? != raw {
+        return None;
+    }
     let hosts = rules
         .iter()
         .map(|rule| rule["host"].as_str().map(str::to_owned))

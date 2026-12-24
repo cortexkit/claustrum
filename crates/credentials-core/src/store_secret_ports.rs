@@ -16,7 +16,11 @@ impl EncryptedStore {
 
     /// Whether a rule in this scope would reach an approval card that can't show it.
     pub(crate) fn port_rule_unsupported(&self, scope: &SecretScope) -> bool {
-        scope.names_port_or_address() && !self.approvals_show_ports.load(Ordering::SeqCst)
+        scope.names_port_or_address() && !self.approvals_shows_ports()
+    }
+
+    pub(super) fn approvals_shows_ports(&self) -> bool {
+        self.approvals_show_ports.load(Ordering::SeqCst)
     }
 
     /// The `(host, port)` targets, other than port 443, of the named API keys. A name

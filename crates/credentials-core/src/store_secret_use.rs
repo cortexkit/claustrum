@@ -416,6 +416,9 @@ impl EncryptedStore {
                 last_use: None,
             })));
         }
+        if self.port_rule_unsupported(&record.scope) {
+            return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
+        }
         pending(
             tx,
             call,
@@ -1260,6 +1263,9 @@ impl EncryptedStore {
         }
         phone::sweep(tx, &self.audit_key, now)?;
         let GrantChoice::Available(grant) = grant else {
+            if self.port_rule_unsupported(&record.scope) {
+                return Ok(Forwarded::Answer(Err(SecretError::SecretPortUnsupported)));
+            }
             return Ok(Forwarded::Answer(
                 pending(
                     tx,
@@ -1358,6 +1364,30 @@ impl EncryptedStore {
             }));
         }
         self.check_secret_target(conn, &call.name, call.sender, &call.target)
+    }
+
+    /// [`Self::check_secret_target`] for an automation on a vault that records no destination
+    /// with its approval. The record's scope is what the approval card shows.
+    pub(super) fn check_automation_target(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+        target: &agent_secret::UseTarget,
+    ) -> rusqlite::Result<Result<Record, Refusal>> {
+        let mut record = match self.check_secret_target(conn, name, SecretSender::Basal, target)? {
+            Ok(record) => record,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        match record.scope.for_unrecorded_automation() {
+            Some(scope) if target.matches(&scope) => {
+                record.scope = scope;
+                Ok(Ok(record))
+            }
+            _ => Ok(Err(Refusal {
+                detail: "target",
+                addressed: true,
+            })),
+        }
     }
 
     fn check_secret_target(

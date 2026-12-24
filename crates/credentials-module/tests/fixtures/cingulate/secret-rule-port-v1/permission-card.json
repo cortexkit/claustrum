@@ -1,0 +1,1769 @@
+{
+  "local-desktop": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1",
+          "grantSignature": {
+            "signature_b64url": "MEUCIQCOgJbc6BoROwFOizOjbCymH4LzmMjEAqkZQGMu9uJQPQIgQvwPp_V7gbN7ph6kg1QsBSVvs_SoTeKhQZxqU6kdQjg",
+            "signer": "77e8e22a3b5b0bd98c423dc4660dd188457c7003434e186ab7056ebdc0cc1b9b"
+          }
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "approve",
+              "answeredSurface": "operator_app",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "approve",
+            "answered_surface": "operator_app",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "grant_container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiMjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiODIzYzAxMWNjN2UxNjY4OWUyY2M0MTM2Yzg3MGUwYzljMTYwY2FkYTExNTU2MmUyNjA0Nzc2ZGRhYWRmZjZiMCJ9LCJzaWduZXIiOnsia2V5IjoiZGV2aWNlIiwiZmluZ2VycHJpbnQiOiI3N2U4ZTIyYTNiNWIwYmQ5OGM0MjNkYzQ2NjBkZDE4ODQ1N2M3MDAzNDM0ZTE4NmFiNzA1NmViZGMwY2MxYjliIn0sInNpZ25hdHVyZSI6Ik1FVUNJUUNPZ0piYzZCb1JPd0ZPaXpPamJDeW1INEx6bU1qRUFxa1pRR011OXVKUVBRSWdRdndQcF9WN2diTjdwaDZrZzFRc0JTVnZzX1NvVGVLaFFaeHFVNmtkUWpnIiwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlMQ0l5TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSmRMQ0prWldOcGMybHZiaUk2SW5WelpTSXNJbVY0Y0dseVpYTmZZWFJmYlhNaU9tNTFiR3dzSW1keVlXNTBYMmxrSWpvaU16WXpOak0yTXpZek5qTTJNell6TmpNMk16WXpOak0yTXpZek5qTTJNellpTENKcGMzTjFaWElpT2lKamJHRjFjM1J5ZFcwaUxDSnJhVzVrSWpvaVozSmhiblF0Y0dGNWJHOWhaQzkyTWlJc0luSmxjR3hoWTJWeklqcGJYU3dpY205M2N5STZXM3NpWVdOMGFXOXVjeUk2VzNzaVpHVm1hVzVwZEdsdmJsOWthV2RsYzNRaU9pSTJPRGd6TURJMk9XWXpaR0psWVdVd1ptSTVOV000T1dFek5USXlZamN3TTJFNVpHUmxOR05tWkRZM00yTTVPV1JpTmpZM09UVTBaak5sTkdZNFltSmxJaXdpWldabVpXTjBJam9pYzJWdVpDSXNJbWxrSWpvaWRYTmxJaXdpYkdGaVpXd2lPaUpWYzJVZ2RHaHBjeUJ6WldOeVpYUWlmVjBzSW1odmJHUmxjaUk2ZXlKaFoyVnVkRjlwWkNJNkltRm5aVzUwTFVFaUxDSnJhVzVrSWpvaVlXZGxiblFpTENKM2IzSnJaWEp6SWpwbVlXeHpaWDBzSW5OMVltcGxZM1FpT25zaVpHVnpkR2x1WVhScGIyNGlPbnNpYTJsdVpDSTZJbUZuWlc1MFgyRndhVjlyWlhraUxDSjFjMlVpT25zaWJHOWpZWFJwYjI0aU9pSm9aV0ZrWlhJNmVDMWhjR2t0YTJWNUlpd2ljblZzWlhNaU9sdDdJbWh2YzNRaU9pSXhPVEl1TUM0eUxqRXdJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSWlmU3g3SW1odmMzUWlPaUl5TURBeE9tUmlPRG82TVNJc0luQmhkR2hmY0hKbFptbDRJam9pTDNZeElpd2ljRzl5ZENJNk9EUTBNMzBzZXlKb2IzTjBJam9pWVhCcExtVjRZVzF3YkdVdVkyOXRJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSXZkakVpZlN4N0ltaHZjM1FpT2lKdVlYTXVhRzl0WlM1bGVHRnRjR3hsSWl3aWNHRjBhRjl3Y21WbWFYZ2lPaUlpTENKd2IzSjBJam80TkRRemZWMTlmU3dpYVdRaU9pSm9iMjFsTFhObGNuWmxjaTFyWlhraUxDSnJhVzVrSWpvaWMyVmpjbVYwSW4xOVhYMCJ9",
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "decline",
+              "answeredSurface": "operator_app",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "decline",
+            "answered_surface": "operator_app",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-secrets"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1800000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1800000600000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "card": {
+              "computers": [
+                {
+                  "clash": false,
+                  "machine_id": "10000000000000000000000000000000",
+                  "name": "Study computer",
+                  "name_source": "paired",
+                  "short_id": "10000000"
+                },
+                {
+                  "clash": false,
+                  "machine_id": "20000000000000000000000000000000",
+                  "name": "Travel computer",
+                  "name_source": "paired",
+                  "short_id": "20000000"
+                }
+              ],
+              "decision": "use",
+              "expert": {
+                "grant_id": "36363636363636363636363636363636",
+                "issuer": "claustrum",
+                "rows": [
+                  {
+                    "actions": [
+                      {
+                        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                        "id": "use"
+                      }
+                    ],
+                    "row_key": "agent:agent-A|secret:home-server-key|*"
+                  }
+                ]
+              },
+              "expires_at_ms": null,
+              "replaces": [],
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "id": "agent-A",
+                    "name": "agent-A",
+                    "name_source": "unknown",
+                    "workers": false
+                  },
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "agent:agent-A|secret:home-server-key|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "location": "header:x-api-key",
+                        "rules": [
+                          {
+                            "host": "192.0.2.10",
+                            "path_prefix": ""
+                          },
+                          {
+                            "host": "2001:db8::1",
+                            "path_prefix": "/v1",
+                            "port": 8443
+                          },
+                          {
+                            "host": "api.example.com",
+                            "path_prefix": "/v1"
+                          },
+                          {
+                            "host": "nas.home.example",
+                            "path_prefix": "",
+                            "port": 8443
+                          }
+                        ]
+                      }
+                    },
+                    "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                    "id": "home-server-key",
+                    "name": "Secret home-server-key",
+                    "name_source": "payload"
+                  }
+                }
+              ],
+              "title": "Allow this access?"
+            },
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+          },
+          "kind": "grant",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Allow this access?",
+          "urgency": "normal"
+        }
+      }
+    },
+    "signer_public_key_sec1_b64url": "BDrasV1mJWvxXNcWA1s_BBRE5RL-0d1k1Lp1WX0g42bxVG0skKg-uroBWVCZ5fP_u9M4THSU3mdZ_dXmXvrpzGc"
+  },
+  "paired-desktop": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1",
+          "grantSignature": {
+            "signature_b64url": "MEUCIQCUNNpie5-a7gOk_YFehHm7m9m7yIdOGdhZntPm_HBWRAIgV5CSMI-qB7Do90nc79nrXZmIXILD1QcUm8l0bR4h-1M",
+            "signer": "d8c6b0c7044fabbbfe6c30529fdea262f35a66bb454cd3235353f1dd3b5a4931"
+          }
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "approve",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "approve",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "grant_container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiMjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiODIzYzAxMWNjN2UxNjY4OWUyY2M0MTM2Yzg3MGUwYzljMTYwY2FkYTExNTU2MmUyNjA0Nzc2ZGRhYWRmZjZiMCJ9LCJzaWduZXIiOnsia2V5IjoiZGV2aWNlIiwiZmluZ2VycHJpbnQiOiJkOGM2YjBjNzA0NGZhYmJiZmU2YzMwNTI5ZmRlYTI2MmYzNWE2NmJiNDU0Y2QzMjM1MzUzZjFkZDNiNWE0OTMxIn0sInNpZ25hdHVyZSI6Ik1FVUNJUUNVTk5waWU1LWE3Z09rX1lGZWhIbTdtOW03eUlkT0dkaFpudFBtX0hCV1JBSWdWNUNTTUktcUI3RG85MG5jNzluclhabUlYSUxEMVFjVW04bDBiUjRoLTFNIiwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlMQ0l5TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSmRMQ0prWldOcGMybHZiaUk2SW5WelpTSXNJbVY0Y0dseVpYTmZZWFJmYlhNaU9tNTFiR3dzSW1keVlXNTBYMmxrSWpvaU16WXpOak0yTXpZek5qTTJNell6TmpNMk16WXpOak0yTXpZek5qTTJNellpTENKcGMzTjFaWElpT2lKamJHRjFjM1J5ZFcwaUxDSnJhVzVrSWpvaVozSmhiblF0Y0dGNWJHOWhaQzkyTWlJc0luSmxjR3hoWTJWeklqcGJYU3dpY205M2N5STZXM3NpWVdOMGFXOXVjeUk2VzNzaVpHVm1hVzVwZEdsdmJsOWthV2RsYzNRaU9pSTJPRGd6TURJMk9XWXpaR0psWVdVd1ptSTVOV000T1dFek5USXlZamN3TTJFNVpHUmxOR05tWkRZM00yTTVPV1JpTmpZM09UVTBaak5sTkdZNFltSmxJaXdpWldabVpXTjBJam9pYzJWdVpDSXNJbWxrSWpvaWRYTmxJaXdpYkdGaVpXd2lPaUpWYzJVZ2RHaHBjeUJ6WldOeVpYUWlmVjBzSW1odmJHUmxjaUk2ZXlKaFoyVnVkRjlwWkNJNkltRm5aVzUwTFVFaUxDSnJhVzVrSWpvaVlXZGxiblFpTENKM2IzSnJaWEp6SWpwbVlXeHpaWDBzSW5OMVltcGxZM1FpT25zaVpHVnpkR2x1WVhScGIyNGlPbnNpYTJsdVpDSTZJbUZuWlc1MFgyRndhVjlyWlhraUxDSjFjMlVpT25zaWJHOWpZWFJwYjI0aU9pSm9aV0ZrWlhJNmVDMWhjR2t0YTJWNUlpd2ljblZzWlhNaU9sdDdJbWh2YzNRaU9pSXhPVEl1TUM0eUxqRXdJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSWlmU3g3SW1odmMzUWlPaUl5TURBeE9tUmlPRG82TVNJc0luQmhkR2hmY0hKbFptbDRJam9pTDNZeElpd2ljRzl5ZENJNk9EUTBNMzBzZXlKb2IzTjBJam9pWVhCcExtVjRZVzF3YkdVdVkyOXRJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSXZkakVpZlN4N0ltaHZjM1FpT2lKdVlYTXVhRzl0WlM1bGVHRnRjR3hsSWl3aWNHRjBhRjl3Y21WbWFYZ2lPaUlpTENKd2IzSjBJam80TkRRemZWMTlmU3dpYVdRaU9pSm9iMjFsTFhObGNuWmxjaTFyWlhraUxDSnJhVzVrSWpvaWMyVmpjbVYwSW4xOVhYMCJ9",
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "decline",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "decline",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-secrets"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1800000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1800000600000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "card": {
+              "computers": [
+                {
+                  "clash": false,
+                  "machine_id": "10000000000000000000000000000000",
+                  "name": "Study computer",
+                  "name_source": "paired",
+                  "short_id": "10000000"
+                },
+                {
+                  "clash": false,
+                  "machine_id": "20000000000000000000000000000000",
+                  "name": "Travel computer",
+                  "name_source": "paired",
+                  "short_id": "20000000"
+                }
+              ],
+              "decision": "use",
+              "expert": {
+                "grant_id": "36363636363636363636363636363636",
+                "issuer": "claustrum",
+                "rows": [
+                  {
+                    "actions": [
+                      {
+                        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                        "id": "use"
+                      }
+                    ],
+                    "row_key": "agent:agent-A|secret:home-server-key|*"
+                  }
+                ]
+              },
+              "expires_at_ms": null,
+              "replaces": [],
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "id": "agent-A",
+                    "name": "agent-A",
+                    "name_source": "unknown",
+                    "workers": false
+                  },
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "agent:agent-A|secret:home-server-key|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "location": "header:x-api-key",
+                        "rules": [
+                          {
+                            "host": "192.0.2.10",
+                            "path_prefix": ""
+                          },
+                          {
+                            "host": "2001:db8::1",
+                            "path_prefix": "/v1",
+                            "port": 8443
+                          },
+                          {
+                            "host": "api.example.com",
+                            "path_prefix": "/v1"
+                          },
+                          {
+                            "host": "nas.home.example",
+                            "path_prefix": "",
+                            "port": 8443
+                          }
+                        ]
+                      }
+                    },
+                    "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                    "id": "home-server-key",
+                    "name": "Secret home-server-key",
+                    "name_source": "payload"
+                  }
+                }
+              ],
+              "title": "Allow this access?"
+            },
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+          },
+          "kind": "grant",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Allow this access?",
+          "urgency": "normal"
+        }
+      }
+    },
+    "signer_public_key_sec1_b64url": "BHE1-k_ZOgnc6Yu_aBtL_PUOfA1jVOYq-wv_KjQpYXhl7UwfAt25Aj7lalV-UV1qncZsEfIglg3llDNN9Yh3ZyQ"
+  },
+  "paired-phone": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1",
+          "grantSignature": {
+            "signature_b64url": "MEUCIQCAJQcvOcsZiLysMsEBHqooMAvl9KpT40K_HKKiZS9D3wIgWDfftdUeiSJIeIzE-ZUhDY6iyQz0Gt-yoAfmwyDgMc0",
+            "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+          }
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "approve",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "approve",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "grant_container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiMjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiODIzYzAxMWNjN2UxNjY4OWUyY2M0MTM2Yzg3MGUwYzljMTYwY2FkYTExNTU2MmUyNjA0Nzc2ZGRhYWRmZjZiMCJ9LCJzaWduZXIiOnsia2V5IjoiZGV2aWNlIiwiZmluZ2VycHJpbnQiOiJjOGYxOTNlNjc4ZTc2MmY5YzRiMjhmYzllMTFhNmU0M2Q1Y2Q3OTJkMmUxZTM3NmU1NmI4MGE3NmYyMjc0NGFjIn0sInNpZ25hdHVyZSI6Ik1FVUNJUUNBSlFjdk9jc1ppTHlzTXNFQkhxb29NQXZsOUtwVDQwS19IS0tpWlM5RDN3SWdXRGZmdGRVZWlTSkllSXpFLVpVaERZNml5UXowR3QteW9BZm13eURnTWMwIiwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlMQ0l5TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSmRMQ0prWldOcGMybHZiaUk2SW5WelpTSXNJbVY0Y0dseVpYTmZZWFJmYlhNaU9tNTFiR3dzSW1keVlXNTBYMmxrSWpvaU16WXpOak0yTXpZek5qTTJNell6TmpNMk16WXpOak0yTXpZek5qTTJNellpTENKcGMzTjFaWElpT2lKamJHRjFjM1J5ZFcwaUxDSnJhVzVrSWpvaVozSmhiblF0Y0dGNWJHOWhaQzkyTWlJc0luSmxjR3hoWTJWeklqcGJYU3dpY205M2N5STZXM3NpWVdOMGFXOXVjeUk2VzNzaVpHVm1hVzVwZEdsdmJsOWthV2RsYzNRaU9pSTJPRGd6TURJMk9XWXpaR0psWVdVd1ptSTVOV000T1dFek5USXlZamN3TTJFNVpHUmxOR05tWkRZM00yTTVPV1JpTmpZM09UVTBaak5sTkdZNFltSmxJaXdpWldabVpXTjBJam9pYzJWdVpDSXNJbWxrSWpvaWRYTmxJaXdpYkdGaVpXd2lPaUpWYzJVZ2RHaHBjeUJ6WldOeVpYUWlmVjBzSW1odmJHUmxjaUk2ZXlKaFoyVnVkRjlwWkNJNkltRm5aVzUwTFVFaUxDSnJhVzVrSWpvaVlXZGxiblFpTENKM2IzSnJaWEp6SWpwbVlXeHpaWDBzSW5OMVltcGxZM1FpT25zaVpHVnpkR2x1WVhScGIyNGlPbnNpYTJsdVpDSTZJbUZuWlc1MFgyRndhVjlyWlhraUxDSjFjMlVpT25zaWJHOWpZWFJwYjI0aU9pSm9aV0ZrWlhJNmVDMWhjR2t0YTJWNUlpd2ljblZzWlhNaU9sdDdJbWh2YzNRaU9pSXhPVEl1TUM0eUxqRXdJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSWlmU3g3SW1odmMzUWlPaUl5TURBeE9tUmlPRG82TVNJc0luQmhkR2hmY0hKbFptbDRJam9pTDNZeElpd2ljRzl5ZENJNk9EUTBNMzBzZXlKb2IzTjBJam9pWVhCcExtVjRZVzF3YkdVdVkyOXRJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSXZkakVpZlN4N0ltaHZjM1FpT2lKdVlYTXVhRzl0WlM1bGVHRnRjR3hsSWl3aWNHRjBhRjl3Y21WbWFYZ2lPaUlpTENKd2IzSjBJam80TkRRemZWMTlmU3dpYVdRaU9pSm9iMjFsTFhObGNuWmxjaTFyWlhraUxDSnJhVzVrSWpvaWMyVmpjbVYwSW4xOVhYMCJ9",
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-secrets"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1800000000000,
+              "answeredChoiceId": "decline",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1800000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1800000600000,
+              "facts": [
+                {
+                  "label": "Can send",
+                  "value": "Use this secret"
+                }
+              ],
+              "grant": {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    },
+                    {
+                      "clash": false,
+                      "machine_id": "20000000000000000000000000000000",
+                      "name": "Travel computer",
+                      "name_source": "paired",
+                      "short_id": "20000000"
+                    }
+                  ],
+                  "decision": "use",
+                  "expert": {
+                    "grant_id": "36363636363636363636363636363636",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:home-server-key|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "agent-A",
+                        "name_source": "unknown",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:home-server-key|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "location": "header:x-api-key",
+                            "rules": [
+                              {
+                                "host": "192.0.2.10",
+                                "path_prefix": ""
+                              },
+                              {
+                                "host": "2001:db8::1",
+                                "path_prefix": "/v1",
+                                "port": 8443
+                              },
+                              {
+                                "host": "api.example.com",
+                                "path_prefix": "/v1"
+                              },
+                              {
+                                "host": "nas.home.example",
+                                "path_prefix": "",
+                                "port": 8443
+                              }
+                            ]
+                          }
+                        },
+                        "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                        "id": "home-server-key",
+                        "name": "Secret home-server-key",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Allow this access?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+              },
+              "kind": "grant",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+              "requesterLabel": "reserved:claustrum",
+              "requesterName": "Credential Vault",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "Credential Vault"
+              },
+              "target": {
+                "kind": "grant",
+                "label": "Grant"
+              },
+              "title": "Allow this access?",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1800000000000,
+            "answered_choice_id": "decline",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1800000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1800000600000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+            },
+            "kind": "grant",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "1 permission on 2 computers.",
+            "requester_label": "reserved:claustrum",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Allow this access?",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-secrets"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1800000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1800000600000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "card": {
+              "computers": [
+                {
+                  "clash": false,
+                  "machine_id": "10000000000000000000000000000000",
+                  "name": "Study computer",
+                  "name_source": "paired",
+                  "short_id": "10000000"
+                },
+                {
+                  "clash": false,
+                  "machine_id": "20000000000000000000000000000000",
+                  "name": "Travel computer",
+                  "name_source": "paired",
+                  "short_id": "20000000"
+                }
+              ],
+              "decision": "use",
+              "expert": {
+                "grant_id": "36363636363636363636363636363636",
+                "issuer": "claustrum",
+                "rows": [
+                  {
+                    "actions": [
+                      {
+                        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                        "id": "use"
+                      }
+                    ],
+                    "row_key": "agent:agent-A|secret:home-server-key|*"
+                  }
+                ]
+              },
+              "expires_at_ms": null,
+              "replaces": [],
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "id": "agent-A",
+                    "name": "agent-A",
+                    "name_source": "unknown",
+                    "workers": false
+                  },
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "agent:agent-A|secret:home-server-key|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "location": "header:x-api-key",
+                        "rules": [
+                          {
+                            "host": "192.0.2.10",
+                            "path_prefix": ""
+                          },
+                          {
+                            "host": "2001:db8::1",
+                            "path_prefix": "/v1",
+                            "port": 8443
+                          },
+                          {
+                            "host": "api.example.com",
+                            "path_prefix": "/v1"
+                          },
+                          {
+                            "host": "nas.home.example",
+                            "path_prefix": "",
+                            "port": 8443
+                          }
+                        ]
+                      }
+                    },
+                    "destination_line": "Sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443",
+                    "id": "home-server-key",
+                    "name": "Secret home-server-key",
+                    "name_source": "payload"
+                  }
+                }
+              ],
+              "title": "Allow this access?"
+            },
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiIxOTIuMC4yLjEwIiwicGF0aF9wcmVmaXgiOiIifSx7Imhvc3QiOiIyMDAxOmRiODo6MSIsInBhdGhfcHJlZml4IjoiL3YxIiwicG9ydCI6ODQ0M30seyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI4MjNjMDExY2M3ZTE2Njg5ZTJjYzQxMzZjODcwZTBjOWMxNjBjYWRhMTE1NTYyZTI2MDQ3NzZkZGFhZGZmNmIwIn0"
+          },
+          "kind": "grant",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Secret home-server-key, sent only to 192.0.2.10, [2001:db8::1]:8443/v1, api.example.com/v1, nas.home.example:8443. For agent-A, on 2 computers.",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Allow this access?",
+          "urgency": "normal"
+        }
+      }
+    },
+    "signer_public_key_sec1_b64url": "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM"
+  }
+}

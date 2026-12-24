@@ -194,7 +194,7 @@ impl EncryptedStore {
                 let kind: String = r.get(5)?;
                 let label = if let Some(raw) = r.get::<_,Option<String>>(14)? {
                     let location: Option<String> = r.get(13)?;
-                    extended_permission_scope_label(&name, &kind, location.as_deref(), &raw)?
+                    extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, false)?
                 } else if kind == "agent_api_key" {
                     let (host, prefix): (String, Option<String>) = (r.get(6)?, r.get(7)?);
                     format!("use {name} on {}", agent_secret::shown_address(&host, None, prefix.as_deref()))
@@ -1158,6 +1158,10 @@ impl EncryptedStore {
         ) else {
             return Ok(false);
         };
+        // The card showed the scope as an automation may get it.
+        let Some(scope) = scope.for_unrecorded_automation() else {
+            return Ok(false);
+        };
         let flow = agent_secret::FlowIdentity {
             flow_id: flow_id.clone(),
             version,
@@ -1188,7 +1192,7 @@ impl EncryptedStore {
             &p.incarnation,
             &p.name,
             &flow,
-            scope,
+            &scope,
             methods.as_deref(),
             p.expiry,
             &p.asking_member,
@@ -1412,6 +1416,7 @@ fn extended_permission_scope_label(
     kind: &str,
     location: Option<&str>,
     raw: &str,
+    flow: bool,
 ) -> rusqlite::Result<String> {
     let scope = match SecretScope::from_scope_json(kind, location, raw) {
         Ok(scope) => scope,
@@ -1421,7 +1426,18 @@ fn extended_permission_scope_label(
         }
         Err(_) => return Err(rusqlite_err("invalid stored secret scope")),
     };
+    // A flow's permission covers only what its card showed.
+    let scope = match flow.then(|| scope.for_unrecorded_automation()).flatten() {
+        Some(narrowed) => narrowed,
+        None => scope,
+    };
     match scope {
+        SecretScope::ApiKey {
+            host, path_prefix, ..
+        } => Ok(format!(
+            "use {name} on {}",
+            agent_secret::shown_address(&host, None, path_prefix.as_deref())
+        )),
         SecretScope::ApiKeyRules { rules, .. } => {
             let targets = rules
                 .iter()
@@ -1452,7 +1468,7 @@ fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Val
             let api_key = kind == "agent_api_key";
             let label = if let Some(raw) = r.get::<_,Option<String>>(13)? {
                 let location: Option<String> = r.get(12)?;
-                extended_permission_scope_label(&name, &kind, location.as_deref(), &raw)?
+                extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, true)?
             } else if api_key {
                 let (host, prefix): (String, Option<String>) = (r.get(6)?, r.get(7)?);
                 format!("use {name} on {}", agent_secret::shown_address(&host, None, prefix.as_deref()))

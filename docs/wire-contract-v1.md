@@ -3391,6 +3391,7 @@ answer uniform `not_found`. Only a federation member channel can invoke these op
 | `federation.clear_condition` | Mutate | Clear a login condition at the home after a successful use. |
 | `federation.transfer_deliver` | Mutate | Deliver an Auth-sealed static credential for operator acceptance. |
 | `federation.secret_use` | Query | Forward a member vault's sender `secret.use` to the secret home; the release is Auth-sealed, so callosum must not persist query replies. |
+| `federation.secret_targets` | Query | Forward a member vault's [`secret.targets`](#secrettargets) to the secret home; the reply holds addresses only. |
 | `federation.secret_request_flow_approval` | Mutate | Record a member vault's flow consent request for a secret this vault holds. |
 | `federation.secret_revoke_flow_grants` | Mutate | Revoke a member vault's flow grants for one flow install. |
 | `federation.secret_grant_states` | Query | Report whether this computer serves the grants a member vault keeps copies of; writes nothing and holds no material. |
@@ -3998,6 +3999,46 @@ bytes. The reader keeps the verified value to report it as the peer's
 It grants nothing; only the secrets switch's readiness check reads it,
 to wait for the vault holding the secrets to report `"fleet"`.
 
+A features entry at `<own box>.features` says what this vault can read in the
+others' lists. It uses the same wrapper, its own signing separator and the body
+`{box, machine_id, capabilities}`. It is an entry of its own because older vaults
+refuse an unknown member in a key entry or a list, but never read another entry.
+
+* `capabilities` is a sorted array of distinct strings, at most **32**, each at most
+  **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
+  `secret-rule-port/v1` and `sync-account-id/v1`.
+* Unlike the other two bodies, this one may gain members, and a reader ignores those
+  that it doesn't know.
+* It verifies like a key entry: under the current binding's `fleet_record_ed25519`,
+  with `box` and `machine_id` equal to the box in the hub key and to its bound machine.
+  A missing entry, one that doesn't verify, one in another box's place or one over a
+  limit declares nothing.
+* A vault writes it once per hub connection and only when it differs, under the rule
+  for the key entry. Its own entry never starts a sync round; a peer's changed entry
+  does, so what was held back for that peer goes out then. If the hub refuses the
+  write, everything else keeps syncing.
+
+A vault never puts a secret whose scope names a port or an IP address into the list for
+a peer that doesn't declare `secret-rule-port/v1`, because such a vault refuses the whole
+list. The exception is an item that the peer already holds: leaving it out would delete
+it there. A peer that stops declaring the capability therefore keeps what it has. Until
+it declares it, the peer stands in the secret's
+[`waiting_computers`](#secretlist).
+
+A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the same
+version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
+out: a peer that only got the note that its own item was replaced would delete the key.
+
+In a received list, an API key whose scope this vault can't read, because of an unknown
+member or an address that its rules refuse, is kept with the list and reported as held,
+but not installed. The rest of the list applies. After an update the vault installs it
+from the kept list; the writer sends nothing again. Any other malformed value still
+refuses the whole list.
+
+**Going back to an older vault:** its features entry stays on the hub, so the others keep
+sending it such secrets, and it then refuses their lists. Before going back, delete every
+secret with a port or an IP address, or mark it "this computer only".
+
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
 in order: `writer_box`, `recipient_box`, `writer_machine_id`,
@@ -4086,6 +4127,7 @@ other bytes are ASCII, with no trailing newline.
 | Purpose | Exact bytes |
 |---|---|
 | Key entry signing separator | `ck-vault-hub/sync-key/v1\0` |
+| Features entry signing separator | `ck-vault-hub/sync-features/v1\0` |
 | Sealed list and `ended` signing separator | `ck-vault-hub/sync-list/v1\0` |
 | Hybrid key-id separator | `cortexkit/claustrum/sync-key-id/v1` |
 | Hybrid seal HKDF info separator | `cortexkit/claustrum/sync-seal/v1` |
@@ -4257,7 +4299,7 @@ feedback is about the recipient, not a second list of values.
 
 | `kind` | `scope` |
 |---|---|
-| `agent_api_key` | `{host, path_prefix, location}` or `{rules: [{host, path_prefix}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix)`. |
+| `agent_api_key` | `{host, path_prefix, port?, location}` or `{rules: [{host, path_prefix, port?}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix, port)`, where a missing port counts as 443. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules). |
 | `site_login` | `{origin}` or `{origins: [...]}`, sorted by origin in the array form. |
 
 `material` is base64 of the framed plaintext in [§ 15, Binary byte layouts](#binary-byte-layouts):
@@ -4304,10 +4346,7 @@ on the others.
 
 When a vault's row has the account id and the item it uses lacks it, the vault publishes
 it by itself: it raises the item if it owns it, and otherwise replaces it, if the owner
-declares `sync-account-id/v1`. That is a capability in the vault's signed features entry
-on the hub (`<box>.features`). A vault without it refuses a whole list that has the
-member, so it gets the item at the same version without `account_id`, and with it once it
-declares the capability.
+declares `sync-account-id/v1`.
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
@@ -4603,33 +4642,34 @@ Rows name the route principal and, for `reserved:callosum`, the opener harness. 
 is `federation.member_mapping`; phone setting is `secret.phone_mapping`. Each is On, Off or
 Unreadable (a store read that fails), so every row below covers all nine combinations.
 
-| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
-|---|---|---|---|---|---|---|---|---|
-| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
-| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| `reserved:aft` | any | NF | served | POR | served | served (its grants) | OCR | NF |
-| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | OCR | NF |
-| `reserved:cingulate` | any | NF | NF | served | served | served (its grants) | served | NF |
-| unstamped `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR | NF |
-| unstamped `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR | NF |
-| unstamped `direct` with a Fonso scope | any | NF | NF | POR | served | NF | OCR | NF |
-| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR | not reached |
+| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `secret.targets` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
+|---|---|---|---|---|---|---|---|---|---|
+| callosum, `callosum-self` | any | NF | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, any other `fed-` harness | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| `reserved:aft` | any | NF | served | served | POR | served | served (its grants) | OCR | NF |
+| `reserved:cerebellum` | any | NF | served | NF | POR | served | served (its grants) | OCR | NF |
+| `reserved:cingulate` | any | NF | NF | NF | served | served | served (its grants) | served | NF |
+| unstamped `direct` with the admin MAC | any | NF | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` without the admin MAC | any | NF | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` with a Fonso scope | any | NF | NF | NF | POR | served | NF | OCR | NF |
+| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR | not reached |
 
 Gates are read only on `reserved:callosum` routes; every other principal's harness is
 ignored. On a phone channel, bearer params (`handle`, `enrollment_token`) are IP even on
 a method the channel otherwise refuses, except `permissions.list` and
 `permissions.revoke`, which are POR for every caller other than `reserved:cingulate`
 whatever their params. `secret.use` is NF for every caller other than the two senders,
-before its params are read, so a non-sender cannot learn the grammar.
+before its params are read, so a non-sender cannot learn the grammar. `secret.targets`
+is the same for every caller other than `reserved:aft`.
 `secret_caller_gate_and_op_matrix_matches_the_wire_contract` drives the existing secret,
 permission, credential and `manage.*` columns through the real route dispatcher, and a
 `fed-app:` caller with both gates On through the `manage.*` column. The connectors
@@ -5509,7 +5549,9 @@ location, enc_b64url, ciphertext_b64url}`. `location` is mandatory:
 `authorization_bearer`, `authorization_basic:<user>`, `header:<name>`, `query:<name>`
 or `json_pointer:<pointer>`. Basic sign-in creation requires `secret.basic_auth`
 to be on; its grammar and creation gate are specified below.
-`path_prefix` is omitted for "every path".
+`path_prefix` is omitted for "every path". This flat form takes no `port`: a deposit whose
+rule names one uses `rules`, also for a single rule, and a `port` beside `host` is
+`invalid_params`. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
 <!-- golden:deposit.request.api_key -->
 ```json
@@ -5804,16 +5846,30 @@ The trusted desktop route may call `secret.list` without pairing or registered p
 keys. It gets the same inventory and home-role refusals as the paired, registered phone.
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
-Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
-location?, origin?, this_computer_only?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
+Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, unusable_reason?, host?,
+path_prefix?, port?, location?, origin?, this_computer_only?, waiting_computers?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
-ssh_keys?: [{credential_id, incarnation, fingerprint, grants}]}`. An API key carries `host`,
+ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: true}`. An API key carries `host`,
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
+`port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
+At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
+with a port or an IP address right now, by the deposit's own checks: Approvals on this
+computer shows such rules, and the vault can take deposits. Otherwise the member is absent,
+never `false`. Every route that serves the list carries it, because a paired phone can't read
+the capabilities of modules.
 `state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
 carries `this_computer_only: true`; the member is absent on every other secret, never
 `false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
-`other_computers` never carry it. A Fonso grant always names its `agent_id`, `null` when
+`other_computers` never carry it. `waiting_computers` is a sorted, nonempty array of member
+ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
+one at the moment, but don't have this secret yet, because their vault is too old to read
+its port or IP address. It is absent when there are none. `unusable_reason` stands only
+beside `state: "corrupt"`. Its one value so far is `address_refused`: the row was stored
+under earlier rules, and its address isn't allowed any more. Further values can come; a
+reader shows a row with one that it doesn't know as damaged, like a `corrupt` row without
+the member. Such a row keeps its name, kind and incarnation, and in the flat form its
+`host`, `path_prefix` and `location`, and is deleted like any other. A Fonso grant always names its `agent_id`, `null` when
 the statement named no Fonso, and omits `expires_at_ms` when its duration is `permanent`.
 A flow grant appears in `flow_grants` with `flow` and duration `version` in place of an
 asking scope and coverage, and carries `methods` only for an API key. A grant of either
@@ -6065,12 +6121,16 @@ stamp's `scope_epoch`; anything else, and every flow-read scope, maps to nothing
 (`not_found`, reason `no_fonso`). A Worker is also served by an `agent_and_workers` grant on Head H when its
 stamp's parent has H's owner and ref, `parent_state` `linked` and an equal epoch.
 
-**Target rules.** A stored API-key scope matches only scheme `https` on port 443. The
+**Target rules.** A stored API-key scope matches only scheme `https` on exactly the port of
+its rule, which is 443 unless the rule names another one: a request for 443 never matches a
+rule for 8443, nor the other way round. The
 scheme's grammar is checked first (lowercase letters, digits, `+`, `-`, `.`; anything else
 is `invalid_params`), but another scheme or port is not a grammar error: it can never
 match, so for a named secret it is answered `not_found` with reason
 `other_destination`. The host is lowercase ASCII
-(IDN as A-labels), with no trailing dot and no IP literal, and must equal the record's host.
+(IDN as A-labels) with no trailing dot, or an IP address in its one spelling, IPv6 without
+brackets, and must equal the record's host. An address the rules refuse, such as
+`127.0.0.1`, is `invalid_params`.
 The path starts with `/` and holds only RFC 3986 pchar bytes and `/`. Send the query
 separately as `target.query`, and omit the fragment; a path with `?` or `#` is
 `invalid_params`. Refused, never normalised: a raw `\`, space, control byte or byte ≥ 0x80; a percent-escape (either
@@ -6213,6 +6273,39 @@ Steps 1 to 4 create no pending request. Two disclosures to the trusted sender ar
 accepted: `approval_required` confirms that the name, kind and target it supplied exist,
 and `other_destination` confirms that the name exists as a kind it receives.
 
+### `secret.targets`
+
+Code Tools decides at the start of a connection whether to look inside, and does so on port
+443 alone; databases and mail on other ports pass through untouched. With the key names in
+a command it asks which other targets it should look into.
+
+Request `{names: [name, …], stamp}`: at most **64** names, each a valid secret name, and the
+stamp of the asking Fonso as in `secret.use`. Reply `{targets: [{host, port}, …]}`: the
+targets of the named API keys whose rule names a port, sorted by host and then port, each
+once. A wildcard rule stands as its `*.` host, and IPv6 has no brackets. An IP address on
+443 isn't listed.
+
+A name counts exactly when `secret.use` would accept it for AFT and this stamp up to the
+permission check. That includes a key for which the Fonso has no permission yet: Code Tools
+looks into a connection only if its target is listed, and only the `secret.use` that
+follows files the approval card, so otherwise the first card could never appear. An unknown
+name, a login or local-program secret, a row that can't be read and a key with rules for 443
+only add nothing and look the same. The reply speaks only of the names in the request. It
+contains no name and no value. The call files no card, writes no audit row or diagnostic and
+counts as no use.
+
+Only `reserved:aft` is served; every other caller gets the uniform `not_found` before its
+params are read. A stamp that `secret.use` refuses with reason `no_fonso` gets that refusal
+here. More than 64 names, an invalid name or an unknown member is `invalid_params`.
+
+On a computer whose secrets live elsewhere the call is forwarded to the home as
+`federation.secret_targets` with the same params, after the checks of
+`federation.secret_use` for the pairing and the member grant. Its reply crosses in the
+clear, like an approval statement. If the home can't be reached, the answer is the
+transient refusal of a forwarded `secret.use`. A home that answers `not_found` is too old to
+store a port or doesn't let this computer use its secrets; the answer is then an empty
+list, so that commands with ordinary keys go on and `secret.use` gives the reason.
+
 ### Flow secrets: install approval, run-time use and revocation
 
 A flow grant lets one **installed flow version** use a secret while basal runs it, so a
@@ -6262,7 +6355,10 @@ installed. Request `{name, flow, target, methods?}`: `name` has the usual gramma
 the identity object above, `target` is an API key `{scheme, host, port?, path}` or a login
 `{origin}`. A query is not allowed on an approval target. `methods` is required with an
 API-shaped target and forbidden with a login target. There is no `coverage`, no `stamp` and
-no Fonso name.
+no Fonso name. An automation reaches services on port 443 only: a target without a port means
+443 and never matches a rule with a port, no statement or signed row for an automation
+contains a `port`, and an IP address stands in it only if the automation asked for exactly
+that address. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
 An optional `client_features` lists what the caller can read: at most 16 distinct strings
 of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
@@ -6763,9 +6859,9 @@ request_expires_at_ms}`:
   The approval card supplies the human name. Worker v1, forwarded v2, multi-host v3,
   unnamed-worker and grant-listing samples are pinned in
   `crates/credentials-core/tests/vectors/secret-worker-agent-v1.json`.
-* `use` is taken from the record's sealed scope: `{host, path_prefix, location}` for an
-  API key (`path_prefix` is `""` for every path) or `{origin}` for a login. It never
-  carries the requested path.
+* `use` is taken from the record's sealed scope: `{host, path_prefix, port?, location}` for
+  an API key (`path_prefix` is `""` for every path, `port` is absent for 443) or `{origin}`
+  for a login. It never carries the requested path.
 * `durations` is the offered list in the order once, hour, session, permanent; an
   `agent_and_workers` statement offers only `permanent`.
 
@@ -6883,6 +6979,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals on this computer doesn't declare `secret-rule-port/v1`; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -6940,11 +7037,13 @@ The kind strings remain `agent_api_key` and `site_login`. Scope fields in phone
 * Legacy API key: `{host, path_prefix?, location}`. A wildcard in `host` is
   `invalid_params`; legacy `--host` never accepts wildcards.
 * Extended API key: `{rules: [{host, path_prefix?}, …], location}` with no top-level
-  `host` or `path_prefix`. A one-entry array is valid only for a wildcard rule.
+  `host` or `path_prefix`. A one-entry array is valid only for a wildcard rule or a rule
+  with a port.
 * Legacy login: `{origin}`. Extended login: `{origins: [origin, …]}` with no `origin`.
   A one-entry `origins` array is always `invalid_params`.
 
-A rule has exactly `host` and optional `path_prefix`, both strings. Unknown keys,
+A rule has exactly `host` and optional `path_prefix`, both strings, and optionally
+`port` ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)). Unknown keys,
 non-string entries or field values, non-array or empty `rules`/`origins`, mixed legacy
 and extended scope fields, and fields for the other kind are `invalid_params`.
 Phone field presence is by key, even if its value is null, and its key sets are closed.
@@ -6971,8 +7070,8 @@ still `invalid_params`. Stored decode never consults the PSL.
 
 The shared rule crate parses every scope at deposit, put and use, legacy included.
 An exact host is nonempty lowercase ASCII DNS text: nonempty dot-separated labels,
-each containing only `a`–`z`, digits and `-`, with no edge hyphen, trailing dot or IP
-literal. A-labels (`xn--…`) are accepted, U-labels refused. The legacy grammar does not
+each containing only `a`–`z`, digits and `-`, with no edge hyphen or trailing dot, and not
+made only of numbers. An IP address follows its own rules ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)). A-labels (`xn--…`) are accepted, U-labels refused. The legacy grammar does not
 add a separate label-length cap. Host grammar is checked before its 253-byte cap.
 A wildcard host is `*.` followed by that exact-host grammar and matches **exactly one**
 additional leftmost label: `*.x.y` matches `a.x.y`, not `x.y` or `a.b.x.y`.
@@ -6987,7 +7086,8 @@ must not decode to `.` or `..`. A prefix cannot end in `/`, so `/`, `/repos/a/` 
 `""` are refused. Grammar (including the trailing slash check) precedes the byte cap.
 The `*` in `/v1/*` is literal: it matches `/v1/*` and `/v1/*/x`, not `/v1/items`.
 
-API-key matching requires HTTPS, port 443, a matching host and either no prefix, an
+API-key matching requires HTTPS, the rule's port (443 without one), a matching host and
+either no prefix, an
 exact prefix, or a prefix followed by `/`. There is no percent-decoding during match:
 `/repos/%7E` does not match prefix `/repos/~`; `/repos/ab` does not match `/repos/a`,
 but `/repos/a/` and `/repos/a/x` do. A scope matches if any rule matches. With no prefix,
@@ -7177,8 +7277,9 @@ still lists and the lease-free operator list can identify unreadable rows. The
 extended `secret_store` audit frames kind, incarnation, scope_json, location for
 API keys and deposit_id for deposits; legacy payloads are unchanged.
 
-CLI put accepts repeatable `--rule <host[/prefix]>` for API keys. One exact rule
-maps to legacy host/prefix; one wildcard or multiple rules maps to `rules`.
+CLI put accepts repeatable `--rule <host[:port][/prefix]>` for API keys. One exact rule
+maps to legacy host/prefix; one wildcard, one rule with a port or multiple rules maps to
+`rules`. `--host <host[:port]>` takes a port too, and an IPv6 address stands in brackets.
 `--host`/`--path-prefix` remain and cannot mix with `--rule`. Repeatable `--origin`
 maps one login origin to legacy `origin` and multiple to `origins`. Location
 handling is unchanged. Help and the verb table must describe these forms.
@@ -7223,6 +7324,70 @@ Implementation of extended-scope vault readers and writers waits until an
 Existing published samples
 outside `multi-host/` stay unchanged. New numeric count boundaries require tests
 on both sides and registration in `docs/threshold-controls.txt` when implemented.
+
+### Ports and IP addresses in API-key rules
+
+Everywhere an API-key rule stands (`host` and `path_prefix`, beside `location` or as an entry
+of `rules`), an optional `port` may stand beside `host`: an integer from 1 to 65535. Without
+it the rule means 443. 443 is never written, and a rule that says it is `invalid_params`. No
+statement, record, reply or sync entry gets a new version tag, and a rule without a port
+keeps its bytes everywhere.
+
+`host` may also be an IP address, in one spelling: IPv4 as four decimal numbers without
+leading zeros, IPv6 compressed in lower case and without brackets. It takes no `*.`. Every
+other spelling is refused, never translated, and so is a name made only of numbers, such as
+`127.1`. These addresses are refused: `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
+`224.0.0.0/4`, `255.255.255.255`, `::`, `::1`, `fe80::/10`, `ff00::/8`, and IPv6 addresses
+that carry an IPv4 address. Private networks are allowed. `aft-secret-rules` owns these
+rules, like the rest of the grammar. A login origin has neither a port nor an address.
+
+A person sees `<host>[:<port>]<path_prefix>`, with an IPv6 address in brackets:
+`nas.home.example:8443/v1`, `192.0.2.10`, `[2001:db8::1]:8443`. The brackets never stand in
+data.
+
+**Order.** Rules sort by `(host, path_prefix, port)`, with a missing port counted as 443.
+Rules that differ only in the port are different rules.
+
+**One exact rule with a port.** The flat columns and the v1 byte forms have no place for a
+port. Such a scope is therefore stored in `scope_json` as an array with one entry, and its
+deposit and sealed body use the v2 byte forms. It is shown flat, with `port` beside `host`:
+in `secret.list`, in `ck-secret-use-statement/v1` (`/v2` when forwarded, `/v4` in fleet
+mode), `ck-secret-flow-statement`, permission records and synced values. It doesn't need
+`secret.multi_host`. `admin.secret_put` takes it as `{host, path_prefix?, port, location}` or
+in `rules`; send `rules`, because an older vault refuses that and could overlook `port`.
+`secret.deposit` takes it only in `rules`.
+
+**Bytes.** In the deposit AAD v2 and the sealed body v2, a rule with a port has one more field
+after its prefix: the port as decimal ASCII without leading zeros. A rule without a port has
+no such field. The sequence stays unambiguous: the entry count comes first, a host made only
+of digits is refused, and a location is never digits only, so a field of digits after a
+prefix can only be that rule's port.
+
+**Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
+vault does. It saves a new secret whose rule names a port or an IP address, and files a card
+for one, only if the Approvals on this computer lists the capability under
+`capabilities.provides` in `catalog.list`. Without it, or without an answer, the vault
+refuses with `secret_port_unsupported` and stores nothing. The check comes after the
+multi-host setting for a new secret and after the grant lookup for a use, so a use that a
+permission already covers goes on. The offline command line can't ask and refuses as well.
+
+**Automations.** An automation names a host and a path and always means port 443. For
+`secret.request_flow_approval` and a flow-run `secret.use`, rules with a port don't exist. If
+only a rule with a port covers the host, the answer is the refusal for a destination that the
+secret doesn't cover. An IP address stands in a statement or a signed row only if the
+automation asked for exactly that address. A vault in forwarded mode doesn't record which
+address an approval showed, so there an automation can use an IP address only if it is the
+key's one host on port 443. What remains is written as any scope: one exact rule flat, more
+in `rules`.
+
+**Stored rows.** A row whose address isn't allowed any more stays in every list, can't be
+used and can be deleted. `secret.list` gives `unusable_reason: "address_refused"`, and
+`permissions.list` gives the `scope_label` `use <name> on an address that isn't allowed any
+more`. Any other damage is handled as before.
+
+`crates/credentials-module/tests/fixtures/secret-rule-port-v1/` holds recorded requests,
+replies and signed bytes. Approvals' cards for the same rules are vendored in
+`crates/credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/`.
 
 ### Basic sign-in and name-less web requests
 
@@ -7273,7 +7438,7 @@ or null names remain `invalid_params`, not selection requests.
 
 Inside the same transaction as the grant check, the home vault counts active
 `agent_api_key` secrets with a location starting `authorization_basic:` whose
-scope covers the target. Only HTTPS on port 443 can match. Bearer, header, query,
+scope covers the target. Only HTTPS on the rule's port can match. Bearer, header, query,
 JSON-pointer, login and local-program secrets are never candidates. Coverage,
 not existing grants, decides ambiguity; overlapping rules on one secret count
 as one candidate.

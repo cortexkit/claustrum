@@ -27,7 +27,7 @@ pub const SECRET_PORT_UNSUPPORTED_MESSAGE: &str =
 pub const USE_ENVELOPE_TAG: &[u8] = b"ck-secret-use-envelope/v1";
 pub const MAX_SECRET_NAME_BYTES: usize = 64;
 /// The port of a rule that names none.
-pub const DEFAULT_SECRET_PORT: u16 = 443;
+pub const DEFAULT_SECRET_PORT: u16 = secret_rules::scope::DEFAULT_PORT;
 /// Declared by whoever can read a rule that names a port or an IP address.
 pub const PORT_RULE_CAPABILITY: &str = "secret-rule-port/v1";
 pub const SECRET_RECORD_VERSION: u64 = 1;
@@ -396,6 +396,10 @@ pub fn refused_address_label(name: &str) -> String {
     format!("use {name} on an address that isn't allowed any more")
 }
 
+fn is_address(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
 impl SecretScope {
     pub fn is_basic_auth(&self) -> bool {
         matches!(self, Self::ApiKey { location, .. } | Self::ApiKeyRules { location, .. }
@@ -437,19 +441,78 @@ impl SecretScope {
         !self.is_extended() || self.single_port_rule().is_some()
     }
 
+    /// Every host of an API key with its port, 443 when the rule names none.
+    fn hosts(&self) -> Vec<(&str, u16)> {
+        match self {
+            Self::ApiKey { host, .. } => vec![(host, DEFAULT_SECRET_PORT)],
+            Self::ApiKeyRules { rules, .. } => rules
+                .iter()
+                .map(|rule| (rule.host.as_str(), rule.port.unwrap_or(DEFAULT_SECRET_PORT)))
+                .collect(),
+            Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. } => {
+                Vec::new()
+            }
+        }
+    }
+
     /// Whether a rule names a port or an IP address. Only readers that declare
     /// [`PORT_RULE_CAPABILITY`] can show or check such a rule.
     pub fn names_port_or_address(&self) -> bool {
-        let address = |host: &str| host.parse::<std::net::IpAddr>().is_ok();
+        self.hosts()
+            .iter()
+            .any(|(host, port)| *port != DEFAULT_SECRET_PORT || is_address(host))
+    }
+
+    /// This scope as an automation may get it. An automation names a host and a path and
+    /// always means port 443, and its card shows only what it named. So rules with a port
+    /// are left out, and so is every IP address other than `address`, the one it asked for.
+    /// `None` means that nothing is left.
+    pub fn for_automation(&self, address: Option<&str>) -> Option<Self> {
+        let allowed = |host: &str| !is_address(host) || Some(host) == address;
         match self {
-            Self::ApiKey { host, .. } => address(host),
-            Self::ApiKeyRules { rules, .. } => rules
-                .iter()
-                .any(|rule| rule.port.is_some() || address(&rule.host)),
+            Self::ApiKey { host, .. } => allowed(host).then(|| self.clone()),
+            Self::ApiKeyRules { rules, location } => {
+                let rules: Vec<_> = rules
+                    .iter()
+                    .filter(|rule| rule.port.is_none() && allowed(&rule.host))
+                    .cloned()
+                    .collect();
+                let location = location.clone();
+                match rules.as_slice() {
+                    [] => None,
+                    [rule] if !rule.host.starts_with("*.") => Some(Self::ApiKey {
+                        host: rule.host.clone(),
+                        path_prefix: rule.path_prefix.clone(),
+                        location,
+                    }),
+                    _ => Some(Self::ApiKeyRules { rules, location }),
+                }
+            }
             Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. } => {
-                false
+                Some(self.clone())
             }
         }
+    }
+
+    /// [`Self::for_automation`] where the vault doesn't record which address an approval
+    /// showed. An IP address then counts only if it is the key's one host on port 443:
+    /// every approval of such a key has shown it.
+    pub fn for_unrecorded_automation(&self) -> Option<Self> {
+        let hosts: std::collections::BTreeSet<_> = self
+            .hosts()
+            .into_iter()
+            .filter_map(|(host, port)| (port == DEFAULT_SECRET_PORT).then_some(host))
+            .collect();
+        let only = (hosts.len() == 1).then(|| hosts.first().copied()).flatten();
+        self.for_automation(only)
+    }
+
+    /// The first IP address among the scope's hosts. A scope from [`Self::for_automation`]
+    /// has at most one.
+    pub fn address(&self) -> Option<&str> {
+        self.hosts()
+            .into_iter()
+            .find_map(|(host, _)| is_address(host).then_some(host))
     }
 
     fn encode_fields(&self, out: &mut Vec<u8>) -> Result<(), ValidationError> {

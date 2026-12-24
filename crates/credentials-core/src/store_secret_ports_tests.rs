@@ -46,8 +46,8 @@ fn list(store: &EncryptedStore) -> Vec<Value> {
     reply["secrets"].as_array().unwrap().clone()
 }
 
-fn ask(store: &EncryptedStore, name: &str, host: &str, port: u16) -> Value {
-    let call = SecretUse {
+fn call(name: &str, host: &str, port: u16) -> SecretUse {
+    SecretUse {
         name: name.into(),
         sender: SecretSender::Aft,
         scope: AskingScope {
@@ -59,14 +59,12 @@ fn ask(store: &EncryptedStore, name: &str, host: &str, port: u16) -> Value {
         worker_parent: None,
         coverage: "scope".into(),
         agent_id: Some("agent-A".into()),
-        target: UseTarget::ApiKey {
-            scheme: "https".into(),
-            host: host.into(),
-            port,
-            path: "/".into(),
-            query: None,
-        },
-    };
+        target: target(host, port),
+    }
+}
+
+fn ask(store: &EncryptedStore, name: &str, host: &str, port: u16) -> Value {
+    let call = call(name, host, port);
     store.secret_use(&call, || 1_000).map_or_else(
         |refusal| json!({"reason": refusal.reason.map(|reason| reason.as_str())}),
         |outcome| outcome.reply,
@@ -208,9 +206,18 @@ fn a_phone_deposit_with_a_port_opens_only_over_the_framed_port() {
             ciphertext,
         })
     };
+    // The list says beforehand what becomes of such a deposit, on both routes.
+    let offered = || {
+        let desktop = store.secret_desktop_list(|| 1_000).unwrap();
+        let listed = phone(&PhoneOperation::List).unwrap();
+        assert_eq!(desktop.get("rule_ports"), listed.get("rule_ports"));
+        listed.get("rule_ports").cloned()
+    };
     let good = deposit(scope(8443), scope(8443));
+    assert_eq!(offered(), None);
     assert_eq!(phone(&good), Err(SecretError::SecretPortUnsupported));
     store.set_approvals_show_ports(true);
+    assert_eq!(offered(), Some(json!(true)));
     // The port is authenticated: one sealed for another port doesn't open.
     assert_eq!(
         phone(&deposit(scope(8443), scope(9443))),
@@ -220,6 +227,24 @@ fn a_phone_deposit_with_a_port_opens_only_over_the_framed_port() {
     // A replay is answered from its receipt, whatever Approvals can show by then.
     store.set_approvals_show_ports(false);
     assert_eq!(phone(&good).unwrap()["status"], "already_stored");
+}
+
+#[test]
+fn a_vault_that_takes_no_deposit_offers_no_ports_in_its_list() {
+    let (_root, store) = rig("ports-no-deposit-key", 61);
+    store.set_approvals_show_ports(true);
+    let list = || store.secret_desktop_list(|| 1_000).unwrap();
+    assert_eq!(list(), json!({"secrets":[]}));
+    store.ensure_secret_deposit_key().unwrap();
+    assert_eq!(
+        list(),
+        json!({"secrets":[]}),
+        "this vault still has no member id"
+    );
+    store
+        .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    assert_eq!(list(), json!({"secrets":[],"rule_ports":true}));
 }
 
 #[test]
@@ -314,7 +339,8 @@ fn a_stored_address_that_is_refused_now_stays_listed_and_can_be_deleted() {
     let store = reopen(&root);
     assert_eq!(list(&store).len(), 3);
     store.secret_permissions_list(None, 1_000).unwrap();
-    assert_eq!(ask(&store, "flat", "127.1", 443)["reason"], Value::Null);
+    // Like every row that can't be read, it isn't told apart from an unknown name.
+    assert_eq!(ask(&store, "flat", "x.test", 443)["reason"], "unknown_name");
     for name in ["flat", "rules"] {
         let request = store.secret_desktop_delete_request(name, || 1_000).unwrap();
         assert_eq!(request["status"], "approval_required", "{name}");
@@ -323,6 +349,181 @@ fn a_stored_address_that_is_refused_now_stays_listed_and_can_be_deleted() {
             .unwrap();
     }
     assert_eq!(list(&store).len(), 1);
+}
+
+/// A forwarded-mode approval request of the automation `daily-fetch`, or its run.
+fn flow() -> agent_secret::FlowIdentity {
+    agent_secret::FlowIdentity {
+        flow_id: "daily-fetch".into(),
+        version: 7,
+        code_hash: "0".repeat(64),
+        install_id: "install-A".into(),
+    }
+}
+
+fn target(host: &str, port: u16) -> UseTarget {
+    UseTarget::ApiKey {
+        scheme: "https".into(),
+        host: host.into(),
+        port,
+        path: "/".into(),
+        query: None,
+    }
+}
+
+fn install(
+    store: &EncryptedStore,
+    name: &str,
+    host: &str,
+    port: u16,
+) -> Result<Value, SecretError> {
+    let call = agent_secret::SecretFlowApproval {
+        name: name.into(),
+        flow: flow(),
+        target: target(host, port),
+        methods: Some(vec!["GET".into()]),
+    };
+    let reply = store.secret_request_flow_approval(&call, || 1_000)?.reply;
+    let statement = URL_SAFE_NO_PAD
+        .decode(reply["statement_b64url"].as_str().unwrap())
+        .unwrap();
+    Ok(serde_json::from_slice(&statement).unwrap())
+}
+
+#[test]
+fn an_automation_never_gets_a_rule_with_a_port() {
+    let (_root, store) = setup("ports-automation");
+    store.set_approvals_show_ports(true);
+    let host = "nas.home.example";
+    save(&store, "port", json!({"host":host,"port":8443})).unwrap();
+    save(
+        &store,
+        "both",
+        json!({"rules":[{"host":host},{"host":host,"port":8443}]}),
+    )
+    .unwrap();
+    // The refusal is the one for a destination that the secret doesn't cover.
+    let uncovered = install(&store, "both", "other.example", 443);
+    assert_eq!(uncovered, Err(SecretError::NotFound));
+    assert_eq!(install(&store, "port", host, 443), uncovered);
+    assert_eq!(install(&store, "port", host, 8443), uncovered);
+    assert_eq!(install(&store, "both", host, 8443), uncovered);
+
+    // An older Approvals is enough, because the card shows no port.
+    store.set_approvals_show_ports(false);
+    let statement = install(&store, "both", host, 443).unwrap();
+    assert_eq!(statement["v"], "ck-secret-flow-statement/v1");
+    assert_eq!(
+        statement["use"],
+        json!({"host":host,"path_prefix":"","location":BEARER,"methods":["GET"]})
+    );
+}
+
+#[test]
+fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() {
+    let (_root, store) = setup("ports-automation-address");
+    store.set_approvals_show_ports(true);
+    save(
+        &store,
+        "address",
+        json!({"rules":[{"host":"192.0.2.10"},{"host":"x.test","port":8443}]}),
+    )
+    .unwrap();
+    save(
+        &store,
+        "mixed",
+        json!({"rules":[{"host":"192.0.2.10"},{"host":"x.test"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        install(&store, "address", "192.0.2.10", 443).unwrap()["use"]["host"],
+        "192.0.2.10"
+    );
+    assert_eq!(
+        install(&store, "mixed", "192.0.2.10", 443),
+        Err(SecretError::NotFound)
+    );
+    let named = install(&store, "mixed", "x.test", 443).unwrap();
+    assert_eq!(named["use"]["host"], "x.test");
+    assert!(named["use"].get("rules").is_none());
+
+    // The run is held to what the card showed, whatever the grant row says.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id,provenance)
+                 SELECT 'grant',name,incarnation,'daily-fetch',7,?1,'install-A','[\"GET\"]',1000,?1,'','card' FROM agent_secrets WHERE name='mixed'",
+                ["0".repeat(64)],
+            )
+        })
+        .unwrap();
+    let run = |host: &str| {
+        let call = agent_secret::SecretFlowUse {
+            name: "mixed".into(),
+            flow: flow(),
+            target: target(host, 443),
+            method: Some("GET".into()),
+        };
+        store
+            .secret_flow_use(&call, || 1_000)
+            .map(|outcome| outcome.reply["status"].clone())
+    };
+    assert_eq!(run("x.test"), Ok(json!("released")));
+    assert_eq!(run("192.0.2.10"), Err(SecretError::NotFound));
+
+    store.set_approvals_show_ports(false);
+    assert_eq!(
+        install(&store, "address", "192.0.2.10", 443),
+        Err(SecretError::SecretPortUnsupported)
+    );
+}
+
+#[test]
+fn a_card_with_a_port_or_address_is_refused_while_approvals_cannot_show_it() {
+    let (_root, store) = setup("ports-card-gate");
+    store.set_approvals_show_ports(true);
+    save(
+        &store,
+        "nas",
+        json!({"host":"nas.home.example","port":8443}),
+    )
+    .unwrap();
+    save(&store, "address", json!({"host":"192.0.2.10"})).unwrap();
+    save(&store, "plain", json!({"host":"x.test"})).unwrap();
+    store.set_approvals_show_ports(false);
+    let waiting = || -> i64 {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT count(*) FROM secret_pending_requests", [], |row| {
+                    row.get(0)
+                })
+            })
+            .unwrap()
+    };
+    for (name, host, port) in [
+        ("nas", "nas.home.example", 8443),
+        ("address", "192.0.2.10", 443),
+    ] {
+        assert_eq!(
+            store
+                .secret_use(&call(name, host, port), || 1_000)
+                .map(|_| ())
+                .unwrap_err()
+                .error,
+            SecretError::SecretPortUnsupported,
+            "{name}"
+        );
+    }
+    assert_eq!(waiting(), 0, "nothing is stored for a card nobody can see");
+    assert_eq!(
+        ask(&store, "plain", "x.test", 443)["status"],
+        "approval_required"
+    );
+    store.set_approvals_show_ports(true);
+    assert_eq!(
+        ask(&store, "nas", "nas.home.example", 8443)["status"],
+        "approval_required"
+    );
 }
 
 #[test]
@@ -402,4 +603,60 @@ fn port_targets_name_only_what_secret_use_would_accept_before_a_permission() {
         assert_eq!(targets(&[nothing]), [], "{nothing}");
     }
     assert_eq!(audited(), before);
+}
+
+/// Every distinct destination in the payloads of Approvals' recorded permission cards.
+fn signed_destinations(card: &Value, found: &mut Vec<Value>) {
+    match card {
+        Value::Object(members) => {
+            if let Some(payload) = members.get("payload_b64url").and_then(Value::as_str) {
+                let payload = URL_SAFE_NO_PAD.decode(payload).unwrap();
+                let payload: Value = serde_json::from_slice(&payload).unwrap();
+                let destination = payload["rows"][0]["subject"]["destination"].clone();
+                if !found.contains(&destination) {
+                    found.push(destination);
+                }
+            }
+            members
+                .values()
+                .for_each(|value| signed_destinations(value, found));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|value| signed_destinations(value, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn approvals_reads_the_same_rules_in_the_same_order_and_refuses_the_same() {
+    const CARD: &str = include_str!(
+        "../../credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/permission-card.json"
+    );
+    const REFUSALS: &str = include_str!(
+        "../../credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/refusals.json"
+    );
+    let mut signed = Vec::new();
+    signed_destinations(&serde_json::from_str(CARD).unwrap(), &mut signed);
+    let sent = json!({"rules":[
+        {"host":"nas.home.example","port":8443},
+        {"host":"api.example.com","path_prefix":"/v1"},
+        {"host":"2001:db8::1","path_prefix":"/v1","port":8443},
+        {"host":"192.0.2.10"},
+    ]});
+    let scope = SecretScope::from_input("agent_api_key", &sent, Some("header:x-api-key")).unwrap();
+    let ours = crate::fleet_record_guard::secret_permission::secret_destination(&scope).unwrap();
+    assert_eq!(signed, [json!({"kind":"agent_api_key","use":ours.r#use})]);
+
+    let refusals: Value = serde_json::from_str(REFUSALS).unwrap();
+    for (case, refusal) in refusals.as_object().unwrap() {
+        let mut refused = Vec::new();
+        signed_destinations(&refusal["permission_card"]["params"], &mut refused);
+        assert_eq!(refused.len(), 1, "{case}");
+        let kind = refused[0]["kind"].as_str().unwrap();
+        assert!(
+            SecretScope::from_use(kind, &refused[0]["use"]).is_err(),
+            "{case}"
+        );
+    }
 }

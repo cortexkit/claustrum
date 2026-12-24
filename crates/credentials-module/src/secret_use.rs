@@ -456,7 +456,7 @@ pub(crate) fn serve_ssh_sign_forwarded_attempt<E>(
     ))
 }
 
-/// The most names one `secret.targets` may ask about.
+// THRESHOLD: names one `secret.targets` may ask about.
 pub const MAX_SECRET_TARGET_NAMES: usize = 64;
 
 #[derive(Deserialize)]
@@ -475,6 +475,10 @@ impl TargetsParams {
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "only the daemon forwards a call from its own route"
+)]
 pub(crate) fn well_formed_targets(params: &Value) -> bool {
     TargetsParams::parse(params).is_some()
 }

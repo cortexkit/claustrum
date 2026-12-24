@@ -57,7 +57,10 @@ use subc_protocol::Principal;
 use super::outbound::{
     management_surface, OutboundClient, OutboundError, RouteCall, HOME_OP_DEADLINE,
 };
-use crate::secret_use::{ForwardedUseAnswer, UseAnswer};
+use crate::{
+    secret_ports,
+    secret_use::{ForwardedUseAnswer, UseAnswer},
+};
 
 /// A peer asks the home for a short-lived access token (a `query`: callosum keeps no
 /// reply body on disk).
@@ -2080,6 +2083,11 @@ impl HomeVault {
                 answer = completed;
             }
         }
+        if matches!(&answer, Ok(ForwardedUseAnswer::Reply(reply)) if secret_ports::unsupported_body(reply))
+            && secret_ports::refresh(self.engine.store(), self.outbound()).await
+        {
+            answer = attempt(None).await;
+        }
         let answer = answer?;
         match answer {
             ForwardedUseAnswer::Sealed(sealed) => {
@@ -2151,11 +2159,13 @@ impl HomeVault {
             .await?;
         let pairing_id = self.current_pairing(member, method, budget).await?;
         let clock = Arc::clone(&self.secret_clock);
-        let requester = member.to_owned();
-        let params = params.clone();
-        let method = method.to_owned();
-        let answer = self
-            .forwarded_secret_store(move |store| {
+        let attempt = || {
+            let requester = member.to_owned();
+            let pairing_id = pairing_id.clone();
+            let clock = Arc::clone(&clock);
+            let params = params.clone();
+            let method = method.to_owned();
+            self.forwarded_secret_store(move |store| {
                 Self::require_secret_use_grant_on(store, &requester, &pairing_id, &method)?;
                 let answer = if method == OP_SECRET_REQUEST_FLOW_APPROVAL {
                     crate::secret_use::serve_flow_approval_forwarded(
@@ -2178,7 +2188,13 @@ impl HomeVault {
                 }
                 Ok(answer)
             })
-            .await?;
+        };
+        let mut answer = attempt().await?;
+        if matches!(&answer, UseAnswer::Reply(reply) if secret_ports::unsupported_body(reply))
+            && secret_ports::refresh(self.engine.store(), self.outbound()).await
+        {
+            answer = attempt().await?;
+        }
         match answer {
             UseAnswer::Reply(reply) => Ok(reply),
             UseAnswer::InvalidParams => Err(Refusal::InvalidParams(

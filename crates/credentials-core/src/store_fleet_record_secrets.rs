@@ -7,7 +7,9 @@ use super::{
     decode, encode, sql_i64, AcceptedGrant, FleetRecordTransaction, RecordAnswer, RecordKey,
 };
 use crate::agent_secret::{FlowIdentity, SecretScope};
-use crate::fleet_record_guard::{secret_permission::secret_destination, BuiltSecretPermission};
+use crate::fleet_record_guard::{
+    secret_permission::secret_destination, signed_scope, BuiltSecretPermission,
+};
 use crate::store::flow_entries::{EntryPin, FlowProvider};
 use crate::store::{read_schema_version, SECRET_PERMISSION_SCHEMA_VERSION};
 
@@ -109,6 +111,28 @@ pub(crate) struct PreparedSecret {
     pub subject: SecretPin,
     pub destination: SecretDestination,
     pub resolved_provider: Option<String>,
+    /// Held by an automation, whose record signs the scope as an automation may get it.
+    pub flow: bool,
+}
+
+/// The destination a new record would sign today in place of `signed`. For an automation the
+/// address that `signed` shows, if any, counts as the one it asked for.
+pub(crate) fn expected_destination(
+    scope: &SecretScope,
+    signed: &SecretDestination,
+    flow: bool,
+) -> Option<SecretDestination> {
+    if !flow {
+        return secret_destination(scope).ok();
+    }
+    let shown = signed_scope(signed);
+    let address = shown.as_ref().and_then(SecretScope::address);
+    secret_destination(&scope.for_automation(address)?).ok()
+}
+
+/// Whether a signed row's key names an automation as its holder.
+fn held_by_flow(row_key: &str) -> bool {
+    row_key.starts_with("flow:")
 }
 
 pub(crate) struct AcceptedSecretUse {
@@ -241,7 +265,8 @@ impl FleetRecordTransaction<'_, '_> {
         self.tx
             .query_row(
                 "SELECT CASE WHEN flow_install_id IS NULL AND NOT ?7 THEN request_id END, binding_name,
-                        credential_id, incarnation, entry_fingerprint, entry_replaced, destination, resolved_provider
+                        credential_id, incarnation, entry_fingerprint, entry_replaced, destination, resolved_provider,
+                        flow_install_id IS NOT NULL
              FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?2
                 AND payload_digest = ?3 AND record = ?4 AND payload = ?5
                 AND (?7 OR (active = 1 AND deliver_until_ms >= ?6))
@@ -262,6 +287,7 @@ impl FleetRecordTransaction<'_, '_> {
                         subject: SecretPin::read(row, 2)?,
                         destination: decode_destination(row, 6)?,
                         resolved_provider: row.get(7)?,
+                        flow: row.get(8)?,
                     })
                 },
             )
@@ -311,10 +337,9 @@ impl FleetRecordTransaction<'_, '_> {
                 if current != *incarnation {
                     return Ok(SubjectStatus::Changed);
                 }
-                if let Ok(derived) = secret_destination(&scope) {
-                    encode(&derived)? == encode(&prepared.destination)?
-                } else {
-                    false
+                match expected_destination(&scope, &prepared.destination, prepared.flow) {
+                    Some(expected) => encode(&expected)? == encode(&prepared.destination)?,
+                    None => false,
                 }
             }
             SecretPin::Credential(pin) => {
@@ -356,11 +381,11 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<()> {
         let mut stmt = self.tx.prepare(
             "SELECT record_id, NULL, binding_name, credential_id, incarnation, entry_fingerprint,
-                    entry_replaced, destination, resolved_provider
+                    entry_replaced, destination, resolved_provider, flow_install_id IS NOT NULL
              FROM secret_prepared_records WHERE active = 1 AND deliver_until_ms >= ?1
              UNION ALL
              SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.incarnation,
-                    u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider
+                    u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider, 0
              FROM fleet_secret_grant_use u JOIN fleet_accepted_grants g ON g.grant_id = u.grant_id
              WHERE g.fleet_id = ?2 AND u.destination_changed = 0 AND (g.expires_at_ms IS NULL OR g.expires_at_ms > ?1)",
         )?;
@@ -373,10 +398,12 @@ impl FleetRecordTransaction<'_, '_> {
                     SecretPin::read(r, 3)?,
                     decode_destination(r, 7)?,
                     r.get::<_, Option<String>>(8)?,
+                    r.get::<_, bool>(9)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, row, name, pin, destination, provider) in rows {
+        for (id, row, name, pin, destination, provider, prepared_for_flow) in rows {
+            let flow = prepared_for_flow || row.as_deref().is_some_and(held_by_flow);
             let changed = match pin {
                 SecretPin::Credential(pin) => {
                     let signed_use_unavailable =
@@ -398,7 +425,7 @@ impl FleetRecordTransaction<'_, '_> {
                 }
                 SecretPin::Secret(incarnation) => {
                     if let Some((current, scope)) = self.current_secret_scope(&name)? {
-                        let derived = secret_destination(&scope).ok();
+                        let derived = expected_destination(&scope, &destination, flow);
                         current == incarnation
                             && derived.as_ref().map(encode).transpose()?.as_ref()
                                 != Some(&encode(&destination)?)
@@ -599,6 +626,7 @@ impl FleetRecordTransaction<'_, '_> {
                 binding: PreparedSecret {
                     answer_request_id: None, binding_name: r.get(0)?, subject: SecretPin::read(r, 1)?,
                     destination: decode_destination(r, 5)?, resolved_provider: r.get(6)?,
+                    flow: held_by_flow(row),
                 },
                  methods: if r.get::<_, Option<String>>(7)?.is_some() { Some(decode(r, 7)?) } else { None },
                  first_released: r.get(8)?,

@@ -1431,6 +1431,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_reply_that_proves_a_wrong_key_refuses_it() {
+        let rows = credentials_core::catalog::API_KEY_PROVIDERS;
+        let unrecorded = rows.iter().find(|row| row.invalid_key.is_none()).unwrap();
+        let verdict = |status| classify_key_reply(unrecorded, status, b"{}");
+        assert!(matches!(verdict(401), ValidationOutcome::Invalid(_)));
+        // A good key that lacks one permission gets this answer, too.
+        assert!(matches!(verdict(403), ValidationOutcome::Warning(_)));
+        assert!(matches!(verdict(200), ValidationOutcome::Valid));
+
+        let recorded = rows
+            .iter()
+            .find(|row| {
+                row.invalid_key
+                    .is_some_and(|evidence| evidence.error_code.is_some())
+            })
+            .unwrap();
+        let status = recorded.invalid_key.unwrap().status;
+        let other = format!(r#"{{"error":{{"code":"another-reason-{status}"}}}}"#);
+        assert!(!matches!(
+            classify_key_reply(recorded, status, other.as_bytes()),
+            ValidationOutcome::Invalid(_)
+        ));
+    }
+
+    #[test]
     fn classifies_every_callback_form_without_imposing_a_listener_path() {
         for raw in [
             "callback:/elsewhere?code=example%2Bcode&state=current&error=access_denied",

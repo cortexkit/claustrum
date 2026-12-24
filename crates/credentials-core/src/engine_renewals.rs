@@ -92,3 +92,30 @@ impl Renewals {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renewal_that_begins_during_the_look_owns_the_intent() {
+        let renewals = Arc::new(Renewals::default());
+        let begun = std::cell::RefCell::new(None);
+        // The intent is there at the first look, but a renewal has just written it.
+        let look = || {
+            if begun.borrow().is_none() {
+                *begun.borrow_mut() = renewals.begin("oauth:example");
+            }
+            Ok::<_, ()>(true)
+        };
+        assert_eq!(
+            renewals.has_ownerless_intent("oauth:example", look),
+            Ok(false)
+        );
+        begun.take();
+        assert_eq!(
+            renewals.has_ownerless_intent("oauth:example", || Ok::<_, ()>(true)),
+            Ok(true)
+        );
+    }
+}

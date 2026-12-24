@@ -128,4 +128,7 @@ fn the_wait_for_renewals_ends_before_the_service_ends_the_vault() {
     // replies comes after it. Each may take this grace period.
     let others = crate::SHUTDOWN_EGRESS_GRACE * 2;
     assert!(RENEWAL_WAIT_LIMIT + others <= Duration::from_secs(25));
+    // A provider often takes seconds to answer. A shorter wait would lose the login's only
+    // token whenever the vault stops at the wrong moment.
+    assert!(RENEWAL_WAIT_LIMIT >= Duration::from_secs(15));
 }

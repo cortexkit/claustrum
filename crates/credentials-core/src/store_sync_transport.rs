@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, features, handover, live, memory, status, *};
+use super::{account_id, apply, features, handover, live, memory, status, *};
 use crate::{
     hub_counters::HubGeneration,
     sync_seal::{PublicKey, SecretsMode},
@@ -569,6 +569,12 @@ impl EncryptedStore {
                     features::hold_back_unreadable(
                         conn,
                         &self.key,
+                        target.fingerprint,
+                        target.stream_key,
+                        &mut items,
+                    )?;
+                    account_id::leave_out_for_older_vaults(
+                        conn,
                         target.fingerprint,
                         target.stream_key,
                         &mut items,

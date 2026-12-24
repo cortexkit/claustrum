@@ -4202,7 +4202,8 @@ list still shows it.
 Before applying, the reader validates the **whole** list, including its values
 and eligibility, unique ids and well-formed unique notes, and the scope of
 `for_you`. It rejects an item bound to a different fingerprint. A version
-regression, a different value at the same version, or the return of an id the
+regression, a different value at the same version (an `account_id` that only one of
+the two has is no difference), or the return of an id the
 writer previously omitted is `history_regressed`. Omission is judged on the
 whole list: a name the reader keeps on its own computer only is ignored, not omitted. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
@@ -4282,6 +4283,7 @@ pending requests.
 | `gateway?` | Stored `{base_url, auth: {header, scheme}, headers: [{name, value}]}` when configured, with normalized settings and headers sorted by name. `base_url` is only inside `gateway`. The existing remote-read and transfer rules for gateways are unchanged. |
 | `plan?` | The operator assertion `{plan_tier, since_ms?}` from [`admin.set_plan`](#adminset_plan). `since_ms` is the supplied start date in epoch milliseconds, not an observation time. |
 | `charge_basis?` | The operator override `{basis, allowance?}` from [`admin.set_charge_basis`](#adminset_charge_basis). `basis` is `metered_api` or `subscription_included`. Only `metered_api` can carry the monthly `allowance: {amount, unit}`; only API keys and gateways can carry the override. |
+| `account_id?` | The provider account id that the key needs next to it, only for an API key whose [catalog row asks for one at login](#loginproviders) (today Cloudflare Workers AI) and only when the writer knows it. It has the shape that login checks: 32 lowercase hex characters. |
 
 Absent `plan` or `charge_basis` means that no override is set. Changing or
 clearing either setting is an item edit even when the payload is unchanged.
@@ -4289,6 +4291,23 @@ Receivers apply both settings in the same transaction as the credential; an
 absent setting clears the corresponding stored override. A plan start date
 uses the positive exact JSON-integer range; the receiver does not compare it
 with its own clock. See the [recorded sync value and receiver row](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.3/).
+
+`account_id` is stored as the record's identity, so the receiver serves it from
+`credential.list_scoped` and `credential.get_scoped` like the vault that did the login. A
+value of another shape, or one on a key whose row asks for none, makes the item invalid.
+An absent `account_id` means that the writer doesn't know it: it never clears the one a
+receiver has while the payload is the same. A changed `account_id` alone is an item edit
+and gives the receiver's row a new `record_version`. `admin.set_identity` publishes the
+new account id in this way without `items`; it replaces equal copies only, never a
+different key of the same name, and an account id cleared on one computer isn't cleared
+on the others.
+
+When a vault's row has the account id and the item it uses lacks it, the vault publishes
+it by itself: it raises the item if it owns it, and otherwise replaces it, if the owner
+declares `sync-account-id/v1`. That is a capability in the vault's signed features entry
+on the hub (`<box>.features`). A vault without it refuses a whole list that has the
+member, so it gets the item at the same version without `account_id`, and with it once it
+declares the capability.
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
@@ -4302,7 +4321,7 @@ credential replacement is in place and updates the token-end projection in the
 same transaction.
 
 Local-only fields include row incarnation, `record_version`, `source`,
-`created_by`, `identity`, the operator plan's observation time, `detected_plan` and
+`created_by`, `identity` (except `account_id` above), the operator plan's observation time, `detected_plan` and
 `detected_plan_tier_observed_at_ms`. They are not item value members. A row
 created by sync uses source `sync` and creator `sync:<owner machine id>` where
 applicable, with no observations. Replacement keeps the row's source and
@@ -4333,7 +4352,7 @@ item values nor their digests appear. This member is independent of
 For one name, the equality projection is kind, scope and material for a
 secret, or kind and payload for a credential. Equal copies merge without a
 choice; the earliest copy's metadata wins, including its plan, charge basis and
-allowance. This can discard an edit made independently to an equal copy.
+allowance and account id. This can discard an edit made independently to an equal copy.
 
 When more than one group is live, each vault chooses for itself, until a person
 chooses for all:
@@ -4457,7 +4476,8 @@ set themselves. Create-only operations (`admin.secret_put`, phone secret deposit
 `key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
 Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
-not projected into sync (such as state, identity and detected plan) is not part of this rule.
+not projected into sync (such as state, identity and detected plan) is not part of this rule,
+and neither is the account id that `admin.set_identity` stores.
 
 Credentials and agent secrets marked [this computer only](#adminset_this_computer_only) are never
 seeded, published or re-published. Incoming items with a marked credential's or

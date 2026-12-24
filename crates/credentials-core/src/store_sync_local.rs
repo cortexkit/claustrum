@@ -65,6 +65,9 @@ struct CredentialValue<'a> {
     plan: Option<sync::live::SyncPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     charge_basis: Option<charge_basis_store::SyncChargeBasis>,
+    /// Only for a key whose provider needs one; vaults that don't know this member refuse it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -167,6 +170,7 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
             gateway,
             plan,
             charge_basis: charge_basis_store::sync_charge_setting(conn, id)?,
+            account_id: sync::account_id::of_record(id, &record),
         },
         created_at_ms,
     )
@@ -380,6 +384,34 @@ fn seed_tx(tx: &Transaction<'_>, key: &MasterKey) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether an owned item can take a new value under its own id. An item from before the
+/// current recovery check can't, because the peers may know versions this vault lost.
+pub(super) fn can_raise(
+    version: u64,
+    recovery_id: Option<&String>,
+    born_in_recovery: Option<&String>,
+) -> bool {
+    version < MAX_ITEM_VERSION && (recovery_id.is_none() || recovery_id == born_in_recovery)
+}
+
+pub(super) fn raise_owned_item_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    name: SyncName<'_>,
+    item_id: &str,
+    version: u64,
+    value: &[u8],
+) -> rusqlite::Result<()> {
+    let version = version + 1;
+    let blob = sync::seal_owned_value(key, name, item_id, version, value)?;
+    tx.execute(
+        "UPDATE sync_owned_items SET version = ?2, envelope = ?3, corrupt = 0,
+         from_owner = NULL, from_item_id = NULL, from_version = NULL WHERE item_id = ?1",
+        params![item_id, sql_i64(version)?, blob],
+    )?;
+    Ok(())
+}
+
 pub(super) fn local_change_tx(
     tx: &Transaction<'_>,
     key: &MasterKey,
@@ -411,16 +443,9 @@ pub(super) fn local_change_tx(
     for (item_id, version, born_in_recovery) in owned {
         if let Some(value) = next.filter(|_| {
             backing.as_ref() == Some(&item_id)
-                && version < MAX_ITEM_VERSION
-                && (recovery_id.is_none() || recovery_id == born_in_recovery)
+                && can_raise(version, recovery_id.as_ref(), born_in_recovery.as_ref())
         }) {
-            let version = version + 1;
-            let blob = sync::seal_owned_value(key, name, &item_id, version, value)?;
-            tx.execute(
-                "UPDATE sync_owned_items SET version = ?2, envelope = ?3, corrupt = 0,
-                 from_owner = NULL, from_item_id = NULL, from_version = NULL WHERE item_id = ?1",
-                params![item_id, sql_i64(version)?, blob],
-            )?;
+            raise_owned_item_tx(tx, key, name, &item_id, version, value)?;
             raised = Some(item_id);
         } else {
             sync::retire_owned_item_tx(tx, &item_id)?;
@@ -454,7 +479,7 @@ pub(super) fn local_change_tx(
     Ok(())
 }
 
-fn note_live_peers_tx(tx: &Transaction<'_>, name: SyncName<'_>) -> rusqlite::Result<()> {
+pub(super) fn note_live_peers_tx(tx: &Transaction<'_>, name: SyncName<'_>) -> rusqlite::Result<()> {
     let (domain, id) = name.parts();
     tx.execute(
         "INSERT INTO sync_replace_notes (item_id, version, owner)

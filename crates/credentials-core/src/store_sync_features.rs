@@ -25,6 +25,20 @@ fn reads_ports(capabilities: &[String]) -> bool {
     capabilities.iter().any(|name| name == PORT_RULE_CAPABILITY)
 }
 
+/// Whether this computer's vault declared the capability.
+pub(super) fn declares(
+    conn: &Connection,
+    fingerprint: &str,
+    stream_key: &str,
+    capability: &str,
+) -> rusqlite::Result<bool> {
+    Ok(read(conn)?.iter().any(|(fp, stream, capabilities)| {
+        fp == fingerprint
+            && stream == stream_key
+            && capabilities.iter().any(|name| name == capability)
+    }))
+}
+
 /// Whether a synced secret value is one that vaults without the capability can't read. They
 /// refuse a whole list that holds one. This looks at the raw members, because the value may
 /// also be one that this build can't read.

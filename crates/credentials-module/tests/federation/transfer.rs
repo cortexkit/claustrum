@@ -649,6 +649,33 @@ async fn an_api_key_sent_a_to_b_exists_on_b_only_after_accept() {
     assert!(rig.b.store().verify_audit_chain().is_ok());
 }
 
+/// A Cloudflare key is useless without its account id, so a transfer has to carry it.
+#[tokio::test]
+async fn a_transferred_cloudflare_key_keeps_its_account_id() {
+    const ID: &str = "apikey:cloudflare-workers-ai";
+    const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+    let rig = Rig::new("transfer-account-id").await;
+    let record = VaultRecord::new_static(
+        CredentialKind::ApiKey,
+        "operator",
+        b"cf-transfer-secret".to_vec(),
+        None,
+    )
+    .with_identity(credentials_core::record::RecordIdentity {
+        account_id: Some(ACCOUNT.into()),
+        ..Default::default()
+    });
+    rig.a.store().create(ID, &record).unwrap();
+    let sent = rig.a.transfers.send(ID, &rig.b.member).await.expect("send");
+    rig.b
+        .transfers
+        .accept(&sent.transfer_id, &rig.a.member, false)
+        .await
+        .expect("accept");
+    let received = rig.b.store().get(ID).unwrap();
+    assert_eq!(received.identity.account_id.as_deref(), Some(ACCOUNT));
+}
+
 /// A terminal reply whose row the sender cannot delete is reported as still kept:
 /// the row is there, and resume can deliver it again.
 #[tokio::test]

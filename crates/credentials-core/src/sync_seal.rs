@@ -151,6 +151,9 @@ pub const MAX_SYNC_CAPABILITIES: usize = 32;
 // THRESHOLD: bytes in one declared capability.
 pub const MAX_SYNC_CAPABILITY_BYTES: usize = 64;
 
+/// The vault reads the `account_id` member of a synced API key.
+pub const ACCOUNT_ID_CAPABILITY: &str = "sync-account-id/v1";
+
 /// Body of a features entry: what this vault can read in the others' lists.
 ///
 /// It is an entry of its own because vaults from before it refuse unknown members in a key
@@ -171,7 +174,10 @@ impl FeaturesEntry {
         Self {
             box_id: box_id.into(),
             machine_id: box_id.into(),
-            capabilities: vec![crate::agent_secret::PORT_RULE_CAPABILITY.into()],
+            capabilities: vec![
+                crate::agent_secret::PORT_RULE_CAPABILITY.into(),
+                ACCOUNT_ID_CAPABILITY.into(),
+            ],
         }
     }
 

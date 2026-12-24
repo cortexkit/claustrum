@@ -24,6 +24,7 @@ struct CredentialFields<'a> {
     gateway: Option<crate::gateway::GatewaySettings>,
     plan: Option<SyncPlan>,
     charge_basis: Option<charge_basis_store::SyncChargeBasis>,
+    account_id: Option<String>,
     refresh_adapter: Option<serde::de::IgnoredAny>,
     oauth: Option<serde::de::IgnoredAny>,
     #[serde(default)]
@@ -64,6 +65,7 @@ pub(super) struct CredentialValue {
     gateway: Option<crate::gateway::GatewaySettings>,
     plan: Option<SyncPlan>,
     charge_basis: Option<charge_basis_store::SyncChargeBasis>,
+    account_id: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -88,6 +90,39 @@ impl SyncValue {
             (Self::Waiting(a), Self::Waiting(b)) => a == b,
             _ => false,
         }
+    }
+
+    pub(super) fn account_id(&self) -> Option<&str> {
+        match self {
+            Self::Credential(value) => value.account_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether two copies of one item version agree. A writer leaves the account id out
+    /// for a vault that hasn't declared that it reads it, so one version can arrive both
+    /// with and without it. Two different account ids are still a difference.
+    pub(super) fn same_version_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Credential(a), Self::Credential(b))
+                if a.account_id.is_none() || b.account_id.is_none() =>
+            {
+                a.equal_but_for_account_id(b)
+            }
+            _ => self == other,
+        }
+    }
+}
+
+impl CredentialValue {
+    fn equal_but_for_account_id(&self, other: &Self) -> bool {
+        self.record == other.record
+            && self.label == other.label
+            && self.categories == other.categories
+            && self.provider_ids == other.provider_ids
+            && self.gateway == other.gateway
+            && self.plan == other.plan
+            && self.charge_basis == other.charge_basis
     }
 }
 
@@ -178,6 +213,10 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                         || (setting.allowance.is_some()
                             && setting.basis != crate::charge_basis::ChargeBasis::MeteredApi)
                 })
+                || fields.account_id.as_deref().is_some_and(|account_id| {
+                    account_id::format(id, record.kind)
+                        .is_none_or(|format| !format.accepts(account_id))
+                })
             {
                 return None;
             }
@@ -205,6 +244,7 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                 gateway: fields.gateway,
                 plan: fields.plan,
                 charge_basis: fields.charge_basis,
+                account_id: fields.account_id,
             })))
         }
         Domain::Secret => {
@@ -309,7 +349,7 @@ pub(super) struct Candidate<'a> {
     pub(super) stream: Option<&'a Retained>,
     /// The item this one was copied from, in a hand-over or after a restore.
     from: Option<String>,
-    value: SyncValue,
+    pub(super) value: SyncValue,
 }
 
 type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
@@ -607,7 +647,7 @@ fn differs<'c, 'a: 'c>(
     })
 }
 
-fn eligible_value(name: &ItemName, row: &sync_local::RowValue) -> Option<SyncValue> {
+pub(super) fn eligible_value(name: &ItemName, row: &sync_local::RowValue) -> Option<SyncValue> {
     match row {
         sync_local::RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
             .ok()
@@ -899,14 +939,17 @@ impl EncryptedStore {
                     is_current_peer(&peer.fingerprint, &peer.stream_key, owner)
                 })?;
                 let readable = waiting_became_readable(tx, &self.key, &own_box, &retained)?;
-                let updated = if revived || readable {
+                let mut updated = if revived || readable {
                     self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
                 } else {
                     Vec::new()
                 };
+                let (published, more) =
+                    self.publish_missing_account_ids_tx(tx, &retained, &own_box)?;
+                updated.extend(more);
                 let changed =
                     self.prepare_lists_tx(tx, &own_box, &retained, recipients, &is_current_peer)?;
-                Ok((revived || changed, updated))
+                Ok((revived || published || changed, updated))
             },
             |(_, credentials)| {
                 for id in credentials {
@@ -1541,6 +1584,7 @@ impl EncryptedStore {
         };
         let existing = old.filter(|old| old.record.kind == next.record.kind);
         let mut record = next.record.clone();
+        record.identity.account_id.clone_from(&next.account_id);
         if let Some(old) = existing {
             let equal_payload = old.record.payload == record.payload;
             if equal_payload
@@ -1552,6 +1596,8 @@ impl EncryptedStore {
                 && old.gateway == next.gateway
                 && old.plan == next.plan
                 && old.charge_basis == next.charge_basis
+                // An item without an account id doesn't say that there is none.
+                && (next.account_id.is_none() || old.account_id == next.account_id)
             {
                 return Ok(false);
             }
@@ -1576,7 +1622,7 @@ impl EncryptedStore {
                 .ok_or_else(|| rusqlite_err("sync credential version exhausted"))?;
             record.source = old.source;
             if equal_payload {
-                record.identity = old.identity;
+                record.identity = account_id::received_identity(old.identity, &next.account_id);
                 record.detected_plan = old.detected_plan;
                 record.detected_plan_tier_observed_at_ms = old.detected_plan_tier_observed_at_ms;
             }

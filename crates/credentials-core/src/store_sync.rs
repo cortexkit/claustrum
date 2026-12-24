@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "store_sync_abandon.rs"]
 mod abandon;
+#[path = "store_sync_account_id.rs"]
+pub(super) mod account_id;
 #[path = "store_sync_apply.rs"]
 mod apply;
 #[path = "store_sync_features.rs"]

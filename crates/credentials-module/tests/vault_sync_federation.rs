@@ -1546,6 +1546,35 @@ async fn sync_basic_ownership_edit_delete_and_offline_return() {
     wait_until(|| a.owned(offline).is_empty()).await;
 }
 
+/// The vaults learn from each other's features entry on the hub that both read the member.
+#[tokio::test]
+async fn sync_carries_the_account_id_of_a_cloudflare_key_to_the_second_computer() {
+    const ID: &str = "apikey:cloudflare-workers-ai";
+    const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+    let mut rig = Rig::<2>::new("sync-account-id").await;
+    rig.mesh(2).await;
+    let [a, b] = &rig.vaults;
+    a.store
+        .create(
+            ID,
+            &key("first").with_identity(credentials_core::record::RecordIdentity {
+                account_id: Some(ACCOUNT.into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    wait_until(|| {
+        b.store
+            .get(ID)
+            .is_ok_and(|row| row.identity.account_id.as_deref() == Some(ACCOUNT))
+    })
+    .await;
+    assert_eq!(
+        outgoing(&rig.hub, a, b)["items"][0]["value"]["account_id"],
+        ACCOUNT
+    );
+}
+
 #[tokio::test]
 async fn sync_basic_omitted_categories_use_receiver_defaults_but_empty_means_none() {
     let mut rig = Rig::<2>::new("sync-category-defaults").await;

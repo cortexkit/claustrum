@@ -472,7 +472,16 @@ async fn main() {
 
     // http2 is not optional here: APNs speaks nothing else, and without it the
     // client negotiates 1.1 and is refused at the transport with no APNs reason.
+    // Preconfigured TLS sets no ALPN of its own, so offer h2 and http/1.1 explicitly.
+    let tls = match credentials_core::http::tls_client_config(&["h2", "http/1.1"]) {
+        Ok(tls) => tls,
+        Err(e) => {
+            eprintln!("cannot configure TLS: {e}");
+            std::process::exit(1);
+        }
+    };
     let client = match reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
         .timeout(std::time::Duration::from_secs(30))
         .build()
     {

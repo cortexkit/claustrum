@@ -596,6 +596,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "claustrum-model",
+ "cortexkit-tls",
  "getrandom 0.2.17",
  "p256",
  "reqwest",
@@ -937,6 +938,19 @@ dependencies = [
  "sha2",
  "subc-os",
  "tokio",
+]
+
+[[package]]
+name = "cortexkit-tls"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb8ca04837b02394e2692eb281e1c3dab499b1b224d1692bab501483947f9123"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "tracing",
+ "webpki-root-certs",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -1740,7 +1754,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -2606,7 +2619,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -3729,19 +3741,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
 dependencies = [
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

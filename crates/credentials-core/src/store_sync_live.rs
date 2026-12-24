@@ -283,6 +283,8 @@ pub(super) struct Candidate<'a> {
     created_at_ms: i64,
     pub(super) version: u64,
     pub(super) stream: Option<&'a Retained>,
+    /// The item this one was copied from, in a hand-over or after a restore.
+    from: Option<String>,
     value: SyncValue,
 }
 
@@ -406,6 +408,7 @@ pub(super) fn read_live<'a>(
                 version: item.version,
                 created_at_ms: item.created_at_ms,
                 stream: None,
+                from: item.from.map(|from| from.item_id),
                 value,
             });
         } else {
@@ -430,6 +433,7 @@ pub(super) fn read_live<'a>(
                             version: item.version,
                             created_at_ms: item.created_at_ms,
                             stream: Some(peer),
+                            from: item.from.as_ref().map(|from| from.item_id.clone()),
                             value,
                         });
                 } else {
@@ -473,6 +477,71 @@ fn has_different_values(candidates: &[Candidate<'_>]) -> bool {
         rest.iter()
             .any(|other| !first.value.equal_group(&other.value))
     })
+}
+
+/// The candidate this computer serves. A key in use stays in use: only its own change,
+/// or a person's choice, moves the row to another value. The earliest counts only
+/// where nothing is served yet, or the value in use is gone.
+fn served<'c, 'a>(
+    candidates: &'c [Candidate<'a>],
+    backing: Option<&String>,
+    current: impl FnOnce() -> Option<SyncValue>,
+) -> Option<&'c Candidate<'a>> {
+    if !has_different_values(candidates) {
+        return candidates.first();
+    }
+    let in_use = backing
+        .and_then(|backing| {
+            let find = |matches: &dyn Fn(&Candidate<'a>) -> bool| {
+                candidates.iter().find(|candidate| matches(candidate))
+            };
+            // The item itself, a copy that took its place, or the item of the computer
+            // that replaced it.
+            find(&|c| &c.id == backing)
+                .or_else(|| find(&|c| c.from.as_ref() == Some(backing)))
+                .or_else(|| {
+                    find(&|c| {
+                        c.stream
+                            .and_then(|peer| peer.list.as_ref())
+                            .is_some_and(|list| list.replaces(backing))
+                    })
+                })
+        })
+        .or_else(|| {
+            let current = current()?;
+            candidates
+                .iter()
+                .find(|candidate| candidate.value.equal_group(&current))
+        });
+    // Of several equal copies every computer names the same one.
+    in_use.map_or(candidates.first(), |in_use| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.value.equal_group(&in_use.value))
+    })
+}
+
+/// Whether any of these items holds another value than the row.
+fn differs<'c, 'a: 'c>(
+    name: &ItemName,
+    mut candidates: impl Iterator<Item = &'c Candidate<'a>>,
+    row: &sync_local::RowValue,
+) -> bool {
+    let value = eligible_value(name, row);
+    candidates.any(|candidate| {
+        value
+            .as_ref()
+            .is_none_or(|value| !candidate.value.equal_group(value))
+    })
+}
+
+fn eligible_value(name: &ItemName, row: &sync_local::RowValue) -> Option<SyncValue> {
+    match row {
+        sync_local::RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
+            .ok()
+            .and_then(|value| decode_value(name, &value)),
+        _ => None,
+    }
 }
 
 fn refuse_person_change_on_conflict(candidates: &[Candidate<'_>]) -> bool {
@@ -849,7 +918,68 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.review_person_sync_change(conn, name, expected, |_| Ok(()))
+        self.review_person_sync_change(conn, name, expected, false, |_, _| Ok(()))
+    }
+
+    /// Check a change that keeps the name on this computer only. Unlike other changes
+    /// it is allowed while the live values differ, because it chooses none of them.
+    pub fn check_keep_here_sync_change(
+        &self,
+        domain: &str,
+        id: &str,
+        items: Option<&[SyncResolveCandidate]>,
+    ) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            let name = Domain::from_db(domain)?.name(id);
+            self.check_keep_here_sync_change_tx(conn, name, items)
+        })?
+    }
+
+    pub(in crate::store) fn check_keep_here_sync_change_tx(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(conn, name, expected, true, |_, _| Ok(()))
+    }
+
+    /// Whether a live item of this name holds another value than the row here.
+    pub(in crate::store) fn sync_values_differ(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<bool> {
+        let (domain, id) = name.parts();
+        let item_name = ItemName {
+            domain: Domain::from_db(domain)?,
+            id: id.into(),
+        };
+        let retained = apply::load_retained(conn, &self.key)?;
+        let live = read_live(conn, &self.key, "", &retained)?;
+        let current = sync_local::row_value(conn, &self.key, name)?;
+        Ok(live
+            .by_name
+            .get(&item_name)
+            .is_some_and(|candidates| differs(&item_name, candidates.iter(), &current)))
+    }
+
+    /// Prepare the notes for a change that keeps the name on this computer only. The
+    /// other computers delete their copies of the value kept here. While the values
+    /// differ nobody chose one, so no note is written against theirs.
+    pub(in crate::store) fn prepare_keep_here_sync_change_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(tx, name, expected, true, |candidates, differ| {
+            if differ {
+                rebuild_live_peer_refs(tx, name, [])
+            } else {
+                rebuild_live_peer_refs(tx, name, live_peers(candidates))
+            }
+        })
     }
 
     /// Whether a person's change to this name reaches other computers: the name has
@@ -892,7 +1022,7 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.review_person_sync_change(tx, name, expected, |candidates| {
+        self.review_person_sync_change(tx, name, expected, false, |candidates, _| {
             rebuild_live_peer_refs(tx, name, live_peers(candidates))
         })
     }
@@ -902,7 +1032,8 @@ impl EncryptedStore {
         tx: &Connection,
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
-        prepare: impl FnOnce(&[Candidate<'_>]) -> rusqlite::Result<()>,
+        keeps_here: bool,
+        prepare: impl FnOnce(&[Candidate<'_>], bool) -> rusqlite::Result<()>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         let unsynced = || {
             if expected.is_some() {
@@ -926,7 +1057,7 @@ impl EncryptedStore {
         let live = read_live(tx, &self.key, &own_box, &retained)?;
         let Some(candidates) = live.by_name.get(&item_name) else {
             if expected.is_none() {
-                prepare(&[])?;
+                prepare(&[], false)?;
             }
             return Ok(unsynced());
         };
@@ -947,10 +1078,18 @@ impl EncryptedStore {
         if !(valid_sync_items(expected) && resolve::matches_live_items(candidates, expected)) {
             return Ok(Err(StoreOpError::SyncChangeStale));
         }
-        if refuse_person_change_on_conflict(candidates) {
+        let differ = if keeps_here {
+            differs(&item_name, candidates.iter(), &current)
+        } else {
+            refuse_person_change_on_conflict(candidates)
+        };
+        // This vault can also be the one that looks after a removed computer's value.
+        // Leaving sync would delete that value everywhere, so it needs a choice.
+        let own = candidates.iter().filter(|c| c.stream.is_none());
+        if differ && !(keeps_here && !differs(&item_name, own, &current)) {
             return Ok(Err(StoreOpError::SyncConflictUnresolved { count: 1 }));
         }
-        prepare(candidates)?;
+        prepare(candidates, differ)?;
         Ok(Ok(()))
     }
 
@@ -1044,18 +1183,19 @@ impl EncryptedStore {
                 |r| r.get::<_, bool>(0),
             )?;
             let can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
+            let served = served(candidates, backing, || eligible_value(name, &current));
             if !held
                 && self.sync_materialize_name_tx(
                     tx,
                     name,
-                    candidates.first(),
+                    served,
                     &current,
                     ApplyRow {
                         can_remove,
                         writer_box: Some(
                             source
                                 .map(|ctx| ctx.writer_box)
-                                .or_else(|| candidates.first().map(|candidate| candidate.owner))
+                                .or_else(|| served.map(|candidate| candidate.owner))
                                 .unwrap_or(own_box),
                         ),
                         now,
@@ -1189,12 +1329,7 @@ impl EncryptedStore {
             }
             return Ok(changed);
         };
-        let current_value = match current {
-            RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
-                .ok()
-                .and_then(|value| decode_value(name, &value)),
-            _ => None,
-        };
+        let current_value = eligible_value(name, current);
         let changed = match &winner.value {
             SyncValue::Credential(value) => {
                 let old_value = match &current_value {

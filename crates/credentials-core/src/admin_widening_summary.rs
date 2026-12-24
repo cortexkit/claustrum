@@ -75,7 +75,8 @@ fn effect_names(effect: &WideningEffect) -> (Option<&Principal>, Option<&str>) {
         ),
         WideningEffect::Revive(id)
         | WideningEffect::SshTarget { id, .. }
-        | WideningEffect::KeepOnlyHere(id) => (None, Some(id)),
+        | WideningEffect::KeepOnlyHere(id)
+        | WideningEffect::KeepOwnValueHere(id) => (None, Some(id)),
         WideningEffect::Item { credential_id, .. } => (None, credential_id.as_deref()),
         WideningEffect::Switch { .. }
         | WideningEffect::Descriptor { .. }
@@ -117,6 +118,9 @@ fn render_item(effect: &WideningEffect, names: &BTreeMap<Principal, String>) -> 
         WideningEffect::Revive(id) => format!("Revive {id}"),
         WideningEffect::KeepOnlyHere(id) => {
             format!("Stop syncing {id} and delete it from all other computers")
+        }
+        WideningEffect::KeepOwnValueHere(id) => {
+            format!("Stop syncing {id}; all other computers keep their own values")
         }
         WideningEffect::Switch { name, enabled } => {
             format!("Turn {} {name}", if *enabled { "on" } else { "off" })

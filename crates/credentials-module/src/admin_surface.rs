@@ -1565,7 +1565,11 @@ impl AdminSurface {
                 // A stale or missing reviewed set refuses before the person is asked.
                 // Setting an existing mark is a no-op and reviews nothing.
                 if op.keeps_only_here().is_some() && !marked {
-                    store.check_credential_sync_change(credential_id, items.as_deref())?;
+                    store.check_keep_here_sync_change(
+                        "credential",
+                        credential_id,
+                        items.as_deref(),
+                    )?;
                 }
             }
             if let AdminOpBody::SecretSetThisComputerOnly {
@@ -1579,7 +1583,7 @@ impl AdminSurface {
                     store.check_secret_this_computer_only_target(name, incarnation.as_deref())?;
                 // As for a saved key: refuse a stale or missing set before asking.
                 if op.keeps_secret_only_here().is_some() && !marked {
-                    store.check_secret_sync_change(name, items.as_deref())?;
+                    store.check_keep_here_sync_change("secret", name, items.as_deref())?;
                 }
             }
             if let AdminOpBody::SetChargeBasis {

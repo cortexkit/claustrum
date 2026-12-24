@@ -184,6 +184,13 @@ impl List {
             .iter()
             .map(|note| (note.item_id.as_str(), note.version))
     }
+
+    /// Whether the writer edited or deleted this item, rather than taking it over.
+    pub(super) fn replaces(&self, item_id: &str) -> bool {
+        self.notes
+            .iter()
+            .any(|note| !note.handover && note.item_id == item_id)
+    }
 }
 
 impl Plaintext {

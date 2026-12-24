@@ -65,7 +65,8 @@ pub(crate) enum SyncChangeReview<'a> {
     MarkThisComputerOnly,
     /// The replacement sets the this-computer-only mark and keeps this computer's row,
     /// while every other computer deletes its copy. It reviews the same set as a
-    /// person's delete of the name.
+    /// person's delete of the name, but is allowed while the live values differ: the
+    /// others then keep theirs.
     KeepOnlyHere(Option<&'a [SyncResolveCandidate]>),
 }
 
@@ -78,8 +79,9 @@ impl SyncChangeReview<'_> {
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
             Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
-            Self::Person(expected) | Self::KeepOnlyHere(expected) => {
-                store.check_person_sync_change_tx(conn, name, expected)
+            Self::Person(expected) => store.check_person_sync_change_tx(conn, name, expected),
+            Self::KeepOnlyHere(expected) => {
+                store.check_keep_here_sync_change_tx(conn, name, expected)
             }
         }
     }
@@ -92,8 +94,9 @@ impl SyncChangeReview<'_> {
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
             Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
-            Self::Person(expected) | Self::KeepOnlyHere(expected) => {
-                store.prepare_person_sync_change_tx(tx, name, expected)
+            Self::Person(expected) => store.prepare_person_sync_change_tx(tx, name, expected),
+            Self::KeepOnlyHere(expected) => {
+                store.prepare_keep_here_sync_change_tx(tx, name, expected)
             }
         }
     }

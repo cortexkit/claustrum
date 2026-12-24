@@ -3249,7 +3249,8 @@ approval at Careful and Locked. Safety presets do not change `secrets_sync`. Use
 
 To keep one already-synced key on a single computer, run
 `ck auth this-computer-only --id <id>` on that computer: it keeps the value there
-and deletes the key from your other computers (confirm at Careful and Locked).
+and deletes the key from your other computers (confirm at Careful and Locked). If the
+computers have different values for it, each of the others keeps its own instead.
 For an agent secret, run `ck auth secret this-computer-only --name <name>`; it
 keeps the secret there and deletes it, with its grants and pending requests,
 from your other computers. `--off` lets either sync again.

@@ -1876,9 +1876,19 @@ When the name has live sync items, the request carries `items`, the reviewed set
 from the row's `sync.items`, checked as for `admin.remove`. The refusals are
 those of the [reviewed sync set table](#changing-a-synced-name):
 a set that no longer matches is `not_found/permanent`, a request without `items`
-is `statement_outdated/permanent`, and different live values are
-`sync_conflict_unresolved/permanent`. Nothing changes on a refusal. A name with
-no live sync items needs no `items`. Setting the mark on a name with live sync
+is `statement_outdated/permanent`. Nothing changes on a refusal. A name with
+no live sync items needs no `items`.
+
+Different live values do not refuse the mark. This computer keeps the value it
+serves and retires only its own item; it sends no note about the others' items, so
+the other computers keep their values and no longer have a conflict because of this
+one. The confirmation then says
+`Stop syncing <credential-id>; all other computers keep their own values`.
+One case still refuses with `sync_conflict_unresolved/permanent`: this vault also
+owns another value of the name, taken over from a removed computer. Leaving sync
+would delete that value everywhere, so the person chooses first.
+
+Setting the mark on a name with live sync
 items deletes copies on other computers, so at Careful and Locked it requires
 `operator.confirm` with the summary
 `Stop syncing <credential-id> and delete it from all other computers`.
@@ -1937,7 +1947,7 @@ computer that holds only a received copy, the copy stays here and the owner
 deletes its original. A name with live sync items needs the reviewed `items`,
 with the same refusals: a set that no longer matches is `not_found/permanent`,
 a missing set is `statement_outdated/permanent`, and different live values are
-`sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
+handled as for a key. At Careful and Locked a name with live
 items requires `operator.confirm` with the summary
 `Stop syncing secret <name> and delete it from all other computers`.
 A secret that never synced is only marked, with no notes and no prompt.
@@ -4193,9 +4203,21 @@ item values nor their digests appear. This member is independent of
 For one name, the equality projection is kind, scope and material for a
 secret, or kind and payload for a credential. Equal copies merge without a
 choice; the earliest copy's metadata wins, including its plan, charge basis and
-allowance. This can discard an edit made independently to an equal copy. When
-more than one group is live, the vault serves the earliest item (least
-`created_at_ms`, then least `item_id`). An existing authorized
+allowance. This can discard an edit made independently to an equal copy.
+
+When more than one group is live, each vault chooses for itself, until a person
+chooses for all:
+
+* A key in use never changes to another value by itself, whether the vault had
+  the value itself or received it. A third computer, or a pause, changes nothing.
+* When the owner replaces or deletes the value in use, the vault follows that
+  change.
+* Only where nothing is served yet, or the value in use was deleted, does the
+  earliest item count (least `created_at_ms`, then least `item_id`).
+
+So two computers can serve different values of one name until a person chooses;
+`in_use` says which one this vault serves. Earlier versions serve the earliest
+item on every computer. An existing authorized
 inventory row for the name may add `sync_conflict: {candidates: [...]}`; the
 member is omitted when there is no duplicate. Readers also accept listings
 from vaults that do not send this member. There is no new inventory or visibility
@@ -4315,7 +4337,7 @@ peers' current lists once more, so their items of that name arrive without a new
 | `invalid_params` / `permanent` | A supplied set has an invalid shape, item address, order or count. |
 | `not_found` / `permanent` | A supplied set no longer matches: an item was added or removed, or a version changed in place. A request without `items` also gets this code when the name has no local row. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
 | `statement_outdated` / `permanent` | The request has no `items`, the form that predates reviewed sets, and the name exists and is synced on this vault. Nothing is changed. The client must be updated, and the person reviews the name again. |
-| `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. |
+| `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. Keeping the name on this computer only is refused only if this vault also looks after another value of the name for a removed computer. |
 
 `admin.reclassify` is not a trusted Desktop operation. On signed admin and the
 CLI it needs no per-name sets, but refuses the entire operation with

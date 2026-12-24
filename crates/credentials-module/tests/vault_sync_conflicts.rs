@@ -606,10 +606,10 @@ async fn concurrent_picks_survive_in_both_arrival_orders_and_an_edit_resolves_th
         let ids = [mesh.vaults[0].item(NAME), mesh.vaults[1].item(NAME)];
         mesh.start_all().await;
         wait_duplicate(&mesh.vaults.each_ref(), [&ids[0], &ids[1]]).await;
-        assert!(mesh
-            .vaults
-            .iter()
-            .all(|v| v.serves(NAME, "first candidate")));
+        // The two computers with a value of their own go on with it. The third had none.
+        assert!(mesh.vaults[0].serves(NAME, "first candidate"));
+        assert!(mesh.vaults[1].serves(NAME, "second candidate"));
+        assert!(ids.contains(&mesh.vaults[2].backing(NAME).unwrap()));
 
         for (i, keep) in ids.iter().enumerate() {
             let vault = &mut mesh.vaults[i];
@@ -738,7 +738,7 @@ async fn an_intermediate_equal_list_does_not_erase_a_later_distinct_value() {
         a.start(&mesh.hub);
         b.start(&mesh.hub);
         wait_duplicate(&[a, b, c], [&y, &z]).await;
-        assert!(a.serves(NAME, "Y") && b.serves(NAME, "Y") && c.serves(NAME, "Y"));
+        assert!(a.serves(NAME, "Z") && b.serves(NAME, "Y") && c.serves(NAME, "Y"));
         assert!(b.owned(NAME).iter().any(|(id, _)| id == &y));
         assert_eq!(a.owned(NAME), vec![(z, 2)]);
     }
@@ -794,8 +794,8 @@ async fn first_start_merges_equal_rows_retains_distinct_values_and_repairs_corru
     wait_duplicate(&[a, b], [&a_id, &b_id]).await;
     wait_single(&[a, b], equal, "equal legacy", &win_equal).await;
     wait_single(&[a, b], OTHER, "repair value", &repair).await;
-    for (vault, envelope) in [a, b].into_iter().zip(sudo) {
-        assert!(vault.serves(NAME, "earliest"));
+    for ((vault, own), envelope) in [(a, "earliest"), (b, "later")].into_iter().zip(sudo) {
+        assert!(vault.serves(NAME, own));
         let listed = vault.conflict(NAME).unwrap();
         assert_eq!(
             listed

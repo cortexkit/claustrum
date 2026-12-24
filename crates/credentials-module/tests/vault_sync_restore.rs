@@ -1134,6 +1134,9 @@ async fn a_backup_from_before_the_first_exchange_rejoins_with_new_ids() {
         })
     })
     .await;
+    // Each computer goes on with the value it had.
+    assert!(a.serves(X, Some("before sync")));
+    assert!(b.serves(X, Some("after sync")));
 }
 
 #[tokio::test]

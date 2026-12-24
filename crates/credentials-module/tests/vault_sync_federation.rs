@@ -987,31 +987,61 @@ async fn this_computer_only_v2_on_a_received_copy_keeps_it_and_the_owner_deletes
 }
 
 #[tokio::test]
-async fn this_computer_only_v2_refuses_different_live_values_without_changes() {
-    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-conflict").await;
+async fn this_computer_only_v2_keeps_the_own_value_while_the_others_keep_theirs() {
+    let mut rig = Rig::<3>::new("sync-this-computer-only-keep-conflict").await;
+    let [a, b, _] = &rig.vaults;
+    a.create(KEY, "value from a");
+    b.create(KEY, "value from b");
+    rig.mesh(3).await;
+    let [a, b, c] = &rig.vaults;
+    wait_for_stores(&[a, b, c], || {
+        [a, b, c]
+            .iter()
+            .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
+    })
+    .await;
+    let a_item = a.owned(KEY);
+    keep_here(b, KEY, reviewed(b, KEY)).unwrap();
+    assert!(local_mark(b, KEY));
+    assert!(b.owned(KEY).is_empty());
+    assert_eq!(b.notes(), 0);
+    wait_for_stores(&[a, c], || {
+        [a, c].iter().all(|v| {
+            v.has(KEY, Some("value from a"))
+                && reviewed(v, KEY).is_some_and(|items| items.len() == 1)
+                && v.store
+                    .sync_conflict_for("credential", KEY)
+                    .unwrap()
+                    .is_none()
+        })
+    })
+    .await;
+    assert_eq!(a.owned(KEY), a_item);
+    assert!(b.has(KEY, Some("value from b")));
+}
+
+/// This vault looks after a removed computer's value of the same name. Leaving sync
+/// with it would delete that value everywhere, so the person chooses first.
+#[tokio::test]
+async fn this_computer_only_waits_for_a_choice_while_this_vault_holds_a_removed_computers_value() {
+    let mut rig = Rig::<2>::new("sync-this-computer-only-keep-inherited").await;
     let [a, b] = &rig.vaults;
     a.create(KEY, "value from a");
     b.create(KEY, "value from b");
     rig.mesh(2).await;
     let [a, b] = &rig.vaults;
-    wait_for_stores(&[a, b], || {
-        [a, b]
-            .iter()
-            .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
+    wait_for_stores(&[b], || {
+        reviewed(b, KEY).is_some_and(|items| items.len() == 2)
     })
     .await;
-    let (a_owned, b_owned) = (a.owned(KEY), b.owned(KEY));
-    let (a_value, b_value) = (a.store.meta(KEY).unwrap(), b.store.meta(KEY).unwrap());
+    b.view(&[]).await;
+    wait_until(|| b.ended(a) && b.owned(KEY).len() == 2).await;
+    let owned = b.owned(KEY);
     let refusal = keep_here(b, KEY, reviewed(b, KEY)).unwrap_err();
     assert_eq!(refusal.wire_code(), Some("sync_conflict_unresolved"));
-    for (vault, owned, meta) in [(a, &a_owned, &a_value), (b, &b_owned, &b_value)] {
-        assert!(!local_mark(vault, KEY));
-        assert_eq!(&vault.owned(KEY), owned);
-        assert_eq!(&vault.store.meta(KEY).unwrap(), meta);
-        assert_eq!(vault.notes(), 0);
-        assert_eq!(mark_audits(vault), 0);
-        assert_eq!(reviewed(vault, KEY).map(|items| items.len()), Some(2));
-    }
+    assert!(!local_mark(b, KEY));
+    assert_eq!(b.owned(KEY), owned);
+    assert!(b.has(KEY, Some("value from b")));
 }
 
 #[tokio::test]
@@ -1196,11 +1226,12 @@ async fn secret_this_computer_only_on_a_received_copy_keeps_it_and_the_owner_del
 }
 
 #[tokio::test]
-async fn secret_this_computer_only_refuses_different_live_values_without_changes() {
+async fn secret_this_computer_only_keeps_the_own_value_while_the_others_keep_theirs() {
     let mut rig = Rig::<2>::new("sync-secret-keep-conflict").await;
     let [a, b] = &rig.vaults;
     a.scoped_secret("/v1", "value from a");
     b.scoped_secret("/v1", "value from b");
+    let (a_row, b_row) = (secret_row(a), secret_row(b));
     rig.mesh(2).await;
     let [a, b] = &rig.vaults;
     wait_for_stores(&[a, b], || {
@@ -1209,18 +1240,22 @@ async fn secret_this_computer_only_refuses_different_live_values_without_changes
             .all(|v| reviewed_secret(v).is_some_and(|items| items.len() == 2))
     })
     .await;
-    let (a_owned, b_owned) = (a.owned(AGENT), b.owned(AGENT));
-    let (a_row, b_row) = (secret_row(a), secret_row(b));
-    let refusal = set_secret_mark(b, true, reviewed_secret(b)).unwrap_err();
-    assert_eq!(refusal.wire_code(), Some("sync_conflict_unresolved"));
-    for (vault, owned, row) in [(a, &a_owned, &a_row), (b, &b_owned, &b_row)] {
-        assert!(!secret_mark(vault));
-        assert_eq!(&vault.owned(AGENT), owned);
-        assert_eq!(&secret_row(vault), row);
-        assert_eq!(vault.notes(), 0);
-        assert_eq!(mark_audits(vault), 0);
-        assert_eq!(reviewed_secret(vault).map(|items| items.len()), Some(2));
-    }
+    // Neither row was replaced when the two met.
+    assert_eq!(
+        (secret_row(a), secret_row(b)),
+        (a_row.clone(), b_row.clone())
+    );
+    let a_owned = a.owned(AGENT);
+    set_secret_mark(b, true, reviewed_secret(b)).unwrap();
+    assert!(secret_mark(b));
+    assert!(b.owned(AGENT).is_empty());
+    assert_eq!(b.notes(), 0);
+    wait_for_stores(&[a], || {
+        reviewed_secret(a).is_some_and(|items| items.len() == 1)
+    })
+    .await;
+    assert_eq!(a.owned(AGENT), a_owned);
+    assert_eq!((secret_row(a), secret_row(b)), (a_row, b_row));
 }
 
 #[tokio::test]
@@ -2580,10 +2615,23 @@ async fn sync_edit_retires_both_owned_candidates_when_a_peer_value_is_served() {
     }
     rig.mesh(3).await;
     let [a, b, c] = &mut rig.vaults;
-    values(&[a, b, c], KEY, Some("b-earliest")).await;
+    wait_until(|| {
+        [&*a, &*b, &*c]
+            .iter()
+            .all(|v| reviewed(v, KEY).is_some_and(|i| i.len() == 3))
+    })
+    .await;
+    assert!(a.has(KEY, Some("a-original")) && c.has(KEY, Some("c-source")));
     let b_item = b.backing(KEY).unwrap();
     let a_original = a.owned(KEY)[0].0.clone();
     c.disconnect();
+    // An earlier version moved A to the earliest value. It stays in use there now.
+    a.sql
+        .execute(
+            "UPDATE sync_name_backing SET item_id=?1 WHERE name=?2",
+            [&b_item, KEY],
+        )
+        .unwrap();
     // Let A hand over independently while B retains C's list, then edit the
     // three-candidate name before B can create a competing copy of C's item.
     a.view(&[b.peer()]).await;
@@ -2809,6 +2857,8 @@ async fn the_shared_key_arrives_once_the_marked_one_is_gone_or_unmarked() {
                     .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
             })
             .await;
+            // Both keep what they had until the person chooses.
+            assert!(a.has(KEY, Some("shared")) && b.has(KEY, Some("only here")));
         }
         let reads: String = b
             .sql
@@ -2820,4 +2870,79 @@ async fn the_shared_key_arrives_once_the_marked_one_is_gone_or_unmarked() {
             .unwrap();
         assert_eq!(reads, "[]");
     }
+}
+
+/// Two computers that each had their own value go on with it until the person chooses. A
+/// computer that had none, a third computer with an older value, and a pause change
+/// nothing about a key in use.
+#[tokio::test]
+async fn each_computer_keeps_its_own_value_until_the_person_chooses() {
+    let mut rig = Rig::<4>::new("sync-own-value").await;
+    for (index, value, time) in [(0, "a", 200), (1, "b", 100), (3, "d", 1)] {
+        rig.vaults[index].create(KEY, value);
+        rig.vaults[index].set_item_time(KEY, time);
+    }
+    let conflict = |vault: &Vault, count: usize| {
+        reviewed(vault, KEY).is_some_and(|items| items.len() == count)
+    };
+    rig.mesh(3).await;
+    wait_until(|| rig.vaults[..3].iter().all(|v| conflict(v, 2))).await;
+    let versions: Vec<_> = rig.vaults[..2].iter().map(|v| v.row_version(KEY)).collect();
+    let third = rig.vaults[2].store.get(KEY).unwrap();
+    let third = String::from_utf8(third.payload.expose().to_vec()).unwrap();
+
+    rig.mesh(4).await;
+    wait_until(|| rig.vaults.iter().all(|v| conflict(v, 3))).await;
+    for vault in &rig.vaults[..3] {
+        vault.sharing(false);
+    }
+    wait_until(|| {
+        let [a, b, c, _] = &rig.vaults;
+        [(a, b), (b, a), (c, a)]
+            .iter()
+            .all(|(writer, reader)| outgoing(&rig.hub, writer, reader)["kind"] == "ended")
+    })
+    .await;
+    for vault in &rig.vaults[..3] {
+        vault.sharing(true);
+    }
+    rig.vaults[3].create("opaque:after-pause", "seen");
+    let all: Vec<_> = rig.vaults.iter().collect();
+    values(&all, "opaque:after-pause", Some("seen")).await;
+    for (index, value) in [(0, "a"), (1, "b"), (2, third.as_str()), (3, "d")] {
+        let vault = &rig.vaults[index];
+        assert!(vault.has(KEY, Some(value)), "{index}");
+        let conflict = vault
+            .store
+            .sync_conflict_for("credential", KEY)
+            .unwrap()
+            .unwrap();
+        let in_use: Vec<_> = conflict.candidates.iter().filter(|c| c.in_use).collect();
+        assert_eq!(in_use.len(), 1);
+        assert_eq!(Some(&in_use[0].item_id), vault.backing(KEY).as_ref());
+    }
+    for (vault, version) in rig.vaults.iter().zip(versions) {
+        assert_eq!(
+            vault.row_version(KEY),
+            version,
+            "the row was never rewritten"
+        );
+    }
+
+    // The owner of the value in use changes it: its computer follows, the others stay.
+    rig.vaults[1]
+        .store
+        .overwrite_unconditional_audited(KEY, &key("chosen"), AuditCtx::admin(AuditOp::Put))
+        .unwrap();
+    let all: Vec<_> = rig.vaults.iter().collect();
+    values(&all, KEY, Some("chosen")).await;
+    wait_until(|| {
+        all.iter().all(|v| {
+            v.store
+                .sync_conflict_for("credential", KEY)
+                .unwrap()
+                .is_none()
+        })
+    })
+    .await;
 }

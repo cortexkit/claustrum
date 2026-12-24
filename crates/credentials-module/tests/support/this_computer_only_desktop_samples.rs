@@ -482,36 +482,52 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     assert!(!secret_marked(&rig, LOCAL_SECRET));
     record("secret.clear", case);
 
-    // Different values on two computers: the change waits for the person to pick
-    // one. A second vault, so the first one's recorded listing stays as it is.
+    // Different values on two computers: this one keeps its own and the others keep
+    // theirs, so the question says so and nobody gets a delete note. A second vault, so
+    // the first one's recorded listing stays as it is.
     let (conflicted, mut conflict_asked) = desktop_rig().await;
     apply_copy(&conflicted.store, 0);
     apply_copy(&conflicted.store, 1);
     careful(&conflicted);
-    for (name, op) in [
-        (
-            "key.sync_conflict",
-            set_key(
-                KEY_ID,
-                true,
-                Some(&items(&conflicted, "credential", KEY_ID)),
-            ),
-        ),
-        (
-            "secret.sync_conflict",
-            set_secret(
-                SECRET_NAME,
-                true,
-                Some(&items(&conflicted, "secret", SECRET_NAME)),
-            ),
-        ),
-    ] {
-        let case = without_prompt(&conflicted, &mut conflict_asked, &op).await;
-        assert_eq!(error_code(&case), "sync_conflict_unresolved");
-        record(name, case);
-    }
-    assert!(!key_marked(&conflicted, KEY_ID));
-    assert!(!secret_marked(&conflicted, SECRET_NAME));
+    let set = set_key(
+        KEY_ID,
+        true,
+        Some(&items(&conflicted, "credential", KEY_ID)),
+    );
+    let case = with_prompt(&conflicted, &mut conflict_asked, &set, true, || {
+        key_marked(&conflicted, KEY_ID)
+    })
+    .await;
+    assert_eq!(
+        case["confirmation"]["summary"],
+        format!("Stop syncing {KEY_ID}; all other computers keep their own values")
+    );
+    assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
+    record("key.sync_conflict", case);
+    let set = set_secret(
+        SECRET_NAME,
+        true,
+        Some(&items(&conflicted, "secret", SECRET_NAME)),
+    );
+    let case = with_prompt(&conflicted, &mut conflict_asked, &set, true, || {
+        secret_marked(&conflicted, SECRET_NAME)
+    })
+    .await;
+    assert_eq!(
+        case["confirmation"]["summary"],
+        format!("Stop syncing secret {SECRET_NAME}; all other computers keep their own values")
+    );
+    assert_eq!(case["reply"]["result"], json!({"this_computer_only":true}));
+    record("secret.sync_conflict", case);
+    assert!(key_marked(&conflicted, KEY_ID));
+    assert!(secret_marked(&conflicted, SECRET_NAME));
+    let notes: i64 = conflicted
+        .db()
+        .query_row("SELECT count(*) FROM sync_replace_notes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(notes, 0, "the others keep their values");
 
     // With `secrets_sync` off the setters reply and ask as when it is on. The delete
     // notes for the received copies wait on this vault until sync is turned back on.

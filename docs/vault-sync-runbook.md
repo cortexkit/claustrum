@@ -98,9 +98,13 @@ If two computers create or edit the same name before they see each other's
 changes, different values can remain live. After a removed computer's values
 are handed over or a backup is restored, one computer can also own several
 different values of the same name; the vault keeps them all until you choose.
-Until you choose, the vault serves
-the earliest candidate by creation time, breaking ties by item id. Look under
-the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
+Until you choose, each computer goes on with the value it already uses. A key in use
+doesn't change because another computer joins or sharing pauses. If the computer that
+owns the value changes or deletes it, the others that use it follow. A computer that
+uses none of the values yet takes the earliest, by creation time and then by item id.
+Two computers can therefore use different values until you choose.
+
+Look under the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
 `ck auth secret list` for secrets and `ck auth list` for credentials. The
 listings show each item id, version, owning computer and creation time, and mark
 the item in use. `ck auth list --json` exposes `sync.items` even for just one
@@ -121,6 +125,11 @@ resolve writes nothing; refresh the listing before choosing again. Resolution
 is a new edit and propagates when peers are connected. If two computers pick
 different values while apart, the duplicate can reappear. Coordinate one
 choice after both computers catch up.
+
+If you want different values on purpose, mark the name "this computer only" on one
+computer. It keeps its own value, and the others keep theirs and no longer show a
+duplicate because of it. The vault asks you to choose first only if it also keeps
+another value of that name for a computer you removed.
 
 ## Edit or remove a synced value
 

@@ -6,10 +6,10 @@ pub(super) const THIS_COMPUTER_ONLY: &str = "ck auth this-computer-only --id <id
     NOTES\n\
     A marked key never syncs or conflicts with another computer's key. Marking\n\
     a synced key keeps its value here and deletes it from your other computers;\n\
-    the CLI reads the latest set without an extra flag. Resolve different live\n\
-    values first. Marking a synced key and clearing the mark both require\n\
-    confirmation at Careful and Locked. Use ck auth list to see the mark, or\n\
-    put --this-computer-only to set it while saving a key.";
+    the CLI reads the latest set without an extra flag. If the others have\n\
+    different values, they keep theirs. Marking a synced key and clearing the\n\
+    mark both require confirmation at Careful and Locked. Use ck auth list to\n\
+    see the mark, or put --this-computer-only to set it while saving a key.";
 
 /// Detail pages for commands whose group page doubles as an overview of its verbs.
 pub(super) fn subcommand_help(path: &str) -> Option<String> {
@@ -138,7 +138,7 @@ fn secret_help(path: &str) -> Option<String> {
         "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants.\nSynced names show the owning computer and version of each item.\nA secret kept on this computer only ends with (this computer only)."),
         "secret this-computer-only" => (
             " --name <name> [--off]",
-            "  --name <name>  secret to keep on this computer\n  --off          clear the mark and allow the secret to sync again\n\nNOTES\nA marked secret never syncs or conflicts with another computer's secret.\nMarking a synced secret keeps its value here and deletes it from your other\ncomputers, with their grants and pending requests for it; the CLI reads the\nlatest set without an extra flag. Resolve different live values first.\nMarking a synced secret and clearing the mark both require confirmation at\nCareful and Locked. Local-program secrets never sync and cannot be marked.\nUse ck auth secret list to see the mark.",
+            "  --name <name>  secret to keep on this computer\n  --off          clear the mark and allow the secret to sync again\n\nNOTES\nA marked secret never syncs or conflicts with another computer's secret.\nMarking a synced secret keeps its value here and deletes it from your other\ncomputers, with their grants and pending requests for it; the CLI reads the\nlatest set without an extra flag. If the others have different values, they\nkeep theirs. Marking a synced secret and clearing the mark both require\nconfirmation at Careful and Locked. Local-program secrets never sync and\ncannot be marked.\nUse ck auth secret list to see the mark.",
         ),
         "secret grants" => ("", "List live grants to use Fonso secrets."),
         "secret delete" => (

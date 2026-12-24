@@ -1,7 +1,8 @@
 # Secrets for phone alerts, v1
 
 These samples are for the authors of Connected Devices, Agent Coordination and both
-phone apps. A vault that has these operations announces `push-psk/v1`.
+phone apps. A vault announces `push-psk/v1` once it can also seal with a phone's secret;
+this one can't yet.
 `cases.json` holds real requests and replies of the vault's own dispatch, made from fixed
 keys and roots. `SHA256SUMS` holds its SHA-256 digest, so that a copy in another
 repository can be checked.
@@ -62,6 +63,15 @@ Every other caller gets `not_found`.
   `push_key_in_use`/`permanent`. An id that isn't `kem:mac-push:<n>` is `invalid_params`.
 
 Every operation can answer `store_error`/`transient`.
+
+To seal an alert with a phone's secret, `credential.seal` takes
+`phone: {"fingerprint", "psk_id"}` with the `info` `cortexkit-push-seal/v3/auth-psk` and
+the `aad` `0x03 || key_id`. `phone` without this `info` and `aad`, and this `info`
+without `phone`, are `invalid_params`.
+If the vault can't derive the secret with this `psk_id`, it answers
+`push_secret_unknown`/`permanent`. The sender then forgets the noted `psk_id` and seals this
+alert with version 2. The cases that start with `seal_` show the refusals. A successful
+seal differs each time, so there is no fixed sample of one here.
 
 ## Cases
 

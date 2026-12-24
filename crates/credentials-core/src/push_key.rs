@@ -20,6 +20,13 @@ pub const ROOT_LEN: usize = 32;
 /// The raw fingerprint of a paired phone.
 pub const FINGERPRINT_LEN: usize = 16;
 
+/// The `info` of an alert that is sealed with a phone's secret. No other seal may use it.
+pub const AUTH_PSK_INFO: &[u8] = b"cortexkit-push-seal/v3/auth-psk";
+/// The first byte of the envelope of such an alert.
+pub const AUTH_PSK_VERSION: u8 = 3;
+/// The longest text of such an alert.
+pub const MAX_ALERT_TEXT: usize = 2048;
+
 const PSK_INFO: &[u8] = b"ck-push-psk-v1";
 const PSK_ID_LABEL: &[u8] = b"ck-push-psk-id-v1";
 
@@ -51,6 +58,21 @@ fn generate_root() -> Result<SecretBytes, String> {
     Ok(Secret::new(std::mem::take(&mut *root)))
 }
 
+/// Seal one alert for a phone with its secret: HPKE mode AuthPSK with the stored key as the
+/// sender's static key. Returns `(enc, ciphertext)`. The associated data is
+/// [`alert_aad`] of the key, and `info` is [`AUTH_PSK_INFO`].
+///
+/// This is the only place that seals with a phone's secret. It refuses every request until
+/// the shared crate `cortexkit-push-seal` offers this kind of seal.
+pub fn seal_for_phone(
+    _sender_pem: &str,
+    _recipient_public_key: &[u8],
+    _secret: &PhoneSecret,
+    _plaintext: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), kem::SealError> {
+    Err(kem::SealError::Failed)
+}
+
 /// Whether a record may be sealed under this id: only a sender key can carry a root, and
 /// a root has its exact length.
 pub(crate) fn root_fits(credential_id: &str, record: &VaultRecord) -> bool {
@@ -75,6 +97,32 @@ pub(crate) fn keep_root_of_same_key(incoming: &mut VaultRecord, stored: &VaultRe
     if key_id(incoming).is_some_and(|id| key_id(stored) == Some(id)) {
         incoming.push_root = stored.push_root.clone();
     }
+}
+
+/// The associated data of an alert sealed with a phone's secret: the version byte and the
+/// 8 bytes of the sender's key id, as they start the envelope.
+pub fn alert_aad(key_id: &str) -> Option<[u8; 9]> {
+    let mut aad = [AUTH_PSK_VERSION; 9];
+    aad[1..].copy_from_slice(&lower_hex::<8>(key_id)?);
+    Some(aad)
+}
+
+/// Decode exactly `N` bytes of lowercase hex.
+pub fn lower_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    if text.len() != 2 * N {
+        return None;
+    }
+    let mut bytes = [0; N];
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (digit(*high)? << 4) | digit(*low)?;
+    }
+    Some(bytes)
 }
 
 /// The secret one phone shares with this computer for one sender key.
@@ -129,6 +177,18 @@ mod tests {
         ] {
             assert_eq!(sender_number(id), number, "{id}");
         }
+    }
+
+    #[test]
+    fn lower_hex_takes_exact_lengths_and_no_other_spelling() {
+        assert_eq!(lower_hex::<2>("0fa9"), Some([0x0f, 0xa9]));
+        for text in [
+            "0FA9", "0fa", "0fa90", "0fa900", "", "0f g", "+fa9", "0x0f", "é1a",
+        ] {
+            assert_eq!(lower_hex::<2>(text), None, "{text:?}");
+        }
+        let expected = Some([3, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+        assert_eq!(alert_aad("0011223344556677"), expected);
     }
 
     #[test]

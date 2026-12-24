@@ -3505,12 +3505,22 @@ async fn serve_read_request_inner(
                 .recheck(
                     barrier,
                     || surface.seal(connection_id, &caller, &p),
-                    |answer| matches!(answer, Err(GrantRevocationsPending)),
+                    |answer| {
+                        matches!(
+                            answer,
+                            Err(read_surface::SealRefusal::Credential(
+                                GrantRevocationsPending
+                            ))
+                        )
+                    },
                 )
                 .await
             {
                 Ok(result) => wrap_result(result),
-                Err(code) => wrap_result(json!({
+                Err(read_surface::SealRefusal::InvalidParams(detail)) => {
+                    return invalid_params(writer, ver, channel, epoch, corr, detail).await
+                }
+                Err(read_surface::SealRefusal::Credential(code)) => wrap_result(json!({
                     "error": read_surface::ErrorBody { code, class: code.class() }
                 })),
             },
@@ -4145,7 +4155,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
-            push_keys::CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5074,7 +5083,6 @@ mod tests {
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",
-                "push-psk/v1",
                 "agent-data/v1",
             ]
         );
@@ -11651,7 +11659,7 @@ mod tests {
                     .seal(connection, &caller, &params(VAULT_TRANSFER_ID))
                     .await
                     .unwrap_err(),
-                read_surface::ReadError::NotFound
+                read_surface::ReadError::NotFound.into()
             );
         }
     }
@@ -15543,6 +15551,10 @@ mod tests {
                 aad_b64: "AQI=".to_owned(),
                 plaintext_b64: "AQI=".to_owned(),
                 enrollment_token: Some("tok_request_shape".to_owned()),
+                phone: Some(read_surface::SealPhone {
+                    fingerprint: "11".repeat(16),
+                    psk_id: "22".repeat(8),
+                }),
             },
             &[
                 "credential_id",
@@ -15551,6 +15563,7 @@ mod tests {
                 "aad_b64",
                 "plaintext_b64",
                 "enrollment_token",
+                "phone",
             ],
             "credential.seal",
         );
@@ -19923,7 +19936,7 @@ mod tests {
                     )
                     .await
                     .unwrap_err(),
-                read_surface::ReadError::NotFound
+                read_surface::ReadError::NotFound.into()
             );
         }
         assert_eq!(
@@ -19937,7 +19950,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err(),
-            read_surface::ReadError::SealRateLimited,
+            read_surface::ReadError::SealRateLimited.into(),
             "even a granted seal waits out the window"
         );
         assert_eq!(

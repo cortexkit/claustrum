@@ -681,7 +681,7 @@ fn keys(params: &Value, required: &[&str], optional: &[&str]) -> Result<(), Secr
     Ok(())
 }
 
-pub(crate) fn hex(value: &str, bytes: usize) -> Result<Vec<u8>, SecretError> {
+fn hex(value: &str, bytes: usize) -> Result<Vec<u8>, SecretError> {
     if value.len() != bytes * 2
         || !value
             .bytes()

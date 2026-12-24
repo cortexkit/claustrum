@@ -57,6 +57,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `open_rate_limited` | transient | this connection has reached the scoped-open refusal threshold |
 | `malformed_encoding` | permanent | a `credential.sign` payload or a `credential.open` or `credential.seal` byte field failed strict standard base64 decoding |
 | `invalid_recipient_key` | permanent | a `credential.seal` recipient key is not 32 bytes, or is a low-order X25519 point |
+| `push_secret_unknown` | permanent | a `credential.seal` with `phone` names a secret that the vault can't derive: the key has no root, or the psk id is another one. Seal without `phone` instead (§ 13) |
 | `seal_rate_limited` | transient | this connection has reached the scoped refusal threshold `credential.open` and `credential.seal` share |
 | `corrupt` | permanent | the record failed to decrypt or parse and has been quarantined |
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
@@ -3156,6 +3157,29 @@ body. A store fault while checking the grant instead returns `store_error` / tra
 regardless of the requested key or its coverage. Both refusals count toward the refusal
 threshold. A `seal` grant authorizes no other operation, and no other grant authorizes `seal`.
 
+**A phone alert with the phone's secret.** `phone` is an optional member for a sender key
+for phone alerts (§ 13a) only. All its checks are in place, but the seal itself isn't yet:
+a request that passes them answers `corrupt`.
+
+```json
+{"phone":{"fingerprint":"<32 lowercase hex>","psk_id":"<16 lowercase hex>"}}
+```
+
+With it the vault derives the phone's secret and seals in RFC 9180 mode **AuthPSK** (mode 3)
+with the same suite: `psk` is the secret and `psk_id` its 8 raw bytes. The reply has the
+same three members. `info` must be `cortexkit-push-seal/v3/auth-psk`, and `aad` the byte
+`0x03` followed by the 8 bytes of the key's id, as they start the alert's envelope
+`0x03 || key_id || enc || ciphertext`. The text may have at most 2048 bytes; a longer one
+is `seal_input_too_large`.
+
+`phone` with another `info`, this `info` without `phone` (on any key), `phone` for another
+key, a malformed `phone` (`null` too) and another `aad` are an `Error` frame with
+`invalid_params` and no class. All of it but the key id in `aad` is checked before
+anything is authorized or read. After step 7, a key without a root or another psk id is
+`push_secret_unknown`/`permanent`. That isn't a new phone but a fault, since roots are
+made with their keys, and the vault logs it once for each phone and start. Requests
+without `phone` and without this `info` are checked and answered as described above.
+
 `kem:vault-transfer:1` is reserved for federation, including hub login lists. No
 grant can authorize `credential.seal` with this key: the store refuses such grants,
 and the read surface returns the same `not_found` even if a legacy grant exists.
@@ -3182,7 +3206,9 @@ migration cannot read a store that holds a `seal` grant's operation name.
 
 ## 13a. Keys and secrets for phone alerts (`push.*`)
 
-A vault that serves these four operations announces `push-psk/v1`.
+The capability `push-psk/v1` stands for these four operations and for `phone` in
+`credential.seal` (§ 13). The vault doesn't announce it yet, because it can't seal with a
+phone's secret so far.
 
 Agent Coordination seals phone alerts with the KEM key `kem:mac-push:<n>`, where `<n>` is
 a plain positive number. A key made by `ck auth mint-kem-key` (with `--replace` too) or by

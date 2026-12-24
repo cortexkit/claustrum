@@ -52,6 +52,7 @@ crates/credentials-core/src/fleet.rs ck-fleet-epoch-wrap/v1 ck-fleet-epoch-wrap/
 crates/credentials-core/src/gh_manifest.rs ck-manifest-binding-envelope/v1 ck-manifest-binding-envelope/v1
 crates/credentials-core/src/gh_manifest.rs ck-manifest-binding-statement/v1 ck-manifest-binding-statement/v1
 crates/credentials-core/src/kem.rs cortexkit/claustrum/hub-logins/v1 cortexkit/claustrum/hub-logins/v1
+crates/credentials-core/src/push_key.rs cortexkit-push-seal/v3/auth-psk cortexkit-push-seal/v3/auth-psk
 crates/credentials-core/src/recovery/derive.rs claustrum/master-key-wrap/v1 claustrum/master-key-wrap/v1
 crates/credentials-core/src/recovery/derive.rs claustrum/recovery-key-id/v1 claustrum/recovery-key-id/v1
 crates/credentials-core/src/recovery/derive.rs engram/recovery-copy/v1 engram/recovery-copy/v1

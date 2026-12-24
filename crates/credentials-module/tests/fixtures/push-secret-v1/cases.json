@@ -318,6 +318,84 @@
     {
       "caller": {
         "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_unknown_secret",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "push_secret_unknown"
+          }
+        }
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92My9hdXRoLXBzaw==",
+          "phone": {
+            "fingerprint": "11111111111111111111111111111111",
+            "psk_id": "bebd896f242fe768"
+          },
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_v3_info_without_phone",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: this info needs phone"
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92My9hdXRoLXBzaw==",
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_phone_with_v2_info",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: phone needs its own info"
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92Mi9hdXRo",
+          "phone": {
+            "fingerprint": "11111111111111111111111111111111",
+            "psk_id": "c92f807d69fa26fe"
+          },
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
         "principal": "reserved:aft"
       },
       "case": "sender_keys_refused_module",

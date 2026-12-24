@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::agent_secret::SecretError;
 use credentials_core::federation::ApproverDevice;
-use credentials_core::push_key::{sender_number, FINGERPRINT_LEN};
+use credentials_core::push_key::{lower_hex, sender_number, FINGERPRINT_LEN};
 use credentials_core::secret::Secret;
 use credentials_core::store::push_keys::{PushKeyRetirement, PushSenderKey, PUSH_SENDER_MODULE};
 use credentials_core::store::{AuthEventPrincipal, EncryptedStore, GrantOperation, StoreOpError};
@@ -18,8 +18,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 
-/// Announces every operation in this module.
-pub(crate) const CAPABILITY: &str = "push-psk/v1";
 pub(crate) const SECRETS_READ: &str = "push.secrets_read";
 pub(crate) const SENDER_KEYS_READ: &str = "push.sender_keys_read";
 pub(crate) const SENDER_KEY_NEXT: &str = "push.sender_key_next";
@@ -50,11 +48,10 @@ struct PhoneSecretRow {
     psk: Secret<String>,
 }
 
-/// The phones that got a secret since the daemon started. Only paired phones get in, so
-/// it stays small.
-struct ServedPhones(Mutex<BTreeSet<[u8; FINGERPRINT_LEN]>>);
+/// The phones that something was logged for since the daemon started.
+struct LoggedPhones(Mutex<BTreeSet<[u8; FINGERPRINT_LEN]>>);
 
-impl ServedPhones {
+impl LoggedPhones {
     fn first(&self, phone: [u8; FINGERPRINT_LEN]) -> bool {
         self.0
             .lock()
@@ -63,7 +60,16 @@ impl ServedPhones {
     }
 }
 
-static SERVED: ServedPhones = ServedPhones(Mutex::new(BTreeSet::new()));
+static SERVED: LoggedPhones = LoggedPhones(Mutex::new(BTreeSet::new()));
+static UNKNOWN_SECRET: LoggedPhones = LoggedPhones(Mutex::new(BTreeSet::new()));
+
+/// The alert sender named a secret that this vault can't derive. Roots are made with their
+/// keys, so this means that something is wrong, not that a phone is new.
+pub(crate) fn log_unknown_secret(phone: [u8; FINGERPRINT_LEN]) {
+    if UNKNOWN_SECRET.first(phone) {
+        tracing::warn!(target: "push", "the alert sender named a phone's secret that this vault doesn't have");
+    }
+}
 
 /// The secrets of one paired phone, with the phone taken from its route. The caller has
 /// checked that the device is a phone and is paired now.
@@ -72,10 +78,8 @@ pub(crate) async fn phone_secrets(
     phone: ApproverDevice<'_>,
 ) -> Result<PhoneSecrets, SecretError> {
     let route_id = phone.route_id();
-    let fingerprint = crate::secret_phone::hex(phone.fingerprint, FINGERPRINT_LEN)?;
-    let fingerprint: [u8; FINGERPRINT_LEN] = fingerprint
-        .try_into()
-        .map_err(|_| SecretError::InvalidParams)?;
+    let fingerprint: [u8; FINGERPRINT_LEN] =
+        lower_hex(phone.fingerprint).ok_or(SecretError::InvalidParams)?;
     let read = move || -> Result<PhoneSecrets, StoreOpError> {
         let secrets = store.push_phone_secrets(&fingerprint)?;
         if !secrets.is_empty() {
@@ -154,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_phone_reading_its_push_secrets_is_logged_once() {
-        let served = ServedPhones(Mutex::new(BTreeSet::new()));
+        let served = LoggedPhones(Mutex::new(BTreeSet::new()));
         let calls = [[1; 16], [1; 16], [2; 16], [1; 16]];
         assert_eq!(calls.map(|p| served.first(p)), [true, false, true, false]);
     }

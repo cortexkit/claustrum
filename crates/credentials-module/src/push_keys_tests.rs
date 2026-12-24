@@ -96,6 +96,19 @@ impl Rig {
         (kind, serde_json::from_slice(&bytes).unwrap())
     }
 
+    fn grant_seal(&self, id: &str) {
+        self.store
+            .create_read_grant_audited(
+                "reserved",
+                "prefrontal",
+                SelectorKind::Exact,
+                id,
+                GrantOperation::Seal,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+
     async fn result(&self, channel: u16, method: &str, params: Value) -> Value {
         let (kind, mut body) = self.call(channel, method, params).await;
         assert_eq!(kind, FrameType::Response, "{method}: {body}");
@@ -119,6 +132,34 @@ impl Rig {
             "reply": reply,
         })
     }
+}
+
+const V2_INFO: &str = "cortexkit-push-seal/v2/auth";
+const V3_INFO: &str = "cortexkit-push-seal/v3/auth-psk";
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn recipient() -> Vec<u8> {
+    let pem = credentials_core::kem::pem_from_scalar(&[0x55; 32]);
+    credentials_core::kem::public_half(&pem).unwrap().0
+}
+
+/// The parameters with which the alert sender seals a text with the key of `secret`.
+fn alert(id: &str, secret: &Value, info: &str, phone: Option<Value>, text: &[u8]) -> Value {
+    let aad = credentials_core::push_key::alert_aad(secret["key_id"].as_str().unwrap()).unwrap();
+    let mut params = json!({
+        "credential_id": id,
+        "recipient_public_key_b64": b64(&recipient()),
+        "info_b64": b64(info.as_bytes()),
+        "aad_b64": b64(&aad),
+        "plaintext_b64": b64(text),
+    });
+    if let Some(phone) = phone {
+        params["phone"] = phone;
+    }
+    params
 }
 
 fn derivation(root: u8, scalar: u8, fingerprint: &str) -> Value {
@@ -171,6 +212,18 @@ async fn push_secret_samples_are_the_vaults_own_replies() {
         ("secrets_refused_named_phone", PHONE, json!({"fingerprint": OTHER_FP})),
     ] {
         cases.push(new.sample(name, channel, SECRETS_READ, params).await);
+    }
+    let newest = derivation(0xc2, 0x32, PHONE_FP);
+    let wrong = derivation(0xc1, 0x31, PHONE_FP);
+    let phone = |secret: &Value| json!({"fingerprint": PHONE_FP, "psk_id": secret["psk_id"]});
+    new.grant_seal(SECOND);
+    for (name, info, phone) in [
+        ("seal_unknown_secret", V3_INFO, Some(phone(&wrong))),
+        ("seal_v3_info_without_phone", V3_INFO, None),
+        ("seal_phone_with_v2_info", V2_INFO, Some(phone(&newest))),
+    ] {
+        let params = alert(SECOND, &newest, info, phone, b"text");
+        cases.push(new.sample(name, SENDER, OP_SEAL, params).await);
     }
     cases.push(new.sample("sender_keys_refused_module", MODULE, SENDER_KEYS_READ, json!({})).await);
     cases.push(new.sample("next_refused_module", MODULE, SENDER_KEY_NEXT, json!({})).await);
@@ -305,18 +358,13 @@ async fn the_push_sender_can_use_a_new_key_at_once() {
     let public = rig.result(SENDER, OP_PUBLIC_KEY, id.clone()).await;
     assert_eq!(public["public_key_hex"], next["public_key"]);
     assert_eq!(public["key_id"], next["key_id"]);
-    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
-    let (recipient, _) = credentials_core::kem::public_half(
-        &credentials_core::kem::pem_from_scalar(&[8; 32]),
-    )
-    .unwrap();
     let sealed = rig
         .result(
             SENDER,
             OP_SEAL,
             json!({
                 "credential_id": next["credential_id"],
-                "recipient_public_key_b64": b64(&recipient),
+                "recipient_public_key_b64": b64(&recipient()),
                 "info_b64": b64(b"info"),
                 "aad_b64": b64(b"aad"),
                 "plaintext_b64": b64(b"text"),
@@ -324,6 +372,96 @@ async fn the_push_sender_can_use_a_new_key_at_once() {
         )
         .await;
     assert_eq!(sealed["key_id"], next["key_id"], "{sealed}");
+}
+
+/// Every wrong way to ask for a seal with a phone's secret, on a key where the right way
+/// works. Nothing is sealed and no audit row is written.
+#[tokio::test]
+async fn a_seal_with_a_phones_secret_is_refused_unless_everything_fits() {
+    let rig = Rig::new(227).await;
+    rig.store.create(FIRST, &fixed_key(0x31, None)).unwrap();
+    rig.store.create(SECOND, &fixed_key(0x32, Some(0xc2))).unwrap();
+    rig.store.create("kem:recipient:1", &fixed_key(0x32, None)).unwrap();
+    for id in [FIRST, SECOND, "kem:recipient:1"] {
+        rig.grant_seal(id);
+    }
+    let secret = derivation(0xc2, 0x32, PHONE_FP);
+    let old = derivation(0xc1, 0x31, PHONE_FP);
+    let others = derivation(0xc2, 0x32, OTHER_FP);
+    let named = |fingerprint: &str, psk_id: &Value| {
+        Some(json!({"fingerprint": fingerprint, "psk_id": psk_id}))
+    };
+    let right = named(PHONE_FP, &secret["psk_id"]);
+    let good = alert(SECOND, &secret, V3_INFO, right.clone(), b"text");
+    let audit = || rig.store.read_audit(None).unwrap().len();
+    let before = audit();
+
+    // Wrong parameters: an error frame without a class.
+    let with = |member: &str, value: Value| {
+        let mut params = good.clone();
+        params[member] = value;
+        params
+    };
+    let mut wrong_key_id = [3u8; 9];
+    wrong_key_id[1] ^= 1;
+    for (why, params) in [
+        ("v3 info without phone", alert(SECOND, &secret, V3_INFO, None, b"text")),
+        ("v3 info on another key", alert("kem:recipient:1", &secret, V3_INFO, None, b"text")),
+        ("phone with v2 info", alert(SECOND, &secret, V2_INFO, right.clone(), b"text")),
+        ("phone with a longer info", with("info_b64", json!(b64(format!("{V3_INFO}/x").as_bytes())))),
+        ("phone with an empty info", with("info_b64", json!(""))),
+        ("phone for another key", alert("kem:recipient:1", &secret, V3_INFO, right.clone(), b"text")),
+        ("null", with("phone", Value::Null)),
+        ("no psk_id", with("phone", json!({"fingerprint": PHONE_FP}))),
+        ("unknown member", with("phone", json!({"fingerprint": PHONE_FP, "psk_id": secret["psk_id"], "psk": "x"}))),
+        ("uppercase", with("phone", json!({"fingerprint": OTHER_FP.to_uppercase(), "psk_id": secret["psk_id"]}))),
+        ("short fingerprint", with("phone", json!({"fingerprint": &PHONE_FP[2..], "psk_id": secret["psk_id"]}))),
+        ("long psk_id", with("phone", json!({"fingerprint": PHONE_FP, "psk_id": "00".repeat(9)}))),
+        ("no aad", with("aad_b64", json!(""))),
+        ("version 2 in the aad", with("aad_b64", json!(b64(&[2; 9])))),
+        ("another key in the aad", with("aad_b64", json!(b64(&wrong_key_id)))),
+    ] {
+        let (kind, body) = rig.call(SENDER, OP_SEAL, params).await;
+        assert_eq!(kind, FrameType::Error, "{why}: {body}");
+        assert_eq!(body["code"], "invalid_params", "{why}");
+        assert!(body.get("class").is_none(), "{why}");
+    }
+
+    let refusal = |code: &str, class: &str| json!({"error": {"code": code, "class": class}});
+    for (why, params, expected) in [
+        (
+            "another secret id",
+            with("phone", named(PHONE_FP, &old["psk_id"]).unwrap()),
+            refusal("push_secret_unknown", "permanent"),
+        ),
+        (
+            "another phone's secret id",
+            with("phone", named(PHONE_FP, &others["psk_id"]).unwrap()),
+            refusal("push_secret_unknown", "permanent"),
+        ),
+        (
+            "a key without a root",
+            alert(FIRST, &old, V3_INFO, named(PHONE_FP, &old["psk_id"]), b"text"),
+            refusal("push_secret_unknown", "permanent"),
+        ),
+        (
+            "a text over the limit",
+            alert(SECOND, &secret, V3_INFO, right.clone(), &[b'x'; 2049]),
+            refusal("seal_input_too_large", "context_overflow"),
+        ),
+    ] {
+        assert_eq!(rig.result(SENDER, OP_SEAL, params).await, expected, "{why}");
+    }
+    // The longest text passes every check. The seal itself isn't there yet.
+    let longest = alert(SECOND, &secret, V3_INFO, right, &[b'x'; 2048]);
+    let reply = rig.result(SENDER, OP_SEAL, longest).await;
+    assert_eq!(reply, refusal("corrupt", "permanent"));
+    // Without the grant the secret's state doesn't show.
+    assert_eq!(
+        rig.result(MODULE, OP_SEAL, good.clone()).await,
+        uniform_not_found()["result"]
+    );
+    assert_eq!(audit(), before);
 }
 
 #[derive(Clone, Default)]

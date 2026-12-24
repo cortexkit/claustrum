@@ -1,7 +1,6 @@
 //! Real starts of the daemon's frame loop on one home directory, with stand-ins for the
 //! modules it asks.
 
-use super::*;
 use crate::{
     new_vault_mode::tests::Home,
     secret_switch_preflight::REQUIRED_APPROVALS_CAPABILITIES,

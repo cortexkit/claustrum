@@ -373,7 +373,7 @@ fn status_says_in_one_line_why_secret_permissions_have_not_moved_and_what_to_run
         String::from_utf8(vault.status(&[]).stdout)
             .unwrap()
             .lines()
-            .find(|line| line.starts_with("secret permissions hold on this computer only:"))
+            .find(|line| line.starts_with("secret permissions hold on this computer only"))
             .map(str::to_owned)
     };
     let held = line().expect("a vault that did not move says so");
@@ -467,7 +467,7 @@ fn secret_permissions_line(vault: &Vault, refusal: Value) -> String {
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
-        .find(|line| line.starts_with("secret permissions hold on this computer only:"))
+        .find(|line| line.starts_with("secret permissions hold on this computer only"))
         .expect("a vault that did not move says so")
         .to_owned()
 }
@@ -501,9 +501,41 @@ fn status_names_what_the_running_vault_still_waits_for() {
          the vault's new cards yet. Update it, then try again."
     );
     // Only the command needs the live Fonsos, so they are not why the vault waits.
-    for other in [Value::Null, json!({"code":"agent_heads_unavailable"})] {
+    let nothing_else = [Value::Null, json!({"code":"agent_heads_unavailable"})];
+    for other in nothing_else.clone() {
         let line = secret_permissions_line(&vault, other);
         assert!(line.contains("dry-run shows what is missing"), "{line}");
+    }
+
+    // A temporary permission must end first; what is missing then is named as well.
+    rusqlite::Connection::open(vault.dir.join("store.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                 scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                 envelope_sha256, agent_id)
+             VALUES ('g', 'key', 'i', 'reserved:prefrontal', 'head', 'H', 'scope', 'session',
+                     9000000000000, 1, 'hash', 'agent')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        secret_permissions_line(
+            &vault,
+            json!({"code":"approvals_capability_missing",
+                "capability":"consent-app-features/v1"})
+        ),
+        "secret permissions hold on this computer only, because 1 temporary permission must end \
+         first, and then this is still missing: Approvals does not declare \
+         consent-app-features/v1. Update Approvals."
+    );
+    for other in nothing_else {
+        assert_eq!(
+            secret_permissions_line(&vault, other),
+            "secret permissions hold on this computer only: the vault moves them by itself when \
+             the last temporary permission has ended; to move them now, run \
+             ck auth secret switch start"
+        );
     }
 }
 

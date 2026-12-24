@@ -25,8 +25,9 @@ pub enum AutomaticSwitchHold {
     PermissionsHeld {
         count: u64,
     },
-    /// All its old permissions are temporary; the last one ends at `ends_at_ms`.
+    /// All its `count` old permissions are temporary; the last one ends at `ends_at_ms`.
     PermissionsEnding {
+        count: u64,
         ends_at_ms: i64,
     },
     /// A run of the command was prepared and is not committed yet.
@@ -44,6 +45,24 @@ pub enum AutomaticSwitchHold {
     FleetUnnamed,
     /// Connected Devices has not reported that group's records delivered here yet.
     NothingDelivered,
+}
+
+impl AutomaticSwitchHold {
+    /// Whether the vault gets past this hold without anybody changing a setting or running a
+    /// command. What the other modules lack decides then, so it is worth asking them already.
+    pub fn ends_by_itself(self) -> bool {
+        match self {
+            Self::PermissionsEnding { .. }
+            | Self::RunInProgress
+            | Self::RequestOpen { .. }
+            | Self::FleetUnnamed
+            | Self::NothingDelivered => true,
+            Self::PermissionsHeld { .. }
+            | Self::SecretHomeUnusable
+            | Self::BotPermissionsNotMoved
+            | Self::SecretsSyncOff => false,
+        }
+    }
 }
 
 /// What the vault's own rows say about an automatic move.
@@ -128,19 +147,22 @@ fn live_permissions(
     conn: &Connection,
     now_ms: i64,
 ) -> rusqlite::Result<Option<AutomaticSwitchHold>> {
-    let (lasting, ends_at_ms): (u64, Option<i64>) = conn.query_row(
+    let (lasting, temporary, ends_at_ms): (u64, u64, Option<i64>) = conn.query_row(
         "SELECT (SELECT COUNT(*) FROM secret_grants WHERE duration = 'permanent')
               + (SELECT COUNT(*) FROM secret_flow_grants)
               + (SELECT COUNT(*) FROM flow_entry_grants WHERE connect_ref IS NULL),
-                (SELECT MAX(expires_at_ms) FROM secret_grants
-                  WHERE duration <> 'permanent' AND expires_at_ms > ?1)",
+                COUNT(*), MAX(expires_at_ms)
+           FROM secret_grants WHERE duration <> 'permanent' AND expires_at_ms > ?1",
         params![now_ms],
-        |row| Ok((get_sql_uint(row, 0)?, row.get(1)?)),
+        |row| Ok((get_sql_uint(row, 0)?, get_sql_uint(row, 1)?, row.get(2)?)),
     )?;
     Ok(if lasting > 0 {
         Some(AutomaticSwitchHold::PermissionsHeld { count: lasting })
     } else {
-        ends_at_ms.map(|ends_at_ms| AutomaticSwitchHold::PermissionsEnding { ends_at_ms })
+        ends_at_ms.map(|ends_at_ms| AutomaticSwitchHold::PermissionsEnding {
+            count: temporary,
+            ends_at_ms,
+        })
     })
 }
 

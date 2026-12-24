@@ -1231,7 +1231,8 @@ card. It waits until:
   (`ck auth secret home show`).
 
 The vault looks again after each change in its store and every five minutes. It writes
-one log line when what it waits for changes, one when it moves, and an audit row `secret_permission_switch` with
+one log line when what it lacks changes, also while a temporary permission or an open
+request still has to end, one when it moves, and an audit row `secret_permission_switch` with
 `secret-permissions|automatic|<run id>`. A switch by command writes
 `secret-permissions|operator|<run id>`.
 

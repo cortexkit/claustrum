@@ -7,6 +7,7 @@ use rusqlite::{params, Transaction};
 
 /// A former peer address and the public key last verified for it. The daemon
 /// must independently confirm absence and that the address is not claimed.
+#[derive(Clone)]
 pub struct SyncRemovalTarget {
     pub fingerprint: String,
     pub stream_key: String,

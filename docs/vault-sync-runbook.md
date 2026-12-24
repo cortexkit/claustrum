@@ -75,7 +75,7 @@ secret values. `sync_degraded` means at least one current condition holds.
 | `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |
 | `ineligible_collision` | The name matches an ineligible local row. Decide whether to retain that row; sync doesn't overwrite it. |
 | `retained_unreadable`, `handover_unavailable` | See [Remove a computer](#remove-a-computer-hand-over) for what happens if a retained list can't be read. |
-| `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault does not send an end marker to that address. |
+| `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault takes over the removed computer's keys, but does not send an end marker to that address. |
 | `generation_exhausted` | The sender cannot advance that recipient's generation. Escalate rather than editing counters or hub entries. |
 | `presync_restore` | The restored copy predates sync and cannot publish. Follow the [restore instructions](#restore-a-vault-abandonment). |
 
@@ -154,6 +154,8 @@ cannot replace a name already managed by sync.
    copies merge, and a computer that joins later can receive the values from
    their new owners. If another value is already live under the same name,
    [resolve the duplicate](#choose-between-duplicates) once the hand-over settles.
+
+The vaults take over the values even if another computer uses the former box by now.
 
 A removed computer stops receiving updates. The vault can send an `ended`
 notice to its last verified key only if the former box is still unclaimed.

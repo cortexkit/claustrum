@@ -1712,7 +1712,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removal_waits_for_sharing_and_an_unclaimed_former_box() {
+    async fn removal_waits_for_sharing_but_only_its_end_marker_for_an_unclaimed_former_box() {
         let dir = TestTempDir::new("hub-sync-confirmed-removal");
         let mut fixture = Lifecycle::new(&dir).await;
         let item_id = "44444444444444444444444444444444";
@@ -1757,17 +1757,22 @@ mod tests {
             )
             .unwrap();
         fixture.worker.reconcile().await.unwrap();
+        // The keys are taken over although a new computer uses the address. Only the
+        // end marker is not sent to it.
         assert_eq!(
-            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
-            0
+            fixture.state::<String>("SELECT from_item_id FROM sync_owned_items"),
+            item_id
         );
         assert_eq!(fixture.outgoing().await.unwrap().revision, before.revision);
+        assert!(fixture.state::<bool>(
+            "SELECT active FROM sync_conditions WHERE reason = 'removal_target_unavailable'"
+        ));
 
         fixture.bindings.send_replace(Some(no_peers));
         fixture.worker.reconcile().await.unwrap();
         assert_eq!(
-            fixture.state::<String>("SELECT from_item_id FROM sync_owned_items"),
-            item_id
+            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
+            1
         );
         assert_eq!(
             fixture.state::<String>("SELECT item_id FROM sync_replace_notes WHERE handover = 1"),

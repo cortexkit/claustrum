@@ -1,0 +1,141 @@
+{
+  "cases": {
+    "desktop": {
+      "body": {
+        "result": {
+          "providers": {
+            "appstoreconnect": {
+              "connected": false,
+              "display_name": "App Store Connect",
+              "fields": [
+                {
+                  "kind": "text",
+                  "label": "Issuer ID",
+                  "max_bytes": 36,
+                  "name": "issuer_id"
+                },
+                {
+                  "kind": "text",
+                  "label": "Key ID",
+                  "max_bytes": 10,
+                  "name": "key_id"
+                },
+                {
+                  "kind": "file",
+                  "label": "Private key (.p8)",
+                  "max_bytes": 4096,
+                  "name": "private_key"
+                }
+              ],
+              "mode": "key"
+            },
+            "github": {
+              "connected": false,
+              "display_name": "GitHub",
+              "key_url": "https://github.com/settings/personal-access-tokens/new?name=CortexKit&description=Read-only+access+for+CortexKit&issues=read&pull_requests=read&contents=read&actions=read&expires_in=365",
+              "mode": "key"
+            },
+            "google": {
+              "connected": false,
+              "display_name": "Google AI Studio (API Key)",
+              "key_url": "https://aistudio.google.com/apikey",
+              "mode": "key",
+              "note": "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK."
+            },
+            "google-workspace": {
+              "client": "own",
+              "connected": false,
+              "display_name": "Google Workspace",
+              "mode": "browser"
+            },
+            "openai": {
+              "connected": false,
+              "display_name": "OpenAI (API Key)",
+              "key_url": "https://platform.openai.com/api-keys",
+              "mode": "key"
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "google",
+          "github",
+          "openai",
+          "appstoreconnect",
+          "google-workspace"
+        ]
+      }
+    },
+    "phone": {
+      "body": {
+        "result": {
+          "providers": {
+            "appstoreconnect": {
+              "connected": false,
+              "display_name": "App Store Connect",
+              "fields": [
+                {
+                  "kind": "text",
+                  "label": "Issuer ID",
+                  "max_bytes": 36,
+                  "name": "issuer_id"
+                },
+                {
+                  "kind": "text",
+                  "label": "Key ID",
+                  "max_bytes": 10,
+                  "name": "key_id"
+                },
+                {
+                  "kind": "file",
+                  "label": "Private key (.p8)",
+                  "max_bytes": 4096,
+                  "name": "private_key"
+                }
+              ],
+              "mode": "key"
+            },
+            "github": {
+              "connected": false,
+              "display_name": "GitHub",
+              "key_url": "https://github.com/settings/personal-access-tokens/new?name=CortexKit&description=Read-only+access+for+CortexKit&issues=read&pull_requests=read&contents=read&actions=read&expires_in=365",
+              "mode": "key"
+            },
+            "google": {
+              "connected": false,
+              "display_name": "Google AI Studio (API Key)",
+              "key_url": "https://aistudio.google.com/apikey",
+              "mode": "key",
+              "note": "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK."
+            },
+            "google-workspace": {
+              "client": "own",
+              "connected": false,
+              "display_name": "Google Workspace",
+              "mode": "browser"
+            },
+            "openai": {
+              "connected": false,
+              "display_name": "OpenAI (API Key)",
+              "key_url": "https://platform.openai.com/api-keys",
+              "mode": "key"
+            }
+          }
+        }
+      },
+      "frame": "Response",
+      "params": {
+        "providers": [
+          "google",
+          "github",
+          "openai",
+          "appstoreconnect",
+          "google-workspace"
+        ]
+      }
+    }
+  },
+  "method": "connect.describe"
+}

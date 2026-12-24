@@ -1422,6 +1422,9 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
         if let Some(page) = entry.key_page() {
             row["key_url"] = json!(page);
         }
+        if let Some(note) = entry.note() {
+            row["note"] = json!(note);
+        }
         rows.push(advertise_media_choice(row, entry.categories, setting));
     }
     rows.extend(token_key_create::provider_rows(setting));
@@ -1433,7 +1436,7 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
 }
 
 /// The sample sets published before plan warnings keep their bytes: this takes the
-/// `warning` and `key_url` members out of a live list, and puts Gemini CLI's row back while
+/// `warning`, `key_url` and `note` members out of a live list, and puts Gemini CLI's row back while
 /// the list leaves it out. The live list has its own tests and the newer `login-warning-v1` sample.
 #[cfg(test)]
 pub(crate) fn as_published_before_plan_warnings(rows: &mut Vec<Value>) {
@@ -1441,6 +1444,7 @@ pub(crate) fn as_published_before_plan_warnings(rows: &mut Vec<Value>) {
     for row in rows.iter_mut() {
         warned += usize::from(row.as_object_mut().unwrap().remove("warning").is_some());
         row.as_object_mut().unwrap().remove("key_url");
+        row.as_object_mut().unwrap().remove("note");
     }
     assert!(warned > 0, "a live list carries plan warnings");
     if !new_sign_in_offered("oauth:google") {

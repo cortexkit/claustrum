@@ -151,8 +151,10 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.4",
         "connect-flow-v1.5",
         "connect-flow-v1.6",
+        "connect-flow-v1.7",
         "login-providers-own-client-v1",
         "login-warning-v1",
+        "login-provider-note-v1",
     ] {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
@@ -1788,13 +1790,13 @@ async fn login_providers_own_client_sample_on_both_routes() {
             }
         }
     }
-    pin_sample("login-providers-own-client-v1", "login-providers.json", json!({
+    pin_sample("login-providers-own-client-v1", "login-providers.json", without_note(json!({
         "method": "login.providers",
         "cases": {
             "desktop": record_sample(&params, &desktop),
             "phone": record_sample(&params, &phone)
         }
-    }));
+    })));
 }
 
 /// Only the plans whose provider forbids this use carry the warning, on both routes, with
@@ -1818,8 +1820,98 @@ async fn login_providers_warning_sample_on_both_routes() {
             assert_eq!(instead["mode"], "key");
         }
     }
-    pin_sample("login-warning-v1", "login-providers.json", json!({
+    pin_sample("login-warning-v1", "login-providers.json", without_note(json!({
         "method": "login.providers",
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    })));
+}
+
+const GOOGLE_KEY_NOTE: &str = "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK.";
+
+/// The two published `login-providers` sets predate `note`, so each pins its recorded
+/// bytes while live replies carry `note` only on Google's API-key row.
+fn without_note(mut sample: Value) -> Value {
+    let mut stripped = 0;
+    for case in ["desktop", "phone"] {
+        let rows = sample["cases"][case]["body"]["result"]["providers"]
+            .as_array_mut()
+            .unwrap();
+        for row in rows {
+            let removed = row.as_object_mut().unwrap().remove("note");
+            if let Some(note) = removed {
+                assert_eq!(row["id"], "apikey:google");
+                assert_eq!(note.as_str(), Some(GOOGLE_KEY_NOTE));
+                stripped += 1;
+            }
+        }
+    }
+    assert_eq!(stripped, 2, "live lists carry Google's note on both routes");
+    sample
+}
+
+/// Only Google's API-key row carries the billing note, on both routes.
+#[tokio::test]
+async fn login_providers_note_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let params = json!({});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "login.providers", params.clone()).await;
+    let phone = rig.route(PHONE_CHANNEL, "login.providers", params.clone()).await;
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let reply = result(frame);
+        let rows = reply["providers"].as_array().unwrap();
+        let google: Vec<_> = rows.iter().filter(|row| row["id"] == "apikey:google").collect();
+        assert_eq!(google.len(), 1);
+        assert_eq!(google[0]["mode"], "key");
+        assert_eq!(google[0]["note"], GOOGLE_KEY_NOTE);
+        assert!(google[0].get("key_url").is_some());
+        for row in rows {
+            assert_ne!(row.get("note"), Some(&Value::Null));
+            if row["id"] != "apikey:google" {
+                assert!(row.get("note").is_none(), "{} carried note", row["id"]);
+            }
+        }
+    }
+    pin_sample("login-provider-note-v1", "login-providers.json", json!({
+        "method": "login.providers",
+        "cases": {
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone)
+        }
+    }));
+}
+
+/// `connect.describe` carries `note` beside `key_url` for `google` and for no other provider.
+#[tokio::test]
+async fn connect_describe_note_sample_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let params = json!({"providers":["google","github","openai","appstoreconnect","google-workspace"]});
+    let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone()).await;
+    let phone = paired_phone(&rig, DESCRIBE, &params, NOW + 1).await;
+    for frame in [&desktop, &phone] {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        let reply = result(frame);
+        let providers = reply["providers"].as_object().unwrap();
+        assert_eq!(providers["google"]["mode"], "key");
+        assert_eq!(providers["google"]["note"], GOOGLE_KEY_NOTE);
+        assert!(providers["google"].get("key_url").is_some());
+        for id in ["github", "openai"] {
+            assert_eq!(providers[id]["mode"], "key");
+            assert!(providers[id].get("key_url").is_some());
+            assert!(providers[id].get("note").is_none(), "{id} carried note");
+        }
+        assert!(providers["appstoreconnect"].get("fields").is_some());
+        assert!(providers["appstoreconnect"].get("note").is_none());
+        assert_eq!(providers["google-workspace"]["mode"], "browser");
+        assert!(providers["google-workspace"].get("note").is_none());
+    }
+    pin_sample("connect-flow-v1.7", "connect-describe.json", json!({
+        "method": DESCRIBE,
         "cases": {
             "desktop": record_sample(&params, &desktop),
             "phone": record_sample(&params, &phone)

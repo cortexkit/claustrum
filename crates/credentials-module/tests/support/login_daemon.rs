@@ -1767,14 +1767,19 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             "provider",
         ];
         if row["mode"] == "key" {
-            let page = api_key_provider(row["provider"].as_str().unwrap())
-                .unwrap()
-                .key_page();
+            let catalog_row = api_key_provider(row["provider"].as_str().unwrap()).unwrap();
+            let page = catalog_row.key_page();
             assert_eq!(row.get("key_url").and_then(Value::as_str), page);
             if page.is_some() {
                 expected.push("key_url");
-                expected.sort_unstable();
             }
+            let note = catalog_row.note();
+            assert_eq!(row.get("note").and_then(Value::as_str), note);
+            if let Some(note) = note {
+                assert!(!note.is_empty());
+                expected.push("note");
+            }
+            expected.sort_unstable();
         }
         if row["provider"] == "mcp" {
             expected.push("resource_required");

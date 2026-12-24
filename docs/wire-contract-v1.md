@@ -5550,6 +5550,9 @@ again on an existing id) omits them and reuses the saved client. The member is
 absent for every other provider; ignore values you do not know.
 `key_url` is copied from a chosen `key` row: the provider's `https` page where a person
 makes the key. It is absent where that row has none.
+`note` is copied beside `key_url` from a chosen `key` row that carries one (today only
+`apikey:google`). It is absent for every other provider. Show it above the key field, as it is.
+Recorded replies with `note`: [connect-flow-v1.7](../crates/credentials-module/tests/fixtures/connect-flow-v1.7/).
 `connected` counts active, local `api_key`, `token_key` or `oauth` records with
 that catalog key; remote copies, gateways, uncatalogued records and inactive
 records do not count. A non-token record at a reserved `tokenkey:` id does not
@@ -7512,6 +7515,7 @@ Store Connect is the exception to the `login.start` rule and uses
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 | `key_url?` | Single-field `key` rows: the provider's `https` page where a person makes the key. Absent when the vault knows only documentation or a page on a host that a person can't recognise. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
+| `note?` | Single-field `key` rows: a sentence to read before entering the key (today only `apikey:google`). Absent for every other row, never `null` or empty. Show it above the key field, as it is. |
 | `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
@@ -7527,6 +7531,8 @@ Showing it is off for now in `ck auth` and in every app, until the switch in eac
 Recorded replies: [login-warning-v1](../crates/credentials-module/tests/fixtures/login-warning-v1/).
 
 Recorded replies for both routes: [login-providers-own-client-v1](../crates/credentials-module/tests/fixtures/login-providers-own-client-v1/).
+
+Recorded replies with `note`: [login-provider-note-v1](../crates/credentials-module/tests/fixtures/login-provider-note-v1/).
 
 When `media_choice` is present, offer a voice-and-media choice defaulting to off
 and send the answer as `media` in `login.start` or `key.create`, as appropriate

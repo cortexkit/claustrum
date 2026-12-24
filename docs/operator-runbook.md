@@ -3642,5 +3642,7 @@ revoke grants. While it is off, the app on this computer cannot approve anything
 every answer is refused with `not_found`.
 
 Approval audit rows use `desktop_confirmed:fed-computer:<32 hex>` as the actor.
+A card with several signed things shows `desktop_signed:fed-computer:<32 hex>`: there the app
+asked the person once and signed the whole card with this computer's approval key.
 For secret grants, the grant row keeps the same approval-envelope hash as the
 audit row that names the approver. No prompt text is logged.

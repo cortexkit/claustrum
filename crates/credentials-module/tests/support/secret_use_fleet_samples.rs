@@ -432,7 +432,11 @@ async fn other_callers_and_forwarded_calls_learn_neither_the_card_nor_the_no() {
     });
     let unchanged = |story: &Story, round: u8| {
         for caller in ["cingulate", "prefrontal", "basal", "callosum"] {
-            let params = if caller == "basal" { &run } else { &story.params };
+            let params = if caller == "basal" {
+                &run
+            } else {
+                &story.params
+            };
             for method in ["secret.use", "secret.ssh_sign"] {
                 let reply = serve(&story.t.f, caller, method, params, NOW + REPEAT_MS);
                 assert_eq!(

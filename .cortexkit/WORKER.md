@@ -68,6 +68,12 @@ brief.
   (`crates/credentials-module/tests/federation/admin.rs`): may or may not name the transfer
   sender. Filtered test runs skip that test, so a missing entry otherwise surfaces only in
   the fast check. Run it by name when you add a file.
+- **Log lines.** If you add, change or remove a log line in `crates/credentials-module`,
+  regenerate `crates/credentials-module/doctor-manifest.json`. The test
+  `doctor_manifest_matches_the_log_templates_in_source` prints the command. Also run
+  `every_daemon_output_site` by name.
+- **Text a person reads.** Recorded terminal output and refusals are compared byte for byte.
+  Search `crates/*/tests` for the old wording, and run each test you find by name.
 - **Help pages.** A new or changed `ck auth` verb updates its help page and the verb table,
   and keeps every help line within 80 columns.
 - **Test timing.** Tests check order and outcome, not duration. Wait on explicit signals.

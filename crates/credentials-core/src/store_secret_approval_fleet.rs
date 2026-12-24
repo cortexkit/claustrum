@@ -14,18 +14,20 @@
 //! - for a signed envelope, the fleet key book: a `device_fingerprint` it does not know is
 //!   `approval_key_unknown`; a removed or unreconciled key, or one [`key_may_answer`] refuses
 //!   for a request, is `pairing_revoked`; then a signature that does not verify is a
-//!   whole-reply `approval_invalid`;
+//!   whole-reply `approval_invalid`. A signature over a list of digests must come with the
+//!   list, and the list must hold this envelope's digest;
 //! - a duration or coverage that only a signed fleet record can grant: `mode_unsupported`.
 //!
 //! Delete envelopes take none of these checks; they stay on the per-vault registered key.
 
 use crate::agent_secret::{
-    use_statement_mode, verify_approval_signature, ApprovalEnvelope, SecretError, UseStatementMode,
+    use_statement_mode, ApprovalEnvelope, SecretError, UseStatementMode,
     FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET,
 };
 use crate::audit::AuditOp;
 use crate::broker_action::valid_ulid;
 use crate::store::flow_entries::MODE_CHANGED;
+use crate::store::store_agent_secrets::desktop::FleetSignature;
 use crate::store::{fleet_records::secrets::permission_mode_is_fleet, sha256_hex_of_bytes};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -235,10 +237,24 @@ fn device_check(
     envelope: &ApprovalEnvelope,
     resolved: &[Resolved<'_>],
     bytes: &[u8],
-    signature: &[u8],
+    signature: FleetSignature<'_>,
     verified: &mut bool,
 ) -> rusqlite::Result<Result<(), Refusal>> {
     let fingerprint = envelope.device_fingerprint.as_str();
+    if signature.this_computer {
+        // The row stays when a key is removed, so a removed key of this computer still gets
+        // the answer below. Another device's key names the wrong device for this route.
+        let own: Option<bool> = conn
+            .query_row(
+                "SELECT is_local FROM fleet_counted_device_keys WHERE fingerprint = ?1",
+                [fingerprint],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if own == Some(false) {
+            return Ok(Err(Refusal::Error(SecretError::ApprovalInvalid)));
+        }
+    }
     let counting: Option<Vec<u8>> = conn
         .query_row(
             "SELECT public_key FROM fleet_counted_device_keys
@@ -277,7 +293,7 @@ fn device_check(
         (None, None) if listed.is_some() => return Ok(Err(Refusal::Code(PAIRING_REVOKED))),
         (None, None) => return Ok(Err(Refusal::Code(APPROVAL_KEY_UNKNOWN))),
     };
-    let signed = verify_approval_signature(bytes, signature, &key).is_ok();
+    let signed = signature.verifies(bytes, fingerprint, &key);
     *verified = signed;
     if !ended.is_empty() {
         // The refusal is terminal for these requests, but only that device's own signature
@@ -313,7 +329,7 @@ pub(super) fn signing_key_withdrawn(
 }
 
 /// Run the envelope-wide checks in order. `signed` carries the envelope bytes and the
-/// signature for a paired device's answer; the local trusted Desktop's unsigned commit
+/// signature for an answer that a device signed; the local trusted Desktop's unsigned commit
 /// passes `None` and skips the key book. `verified` is set when the signature verified
 /// against a key the key book holds for the named device, so the caller saves a reply only
 /// for an envelope that device really signed: a forged copy's refusal must not answer a
@@ -322,7 +338,7 @@ pub(super) fn envelope_check(
     conn: &Connection,
     envelope: &ApprovalEnvelope,
     member: Option<&str>,
-    signed: Option<(&[u8], &[u8])>,
+    signed: Option<(&[u8], FleetSignature<'_>)>,
     verified: &mut bool,
 ) -> rusqlite::Result<Result<(), Refusal>> {
     let mut resolved = Vec::with_capacity(envelope.items.len());

@@ -519,7 +519,7 @@ fn a_saved_key_answer_dated_up_to_120_seconds_before_the_request_counts() {
 
 /// A lone connection request takes its own path through the approval.
 #[test]
-fn single_entry_resend_is_answered_until_the_flow_request_expires() {
+fn single_entry_resend_is_answered_until_a_day_after_the_flow_request_expires() {
     let (_root, store) = setup("single-entry-replay");
     let call = call("openai", "/apps");
     let entry = request(&store, &call, &provider("openai", Some("new-key")));
@@ -527,12 +527,12 @@ fn single_entry_resend_is_answered_until_the_flow_request_expires() {
     let reply = submit_paired(&store, &approval);
     assert_eq!(reply["results"][0]["outcome"], "granted");
     let audit = store.read_audit(None).unwrap();
-    let expiry = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
-    for now in [NOW + 121_000, expiry - 1] {
+    let end = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS + 86_400_000;
+    for now in [NOW + 121_000, end - 1] {
         assert_eq!(submit_paired_at(&store, &approval, now), reply);
     }
     assert_eq!(
-        submit_paired_at(&store, &approval, expiry)["results"][0]["code"],
+        submit_paired_at(&store, &approval, end)["results"][0]["code"],
         "approval_invalid"
     );
     assert_eq!(store.read_audit(None).unwrap(), audit);
@@ -2241,6 +2241,31 @@ fn flow_entry_approval_remote_role_keeps_only_single_local_entry_on_the_desktop(
         matches!(check(&store, &wrong_computer), DesktopApprovalCheck::Reply(reply) if reply == redirect)
     );
     approve(&store, &local);
+
+    // Filing the next request drops the answered one. The same bytes still get their reply.
+    let mut next = self::call("openai", "/apps");
+    next.flow.install_id = "another-install".into();
+    request(&store, &next, &provider("openai", Some("next-card")));
+    let answered = entry_item(&local);
+    let rows: i64 = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM flow_entry_requests WHERE request_id=?1",
+                [&answered.request_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    let id = answered.request_id.clone();
+    let DesktopApprovalCheck::Reply(again) = check(&store, &envelope(vec![answered])) else {
+        panic!("an answered envelope never asks the person again")
+    };
+    assert_eq!(
+        again,
+        json!({"results":[{"request_id":id,"outcome":"granted"}]})
+    );
 }
 
 /// A binary must keep approving, serving and removing on a store one migration
@@ -2404,6 +2429,7 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
                 &PhoneOperation::Approve {
                     envelope: bytes,
                     signature: signature.to_der().as_bytes().to_vec(),
+                    digests: None,
                     card_ref: None,
                 },
                 || true,
@@ -2504,6 +2530,7 @@ fn a_first_time_key_answers_a_flow_entry_filed_before_it_and_a_returned_key_does
             &PhoneOperation::Approve {
                 envelope: bytes,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: None,
             },
             || true,

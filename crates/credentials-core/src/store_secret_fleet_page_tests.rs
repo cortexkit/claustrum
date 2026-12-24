@@ -305,6 +305,7 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
             &PhoneOperation::Approve {
                 envelope: vec![],
                 signature: vec![],
+                digests: None,
                 card_ref: None,
             }
         ),

@@ -341,6 +341,7 @@ fn produce() -> Pack {
         .phone(&PhoneOperation::Approve {
             envelope: envelope_bytes.clone(),
             signature: signature.clone(),
+            digests: None,
             card_ref: Some("basic-auth-vector".into()),
         })
         .unwrap();

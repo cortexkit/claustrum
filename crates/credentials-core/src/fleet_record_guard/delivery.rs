@@ -15,10 +15,6 @@ use crate::store::fleet_records::{
     RecordPhase, StoredAction, StoredGroup,
 };
 
-// Match the envelope limit in the private decoder used by `cortexkit_fleet_records::verify`.
-// The daemon's carrier-boundary test also pins its base64url length.
-pub(super) const MAX_CONTAINER: usize = 16 * 1024 + (64_usize * 1024 * 4).div_ceil(3) + 1_024;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<'a> {
@@ -27,12 +23,22 @@ struct Envelope<'a> {
     #[serde(borrow, default, deserialize_with = "present")]
     signer: Option<&'a RawValue>,
     signature: String,
+    /// The digests of everything the device signed together with this grant.
+    #[serde(default, deserialize_with = "present_digests")]
+    digests: Option<Vec<String>>,
     #[serde(borrow, default, deserialize_with = "present")]
     payload: Option<&'a RawValue>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
     <&RawValue>::deserialize(d).map(Some)
+}
+
+// Reads the member as a list, so `null` is an error and not an absent member.
+fn present_digests<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 pub(super) struct Delivery<'a> {
@@ -46,7 +52,7 @@ pub(super) struct Delivery<'a> {
 impl<'a> Delivery<'a> {
     pub fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
         const BAD: &str = "record_undecodable";
-        if bytes.len() > MAX_CONTAINER {
+        if bytes.len() > records::MAX_CONTAINER_BYTES {
             return Err(BAD);
         }
         let envelope: Envelope<'_> = serde_json::from_slice(bytes).map_err(|_| BAD)?;
@@ -75,22 +81,36 @@ impl<'a> Delivery<'a> {
             Record::Revoke(r) => (&r.id, &r.fleet_id, None),
             Record::Setting(s) => (&s.id, &s.fleet_id, None),
             Record::Result(r)
-                if signer.is_none() && payload.is_none() && envelope.signature.len() <= 512 =>
+                if signer.is_none()
+                    && payload.is_none()
+                    && envelope.digests.is_none()
+                    && envelope.signature.len() <= 512 =>
             {
                 (&r.record_id, &r.fleet_id, None)
             }
             _ => return Err(BAD),
         };
         if !matches!(record, Record::Result(_)) {
-            // This checks the pinned crate's signer form, signature length and payload
-            // slot bounds without reading a KeyBook or authenticating the container.
-            records::encode_container(
-                &record,
-                signer.as_ref().ok_or(BAD)?,
-                &signature,
-                payload.as_deref(),
-            )
-            .map_err(|_| BAD)?;
+            // Encoding only checks the pinned crate's signer form, signature length, payload
+            // bounds and list rules, without reading a KeyBook or authenticating the
+            // container. The delivered bytes are what is stored and verified, never these.
+            let signer = signer.as_ref().ok_or(BAD)?;
+            records::encode_container(&record, signer, &signature, payload.as_deref())
+                .map_err(|_| BAD)?;
+            if let Some(digests) = &envelope.digests {
+                match records::encode_list_container(
+                    &record,
+                    signer,
+                    digests,
+                    &signature,
+                    payload.as_deref(),
+                ) {
+                    // A list without this record's own digest has a valid shape. It is
+                    // refused with the signature, once the signer's key is known.
+                    Ok(_) | Err(Refusal::SignatureInvalid) => {}
+                    Err(_) => return Err(BAD),
+                }
+            }
         }
         Ok(Self {
             header: RecordHeader {

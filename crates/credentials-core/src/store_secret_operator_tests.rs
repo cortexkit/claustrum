@@ -119,6 +119,7 @@ fn approve(store: &EncryptedStore, now: i64) -> Value {
         &PhoneOperation::Approve {
             envelope,
             signature: signature.to_der().as_bytes().to_vec(),
+            digests: None,
             card_ref: None,
         },
         now,

@@ -601,3 +601,53 @@ async fn verified_exact_off_target_revoke_keeps_removal_and_completes_intent_ato
     assert_eq!(completed(FLEET_B), None);
     assert!(listed(&store)[0].removed);
 }
+
+/// A copy for another computer waits here for the signer's key, across a restart, with the
+/// list that its signature needs.
+#[tokio::test]
+async fn an_off_target_copy_signed_in_a_list_keeps_its_bytes_until_it_verifies() {
+    let (_dir, descriptor, store) = secret_rig();
+    let signer = key(52);
+    let calls = Cell::new(0);
+    let made =
+        [8, 9].map(|n| fixtures::device_grant(remote_input(n, OTHER), FLEET, 1, UNTIL, &signer));
+    let copies = fixtures::sign_as_list(&[&made[0].1, &made[1].1], &[], &signer);
+    let unknown = Book {
+        keys: vec![],
+        calls: &calls,
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    for bytes in &copies {
+        off_target(&guard, &store, bytes, 2, &unknown).await;
+    }
+    let store = restart(store, &descriptor);
+    let mut waiting: Vec<_> = store
+        .with_fleet_record_transaction(|tx| tx.off_target_containers(FLEET))
+        .unwrap()
+        .into_iter()
+        .map(|container| container.bytes)
+        .collect();
+    waiting.sort();
+    let mut expected = copies.clone();
+    expected.sort();
+    assert_eq!(waiting, expected);
+
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let known = Book {
+        keys: vec![public(&signer, None)],
+        calls: &calls,
+    };
+    guard
+        .recheck(
+            &store,
+            || 3,
+            Recheck::Startup,
+            ready(Some(known)),
+            &Reports::default(),
+        )
+        .await
+        .unwrap();
+    let mut keys: Vec<_> = listed(&store).into_iter().map(|copy| copy.key).collect();
+    keys.sort();
+    assert_eq!(keys, made.map(|(key, _)| key));
+}

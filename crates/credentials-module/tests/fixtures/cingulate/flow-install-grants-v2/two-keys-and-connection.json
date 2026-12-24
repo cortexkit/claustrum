@@ -1,0 +1,1366 @@
+{
+  "approve": {
+    "local-desktop": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval",
+            "flow-install-grants",
+            "flow-install-entry-statements",
+            "flow-install-fleet-statements"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115",
+              "b0c6c878f05bbe3ef85abb6dc8a493787c5814e2a7964d5366970b93a749e7c2"
+            ],
+            "signature_b64url": "MEQCIEC1_s9JPcTatFCKZkvsJvmHG1C0PImjffMUE27WxSZmAiAMPDkHmtppWMrFpwlgm9EomgBQOWurAaBBbT2xVbExwQ",
+            "signer": "234513359908e5dea488ab31ee9a4cfa5c0b74485107f090ca6d9a869ad9b47d"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "install",
+            "answeredSurface": "operator_app",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000600000,
+            "facts": [],
+            "flowInstall": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "secrets": [
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000011"
+                },
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "site_login",
+                            "use": {
+                              "origin": "https://accounts.example.com"
+                            }
+                          },
+                          "destination_line": "Sent only to https://accounts.example.com",
+                          "id": "site-password",
+                          "name": "Secret site-password",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000012"
+                },
+                {
+                  "request_id": "01MCC5RM000000000000000001",
+                  "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the automation and the vault access it will use.",
+            "requesterLabel": "reserved:basal",
+            "requesterName": "Automations",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "install",
+          "answered_surface": "operator_app",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000600000,
+          "facts": [],
+          "flow_install": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "secrets": [
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9"
+                },
+                "request_id": "01HF7YAT000000000000000011"
+              },
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9"
+                },
+                "request_id": "01HF7YAT000000000000000012"
+              },
+              {
+                "request_id": "01MCC5RM000000000000000001",
+                "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImYwNmM4MWIwZjcyNGFhYTg0MzYyOTdlZDFmYjlkYjA4ZjliMDE1NWEwODk1YWU4ODI3ZjM1NmVmNWJiZDc1ZmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMjM0NTEzMzU5OTA4ZTVkZWE0ODhhYjMxZWU5YTRjZmE1YzBiNzQ0ODUxMDdmMDkwY2E2ZDlhODY5YWQ5YjQ3ZCJ9LCJzaWduYXR1cmUiOiJNRVFDSUVDMV9zOUpQY1RhdEZDS1prdnNKdm1IRzFDMFBJbWpmZk1VRTI3V3hTWm1BaUFNUERrSG10cHBXTXJGcHdsZ205RW9tZ0JRT1d1ckFhQkJiVDJ4VmJFeHdRIiwiZGlnZXN0cyI6WyI3NzNkZTdiM2RiMzRmM2Y1NTczNjFlOGNmOWE2ZDFlY2QyNGMwMzM0MWI4NDJlMmIxMzYxODA1M2U1ZmY4YTc3IiwiYWFlMTIzZDE3ZmJiMGNiMTg3ODcxN2Y5OTUzZmVkNGE3OWQyMTdkYzc5ZjAwZTBmZmE0N2FiZmU5NTgxNDExNSIsImIwYzZjODc4ZjA1YmJlM2VmODVhYmI2ZGM4YTQ5Mzc4N2M1ODE0ZTJhNzk2NGQ1MzY2OTcwYjkzYTc0OWU3YzIiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKMWMyVWlMQ0psZUhCcGNtVnpYMkYwWDIxeklqcHVkV3hzTENKbmNtRnVkRjlwWkNJNklqQmlNR0l3WWpCaU1HSXdZakJpTUdJd1lqQmlNR0l3WWpCaU1HSXdZakJpSWl3aWFYTnpkV1Z5SWpvaVkyeGhkWE4wY25WdElpd2lhMmx1WkNJNkltZHlZVzUwTFhCaGVXeHZZV1F2ZGpJaUxDSnlaWEJzWVdObGN5STZXMTBzSW5KdmQzTWlPbHQ3SW1GamRHbHZibk1pT2x0N0ltUmxabWx1YVhScGIyNWZaR2xuWlhOMElqb2lOamc0TXpBeU5qbG1NMlJpWldGbE1HWmlPVFZqT0RsaE16VXlNbUkzTUROaE9XUmtaVFJqWm1RMk56TmpPVGxrWWpZMk56azFOR1l6WlRSbU9HSmlaU0lzSW1WbVptVmpkQ0k2SW5ObGJtUWlMQ0pwWkNJNkluVnpaU0lzSW14aFltVnNJam9pVlhObElIUm9hWE1nYzJWamNtVjBJbjFkTENKb2IyeGtaWElpT25zaVkyOWtaVjlvWVhOb0lqb2lNREV5TXpRMU5qYzRPV0ZpWTJSbFpqQXhNak0wTlRZM09EbGhZbU5rWldZd01USXpORFUyTnpnNVlXSmpaR1ZtTURFeU16UTFOamM0T1dGaVkyUmxaaUlzSW1ac2IzZGZhV1FpT2lKa1lXbHNlUzFtWlhSamFDSXNJbWx1YzNSaGJHeGZhV1FpT2lKcGJuTjBZV3hzTFVFaUxDSnJhVzVrSWpvaVpteHZkeUlzSW0xaFkyaHBibVZmYVdRaU9pSXhNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TUNJc0luWmxjbk5wYjI0aU9qZDlMQ0p0WlhSb2IyUnpJanBiSWtkRlZDSXNJbEJQVTFRaVhTd2ljM1ZpYW1WamRDSTZleUprWlhOMGFXNWhkR2x2YmlJNmV5SnJhVzVrSWpvaVlXZGxiblJmWVhCcFgydGxlU0lzSW5WelpTSTZleUpvYjNOMElqb2lZWEJwTG1kcGRHaDFZaTVqYjIwaUxDSnNiMk5oZEdsdmJpSTZJbUYxZEdodmNtbDZZWFJwYjI1ZlltVmhjbVZ5SWl3aWNHRjBhRjl3Y21WbWFYZ2lPaUl2Y21Wd2IzTWlmWDBzSW1sa0lqb2laMmwwYUhWaUxYUnZhMlZ1SWl3aWEybHVaQ0k2SW5ObFkzSmxkQ0o5ZlYxOSJ9",
+              "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImNkMDA2ZGY2YzFiOTQzYjhhMWY1YzY3NmU1MGIzMjc4MDg0NjdjYmJhMGUzYWY3NDNlZjA4MjM0NTE5NjcxYWQifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMjM0NTEzMzU5OTA4ZTVkZWE0ODhhYjMxZWU5YTRjZmE1YzBiNzQ0ODUxMDdmMDkwY2E2ZDlhODY5YWQ5YjQ3ZCJ9LCJzaWduYXR1cmUiOiJNRVFDSUVDMV9zOUpQY1RhdEZDS1prdnNKdm1IRzFDMFBJbWpmZk1VRTI3V3hTWm1BaUFNUERrSG10cHBXTXJGcHdsZ205RW9tZ0JRT1d1ckFhQkJiVDJ4VmJFeHdRIiwiZGlnZXN0cyI6WyI3NzNkZTdiM2RiMzRmM2Y1NTczNjFlOGNmOWE2ZDFlY2QyNGMwMzM0MWI4NDJlMmIxMzYxODA1M2U1ZmY4YTc3IiwiYWFlMTIzZDE3ZmJiMGNiMTg3ODcxN2Y5OTUzZmVkNGE3OWQyMTdkYzc5ZjAwZTBmZmE0N2FiZmU5NTgxNDExNSIsImIwYzZjODc4ZjA1YmJlM2VmODVhYmI2ZGM4YTQ5Mzc4N2M1ODE0ZTJhNzk2NGQ1MzY2OTcwYjkzYTc0OWU3YzIiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKMWMyVWlMQ0psZUhCcGNtVnpYMkYwWDIxeklqcHVkV3hzTENKbmNtRnVkRjlwWkNJNklqQmpNR013WXpCak1HTXdZekJqTUdNd1l6QmpNR013WXpCak1HTXdZekJqSWl3aWFYTnpkV1Z5SWpvaVkyeGhkWE4wY25WdElpd2lhMmx1WkNJNkltZHlZVzUwTFhCaGVXeHZZV1F2ZGpJaUxDSnlaWEJzWVdObGN5STZXMTBzSW5KdmQzTWlPbHQ3SW1GamRHbHZibk1pT2x0N0ltUmxabWx1YVhScGIyNWZaR2xuWlhOMElqb2lOamc0TXpBeU5qbG1NMlJpWldGbE1HWmlPVFZqT0RsaE16VXlNbUkzTUROaE9XUmtaVFJqWm1RMk56TmpPVGxrWWpZMk56azFOR1l6WlRSbU9HSmlaU0lzSW1WbVptVmpkQ0k2SW5ObGJtUWlMQ0pwWkNJNkluVnpaU0lzSW14aFltVnNJam9pVlhObElIUm9hWE1nYzJWamNtVjBJbjFkTENKb2IyeGtaWElpT25zaVkyOWtaVjlvWVhOb0lqb2lNREV5TXpRMU5qYzRPV0ZpWTJSbFpqQXhNak0wTlRZM09EbGhZbU5rWldZd01USXpORFUyTnpnNVlXSmpaR1ZtTURFeU16UTFOamM0T1dGaVkyUmxaaUlzSW1ac2IzZGZhV1FpT2lKa1lXbHNlUzFtWlhSamFDSXNJbWx1YzNSaGJHeGZhV1FpT2lKcGJuTjBZV3hzTFVFaUxDSnJhVzVrSWpvaVpteHZkeUlzSW0xaFkyaHBibVZmYVdRaU9pSXhNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TUNJc0luWmxjbk5wYjI0aU9qZDlMQ0p6ZFdKcVpXTjBJanA3SW1SbGMzUnBibUYwYVc5dUlqcDdJbXRwYm1RaU9pSnphWFJsWDJ4dloybHVJaXdpZFhObElqcDdJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZZV05qYjNWdWRITXVaWGhoYlhCc1pTNWpiMjBpZlgwc0ltbGtJam9pYzJsMFpTMXdZWE56ZDI5eVpDSXNJbXRwYm1RaU9pSnpaV055WlhRaWZYMWRmUSJ9",
+              "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "request_id": "01HF7YAT000000000000000012"
+            }
+          ],
+          "kind": "flow_install",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the automation and the vault access it will use.",
+          "requester_label": "reserved:basal",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      },
+      "vault_part": {
+        "call": {
+          "method": "secret.approve",
+          "params": {
+            "digests": [
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115",
+              "b0c6c878f05bbe3ef85abb6dc8a493787c5814e2a7964d5366970b93a749e7c2"
+            ],
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMjM0NTEzMzU5OTA4ZTVkZWE0ODhhYjMxZWU5YTRjZmE1YzBiNzQ0ODUxMDdmMDkwY2E2ZDlhODY5YWQ5YjQ3ZCIsImR1cmF0aW9uIjoidmVyc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6MTgwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMU1DQzVSTTAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIyODljYTk1Y2NjYmIwNjBiYzE2NDVjODFkYjA5YTViZDJlYmI4NWUzYzJjOGJjYTNhZTlmYmQ4MTg4NTRlMDk1In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+            "signature_b64url": "MEQCIEC1_s9JPcTatFCKZkvsJvmHG1C0PImjffMUE27WxSZmAiAMPDkHmtppWMrFpwlgm9EomgBQOWurAaBBbT2xVbExwQ"
+          }
+        },
+        "envelope": {
+          "decision": "allow",
+          "device_fingerprint": "234513359908e5dea488ab31ee9a4cfa5c0b74485107f090ca6d9a869ad9b47d",
+          "duration": "version",
+          "grant_expires_at_ms": 0,
+          "issued_at_ms": 1800000000000,
+          "items": [
+            {
+              "request_id": "01MCC5RM000000000000000001",
+              "statement_sha256": "289ca95cccbb060bc1645c81db09a5bd2ebb85e3c2c8bca3ae9fbd818854e095"
+            }
+          ],
+          "v": "ck-secret-use-envelope/v1"
+        },
+        "note": "An example of the call that the app sends to the vault before the answer. Approvals never sees it, so there is no reply here."
+      }
+    },
+    "paired-desktop": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval",
+            "flow-install-grants",
+            "flow-install-entry-statements",
+            "flow-install-fleet-statements"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "6630b5749fd1e6b8b3b5c8c024c73bdb3457aba38929620e64c420e1c2619100",
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+            ],
+            "signature_b64url": "MEUCIQD9_H96vIdL4GA0ReZkL39bYyahXw0sJUqzsMIu-xI8NwIgUJqDswdRBvZSXuG8T9AHgKAk3KnaliPvY8NROtzBsSA",
+            "signer": "2bad0fd610d99eae443e932a26142bca1e5fa995b4518452827e78ef1f317ff0"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "install",
+            "answeredDevice": "20000000000000000000000000000000",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000600000,
+            "facts": [],
+            "flowInstall": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "secrets": [
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000011"
+                },
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "site_login",
+                            "use": {
+                              "origin": "https://accounts.example.com"
+                            }
+                          },
+                          "destination_line": "Sent only to https://accounts.example.com",
+                          "id": "site-password",
+                          "name": "Secret site-password",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000012"
+                },
+                {
+                  "request_id": "01MCC5RM000000000000000001",
+                  "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the automation and the vault access it will use.",
+            "requesterLabel": "reserved:basal",
+            "requesterName": "Automations",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "install",
+          "answered_device": "20000000000000000000000000000000",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000600000,
+          "facts": [],
+          "flow_install": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "secrets": [
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9"
+                },
+                "request_id": "01HF7YAT000000000000000011"
+              },
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9"
+                },
+                "request_id": "01HF7YAT000000000000000012"
+              },
+              {
+                "request_id": "01MCC5RM000000000000000001",
+                "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImYwNmM4MWIwZjcyNGFhYTg0MzYyOTdlZDFmYjlkYjA4ZjliMDE1NWEwODk1YWU4ODI3ZjM1NmVmNWJiZDc1ZmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMmJhZDBmZDYxMGQ5OWVhZTQ0M2U5MzJhMjYxNDJiY2ExZTVmYTk5NWI0NTE4NDUyODI3ZTc4ZWYxZjMxN2ZmMCJ9LCJzaWduYXR1cmUiOiJNRVVDSVFEOV9IOTZ2SWRMNEdBMFJlWmtMMzliWXlhaFh3MHNKVXF6c01JdS14SThOd0lnVUpxRHN3ZFJCdlpTWHVHOFQ5QUhnS0FrM0tuYWxpUHZZOE5ST3R6QnNTQSIsImRpZ2VzdHMiOlsiNjYzMGI1NzQ5ZmQxZTZiOGIzYjVjOGMwMjRjNzNiZGIzNDU3YWJhMzg5Mjk2MjBlNjRjNDIwZTFjMjYxOTEwMCIsIjc3M2RlN2IzZGIzNGYzZjU1NzM2MWU4Y2Y5YTZkMWVjZDI0YzAzMzQxYjg0MmUyYjEzNjE4MDUzZTVmZjhhNzciLCJhYWUxMjNkMTdmYmIwY2IxODc4NzE3Zjk5NTNmZWQ0YTc5ZDIxN2RjNzlmMDBlMGZmYTQ3YWJmZTk1ODE0MTE1Il0sInBheWxvYWQiOiJleUpqYjIxd2RYUmxjbk1pT2xzaU1UQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREFpWFN3aVpHVmphWE5wYjI0aU9pSjFjMlVpTENKbGVIQnBjbVZ6WDJGMFgyMXpJanB1ZFd4c0xDSm5jbUZ1ZEY5cFpDSTZJakJpTUdJd1lqQmlNR0l3WWpCaU1HSXdZakJpTUdJd1lqQmlNR0l3WWpCaUlpd2lhWE56ZFdWeUlqb2lZMnhoZFhOMGNuVnRJaXdpYTJsdVpDSTZJbWR5WVc1MExYQmhlV3h2WVdRdmRqSWlMQ0p5WlhCc1lXTmxjeUk2VzEwc0luSnZkM01pT2x0N0ltRmpkR2x2Ym5NaU9sdDdJbVJsWm1sdWFYUnBiMjVmWkdsblpYTjBJam9pTmpnNE16QXlOamxtTTJSaVpXRmxNR1ppT1RWak9EbGhNelV5TW1JM01ETmhPV1JrWlRSalptUTJOek5qT1Rsa1lqWTJOemsxTkdZelpUUm1PR0ppWlNJc0ltVm1abVZqZENJNkluTmxibVFpTENKcFpDSTZJblZ6WlNJc0lteGhZbVZzSWpvaVZYTmxJSFJvYVhNZ2MyVmpjbVYwSW4xZExDSm9iMnhrWlhJaU9uc2lZMjlrWlY5b1lYTm9Jam9pTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWXdNVEl6TkRVMk56ZzVZV0pqWkdWbU1ERXlNelExTmpjNE9XRmlZMlJsWmlJc0ltWnNiM2RmYVdRaU9pSmtZV2xzZVMxbVpYUmphQ0lzSW1sdWMzUmhiR3hmYVdRaU9pSnBibk4wWVd4c0xVRWlMQ0pyYVc1a0lqb2labXh2ZHlJc0ltMWhZMmhwYm1WZmFXUWlPaUl4TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSXNJblpsY25OcGIyNGlPamQ5TENKdFpYUm9iMlJ6SWpwYklrZEZWQ0lzSWxCUFUxUWlYU3dpYzNWaWFtVmpkQ0k2ZXlKa1pYTjBhVzVoZEdsdmJpSTZleUpyYVc1a0lqb2lZV2RsYm5SZllYQnBYMnRsZVNJc0luVnpaU0k2ZXlKb2IzTjBJam9pWVhCcExtZHBkR2gxWWk1amIyMGlMQ0pzYjJOaGRHbHZiaUk2SW1GMWRHaHZjbWw2WVhScGIyNWZZbVZoY21WeUlpd2ljR0YwYUY5d2NtVm1hWGdpT2lJdmNtVndiM01pZlgwc0ltbGtJam9pWjJsMGFIVmlMWFJ2YTJWdUlpd2lhMmx1WkNJNkluTmxZM0psZENKOWZWMTkifQ",
+              "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImNkMDA2ZGY2YzFiOTQzYjhhMWY1YzY3NmU1MGIzMjc4MDg0NjdjYmJhMGUzYWY3NDNlZjA4MjM0NTE5NjcxYWQifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMmJhZDBmZDYxMGQ5OWVhZTQ0M2U5MzJhMjYxNDJiY2ExZTVmYTk5NWI0NTE4NDUyODI3ZTc4ZWYxZjMxN2ZmMCJ9LCJzaWduYXR1cmUiOiJNRVVDSVFEOV9IOTZ2SWRMNEdBMFJlWmtMMzliWXlhaFh3MHNKVXF6c01JdS14SThOd0lnVUpxRHN3ZFJCdlpTWHVHOFQ5QUhnS0FrM0tuYWxpUHZZOE5ST3R6QnNTQSIsImRpZ2VzdHMiOlsiNjYzMGI1NzQ5ZmQxZTZiOGIzYjVjOGMwMjRjNzNiZGIzNDU3YWJhMzg5Mjk2MjBlNjRjNDIwZTFjMjYxOTEwMCIsIjc3M2RlN2IzZGIzNGYzZjU1NzM2MWU4Y2Y5YTZkMWVjZDI0YzAzMzQxYjg0MmUyYjEzNjE4MDUzZTVmZjhhNzciLCJhYWUxMjNkMTdmYmIwY2IxODc4NzE3Zjk5NTNmZWQ0YTc5ZDIxN2RjNzlmMDBlMGZmYTQ3YWJmZTk1ODE0MTE1Il0sInBheWxvYWQiOiJleUpqYjIxd2RYUmxjbk1pT2xzaU1UQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREFpWFN3aVpHVmphWE5wYjI0aU9pSjFjMlVpTENKbGVIQnBjbVZ6WDJGMFgyMXpJanB1ZFd4c0xDSm5jbUZ1ZEY5cFpDSTZJakJqTUdNd1l6QmpNR013WXpCak1HTXdZekJqTUdNd1l6QmpNR013WXpCaklpd2lhWE56ZFdWeUlqb2lZMnhoZFhOMGNuVnRJaXdpYTJsdVpDSTZJbWR5WVc1MExYQmhlV3h2WVdRdmRqSWlMQ0p5WlhCc1lXTmxjeUk2VzEwc0luSnZkM01pT2x0N0ltRmpkR2x2Ym5NaU9sdDdJbVJsWm1sdWFYUnBiMjVmWkdsblpYTjBJam9pTmpnNE16QXlOamxtTTJSaVpXRmxNR1ppT1RWak9EbGhNelV5TW1JM01ETmhPV1JrWlRSalptUTJOek5qT1Rsa1lqWTJOemsxTkdZelpUUm1PR0ppWlNJc0ltVm1abVZqZENJNkluTmxibVFpTENKcFpDSTZJblZ6WlNJc0lteGhZbVZzSWpvaVZYTmxJSFJvYVhNZ2MyVmpjbVYwSW4xZExDSm9iMnhrWlhJaU9uc2lZMjlrWlY5b1lYTm9Jam9pTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWXdNVEl6TkRVMk56ZzVZV0pqWkdWbU1ERXlNelExTmpjNE9XRmlZMlJsWmlJc0ltWnNiM2RmYVdRaU9pSmtZV2xzZVMxbVpYUmphQ0lzSW1sdWMzUmhiR3hmYVdRaU9pSnBibk4wWVd4c0xVRWlMQ0pyYVc1a0lqb2labXh2ZHlJc0ltMWhZMmhwYm1WZmFXUWlPaUl4TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSXNJblpsY25OcGIyNGlPamQ5TENKemRXSnFaV04wSWpwN0ltUmxjM1JwYm1GMGFXOXVJanA3SW10cGJtUWlPaUp6YVhSbFgyeHZaMmx1SWl3aWRYTmxJanA3SW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2WVdOamIzVnVkSE11WlhoaGJYQnNaUzVqYjIwaWZYMHNJbWxrSWpvaWMybDBaUzF3WVhOemQyOXlaQ0lzSW10cGJtUWlPaUp6WldOeVpYUWlmWDFkZlEifQ",
+              "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "request_id": "01HF7YAT000000000000000012"
+            }
+          ],
+          "kind": "flow_install",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the automation and the vault access it will use.",
+          "requester_label": "reserved:basal",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      },
+      "vault_part": {
+        "call": {
+          "method": "secret.approve",
+          "params": {
+            "digests": [
+              "6630b5749fd1e6b8b3b5c8c024c73bdb3457aba38929620e64c420e1c2619100",
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+            ],
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMmJhZDBmZDYxMGQ5OWVhZTQ0M2U5MzJhMjYxNDJiY2ExZTVmYTk5NWI0NTE4NDUyODI3ZTc4ZWYxZjMxN2ZmMCIsImR1cmF0aW9uIjoidmVyc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6MTgwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMU1DQzVSTTAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIyODljYTk1Y2NjYmIwNjBiYzE2NDVjODFkYjA5YTViZDJlYmI4NWUzYzJjOGJjYTNhZTlmYmQ4MTg4NTRlMDk1In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+            "signature_b64url": "MEUCIQD9_H96vIdL4GA0ReZkL39bYyahXw0sJUqzsMIu-xI8NwIgUJqDswdRBvZSXuG8T9AHgKAk3KnaliPvY8NROtzBsSA"
+          }
+        },
+        "envelope": {
+          "decision": "allow",
+          "device_fingerprint": "2bad0fd610d99eae443e932a26142bca1e5fa995b4518452827e78ef1f317ff0",
+          "duration": "version",
+          "grant_expires_at_ms": 0,
+          "issued_at_ms": 1800000000000,
+          "items": [
+            {
+              "request_id": "01MCC5RM000000000000000001",
+              "statement_sha256": "289ca95cccbb060bc1645c81db09a5bd2ebb85e3c2c8bca3ae9fbd818854e095"
+            }
+          ],
+          "v": "ck-secret-use-envelope/v1"
+        },
+        "note": "An example of the call that the app sends to the vault before the answer. Approvals never sees it, so there is no reply here."
+      }
+    },
+    "paired-phone": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval",
+            "flow-install-grants",
+            "flow-install-entry-statements",
+            "flow-install-fleet-statements"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115",
+              "b725518c1a1756b25465d6fd25209b62364e7759d16382814813c6703a330270"
+            ],
+            "signature_b64url": "MEUCIQDtvivvyr9UMlwl9MjSUHTSm8P-UpZFSBB6mCzlKgM2ugIgE-YLIVF6qtRazikhDX6Kp95I7sy-FRI_gajj886Nc1E",
+            "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "install",
+            "answeredDevice": "20000000000000000000000000000000",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000600000,
+            "facts": [],
+            "flowInstall": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "secrets": [
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000011"
+                },
+                {
+                  "grant": {
+                    "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                    "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "0123456789ab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "site_login",
+                            "use": {
+                              "origin": "https://accounts.example.com"
+                            }
+                          },
+                          "destination_line": "Sent only to https://accounts.example.com",
+                          "id": "site-password",
+                          "name": "Secret site-password",
+                          "name_source": "payload"
+                        }
+                      }
+                    ]
+                  },
+                  "request_id": "01HF7YAT000000000000000012"
+                },
+                {
+                  "request_id": "01MCC5RM000000000000000001",
+                  "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the automation and the vault access it will use.",
+            "requesterLabel": "reserved:basal",
+            "requesterName": "Automations",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "install",
+          "answered_device": "20000000000000000000000000000000",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000600000,
+          "facts": [],
+          "flow_install": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "secrets": [
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9"
+                },
+                "request_id": "01HF7YAT000000000000000011"
+              },
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9"
+                },
+                "request_id": "01HF7YAT000000000000000012"
+              },
+              {
+                "request_id": "01MCC5RM000000000000000001",
+                "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImYwNmM4MWIwZjcyNGFhYTg0MzYyOTdlZDFmYjlkYjA4ZjliMDE1NWEwODk1YWU4ODI3ZjM1NmVmNWJiZDc1ZmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyJ9LCJzaWduYXR1cmUiOiJNRVVDSVFEdHZpdnZ5cjlVTWx3bDlNalNVSFRTbThQLVVwWkZTQkI2bUN6bEtnTTJ1Z0lnRS1ZTElWRjZxdFJhemlraERYNktwOTVJN3N5LUZSSV9nYWpqODg2TmMxRSIsImRpZ2VzdHMiOlsiNzczZGU3YjNkYjM0ZjNmNTU3MzYxZThjZjlhNmQxZWNkMjRjMDMzNDFiODQyZTJiMTM2MTgwNTNlNWZmOGE3NyIsImFhZTEyM2QxN2ZiYjBjYjE4Nzg3MTdmOTk1M2ZlZDRhNzlkMjE3ZGM3OWYwMGUwZmZhNDdhYmZlOTU4MTQxMTUiLCJiNzI1NTE4YzFhMTc1NmIyNTQ2NWQ2ZmQyNTIwOWI2MjM2NGU3NzU5ZDE2MzgyODE0ODEzYzY3MDNhMzMwMjcwIl0sInBheWxvYWQiOiJleUpqYjIxd2RYUmxjbk1pT2xzaU1UQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREFpWFN3aVpHVmphWE5wYjI0aU9pSjFjMlVpTENKbGVIQnBjbVZ6WDJGMFgyMXpJanB1ZFd4c0xDSm5jbUZ1ZEY5cFpDSTZJakJpTUdJd1lqQmlNR0l3WWpCaU1HSXdZakJpTUdJd1lqQmlNR0l3WWpCaUlpd2lhWE56ZFdWeUlqb2lZMnhoZFhOMGNuVnRJaXdpYTJsdVpDSTZJbWR5WVc1MExYQmhlV3h2WVdRdmRqSWlMQ0p5WlhCc1lXTmxjeUk2VzEwc0luSnZkM01pT2x0N0ltRmpkR2x2Ym5NaU9sdDdJbVJsWm1sdWFYUnBiMjVmWkdsblpYTjBJam9pTmpnNE16QXlOamxtTTJSaVpXRmxNR1ppT1RWak9EbGhNelV5TW1JM01ETmhPV1JrWlRSalptUTJOek5qT1Rsa1lqWTJOemsxTkdZelpUUm1PR0ppWlNJc0ltVm1abVZqZENJNkluTmxibVFpTENKcFpDSTZJblZ6WlNJc0lteGhZbVZzSWpvaVZYTmxJSFJvYVhNZ2MyVmpjbVYwSW4xZExDSm9iMnhrWlhJaU9uc2lZMjlrWlY5b1lYTm9Jam9pTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWXdNVEl6TkRVMk56ZzVZV0pqWkdWbU1ERXlNelExTmpjNE9XRmlZMlJsWmlJc0ltWnNiM2RmYVdRaU9pSmtZV2xzZVMxbVpYUmphQ0lzSW1sdWMzUmhiR3hmYVdRaU9pSnBibk4wWVd4c0xVRWlMQ0pyYVc1a0lqb2labXh2ZHlJc0ltMWhZMmhwYm1WZmFXUWlPaUl4TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSXNJblpsY25OcGIyNGlPamQ5TENKdFpYUm9iMlJ6SWpwYklrZEZWQ0lzSWxCUFUxUWlYU3dpYzNWaWFtVmpkQ0k2ZXlKa1pYTjBhVzVoZEdsdmJpSTZleUpyYVc1a0lqb2lZV2RsYm5SZllYQnBYMnRsZVNJc0luVnpaU0k2ZXlKb2IzTjBJam9pWVhCcExtZHBkR2gxWWk1amIyMGlMQ0pzYjJOaGRHbHZiaUk2SW1GMWRHaHZjbWw2WVhScGIyNWZZbVZoY21WeUlpd2ljR0YwYUY5d2NtVm1hWGdpT2lJdmNtVndiM01pZlgwc0ltbGtJam9pWjJsMGFIVmlMWFJ2YTJWdUlpd2lhMmx1WkNJNkluTmxZM0psZENKOWZWMTkifQ",
+              "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImNkMDA2ZGY2YzFiOTQzYjhhMWY1YzY3NmU1MGIzMjc4MDg0NjdjYmJhMGUzYWY3NDNlZjA4MjM0NTE5NjcxYWQifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyJ9LCJzaWduYXR1cmUiOiJNRVVDSVFEdHZpdnZ5cjlVTWx3bDlNalNVSFRTbThQLVVwWkZTQkI2bUN6bEtnTTJ1Z0lnRS1ZTElWRjZxdFJhemlraERYNktwOTVJN3N5LUZSSV9nYWpqODg2TmMxRSIsImRpZ2VzdHMiOlsiNzczZGU3YjNkYjM0ZjNmNTU3MzYxZThjZjlhNmQxZWNkMjRjMDMzNDFiODQyZTJiMTM2MTgwNTNlNWZmOGE3NyIsImFhZTEyM2QxN2ZiYjBjYjE4Nzg3MTdmOTk1M2ZlZDRhNzlkMjE3ZGM3OWYwMGUwZmZhNDdhYmZlOTU4MTQxMTUiLCJiNzI1NTE4YzFhMTc1NmIyNTQ2NWQ2ZmQyNTIwOWI2MjM2NGU3NzU5ZDE2MzgyODE0ODEzYzY3MDNhMzMwMjcwIl0sInBheWxvYWQiOiJleUpqYjIxd2RYUmxjbk1pT2xzaU1UQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREFpWFN3aVpHVmphWE5wYjI0aU9pSjFjMlVpTENKbGVIQnBjbVZ6WDJGMFgyMXpJanB1ZFd4c0xDSm5jbUZ1ZEY5cFpDSTZJakJqTUdNd1l6QmpNR013WXpCak1HTXdZekJqTUdNd1l6QmpNR013WXpCaklpd2lhWE56ZFdWeUlqb2lZMnhoZFhOMGNuVnRJaXdpYTJsdVpDSTZJbWR5WVc1MExYQmhlV3h2WVdRdmRqSWlMQ0p5WlhCc1lXTmxjeUk2VzEwc0luSnZkM01pT2x0N0ltRmpkR2x2Ym5NaU9sdDdJbVJsWm1sdWFYUnBiMjVmWkdsblpYTjBJam9pTmpnNE16QXlOamxtTTJSaVpXRmxNR1ppT1RWak9EbGhNelV5TW1JM01ETmhPV1JrWlRSalptUTJOek5qT1Rsa1lqWTJOemsxTkdZelpUUm1PR0ppWlNJc0ltVm1abVZqZENJNkluTmxibVFpTENKcFpDSTZJblZ6WlNJc0lteGhZbVZzSWpvaVZYTmxJSFJvYVhNZ2MyVmpjbVYwSW4xZExDSm9iMnhrWlhJaU9uc2lZMjlrWlY5b1lYTm9Jam9pTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWXdNVEl6TkRVMk56ZzVZV0pqWkdWbU1ERXlNelExTmpjNE9XRmlZMlJsWmlJc0ltWnNiM2RmYVdRaU9pSmtZV2xzZVMxbVpYUmphQ0lzSW1sdWMzUmhiR3hmYVdRaU9pSnBibk4wWVd4c0xVRWlMQ0pyYVc1a0lqb2labXh2ZHlJc0ltMWhZMmhwYm1WZmFXUWlPaUl4TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01DSXNJblpsY25OcGIyNGlPamQ5TENKemRXSnFaV04wSWpwN0ltUmxjM1JwYm1GMGFXOXVJanA3SW10cGJtUWlPaUp6YVhSbFgyeHZaMmx1SWl3aWRYTmxJanA3SW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2WVdOamIzVnVkSE11WlhoaGJYQnNaUzVqYjIwaWZYMHNJbWxrSWpvaWMybDBaUzF3WVhOemQyOXlaQ0lzSW10cGJtUWlPaUp6WldOeVpYUWlmWDFkZlEifQ",
+              "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "request_id": "01HF7YAT000000000000000012"
+            }
+          ],
+          "kind": "flow_install",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the automation and the vault access it will use.",
+          "requester_label": "reserved:basal",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      },
+      "vault_part": {
+        "call": {
+          "method": "secret.approve",
+          "params": {
+            "digests": [
+              "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+              "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115",
+              "b725518c1a1756b25465d6fd25209b62364e7759d16382814813c6703a330270"
+            ],
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoidmVyc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6MTgwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMU1DQzVSTTAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiIyODljYTk1Y2NjYmIwNjBiYzE2NDVjODFkYjA5YTViZDJlYmI4NWUzYzJjOGJjYTNhZTlmYmQ4MTg4NTRlMDk1In1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+            "signature_b64url": "MEUCIQDtvivvyr9UMlwl9MjSUHTSm8P-UpZFSBB6mCzlKgM2ugIgE-YLIVF6qtRazikhDX6Kp95I7sy-FRI_gajj886Nc1E"
+          }
+        },
+        "envelope": {
+          "decision": "allow",
+          "device_fingerprint": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac",
+          "duration": "version",
+          "grant_expires_at_ms": 0,
+          "issued_at_ms": 1800000000000,
+          "items": [
+            {
+              "request_id": "01MCC5RM000000000000000001",
+              "statement_sha256": "289ca95cccbb060bc1645c81db09a5bd2ebb85e3c2c8bca3ae9fbd818854e095"
+            }
+          ],
+          "v": "ck-secret-use-envelope/v1"
+        },
+        "note": "An example of the call that the app sends to the vault before the answer. Approvals never sees it, so there is no reply here."
+      }
+    }
+  },
+  "decline": {
+    "answer": {
+      "method": "consent.answer",
+      "params": {
+        "choiceId": "decline",
+        "clientFeatures": [
+          "secret-use-approval",
+          "flow-install-grants",
+          "flow-install-entry-statements",
+          "flow-install-fleet-statements"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "alreadyAnswered": false,
+        "elicitation": {
+          "answeredAtMs": 1800000000000,
+          "answeredChoiceId": "decline",
+          "answeredDevice": "20000000000000000000000000000000",
+          "createdAtMs": 1800000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1800000600000,
+          "facts": [],
+          "flowInstall": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "secrets": [
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "flow": {
+                          "code_hash_short": "0123456789ab",
+                          "computer": {
+                            "name": "Study computer",
+                            "name_source": "paired"
+                          },
+                          "flow_id": "daily-fetch",
+                          "install_id": "install-A",
+                          "machine_id": "10000000000000000000000000000000",
+                          "version": 7
+                        },
+                        "id": "daily-fetch",
+                        "name": "daily-fetch",
+                        "name_source": "payload"
+                      },
+                      "methods": [
+                        "GET",
+                        "POST"
+                      ],
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "host": "api.github.com",
+                            "location": "authorization_bearer",
+                            "path_prefix": "/repos"
+                          }
+                        },
+                        "destination_line": "Sent only to api.github.com/repos",
+                        "id": "github-token",
+                        "name": "Secret github-token",
+                        "name_source": "payload"
+                      }
+                    }
+                  ]
+                },
+                "request_id": "01HF7YAT000000000000000011"
+              },
+              {
+                "grant": {
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "flow": {
+                          "code_hash_short": "0123456789ab",
+                          "computer": {
+                            "name": "Study computer",
+                            "name_source": "paired"
+                          },
+                          "flow_id": "daily-fetch",
+                          "install_id": "install-A",
+                          "machine_id": "10000000000000000000000000000000",
+                          "version": 7
+                        },
+                        "id": "daily-fetch",
+                        "name": "daily-fetch",
+                        "name_source": "payload"
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "site_login",
+                          "use": {
+                            "origin": "https://accounts.example.com"
+                          }
+                        },
+                        "destination_line": "Sent only to https://accounts.example.com",
+                        "id": "site-password",
+                        "name": "Secret site-password",
+                        "name_source": "payload"
+                      }
+                    }
+                  ]
+                },
+                "request_id": "01HF7YAT000000000000000012"
+              },
+              {
+                "request_id": "01MCC5RM000000000000000001",
+                "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+              }
+            ]
+          },
+          "kind": "flow_install",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the automation and the vault access it will use.",
+          "requesterLabel": "reserved:basal",
+          "requesterName": "Automations",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        },
+        "ok": true
+      }
+    },
+    "filer_get": {
+      "method": "consent.get",
+      "params": {
+        "elicitation_id": "el_1"
+      },
+      "reply": {
+        "answered_at_ms": 1800000000000,
+        "answered_choice_id": "decline",
+        "answered_device": "20000000000000000000000000000000",
+        "answered_uptime_ms": 0,
+        "created_at_ms": 1800000000000,
+        "default": "decline",
+        "elicitation_id": "el_1",
+        "expires_at_ms": 1800000600000,
+        "facts": [],
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "secrets": [
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9"
+              },
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9"
+              },
+              "request_id": "01HF7YAT000000000000000012"
+            },
+            {
+              "request_id": "01MCC5RM000000000000000001",
+              "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the automation and the vault access it will use.",
+        "requester_label": "reserved:basal",
+        "scope": {},
+        "state": "answered",
+        "subject": {
+          "label": "reserved:basal"
+        },
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      }
+    }
+  },
+  "filing": {
+    "method": "consent.request",
+    "params": {
+      "default": "decline",
+      "flow_install": {
+        "flow": "daily-fetch",
+        "flow_identity": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "secrets": [
+          {
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9"
+            },
+            "request_id": "01HF7YAT000000000000000011"
+          },
+          {
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9"
+            },
+            "request_id": "01HF7YAT000000000000000012"
+          },
+          {
+            "request_id": "01MCC5RM000000000000000001",
+            "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+          }
+        ]
+      },
+      "kind": "flow_install",
+      "late_execution": "notify_only",
+      "material_damage": false,
+      "on_expiry": "deny",
+      "options": [
+        {
+          "effect": "grant",
+          "id": "install",
+          "label": "Install"
+        },
+        {
+          "effect": "decline",
+          "id": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "Review the automation and the vault access it will use.",
+      "scope": {},
+      "target": {
+        "kind": "flow",
+        "label": "daily-fetch"
+      },
+      "title": "Install daily-fetch",
+      "urgency": "normal"
+    },
+    "reply": {
+      "elicitation_id": "el_1"
+    }
+  },
+  "get": {
+    "method": "consent.get",
+    "params": {
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants",
+        "flow-install-entry-statements",
+        "flow-install-fleet-statements"
+      ],
+      "elicitationId": "el_1"
+    },
+    "reply": {
+      "createdAtMs": 1800000000000,
+      "default": "decline",
+      "elicitationId": "el_1",
+      "expiresAtMs": 1800000600000,
+      "facts": [],
+      "flowInstall": {
+        "flow": "daily-fetch",
+        "flow_identity": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "secrets": [
+          {
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "flow": {
+                      "code_hash_short": "0123456789ab",
+                      "computer": {
+                        "name": "Study computer",
+                        "name_source": "paired"
+                      },
+                      "flow_id": "daily-fetch",
+                      "install_id": "install-A",
+                      "machine_id": "10000000000000000000000000000000",
+                      "version": 7
+                    },
+                    "id": "daily-fetch",
+                    "name": "daily-fetch",
+                    "name_source": "payload"
+                  },
+                  "methods": [
+                    "GET",
+                    "POST"
+                  ],
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "host": "api.github.com",
+                        "location": "authorization_bearer",
+                        "path_prefix": "/repos"
+                      }
+                    },
+                    "destination_line": "Sent only to api.github.com/repos",
+                    "id": "github-token",
+                    "name": "Secret github-token",
+                    "name_source": "payload"
+                  }
+                }
+              ]
+            },
+            "request_id": "01HF7YAT000000000000000011"
+          },
+          {
+            "grant": {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "flow": {
+                      "code_hash_short": "0123456789ab",
+                      "computer": {
+                        "name": "Study computer",
+                        "name_source": "paired"
+                      },
+                      "flow_id": "daily-fetch",
+                      "install_id": "install-A",
+                      "machine_id": "10000000000000000000000000000000",
+                      "version": 7
+                    },
+                    "id": "daily-fetch",
+                    "name": "daily-fetch",
+                    "name_source": "payload"
+                  },
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "site_login",
+                      "use": {
+                        "origin": "https://accounts.example.com"
+                      }
+                    },
+                    "destination_line": "Sent only to https://accounts.example.com",
+                    "id": "site-password",
+                    "name": "Secret site-password",
+                    "name_source": "payload"
+                  }
+                }
+              ]
+            },
+            "request_id": "01HF7YAT000000000000000012"
+          },
+          {
+            "request_id": "01MCC5RM000000000000000001",
+            "statement_b64url": "eyJjb25uZWN0Ijp7ImNvbm5lY3RfcmVmIjoibmV3LWtleSIsIm5hbWUiOiJhbnRocm9waWMiLCJwcm92aWRlciI6ImFudGhyb3BpYyJ9LCJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYSIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTgwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxTUNDNVJNMDAwMDAwMDAwMDAwMDAwMDAxIiwidXNlIjp7Imhvc3QiOiJhcGkuYW50aHJvcGljLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1jb25uZWN0LXN0YXRlbWVudC92MiJ9"
+          }
+        ]
+      },
+      "kind": "flow_install",
+      "lateExecution": "notify_only",
+      "materialDamage": false,
+      "onExpiry": "deny",
+      "options": [
+        {
+          "effect": "grant",
+          "id": "install",
+          "label": "Install"
+        },
+        {
+          "effect": "decline",
+          "id": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "Review the automation and the vault access it will use.",
+      "requesterLabel": "reserved:basal",
+      "requesterName": "Automations",
+      "scope": {},
+      "state": "pending",
+      "subject": {
+        "label": "reserved:basal"
+      },
+      "target": {
+        "kind": "flow",
+        "label": "daily-fetch"
+      },
+      "title": "Install daily-fetch",
+      "urgency": "normal"
+    }
+  }
+}

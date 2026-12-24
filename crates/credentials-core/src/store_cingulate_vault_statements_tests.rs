@@ -900,7 +900,11 @@ fn envelopes_replay_through_vault_readers_and_bind_statement_items() {
             assert!(
                 ApprovalAuthority::FleetDevice {
                     class: ApproverClass::App,
-                    signature: &[],
+                    signature: super::desktop::FleetSignature {
+                        signature: &[],
+                        digests: None,
+                        this_computer: false,
+                    },
                 }
                 .secret(&bytes, fingerprint)
                 .is_ok(),
@@ -1295,6 +1299,7 @@ fn pairing_bound_sample_envelope_signed_with_test_key_is_granted() {
             &super::PhoneOperation::Approve {
                 envelope: envelope_bytes,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: Some("card-pairing".into()),
             },
             || true,
@@ -1401,6 +1406,7 @@ fn fleet_sample_envelope_signed_with_consent_key_is_granted() {
             &super::PhoneOperation::Approve {
                 envelope: envelope_bytes,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: Some("card-fleet".into()),
             },
             || true,

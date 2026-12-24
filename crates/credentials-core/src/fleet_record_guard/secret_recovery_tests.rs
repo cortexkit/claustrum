@@ -234,3 +234,30 @@ async fn a_recovery_brings_back_no_permission_that_had_ended() {
     }
     assert!(serving(&guard, &store, &call, late).is_empty());
 }
+
+/// Connected Devices delivers the same container again after a recovery. Its signature needs
+/// the list, although the other thing signed with it never came to this vault.
+#[tokio::test]
+async fn a_permission_signed_in_a_list_works_again_after_a_recovery_past_its_deadline() {
+    let (dir, descriptor, store) = secret_rig();
+    sealed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let permanent = AgentPermissionDuration::Permanent { workers: false };
+    let (agent, single, deadline) = agent_permission(&guard, &store, permanent, "request-1", 1);
+    let bytes = fixtures::sign_as_list(&[&single], &["0a".repeat(32)], &key(52)).remove(0);
+    pending_answer(&store, "request-1", &bytes);
+    assert_eq!(arrives(&guard, &store, &bytes, 2).await, applied());
+
+    let store = recover(&dir, &descriptor, store);
+    let late = deadline + 1_000;
+    assert_eq!(arrives(&guard, &store, &bytes, late).await, applied());
+    store.fleet_records_caught_up(FLEET, 9).unwrap();
+    assert!(matches!(
+        use_sample(&store, late),
+        Ok(FleetAgentUse::Released(_))
+    ));
+    assert_eq!(
+        store.fleet_held_record(&agent).unwrap().unwrap().phase,
+        RecordPhase::Accepted
+    );
+}

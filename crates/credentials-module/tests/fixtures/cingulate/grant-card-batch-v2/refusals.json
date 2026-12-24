@@ -1,0 +1,424 @@
+{
+  "33-digests": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "0000000000000000000000000000000000000000000000000000000000000001",
+          "0000000000000000000000000000000000000000000000000000000000000002",
+          "0000000000000000000000000000000000000000000000000000000000000003",
+          "0000000000000000000000000000000000000000000000000000000000000004",
+          "0000000000000000000000000000000000000000000000000000000000000005",
+          "0000000000000000000000000000000000000000000000000000000000000006",
+          "0000000000000000000000000000000000000000000000000000000000000007",
+          "0000000000000000000000000000000000000000000000000000000000000008",
+          "0000000000000000000000000000000000000000000000000000000000000009",
+          "000000000000000000000000000000000000000000000000000000000000000a",
+          "000000000000000000000000000000000000000000000000000000000000000b",
+          "000000000000000000000000000000000000000000000000000000000000000c",
+          "000000000000000000000000000000000000000000000000000000000000000d",
+          "000000000000000000000000000000000000000000000000000000000000000e",
+          "000000000000000000000000000000000000000000000000000000000000000f",
+          "0000000000000000000000000000000000000000000000000000000000000010",
+          "0000000000000000000000000000000000000000000000000000000000000011",
+          "0000000000000000000000000000000000000000000000000000000000000012",
+          "0000000000000000000000000000000000000000000000000000000000000013",
+          "0000000000000000000000000000000000000000000000000000000000000014",
+          "0000000000000000000000000000000000000000000000000000000000000015",
+          "0000000000000000000000000000000000000000000000000000000000000016",
+          "0000000000000000000000000000000000000000000000000000000000000017",
+          "0000000000000000000000000000000000000000000000000000000000000018",
+          "0000000000000000000000000000000000000000000000000000000000000019",
+          "000000000000000000000000000000000000000000000000000000000000001a",
+          "000000000000000000000000000000000000000000000000000000000000001b",
+          "000000000000000000000000000000000000000000000000000000000000001c",
+          "000000000000000000000000000000000000000000000000000000000000001d",
+          "000000000000000000000000000000000000000000000000000000000000001e",
+          "000000000000000000000000000000000000000000000000000000000000001f",
+          "0000000000000000000000000000000000000000000000000000000000000020"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "descending-digests": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be strictly ascending"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834",
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digest-of-a-record-missing": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold the digest of every record on this card"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEQCICyPH0MykyQ_cNax0MqT1tgEgUDNQcGQyKdfxDuo_cnfAiB0f7FCeqDqVGnpgm8KRE-9oDN5-xDOiTlqPAkPDdTpRQ",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digest-of-no-record": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests holds a digest that is not of a record on this card"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEUCIQCiQXd7Sg7Uyhp67t3MZn4vfwE7htmkDHPG919OdhiBhQIgP1blz4DG4kOCwOhCeChut3eeZTYstRrYPsYa-C56y1k",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digests-missing": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "malformed-signature": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.signature_b64url must decode to 256 bytes or a P-256 DER sequence"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "AAAA",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "malformed-signer": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.signer must be 64 lowercase hex characters"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "AB"
+      }
+    }
+  },
+  "not-an-object": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature must be an object: {signer, digests, signature_b64url}"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": []
+    }
+  },
+  "on-a-card-with-one-record": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEQCICyPH0MykyQ_cNax0MqT1tgEgUDNQcGQyKdfxDuo_cnfAiB0f7FCeqDqVGnpgm8KRE-9oDN5-xDOiTlqPAkPDdTpRQ",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "on-a-decline": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "decline",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "on-alternatives": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:40404040404040404040404040404040",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEQCICyPH0MykyQ_cNax0MqT1tgEgUDNQcGQyKdfxDuo_cnfAiB0f7FCeqDqVGnpgm8KRE-9oDN5-xDOiTlqPAkPDdTpRQ",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "one-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "repeated-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be strictly ascending"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "unknown-member": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature contains an unknown member"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "grant_id": "1",
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "uppercase-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold lowercase SHA-256 hex"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "with-grant-signatures": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature and grantSignatures exclude each other"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+          "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+        ],
+        "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      },
+      "grantSignatures": []
+    }
+  }
+}

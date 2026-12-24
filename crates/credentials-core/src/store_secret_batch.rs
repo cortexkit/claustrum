@@ -161,7 +161,7 @@ impl EncryptedStore {
                 let mut names = Vec::with_capacity(items.len());
                 let mut plans = Vec::with_capacity(items.len());
                 for item in &items {
-                    let computer = match desktop_computer(&read, item.op, item.bytes) {
+                    let computer = match desktop_computer(&read, item.op, item.bytes, false, now) {
                         Ok(computer) => computer,
                         Err(refusal) => return Ok(refusal.map(DesktopBatchCheck::Reply)),
                     };
@@ -229,7 +229,7 @@ impl EncryptedStore {
             .fenced_write_or_rollback(|tx| {
                 let now = clock();
                 for plan in &batch.plans {
-                    if !desktop_computer(tx, plan.op, &plan.bytes)
+                    if !desktop_computer(tx, plan.op, &plan.bytes, false, now)
                         .is_ok_and(|computer| computer == plan.computer)
                     {
                         return Ok(Err(()));

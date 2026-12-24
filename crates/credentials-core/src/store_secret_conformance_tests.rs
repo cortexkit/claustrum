@@ -347,6 +347,7 @@ fn approve_v3(store: &EncryptedStore, call: &SecretUse, expected_scope: &Value) 
             &PhoneOperation::Approve {
                 envelope,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: None,
             }
         )

@@ -179,6 +179,9 @@ pub enum PhoneOperation {
     Approve {
         envelope: Vec<u8>,
         signature: Vec<u8>,
+        /// The digests of everything the device signed together with this envelope, if
+        /// `signature` is over such a list. The list rules are checked with the signature.
+        digests: Option<Vec<String>>,
         card_ref: Option<String>,
     },
     ManifestApprove {
@@ -737,7 +740,8 @@ impl EncryptedStore {
                     &[pairing_id.as_bytes(),deposit_pub,approval_pub])?;
                 return Ok(Ok(json!({"status":"stored"})));
             }
-            if let (true, PhoneOperation::Approve { envelope, signature, card_ref }) = (fleet_approve, op) {
+            if let (true, PhoneOperation::Approve { envelope, signature, digests, card_ref }) = (fleet_approve, op) {
+                let signature = super::desktop::FleetSignature { signature, digests: digests.as_deref(), this_computer: false };
                 let authority = super::desktop::ApprovalAuthority::FleetDevice { class: device.class, signature };
                 return self.secret_approval_tx(tx, fingerprint, authority, envelope, card_ref.as_deref(), false, op_now);
             }
@@ -748,7 +752,11 @@ impl EncryptedStore {
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => self.secret_list_tx(tx, op_now, page).map(Ok),
-                PhoneOperation::Approve { envelope, signature, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
+                // A list names its signer by the key's own fingerprint. Before the switch to fleet
+                // permissions the envelope names the device by its route instead, so nothing
+                // connects the two and a list can't answer.
+                PhoneOperation::Approve { digests: Some(_), .. } => Ok(Err(SecretError::ApprovalInvalid)),
+                PhoneOperation::Approve { envelope, signature, digests: None, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),

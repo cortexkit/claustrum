@@ -9,7 +9,7 @@ use std::{
 
 use cortexkit_fleet_records::{
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook,
+    EffectiveSet, KeyBook, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
@@ -76,7 +76,7 @@ pub use secret_switch::{
 };
 
 /// Maximum unpadded base64url size of a container the guard can decode.
-pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);
+pub const MAX_CONTAINER_B64URL: usize = (MAX_CONTAINER_BYTES * 4).div_ceil(3);
 
 #[cfg(test)]
 mod tests;

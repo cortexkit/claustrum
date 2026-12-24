@@ -4,6 +4,8 @@
 mod flow_entries;
 #[path = "phone_key_proofs.rs"]
 mod phone_key_proofs;
+#[path = "secret_approve_digests_samples.rs"]
+mod secret_approve_digests_samples;
 
 use super::*;
 use crate::{
@@ -97,7 +99,7 @@ impl Fixture {
         (fixture, key)
     }
 
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let (_, store, db_path, root) = tmp_surface_with_store(STORE_SEED);
         let rig = Rig::from_store(store, db_path, root, vec![]);
         let root = support::temp_root("app-approval");

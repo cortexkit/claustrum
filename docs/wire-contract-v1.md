@@ -5475,8 +5475,9 @@ or built-in, has that exact resource. Another path on the same host does not cou
 
 #### `secret.approve`
 
-Request `{envelope_b64url, signature_b64url, card_ref?}`. The envelope and signature are
-described under "Signed statement and envelope" below. `card_ref` is the Cingulate
+Request `{envelope_b64url, signature_b64url, digests?, card_ref?}`. The envelope and
+signature are described under "Signed statement and envelope" below, and `digests` under
+[One signature for a whole card](#one-signature-for-a-whole-card). `card_ref` is the Cingulate
 elicitation id of the card the phone answered, 1–64 ASCII graphic bytes; it is not signed,
 takes part in no check, and is stored on each grant only for `permissions.list`. A
 malformed `card_ref`, 65 bytes included, is `invalid_params`.
@@ -5509,35 +5510,91 @@ items, wrong fingerprint, or a signature that does not verify in the format of t
 key registered under the current pairing) answers one `approval_invalid` result error
 instead of `results`.
 
-An exact resend is answered, not refused. The vault stores each accepted envelope's reply,
-keyed by the SHA-256 of the envelope bytes and scoped to the paired approver that sent it. An
-envelope is accepted when at least one of its items is `granted`. Its reply is kept until the
-latest `request_expires_at_ms` of the requests it names, and at least until
-`issued_at_ms + 120000`. A byte-identical envelope sent again by that approver in that time,
-signed again or not, gets its first `results` back and grants nothing a second time, even if
-the first grant was used or revoked since; a revoked grant stays revoked. So an approver whose
-reply was lost learns the outcome by resending the exact bytes. The kept reply survives a
-restart of the vault.
+**The same bytes get the same answer.** A device whose reply was lost sends the exact
+envelope bytes again and gets the first `results` back. Nothing is granted a second time,
+even if the first grant was used or revoked since, and a revoked grant stays revoked. The
+vault keeps the reply under the SHA-256 of the envelope bytes, for the route that sent it, and
+it survives a restart. This holds on every route that takes `secret.approve`, and for each
+form: a signature over the envelope, a list with `digests`, and the desktop answer that the
+vault confirmed itself. How long:
+
+| The first reply | How long the same bytes get it again |
+|---|---|
+| at least one item is `granted` | until 24 hours after the latest `request_expires_at_ms` of the requests that the envelope names |
+| nothing is `granted` | until `issued_at_ms + 120000`, and only if the signature verified |
+| any, but the device's key was removed since (fleet mode) | until `issued_at_ms + 120000`; after that the ordinary refusal |
+
+What is checked before the kept reply is returned:
+
+- In fleet mode, and on the trusted desktop route of this computer: the route's admission
+  and the form of the call, but not the signature. Nobody is asked again.
+- Before the switch to fleet permissions, on a paired route: also the pairing, the registered
+  key and the signature. A withdrawn pairing gets `phone_not_registered`, and a signature made
+  with a replaced key gets the whole-envelope `approval_invalid`.
 
 The vault looks for a kept reply before it checks the issue time. The 120,000 ms limit on
 `issued_at_ms` applies only to an envelope with no kept reply, so a new envelope outside that
-window is still refused `approval_invalid`. The pairing, registered-key and signature checks
-come first, on a resend too: a withdrawn pairing gets `phone_not_registered`, and a signature
-made with a replaced key gets the whole-envelope `approval_invalid`. In fleet mode the kept
-reply is found before the consent key is checked, but once the 120,000 ms have passed a device
-whose consent key was removed gets the ordinary refusal instead.
+window is still refused `approval_invalid`.
 
 What `approval_invalid` means on a resend of the same bytes, with the pairing and key
-unchanged: while a request the envelope names is still live, a reply whose `results` are all
+unchanged: until the end of the first row above, a reply whose `results` are all
 `approval_invalid` means that the vault never accepted this envelope, so none of its items was
-granted. After the last of those requests has expired, the reply is no longer kept and
-`approval_invalid` doesn't say whether the envelope was accepted earlier. In a reply that also
-has `granted` items, `approval_invalid` applies only to the item that carries it. An envelope
-that granted nothing keeps its reply only until `issued_at_ms + 120000`; a later resend can
-therefore get `approval_invalid` instead of its first refusal code.
+granted. After that end the reply is no longer kept, and `approval_invalid` doesn't say whether
+the envelope was accepted earlier. In a reply that also has `granted` items, `approval_invalid`
+applies only to the item that carries it. An envelope that granted nothing loses its reply at
+the end of the second row; a later resend can therefore get `approval_invalid` instead of its
+first refusal code.
 
 This is not a licence to re-sign: a different envelope naming an already-consumed request is
 refused `approval_invalid`. The signed delete commit follows the same rules.
+
+##### One signature for a whole card
+
+One card can ask for several signed things: grant records (`fleet-grant/v1`) and one
+approval envelope of this vault. The person checks once and the device signs once, over a list
+of digests. Each reader looks for its own digest in the list. The signed text is the canonical
+JSON (RFC 8785) of
+
+```text
+{"digests":["<sha256>",…],"kind":"signature-list/v1","signer":{"fingerprint":"<64 hex>","key":"device"}}
+```
+
+`digests` holds 2 to 32 digests of 64 lowercase hex characters, each greater than the one
+before it. A digest is the SHA-256 of the exact bytes: of the record as decoded from
+`record_b64url`, or of the envelope as decoded from `envelope_b64url`. One signed thing alone
+keeps its own form, so a list of one is refused.
+
+A vault that takes such a list advertises `signature-list/v1` in its manifest. It then takes
+lists in two places: in the containers of grant records
+([`fleet.record_deliver`](#fleet-record-guard-fleet-guardv1)) and here. A vault without the
+capability refuses the member with `invalid_params`.
+
+In `secret.approve`, `digests` is the list exactly as it was signed, and `signature_b64url` the
+signature over the list's text. The device signs with its Connected Devices consent key, which
+the envelope names in `device_fingerprint`; that is also the signer in the text. With
+`digests`, the vault requires a list of the shape above that holds this envelope's digest, and
+a signature over the list. Without `digests`, it requires a signature over the envelope alone,
+as before. All other checks, their order and the replies are the same for both forms.
+
+| What is wrong | Answer |
+|---|---|
+| `digests` is not an array of strings, `null` included | `invalid_params` |
+| `digests` without `signature_b64url` | `invalid_params` |
+| one digest, more than 32, not ascending, one twice, not 64 lowercase hex characters | whole-envelope `approval_invalid` |
+| the envelope's digest is not in the list | whole-envelope `approval_invalid` |
+| a signature over the envelope alone sent with `digests`, or a signature over a list sent without them | whole-envelope `approval_invalid` |
+| the vault has not switched to fleet permissions | whole-envelope `approval_invalid` |
+
+Only `secret.approve` takes `digests`. `secret.approve_batch`, `manifest.approve`,
+`access.approve`, `policy.approve_action` and the `secret.delete` commit refuse the member with
+`invalid_params`. An answer that comes to the vault through the Approvals feed has no place for
+the list either: it has one signed thing, and an envelope signed in a list there is a void
+answer that closes the card.
+
+The trusted desktop app on this computer can send a list too, see
+[Desktop-confirmed answers](#desktop-confirmed-answers). Recorded calls and replies for all
+three routes:
+[`secret-approve-digests-v1`](../crates/credentials-module/tests/fixtures/secret-approve-digests-v1/).
 
 **Which device keys may answer in fleet mode.** `device_fingerprint` names the device's
 Connected Devices consent key, and the vault decides per request whether that key may answer.
@@ -6558,7 +6615,8 @@ vault's computer-check sentence ("… to use the secret ‹name› for a day.").
 An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. Approval and delete
 commits use the [paired approval signature](#secretphone_keys_register) over the
 decoded envelope bytes, by the approval key registered for the fingerprint under
-its current pairing. The vault parses the envelope strictly:
+its current pairing. An approval that shares its signature with other parts of a card is
+signed [as a list](#one-signature-for-a-whole-card) instead. The vault parses the envelope strictly:
 unknown or duplicate keys, and bytes that differ from the canonical re-encoding of the
 parse, are `approval_invalid`. The SHA-256 of the exact accepted envelope bytes is stored
 on every grant it creates and is the `payload_hash` of its audit rows.
@@ -10586,7 +10644,7 @@ once after the answer. It accepts:
 | `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-broker-action-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
 
 **One card, one check.** For a card with several signed things the person answers
-once and the vault signs once, over the canonical JSON (RFC 8785) of
+once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
 `{"digests":[…],"kind":"signature-list/v1","signer":{"fingerprint":…,"key":"device"}}`.
 `digests` holds the SHA-256 of each record's exact bytes, and of the envelope's if
 there is one, in lowercase hex, sorted ascending and all different. The vault
@@ -10674,13 +10732,28 @@ fields with the wrong type return `invalid_params`.
 
 | Method | Parameters | Successful reply |
 |---|---|---|
-| `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 139,720 characters. Delivery is at least once. |
+| `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 143,134 characters (107,350 bytes). Delivery is at least once. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
 | `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
 
 After its secrets switch the vault holds approved secret permissions back until it
 has a `fleet.records_caught_up` newer than the switch. It asks for one with
 `callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
+
+A container is the JSON object `{record, signer, signature, digests?, payload?}` of
+`cortexkit-fleet-records` 0.2.2, at most 107,350 bytes with all its whitespace. Without
+`digests`, the signature covers this one record (`fleet-signature/v1`). With `digests`, the
+device signed a [list](#one-signature-for-a-whole-card) for a whole card, and this grant is one
+entry of it; only a grant signed by a device can have a list. The vault then requires the
+record's own digest in the list and a signature over the list. A list of a wrong shape is
+undecodable like any other malformed container; a list without the record's digest, or a
+signature over something else, is `signature_invalid`.
+
+Each grant of a list travels in a container of its own that carries the whole list. So the
+vault checks, stores, returns and removes it without the others, which it may never see. It
+stores the delivered bytes and never builds a container anew: `fleet.records_held`, a
+restart, a delivery after a recovery and a copy kept for another computer all use exactly
+those bytes. A vault that takes lists advertises `signature-list/v1`.
 
 Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to
 continue, even across a process restart. An absent `next_cursor` ends the scan;
@@ -12491,6 +12564,8 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
 |---|---|---|---|
 | Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
+| Cingulate `test-vectors/grant-card-batch-v2` | pretag: copied before the set was tagged | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-batch-v2/) | `3b79ac14d50abbff47527848e2be16c8d99fc6a323e4ed02e0d306387b3304b8` |
+| Cingulate `test-vectors/flow-install-grants-v2` | pretag: copied before the set was tagged | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `9e5c4a880d853a24b33cf40acb5b6e31347daf556df76ec54470680059ce3fad` |
 
 ### Recorded samples
 
@@ -13279,7 +13354,8 @@ Only `secret.approve`, `manifest.approve`, `access.approve` and the `secret.dele
 commit can submit a single envelope on this path. Use the same canonical envelope
 and fields as the phone, except omit `signature_b64url`: params are exactly
 `{envelope_b64url}`, with an
-optional `card_ref` only on `secret.approve`. A desktop on a vault whose Fonso
+optional `card_ref` only on `secret.approve`. For a `secret.approve` that the app signed
+itself, see [below](#an-answer-that-the-app-signed). A desktop on a vault whose Fonso
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
 any prompt. In fleet mode that vault serves `access.approve` and the `secret.delete`
 commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
@@ -13302,9 +13378,9 @@ the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
 allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
 waiting gets the normal refusal, with no writes. An exact single-envelope resend returns
-the stored reply without another prompt: for [`secret.approve`](#secretapprove), the
-`secret.delete` commit and `manifest.approve` as long as on the phone, and for
-`access.approve` within the 120 s issue-time window.
+the stored reply without another prompt: for [`secret.approve`](#secretapprove) and the
+`secret.delete` commit as long as that section says, for `manifest.approve` as long as on the
+phone, and for `access.approve` within the 120 s issue-time window.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored
@@ -13335,6 +13411,30 @@ are tied to the audit row that names the approval authority through the envelope
 hash. The audit actor is `desktop_confirmed:fed-computer:<32 hex>`, distinct
 from the paired-device actors. Logs omit the summary, names and
 envelope.
+
+### An answer that the app signed
+
+For a card with several signed things the desktop app asks the person itself, once, and
+signs the whole [list](#one-signature-for-a-whole-card) with this computer's approval key. The
+vault must not ask a second time. So on the trusted desktop route the app sends
+`secret.approve` with exactly `{envelope_b64url, signature_b64url, digests}` and an optional
+`card_ref`, and the vault decides by the signature alone.
+
+- `device_fingerprint` in the envelope is the SHA-256 of the approval key that Connected
+  Devices reports for the app on this computer. It is not the computer's id that the unsigned
+  form uses.
+- The key must count in the vault's key book, by the same rules as for a signed grant record.
+  A removed key gets `pairing_revoked`, a key the vault doesn't know `approval_key_unknown`.
+- The key of a paired device is refused with `approval_invalid` on this route, although it may
+  answer on its own.
+- Whatever is wrong, the vault refuses. It never asks the person instead and never treats the
+  call as an unsigned one. `signature_b64url` without `digests`, or `digests` without
+  `signature_b64url`, is `invalid_params`.
+- Before the switch to fleet permissions the answer is `approval_invalid`.
+- The same switch governs this form: with `secret.desktop_confirm` off it gets the uniform
+  `not_found`. Admission to the route and `secret_home_elsewhere` are as for the unsigned form.
+
+The audit actor is `desktop_signed:fed-computer:<32 hex>`.
 
 ### `secret.approve_batch`
 

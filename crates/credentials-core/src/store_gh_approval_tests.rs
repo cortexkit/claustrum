@@ -632,6 +632,7 @@ fn gh_manifest_approval_domain_separation_rejects_both_cross_envelopes_before_cr
         &PhoneOperation::Approve {
             envelope: manifest_bytes,
             signature: vec![],
+            digests: None,
             card_ref: None,
         },
         NOW,

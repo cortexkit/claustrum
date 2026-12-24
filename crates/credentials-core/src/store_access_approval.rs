@@ -54,7 +54,9 @@ impl ApprovalAuthority<'_> {
                 is_lower_hex_32,
             ),
             Self::DesktopConfirmed { .. } => parse_desktop_access_envelope(bytes, fingerprint),
-            Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
+            Self::FleetDevice { .. } | Self::ThisComputer { .. } => {
+                Err(SecretError::ApprovalInvalid)
+            }
         }
     }
 }

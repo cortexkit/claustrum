@@ -1,5 +1,6 @@
 //! Signed fleet-record fixtures for tests in the vault and its carrier.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 pub use cingulate_grant::Decision;
 use cingulate_grant::{
     Action, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput, Subject,
@@ -129,6 +130,48 @@ pub fn signed(
 ) -> Vec<u8> {
     let signature: Signature = key.sign(&records::signing_input(record, signer));
     records::encode_container(record, signer, signature.to_der().as_bytes(), payload).unwrap()
+}
+
+/// Put the grants in these containers under one signature by `key`, as a device does for a
+/// card with several signed things. `documents` are the digests of what else it signs with
+/// them. Every other member of a container stays as it is.
+pub fn sign_as_list(containers: &[&[u8]], documents: &[String], key: &SigningKey) -> Vec<Vec<u8>> {
+    let signer = Signer::Device {
+        fingerprint: records::fingerprint(key.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    let grants: Vec<(Record, Vec<u8>)> = containers
+        .iter()
+        .map(|container| {
+            let container: Value = serde_json::from_slice(container).unwrap();
+            (
+                serde_json::from_value(container["record"].clone()).unwrap(),
+                URL_SAFE_NO_PAD
+                    .decode(container["payload"].as_str().unwrap())
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let mut digests = documents.to_vec();
+    digests.extend(
+        grants
+            .iter()
+            .map(|(record, _)| record.canonical_digest().unwrap()),
+    );
+    digests.sort();
+    let signature: Signature = key.sign(&records::list_signing_input(&digests, &signer).unwrap());
+    grants
+        .iter()
+        .map(|(record, payload)| {
+            records::encode_list_container(
+                record,
+                &signer,
+                &digests,
+                signature.to_der().as_bytes(),
+                Some(payload),
+            )
+            .unwrap()
+        })
+        .collect()
 }
 
 /// Sign the exact unsigned record and payload stored for a filed grant card.

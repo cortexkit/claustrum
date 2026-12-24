@@ -230,7 +230,7 @@ where
     if matches!(operation, DesktopApprovalOp::Secret) && params.get("digests").is_some() {
         return serve_signed(store, params).await;
     }
-    let clock = secret_phone::broker_action_clock();
+    let clock = secret_phone::approval_clock();
     let params = params.clone();
     let method_name = method.to_owned();
     let read = Arc::clone(&store);
@@ -261,7 +261,7 @@ where
         return Some(PhoneAnswer::Reply(refusal));
     }
 
-    let clock = secret_phone::broker_action_clock();
+    let clock = secret_phone::approval_clock();
     let result = tokio::task::spawn_blocking(move || store.commit_desktop_approval(checked, clock))
         .await
         .unwrap_or(Err(SecretError::StoreError));
@@ -272,7 +272,7 @@ where
 /// card and signed it. The signature decides alone. Whatever is wrong with the call, it is
 /// refused, and the vault never asks the person in its place.
 async fn serve_signed(store: Arc<EncryptedStore>, params: &Value) -> Option<PhoneAnswer> {
-    let clock = secret_phone::broker_action_clock();
+    let clock = secret_phone::approval_clock();
     let params = params.clone();
     tokio::task::spawn_blocking(move || {
         if !store.secret_desktop_confirm_enabled()? {
@@ -293,7 +293,7 @@ pub(crate) async fn serve_batch(
     route: EnvelopeHeader,
     params: &Value,
 ) -> PhoneAnswer {
-    let clock = secret_phone::broker_action_clock();
+    let clock = secret_phone::approval_clock();
     let params = params.clone();
     let read = Arc::clone(&store);
     let check = tokio::task::spawn_blocking(move || {
@@ -314,7 +314,7 @@ pub(crate) async fn serve_batch(
     if let Err(refusal) = require_confirmation(daemon, request, BATCH_OP).await {
         return PhoneAnswer::Reply(refusal);
     }
-    let clock = secret_phone::broker_action_clock();
+    let clock = secret_phone::approval_clock();
     let result =
         tokio::task::spawn_blocking(move || store.commit_desktop_approval_batch(batch, clock))
             .await

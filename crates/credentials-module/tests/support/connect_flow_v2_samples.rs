@@ -2,7 +2,7 @@
 
 use super::fleet_local::desktop_samples::ScriptedSubc;
 use super::*;
-use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
+use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
 use crate::secret_use::{serve_flow_approval_on_machine, UseAnswer};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use credentials_core::{fleet_record_guard::with_fixed_ids, CredentialKind, VaultRecord};
@@ -48,7 +48,7 @@ fn hex(bytes: &[u8]) -> String {
 /// `method` on the phone's route, through the handler the route calls, with Connected
 /// Devices listing the phone's pairing and the clock fixed at `NOW`.
 async fn phone(rig: &Rig, method: &str, params: &Value) -> Value {
-    let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let prev = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let answer = crate::secret_phone::serve_with_lookup(
         Arc::clone(&rig.store),
         PHONE,
@@ -61,7 +61,7 @@ async fn phone(rig: &Rig, method: &str, params: &Value) -> Value {
         },
     )
     .await;
-    BROKER_ACTION_TEST_CLOCK_MS.set(prev);
+    APPROVAL_TEST_CLOCK_MS.set(prev);
     let crate::secret_phone::PhoneAnswer::Reply(reply) = answer else {
         panic!("{method}: expected a phone reply");
     };
@@ -653,7 +653,7 @@ async fn approve_desktop_with(rig: &Rig, entry: &Value, subc: &mut ScriptedSubc)
     let fingerprint = MEMBER.strip_prefix("fed-computer:").unwrap();
     let envelope = approval_envelope(&entry["reply"], fingerprint);
     let params = json!({"envelope_b64url":URL_SAFE_NO_PAD.encode(envelope)});
-    let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let prev = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let mut approval = subc
         .answer_confirmation(rig, &params, true, || {
             assert_eq!(
@@ -663,7 +663,7 @@ async fn approve_desktop_with(rig: &Rig, entry: &Value, subc: &mut ScriptedSubc)
             );
         })
         .await;
-    BROKER_ACTION_TEST_CLOCK_MS.set(prev);
+    APPROVAL_TEST_CLOCK_MS.set(prev);
     assert_eq!(approval["reply"], json!({"result":grant_reply(request_id)}));
     approval["vault_after"] = vault_after(rig, request_id);
     assert_eq!(approval["vault_after"]["request_consumed"], true);

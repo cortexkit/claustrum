@@ -691,8 +691,6 @@ fn assert_reader_parity(store: &EncryptedStore, policy: &AgentPolicy, actions_pe
                         policy_version: Some(8),
                         action: Some(action["id"].clone()),
                         action_digest: Some(action["definition_digest"].clone()),
-                        approval_request_id: None,
-                        request_sha256: None,
                     };
                     let (plan, mode) = store
                         .prepare_policy_token("plexus", Some(&request), || 2)

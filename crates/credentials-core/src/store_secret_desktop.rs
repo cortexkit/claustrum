@@ -2,7 +2,6 @@
 use super::fonso_label::named_fonso;
 use super::*;
 use crate::agent_secret::{verify_approval_signature, ApprovalEnvelope, SecretError};
-use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::{json, Value};
 
@@ -110,31 +109,6 @@ impl ApprovalAuthority<'_> {
             Self::FleetDevice { .. } | Self::ThisComputer { .. } => {
                 Err(SecretError::ApprovalInvalid)
             }
-        }
-    }
-
-    /// The caller checks the issue time, after looking for the reply to an identical resend.
-    pub(in crate::store) fn broker_action(
-        &self,
-        bytes: &[u8],
-        fingerprint: &str,
-    ) -> Result<BrokerActionEnvelope, SecretError> {
-        match self {
-            Self::Paired {
-                public_key,
-                signature,
-                ..
-            } => BrokerActionEnvelope::verify(
-                bytes,
-                signature,
-                public_key,
-                fingerprint,
-                BROKER_ACTION_ENVELOPE_VERSION,
-                valid_ulid,
-            ),
-            Self::DesktopConfirmed { .. }
-            | Self::FleetDevice { .. }
-            | Self::ThisComputer { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 

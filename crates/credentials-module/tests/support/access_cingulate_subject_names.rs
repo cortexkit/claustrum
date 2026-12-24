@@ -31,13 +31,13 @@ struct FixedClock(Option<i64>);
 
 impl FixedClock {
     fn at(now: i64) -> Self {
-        Self(crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now)))
+        Self(crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(now)))
     }
 }
 
 impl Drop for FixedClock {
     fn drop(&mut self) {
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(self.0);
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(self.0);
     }
 }
 

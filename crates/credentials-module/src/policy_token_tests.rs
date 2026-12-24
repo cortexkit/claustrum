@@ -25,8 +25,6 @@ use std::{
     sync::atomic::{AtomicI64, AtomicUsize, Ordering},
 };
 
-#[path = "broker_action_request_tests.rs"]
-mod broker_action_request_tests;
 #[path = "installation_repositories_tests.rs"]
 mod installation_repositories_tests;
 #[path = "../tests/support/policy_token_mode_samples.rs"]
@@ -1254,36 +1252,25 @@ async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_ap
 async fn policy_token_grants_preserves_common_check_order() {
     let (mut rig, github, _) = setup();
     rig.store.set_authorization_mode_for_test("grants").unwrap();
-    let mut once = params_with_action();
-    once["approval_request_id"] = json!("01ARZ3NDEKTSV4RRFFQ69G5FAV");
-    once["request_sha256"] = json!("a".repeat(64));
-    let mut unsupported = once.clone();
+    let request = params_with_action();
+    let mut unsupported = request.clone();
     unsupported["action_digest"] = json!("0".repeat(64));
-    let mut malformed_proof = unsupported.clone();
-    malformed_proof
-        .as_object_mut()
-        .unwrap()
-        .remove("request_sha256");
 
     let not_found = refusal("not_found", "permanent");
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, malformed_proof.clone())
+        rig.call("plexus", OP_POLICY_TOKEN, unsupported.clone())
             .await,
         not_found
     );
-    let mut wrong_service = malformed_proof.clone();
+    let mut wrong_service = unsupported.clone();
     wrong_service["service"] = json!("other");
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, wrong_service).await,
         not_found
     );
 
-    for (corr, field) in [(1, "action"), (2, "action_digest"), (3, "request_sha256")] {
-        let mut malformed = if field == "request_sha256" {
-            unsupported.clone()
-        } else {
-            once.clone()
-        };
+    for (corr, field) in [(1, "action"), (2, "action_digest")] {
+        let mut malformed = request.clone();
         malformed.as_object_mut().unwrap().remove(field);
         rig.request(caller("aft"), OP_POLICY_TOKEN, malformed, 1, corr)
             .await;
@@ -1296,23 +1283,44 @@ async fn policy_token_grants_preserves_common_check_order() {
         assert!(body(&response).get("mode").is_none());
     }
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, unsupported).await,
+        rig.call("aft", OP_POLICY_TOKEN, unsupported.clone()).await,
         grants_refusal("action_digest_unsupported", "permanent")
     );
-    let why = rig.call("aft", OP_POLICY_TOKEN, once).await;
-    assert_eq!(
-        why,
-        grants_refusal("once_approval_unavailable", "permanent")
-    );
-    switch_samples::pin("policy-token-once-refused", &crate::wrap_result(why));
-
     use_remote_home(&rig);
     rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, malformed_proof).await,
+        rig.call("aft", OP_POLICY_TOKEN, unsupported).await,
         not_found
     );
     assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
+}
+
+#[tokio::test]
+async fn policy_token_treats_retired_proof_members_as_unknown() {
+    let (mut rig, github, _) = setup();
+    for mode in ["policy", "grants"] {
+        rig.store.set_authorization_mode_for_test(mode).unwrap();
+        let mut request = params_with_action();
+        request["unknown_member"] = json!(true);
+        rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 1)
+            .await;
+        let unknown = frame(&mut rig).await;
+        assert_eq!(unknown.header.ty, FrameType::Error);
+        assert_eq!(body(&unknown)["code"], "invalid_params");
+        for (field, value) in [
+            ("approval_request_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+            ("request_sha256", json!("a".repeat(64))),
+        ] {
+            let mut request = params_with_action();
+            request[field] = value;
+            rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 2)
+                .await;
+            let reply = frame(&mut rig).await;
+            assert_eq!(reply.header.ty, unknown.header.ty, "{mode} {field}");
+            assert_eq!(reply.body, unknown.body, "{mode} {field}");
+        }
+    }
     github.counts(0, 0);
 }
 

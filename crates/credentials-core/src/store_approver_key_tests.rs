@@ -234,10 +234,6 @@ fn approver_text_questions_for_every_kind() {
                 "Give the plugin sample-plugin read access to apikey:openai until you remove it.",
             ),
             (
-                "one-time-action",
-                "Allow Fonso agent_4444444444444444 to do pull_request.merge once in example-org/demo on api.github.com as the bot example-bot. number: 12",
-            ),
-            (
                 "card-six-records",
                 "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud until you remove it, and 5 more. 6 permissions, listed in Alfonso.",
             ),
@@ -467,23 +463,6 @@ fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
     }
     distinct("plugin access", accesses);
 
-    let broker = |change: &dyn Fn(&mut crate::broker_action::BrokerActionStatement)| {
-        let mut statement = texts::broker_statement();
-        change(&mut statement);
-        rig.question(&texts::broker(fp, &statement))
-    };
-    distinct(
-        "one-time action",
-        vec![
-            broker(&|_| ()),
-            broker(&|s| s.agent_id = "agent_5555".into()),
-            broker(&|s| s.resource = "example-org/other".into()),
-            broker(&|s| s.host = "github.example.org".into()),
-            broker(&|s| s.identity = "github_app:another-bot".into()),
-            broker(&|s| s.fields[0].value = crate::broker_action::FieldValue::Integer(13)),
-        ],
-    );
-
     distinct(
         "recovery passkey",
         vec![
@@ -685,7 +664,6 @@ fn approver_text_refuses_a_statement_the_vault_would_not_write() {
     let foreign = [
         texts::jcs(&texts::plugin_statement()),
         texts::jcs(&texts::manifest_statement()),
-        texts::broker_statement().encode().unwrap().bytes().to_vec(),
     ];
     for statement in foreign {
         for (decision, duration) in [("allow", "once"), ("allow", "version"), ("delete", "none")] {
@@ -1148,24 +1126,11 @@ fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
                 ManifestBindingEnvelope::verify(&text.input, &signature, key, fp).unwrap();
             }
             Some("ck-vault-access-envelope/v1") => {
-                crate::broker_action::BrokerActionEnvelope::verify(
+                crate::store::access_approval::AccessApprovalEnvelope::verify(
                     &text.input,
                     &signature,
                     key,
                     fp,
-                    b"ck-vault-access-envelope/v1",
-                    crate::enrollment::is_lower_hex_32,
-                )
-                .unwrap();
-            }
-            Some("ck-broker-action-envelope/v1") => {
-                crate::broker_action::BrokerActionEnvelope::verify(
-                    &text.input,
-                    &signature,
-                    key,
-                    fp,
-                    crate::broker_action::BROKER_ACTION_ENVELOPE_VERSION,
-                    crate::broker_action::valid_ulid,
                 )
                 .unwrap();
             }

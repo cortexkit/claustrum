@@ -184,32 +184,6 @@
         "result": {
           "error": {
             "class": "permanent",
-            "code": "once_approval_unavailable",
-            "mode": "grants"
-          }
-        }
-      },
-      "frame": "response",
-      "method": "credential.policy_token",
-      "name": "grants_once_approval_unavailable",
-      "params": {
-        "action": "comment",
-        "action_digest": "050bff41fb2c09da3e0554b5d32d0de0c3b865a568cfaea81eba4a20d079619c",
-        "approval_request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        "identity": "github_app:plex-alfonso",
-        "kind": "add_issue_comment",
-        "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "resource": "org/r",
-        "service": "github"
-      },
-      "route": "reserved:aft"
-    },
-    {
-      "at_ms": 20,
-      "body": {
-        "result": {
-          "error": {
-            "class": "permanent",
             "code": "policy_token_scope_unavailable",
             "mode": "grants"
           }

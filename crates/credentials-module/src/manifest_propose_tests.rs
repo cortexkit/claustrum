@@ -1256,7 +1256,7 @@ async fn a_proposal_on_a_new_computer_reaches_the_card_after_one_start() {
     let outbound =
         OutboundClient::for_daemon(stand.connection_file(), "claustrum", Some("access-nonce"));
     let (phone, _) = crate::recovery_passkey_phone::tests::fixture();
-    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let previous_clock = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let Ok(p) = preflight(&store, Some(&plexus()), &params()) else {
         panic!("a new vault needs no policy setup");
     };
@@ -1272,7 +1272,7 @@ async fn a_proposal_on_a_new_computer_reaches_the_card_after_one_start() {
         )
         .await,
     );
-    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
+    crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(previous_clock);
     assert_eq!(
         (&filed["status"], &filed["card_id"]),
         (&json!("pending"), &json!("grant-card-1")),
@@ -1329,7 +1329,7 @@ async fn manifest_propose_grants_mode_goes_from_proposal_to_plan_without_policy_
         )
     };
 
-    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let previous_clock = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let filed = propose().await;
     let id = filed["grant_id"]
         .as_str()
@@ -1339,7 +1339,7 @@ async fn manifest_propose_grants_mode_goes_from_proposal_to_plan_without_policy_
         (&json!("pending"), &json!("grant-card-1"))
     );
     assert_eq!(propose().await, filed, "a repeat reuses the open card");
-    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
+    crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(previous_clock);
 
     rig.store
         .apply_consent_answers_page(
@@ -1627,7 +1627,7 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
             .collect::<Vec<_>>()
     };
 
-    let previous_clock = crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let previous_clock = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let first = propose().await;
     let id = first["grant_id"].as_str().unwrap();
     let proposal_id = first["proposal_id"].as_str().unwrap();
@@ -1698,7 +1698,7 @@ async fn manifest_propose_grant_card_retries_only_on_resubmission_with_same_byte
     pin_reply("proposal-filed", response);
     assert_eq!(propose().await, expected);
     assert_eq!(requests(), [filed.clone(), filed.clone()]);
-    crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous_clock);
+    crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(previous_clock);
     assert_eq!(snapshot(&rig), before);
 
     // Replace the random grant id and recompute the digest that depends on it;

@@ -14,7 +14,7 @@ use crate::{
     access_cingulate::Cingulate,
     federation::OutboundClient,
     operator_admission::{admitted_bind, decode_op, OperatorBind},
-    secret_phone::broker_action_clock,
+    secret_phone::approval_clock,
     RouteEpochs,
 };
 
@@ -54,7 +54,7 @@ pub(crate) async fn serve(
     };
     // The wall clock outside tests; recorded samples fix it (captured on this thread
     // before the blocking hand-off).
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let outcome = tokio::task::spawn_blocking(move || {
         if !worker_routes.matches(header.channel, header.epoch) {
             return None;

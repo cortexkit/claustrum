@@ -18,7 +18,8 @@ newline. `SHA256SUMS` pins the JSON files for consumers.
 | `permissions-*.json` | Each row is produced by `permissions/v1` inventory projection: all groups, partial survival, coverage restored by another grant, or only v1 action labels. |
 | `proposal-*.json` | Grants-mode `manifest.propose_binding` replies and the grant card the vault files. |
 | `bot-grants-*.json` | `bot_grants.active` response bodies in both modes and `bot_grants.watch` notices at switch, `use` apply and revoke. |
-| `policy-token-once-refused.json` | `credential.policy_token` response for an approval proof in grants mode. |
+
+The once-approval refusal case was removed with `policy.request_action` and `policy.approve_action`.
 
 All credentials and signing keys used to obtain these replies are test-only.
 Random batch and proposal ids, record digests derived from those ids, and

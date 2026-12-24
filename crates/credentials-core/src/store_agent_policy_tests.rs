@@ -1070,7 +1070,6 @@ fn token_candidate(plan: &super::super::PolicyTokenPlan) -> super::super::Policy
     super::super::PolicyTokenCandidate {
         record_key: &plan.record.key,
         expires_at_ms: 100,
-        approval_leg: plan.approval_leg,
         repositories: &plan.repositories,
         permissions: &plan.permissions,
     }
@@ -1138,8 +1137,6 @@ fn policy_token_reuses_parsed_policy_but_rechecks_authorization() {
         policy_version: Some(1),
         action: None,
         action_digest: None,
-        approval_request_id: None,
-        request_sha256: None,
     };
     POLICY_TOKEN_POLICY_PARSES.with(|count| count.set(0));
     for _ in 0..3 {
@@ -1235,8 +1232,6 @@ fn policy_token_handoff_cannot_mix_a_grant_and_policy_from_different_commits() {
         policy_version: Some(1),
         action: None,
         action_digest: None,
-        approval_request_id: None,
-        request_sha256: None,
     };
     let (plan, _) = store
         .prepare_policy_token("aft", Some(&request), || 1)

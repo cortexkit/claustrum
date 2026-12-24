@@ -49,8 +49,6 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     (github_app_present::OP, "Check whether a GitHub App is here"),
     (github_installations::TOKEN, "Create a GitHub clone token"),
-    ("policy.request_action", "Request approval for a bot action"),
-    ("policy.approve_action", "Approve a bot action"),
     (
         "federation.manifest_latest",
         "Show another computer's command list",

@@ -991,7 +991,7 @@ fn pending_enrollment_poll_still_refuses_after_a_fence_handover() {
 }
 
 #[test]
-fn unadmitted_broker_action_and_unknown_rotation_roll_back_without_waking() {
+fn unknown_rotation_rolls_back_without_waking() {
     let (_root, store) = tmp_store(0x79);
     assert!(store.store.epoch() > 0);
     let fence = || {
@@ -1005,23 +1005,11 @@ fn unadmitted_broker_action_and_unknown_rotation_roll_back_without_waking() {
             })
             .unwrap()
     };
-    // Both calls tentatively claim the epoch before reaching their refusal.
-    // A commit would persist that claim even though the domain rows did not change.
+    // A commit would persist the tentative epoch claim even though rotation was refused.
     store
         .with_raw_conn(|conn| conn.execute("UPDATE cortexkit_fence SET epoch = 0", []))
         .unwrap();
     let writes = store.subscribe_writes();
-    assert!(matches!(
-        store.request_broker_action(
-            None,
-            serde_json::Value::Null,
-            |_| unreachable!(),
-            || unreachable!()
-        ),
-        Err(BrokerActionRequestError::NotFound)
-    ));
-    assert_eq!(fence(), 0);
-    assert!(!writes.has_changed().unwrap());
     assert!(matches!(
         store.rotate_enrollment(&"a".repeat(64), 1),
         Err(EnrollmentError::Refused(EnrollmentRefusal::NotFound))
@@ -5877,7 +5865,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        85,
+        86,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

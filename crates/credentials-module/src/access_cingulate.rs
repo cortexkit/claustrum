@@ -25,7 +25,7 @@ use crate::{
     admin_surface::{grant_cards_advertised, subject_names_advertised},
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
-    secret_phone::broker_action_clock,
+    secret_phone::approval_clock,
 };
 
 #[path = "access_cingulate_agent_cards.rs"]
@@ -74,7 +74,7 @@ impl<'a> Cingulate<'a> {
         filing: MigrationFiling,
         names: Option<&Arc<EncryptedStore>>,
     ) -> GrantFilingReply {
-        if filing.retry && filing.deliver_until_ms <= broker_action_clock()() {
+        if filing.retry && filing.deliver_until_ms <= approval_clock()() {
             return GrantFilingReply::Failed;
         }
         GrantFilingReply::from_result(
@@ -127,7 +127,7 @@ impl<'a> Cingulate<'a> {
             return false;
         };
         let request_id = filing.request_id.clone();
-        let clock = broker_action_clock();
+        let clock = approval_clock();
         let _ = store_call(store, move |store| {
             store.record_access_filing(&request_id, &card.elicitation_id, clock)
         })
@@ -314,7 +314,7 @@ pub(crate) async fn file_bot_grant_proposal(
         .await;
     }
     let id = proposal.grant_id.clone();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let current = proposal_store_call(store, move |store| {
         store.open_bot_grant_proposal(&id, clock())
     })
@@ -352,7 +352,7 @@ pub(crate) async fn file_bot_grant_proposal(
         return Ok(());
     }
     let id = proposal.grant_id.clone();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let claim = proposal_store_call(store, move |store| {
         if Instant::now() >= deadline {
             return Ok(None);
@@ -375,7 +375,7 @@ pub(crate) async fn file_bot_grant_proposal(
     .await;
     let outcome = result.map_or(GrantFilingReply::Unknown, card_filing_reply);
     let id = proposal.grant_id.clone();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     proposal.card_id = proposal_store_call(store, move |store| {
         store.record_bot_grant_filing(&id, outcome.outcome(), clock)
     })
@@ -415,7 +415,7 @@ async fn withdraw_bot_cards(
     only: Option<&[String]>,
     mut feed_read: bool,
 ) {
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(entries) =
         proposal_store_call(store, move |store| store.bot_card_withdrawals(clock())).await
     else {
@@ -475,7 +475,7 @@ async fn find_lost_bot_card(
         .ok()
         .filter(grant_cards_advertised)?;
     let id = grant_id.to_owned();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let card = proposal_store_call(store, move |store| store.lost_bot_card(&id, clock()))
         .await
         .ok()??;
@@ -486,7 +486,7 @@ async fn find_lost_bot_card(
             .await,
     );
     let id = grant_id.to_owned();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     proposal_store_call(store, move |store| {
         store.record_bot_grant_filing(&id, reply.outcome(), clock)
     })
@@ -692,7 +692,7 @@ async fn start_batch(
 ) -> Result<MigrationStart, StoreOpError> {
     let machine = machine.map(str::to_owned);
     let wake = Arc::clone(phone.wake());
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let batch = migration_store_call(store, move |store| {
         let batch = store.start_policy_migration(true, machine.as_deref(), clock)?;
         wake.notify_one();
@@ -715,14 +715,14 @@ async fn start_batch(
         });
     }
     let id = batch.grant_id.clone();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let claim =
         migration_store_call(store, move |store| store.claim_migration_filing(&id, clock)).await?;
     let id = batch.grant_id;
     let updated = if let Some(claim) = claim {
         let names = subject_names.then_some(store);
         let outcome = cingulate.file_migration(&id, claim, names).await;
-        let clock = broker_action_clock();
+        let clock = approval_clock();
         migration_store_call(store, move |store| {
             store.record_migration_filing(&id, outcome.outcome(), clock)
         })
@@ -745,7 +745,7 @@ pub(crate) async fn withdraw_migration_cards(
     let Some(outbound) = outbound else {
         return Vec::new();
     };
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(entries) =
         migration_store_call(store, move |store| store.migration_withdrawals(clock())).await
     else {
@@ -813,7 +813,7 @@ async fn read_feed(
         let page = cingulate.answers(since).await?;
         let is_final = page.continuation.is_none();
         let cursor = page.cursor;
-        let clock = broker_action_clock();
+        let clock = approval_clock();
         let phone = Arc::clone(phone);
         store_call(store, move |store| {
             let answers: Vec<AnswerRecord> = page
@@ -921,14 +921,14 @@ async fn file_switch_card(
     acknowledged: &mut Option<i64>,
     feed_read: bool,
 ) {
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     if store_call(store, move |store| store.sweep_secret_switch_cards(clock()))
         .await
         .is_err()
     {
         return;
     }
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(Some(batch)) = store_call(store, move |store| {
         store.secret_switch_card_pending(clock())
     })
@@ -946,7 +946,7 @@ async fn file_switch_card(
     {
         return;
     }
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(Some(mut attempt)) = store_call(store, move |store| {
         store.claim_secret_switch_card_filing(clock(), feed_read)
     })
@@ -980,11 +980,11 @@ pub(crate) async fn run_pass(
     file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each
     // is captured on this thread, before the store call moves to the blocking pool.
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let swept = store_call(store, move |store| store.sweep_access_requests(clock))
         .await
         .is_ok();
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     if let Ok(filings) = store_call(store, move |store| store.access_filing_candidates(clock)).await
     {
         for filing in &filings {
@@ -1016,7 +1016,7 @@ pub(crate) async fn run_pass(
             phone.confirm_withdrawal(&id);
         }
     }
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     !caught_up
         || !swept
         || phone.has_work()

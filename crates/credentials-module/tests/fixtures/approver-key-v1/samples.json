@@ -783,33 +783,6 @@
       },
       "body": {
         "result": {
-          "signature_b64url": "MEUCIHSGyhChKdD9Hh0KZXrCecnNHSRGNHnc8kC0L-XD3NjxAiEAmiiqNitbXZkWoAcLC1Tid2WrOmv9VsDFOXvcN_a5AUs"
-        }
-      },
-      "caller": "alfonso-desktop",
-      "case": "sign-one-time-action",
-      "connected_devices_calls": [],
-      "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to do pull_request.merge once in example-org/demo on api.github.com as the bot example-bot. number: 12",
-      "request": {
-        "method": "approver.sign",
-        "params": {
-          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6ImI3ZTJiZTczZDhiNjYzMTgwZjViNTI1MzgwYWY5YjQ1ODQxZjQwYjBkZjZlYjMxY2YwOGI1ZDM3MDU2YzE5ZjIiLCJ2IjoiY2stYnJva2VyLWFjdGlvbi1lbnZlbG9wZS92MSJ9",
-          "statements_b64url": [
-            "eyJhY3Rpb24iOiJwdWxsX3JlcXVlc3QubWVyZ2UiLCJhZ2VudF9pZCI6ImFnZW50XzQ0NDQ0NDQ0NDQ0NDQ0NDQiLCJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmaWVsZHMiOlt7Im5hbWUiOiJudW1iZXIiLCJ2YWx1ZSI6MTJ9XSwiaG9zdCI6ImFwaS5naXRodWIuY29tIiwiaWRlbnRpdHkiOiJnaXRodWJfYXBwOmV4YW1wbGUtYm90Iiwia2luZCI6InB1bGxfcmVxdWVzdC5tZXJnZSIsIm1ldGhvZCI6IlBVVCIsInBvbGljeV9zaGEyNTYiOiI2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlNmU2ZTZlIiwicG9saWN5X3ZlcnNpb24iOjMsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInJlcXVlc3Rfc2hhMjU2IjoiN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZjdmN2Y3ZiIsInJlc291cmNlIjoiZXhhbXBsZS1vcmcvZGVtbyIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoic2Vzc2lvbi0xIn0sInNlcnZpY2UiOiJnaXRodWIiLCJ2IjoiY2stYnJva2VyLWFjdGlvbi1zdGF0ZW1lbnQvdjEifQ"
-          ]
-        }
-      }
-    },
-    {
-      "answer": {
-        "answered_at": "this_computer",
-        "interactive": true,
-        "op": "operator.confirm",
-        "outcome": "confirmed"
-      },
-      "body": {
-        "result": {
           "signature_b64url": "MEYCIQDq4WDhnNDV8xPzbr4z1UDR4g3ULDxvndccSxQ2f1kxGgIhAM9IDHedWDv3Nf7O0kgRdqNnamThAqpfBKpyHwNzd_Ov"
         }
       },

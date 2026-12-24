@@ -810,8 +810,7 @@ async fn migration_grant_filing_pins_cingulate_v23_lifetime_and_refresh() {
     let cingulate = Cingulate::new(&client);
     for (index, case) in [first, refresh].into_iter().enumerate() {
         fixture.answer(FILINGS, Reply::Ok(case["file"]["reply"]["result"].clone()));
-        let previous =
-            crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(case["now_ms"].as_i64());
+        let previous = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(case["now_ms"].as_i64());
         let result = cingulate
             .file_migration(
                 params["dedup_key"].as_str().unwrap(),
@@ -824,7 +823,7 @@ async fn migration_grant_filing_pins_cingulate_v23_lifetime_and_refresh() {
                 None,
             )
             .await;
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(previous);
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(previous);
         assert!(matches!(result, GrantFilingReply::Filed(id) if card["elicitationId"] == id));
         let request = &fixture.requests(FILINGS)[index];
         assert_eq!(*request, case["file"]["params"]);

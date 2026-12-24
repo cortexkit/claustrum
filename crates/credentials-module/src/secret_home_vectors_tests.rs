@@ -1118,7 +1118,7 @@ mod secret_home_vectors {
     async fn sync_change_sets_phone_peer_edit_refuses_batch_until_old_request_expires() {
         use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, store::{SyncApplyOutcome, SyncReadContext}};
         let rig = Rig::new(239).await;
-        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+        secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
         rig.bind_direct(Some(DESKTOP_APP)).await;
         rig.set_self(SELF_MEMBER);
         rig.register_sample_phone().await;
@@ -1156,7 +1156,7 @@ mod secret_home_vectors {
         assert_eq!(current_incarnation(), new_incarnation);
         assert_delete_counts(&rig, (2, 0, 2, 0));
 
-        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(prompt["expires_at_ms"].as_i64().unwrap()));
+        secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(prompt["expires_at_ms"].as_i64().unwrap()));
         let fresh = phone_delete(&rig, &json!({"name":DESKTOP_SECRET_NAME})).await;
         assert_eq!(fresh["status"], "approval_required");
         assert_ne!(fresh["request_id"], prompt["request_id"]);
@@ -1171,7 +1171,7 @@ mod secret_home_vectors {
         use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, store::{SyncApplyOutcome, SyncReadContext}};
         for (seed, studio_key) in [(241, &b"fixture-studio"[..]), (242, &b"fixture-laptop"[..])] {
             let rig = Rig::new(seed).await;
-            secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+            secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
             rig.bind_direct(Some(DESKTOP_APP)).await;
             rig.set_self(SELF_MEMBER);
             let publish = |owner: &str, item_id: &str, key: &[u8]| {
@@ -1219,7 +1219,7 @@ mod secret_home_vectors {
     }
 
     async fn desktop_delete_setup(rig: &Rig) -> Frame {
-        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
+        secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(DESKTOP_SAMPLE_TIME_MS));
         rig.bind_direct(Some(DESKTOP_APP)).await;
         rig.set_self(SELF_MEMBER);
         rig.put_desktop_key().await;

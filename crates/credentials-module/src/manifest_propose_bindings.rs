@@ -12,7 +12,7 @@ use credentials_core::{
 };
 
 use super::*;
-use crate::{access_cingulate::take_back_bot_cards, secret_phone::broker_action_clock};
+use crate::{access_cingulate::take_back_bot_cards, secret_phone::approval_clock};
 
 pub const OP: &str = "manifest.propose_bindings";
 
@@ -118,7 +118,7 @@ async fn propose(
     // admitted transaction must commit and return its reply even after expiry.
     let writer = Arc::clone(store);
     let machine = machine.map(str::to_owned);
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let mut list = tokio::task::spawn_blocking(move || {
         writer.propose_bot_grants(
             &input,

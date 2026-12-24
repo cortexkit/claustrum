@@ -1188,7 +1188,6 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     assert_eq!(after.remove("settings_ref_sets"), Some(vec![]));
     for table in [
         "agent_policies",
-        "broker_action_requests",
         "credential_conditions",
         "credential_orgs",
         "fleet_discards",
@@ -1382,7 +1381,6 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         assert_eq!(after.remove("flow_entry_grants"), Some(vec![]));
         assert_eq!(after.remove("flow_entry_requests"), Some(vec![]));
         remove_access_request_additions(&mut after);
-        assert_eq!(after.remove("broker_action_requests"), Some(vec![]));
         assert_eq!(after.remove("credential_orgs"), Some(vec![]));
         assert_eq!(after.remove("fleet_removal_receipts"), Some(vec![]));
         assert_eq!(after.remove("refresh_outages"), Some(vec![]));
@@ -1516,6 +1514,88 @@ fn migration_53_broker_action_adds_only_its_table_to_a_step_52_copy() {
 }
 
 #[test]
+fn migration_86_drops_broker_action_requests_and_keeps_verifiable_audit_history() {
+    let (root, sqlite) = sqlite("drop-broker-action-upgrade", 229);
+    migrate_through_for_test(&sqlite, APPROVER_KEY_SCHEMA_VERSION).unwrap();
+    let key = || MasterKey::from_bytes([229; 32]);
+    let store = EncryptedStore::open(sqlite, key()).unwrap();
+    let identity = "github_app:sample";
+    store
+        .create_audited(identity, &api_record(), AuditCtx::admin(AuditOp::Put))
+        .unwrap();
+    let history = [
+        (AuditOp::BrokerActionRequest, "broker_action_request"),
+        (AuditOp::BrokerActionApprove, "broker_action_approve"),
+        (AuditOp::BrokerActionIssue, "broker_action_issue"),
+        (AuditOp::BrokerActionWithdraw, "broker_action_withdraw"),
+    ];
+    store.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO broker_action_requests (request_id, principal, agent_id, scope_json,
+             statement_bytes, statement_sha256, policy_version, identity, legs_json,
+             created_at_ms, expires_at_ms) VALUES
+             ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'reserved:aft', 'agent', '{}', X'01', 'digest', 1, ?1, '[]', 1, 100),
+             ('01ARZ3NDEKTSV4RRFFQ69G5FAW', 'reserved:aft', 'agent', '{}', X'02', 'digest', 1, ?1, '[]', 2, 100)",
+            [identity],
+        )?;
+        for (op, _) in history {
+            append_audit_tx(tx, &store.audit_key, &crate::audit::AuditRecord {
+                op, credential_id: Some(identity.into()), actor: "reserved:aft".into(),
+                payload_hash: Some("a".repeat(64)), alarm: None,
+            })?;
+        }
+        Ok(())
+    }).unwrap();
+    let mut before = every_table_row(&store.store);
+    assert_eq!(before.remove("broker_action_requests").unwrap().len(), 2);
+    let path = root.join("store.db");
+    let audit_before = super::audit_store::read_audit_read_only(&path, None).unwrap();
+    for (_, name) in history {
+        assert!(audit_before.iter().any(|entry| entry.op == name), "{name}");
+    }
+    drop(store);
+
+    let sqlite = open_sqlite(&StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_str().unwrap().into(),
+        },
+    })
+    .unwrap();
+    EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
+    assert_eq!(
+        schema_version_of(&sqlite),
+        DROP_BROKER_ACTION_SCHEMA_VERSION
+    );
+    // Normal startup updates the sync recovery marker. Compare rows before that write.
+    assert_eq!(every_table_row(&sqlite), before);
+    let remaining_objects: i64 = sqlite
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'broker_action_requests'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        remaining_objects, 0,
+        "table, triggers and indexes must all be gone"
+    );
+    let _store = EncryptedStore::open(sqlite, key()).unwrap();
+    assert_eq!(
+        super::audit_store::read_audit_read_only(&path, None).unwrap(),
+        audit_before
+    );
+    assert_eq!(
+        super::audit_store::verify_audit_chain_read_only(&path, &key()).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn migration_54_preserves_the_step_53_vault_without_backfilling_orgs() {
     let (_root, sqlite) = sqlite("credential-org-upgrade", 230);
     migrate_through_for_test(&sqlite, 53).unwrap();
@@ -1573,7 +1653,6 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     remove_access_request_additions(&mut after);
     for table in [
         "agent_policies",
-        "broker_action_requests",
         "credential_conditions",
         "credential_orgs",
         "fleet_discards",
@@ -2920,27 +2999,6 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("source", "TEXT", true, None, false),
                 column("approval_seq", "INTEGER", true, None, false),
                 column("manifest_version", "INTEGER", true, None, false),
-            ],
-        ),
-        (
-            "broker_action_requests",
-            vec![
-                column("request_id", "TEXT", true, None, true),
-                column("principal", "TEXT", true, None, false),
-                column("agent_id", "TEXT", true, None, false),
-                column("scope_json", "TEXT", true, None, false),
-                column("statement_bytes", "BLOB", true, None, false),
-                column("statement_sha256", "TEXT", true, None, false),
-                column("policy_version", "INTEGER", true, None, false),
-                column("identity", "TEXT", true, None, false),
-                column("legs_json", "TEXT", true, None, false),
-                column("created_at_ms", "INTEGER", true, None, false),
-                column("expires_at_ms", "INTEGER", true, None, false),
-                column("approved_at_ms", "INTEGER", false, None, false),
-                column("device_fingerprint", "TEXT", false, None, false),
-                column("envelope_sha256", "TEXT", false, None, false),
-                column("issued_legs", "INTEGER", true, Some("0"), false),
-                column("withdrawn_at_ms", "INTEGER", false, None, false),
             ],
         ),
         (

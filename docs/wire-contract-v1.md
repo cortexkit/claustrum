@@ -342,7 +342,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `open` | `credential.open` with a KEM key; the row (without identity) in `list_scoped` | the token, `sign` |
 | `list` | the row in `list_scoped` WITH its identity (`account_id`, `person_id`, `org_id`, `email`, `org_name` where present) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
-| `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by signed policy or fleet grants according to mode, `policy.request_action` limited by signed policy, and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
+| `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by signed policy or fleet grants according to mode and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
 | `account_identity` | [`account.identity`](#121-account-identity-accountidentity) with audience `cortexkit-account` | token issuance, signing, or any credential read |
 
@@ -4510,11 +4510,8 @@ The paired-device operations include `secret.phone_keys_register`, `secret.depos
 `manifest.approve`, `secret.list`, `secret.delete` and `secret.revoke_grant`.
 `secret.deposit` and `key.deposit` remain phone-only; an app route gets NF on those
 two writes, even with both keys registered. `secret.deposit_keys` is a shared read.
-`policy.approve_action` follows the same routing matrix,
-but also requires the exact `production` build mark on a phone route, and the trusted
-desktop gets NF (see [Approve a broker action](#approve-a-broker-action)).
 For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
-`access.approve`, `policy.approve_action` and `connect.describe`, a non-approver route
+`access.approve` and `connect.describe`, a non-approver route
 without the trusted desktop stamp gets the operator-carrier refusal (OCR) instead
 of uniform `not_found` (NF). Phone-gate refusals stay as shown.
 "Credential get" is `credential.get` with a valid `handle`;
@@ -5008,7 +5005,7 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
 
 On a remote-role vault the other operations still refuse with the role refusal in fleet
 mode: `secret.approve` (phone and confirmed desktop),
-`manifest.approve`, `policy.approve_action` (as `approval_invalid`),
+`manifest.approve`,
 `recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
 the same transaction as its work. A vault still in forwarded mode answers exactly as the
 table above says.
@@ -5655,7 +5652,7 @@ as before. All other checks, their order and the replies are the same for both f
 | the vault has not switched to fleet permissions | whole-envelope `approval_invalid` |
 
 Only `secret.approve` takes `digests`. `secret.approve_batch`, `manifest.approve`,
-`access.approve`, `policy.approve_action` and the `secret.delete` commit refuse the member with
+`access.approve` and the `secret.delete` commit refuse the member with
 `invalid_params`. An answer that comes to the vault through the Approvals feed has no place for
 the list either: it has one signed thing, and an envelope signed in a list there is a void
 answer that closes the card.
@@ -8175,11 +8172,16 @@ integers use decimal text.
 | `agent_policy_store` | Stored policy version; `gh-manifest\|<manifest_version>` | Framed `version, manifest_version, source, policy_sha256` |
 | `agent_policy_switch` | Switched to grants mode; `agent-policy-migration\|<policy_version>\|<grant_id>\|<row_count>` | Framed `policy_version, grant_id, row_count` |
 | `agent_policy_switch` | A vault that never held signed bot permissions began in grants mode; `authorization-mode\|grants\|new-vault` | Framed `grants, new-vault` |
+| `broker_action_withdraw` | Historical only: an older vault withdrew a pending bot action request at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
 | `secret_permission_switch` | This vault's secret permissions moved from `forwarded` to `fleet`; `secret-permissions\|operator\|<run_id>` (actor `route-admin`) after `ck auth secret switch start`, `secret-permissions\|automatic\|<run_id>` (actor `vault`) when the vault moved by itself | Framed `fleet`, then `operator` or `automatic`, then the run id |
-| `broker_action_withdraw` | Pending bot once request withdrawn at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
 | `gh_manifest_activation` | First audited report of a stored `(version, verdict)` per member; `gh-manifest-activation\|<member_id>` | Framed `version, verdict` |
 | `gh_manifest_retire` | Operator retirement; same activation subject | Framed `retired_at_ms` |
 | `gh_manifest_one_tap_set` | A real change to `manifest.one_tap`; no subject | Framed `true` or `false` |
+
+Older vaults also wrote `broker_action_request`, `broker_action_approve` and
+`broker_action_issue` for the GitHub App credential when they recorded a one-time
+request, its approval, or a token release for one approved leg. Those rows remain
+readable and verifiable after the old approval table is removed.
 
 ### Producer-generated manifest samples
 
@@ -9012,7 +9014,7 @@ with `SHA256SUMS`. They come from the real query handler. Regenerate with
 ### Policy-narrowed GitHub token
 
 `credential.policy_token` is a Query, not a watch. It takes a closed object
-`{identity, service, kind, resource, policy_version?, action?, action_digest?, approval_request_id?, request_sha256?}`.
+`{identity, service, kind, resource, policy_version?, action?, action_digest?}`.
 `identity` is a credential ID, not a handle. `kind` names one request kind, not
 an action. `policy_version`, if present, must be a signed 64-bit integer;
 `null` and other types get transport `invalid_params`. The other members are strings.
@@ -9057,13 +9059,7 @@ in its preparation transaction, then applies these checks in both modes:
    `identity` and `service` must be `github`. Otherwise the vault returns
    `not_found`/`permanent`. A `read` grant does not suffice, and `policy_token`
    does not grant `read`.
-3. If either approval member is present, both must be present: the 26-character
-   uppercase request ID (ULID) returned by
-   [`policy.request_action`](#request-broker-action-approval) and the digest of
-   the individual request (leg) being sent, as 64 lowercase hexadecimal digits.
-   A missing partner or a malformed value, including explicit `null`, gets
-   transport `invalid_params`.
-4. If either action member is present, both fields must be strings and present together,
+3. If either action member is present, both fields must be strings and present together,
    or the request gets transport `invalid_params`. The vault accepts every carried
    GitHub vocabulary version until it is explicitly withdrawn. The action and digest
    must match exactly in a carried version, and `kind` must belong to that same
@@ -9077,36 +9073,21 @@ replace the signed policy's authorization. If `policy_version` is absent, the
 vault returns `policy_version_not_active`/`permanent`, the same code as for an
 inactive version. With a supplied version, the policy checks continue in order:
 
-1. With an approval pair, a kind with approval other than `once` in the active
-   policy version gets transport `invalid_params` without looking up the
-   approval. Otherwise, the approval request must exist, be approved and
-   unexpired, and belong to the minting module. Its policy version must still
-   be active. Its identity and the next unissued leg's kind, resource and
-   digest must match the call.
-   This call carries no `stamp` member: unlike `policy.request_action`, it
-   names no daemon-attested Fonso and scope. The vault checked the Fonso when it
-   minted the approval request, and it binds the issue to the minting module and
-   identity under the same policy. Omit both approval members for a kind that
-   does not require approval.
-2. `policy_version` equals the ready policy version from `policy.active`. If the
+1. `policy_version` equals the ready policy version from `policy.active`. If the
    newest stored manifest or any currently reported manifest has no paired policy,
    minting refuses with `policy_version_not_active`, even with a ready pair.
-3. The ready policy, every distinct currently reported pair, and the newest stored
+2. The ready policy, every distinct currently reported pair, and the newest stored
    pair bind that service and App identity to the same Fonso.
-4. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
+3. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
    class other than `denied`. The permission map keeps only names that all pairs
    allow, at the lowest allowed level (`read`, `write`, `admin`); an empty map
    refuses with `policy_token_scope_unavailable`.
-5. `resource` exactly matches a canonical lowercase repository in every binding.
+4. `resource` exactly matches a canonical lowercase repository in every binding.
    Only `node_repository` may instead use `"binding"`. It selects the intersection
    of the bindings' repository sets, which must contain 1–500 repositories.
-6. The local App credential exists and is active, and any attested Fonso matches
+5. The local App credential exists and is active, and any attested Fonso matches
    the binding. A remote copy does not count.
-7. If any pair requires `approval: once` and neither approval member was supplied, the
-   vault returns `approval_required`. Proofs remain bound to the ready policy:
-   a newly gated kind cannot release a token until the ready policy also
-   requires approval. An approval from the ready pair still works if a newer
-   pair allows the same step without approval.
+6. If any pair requires `approval: once`, the vault returns `approval_required`.
 
 An offline computer with a valid older report delays new bindings, not tokens
 for unchanged ones. A removal, move or App identity change stops issuing tokens
@@ -9121,14 +9102,12 @@ The vault ignores `policy_version` whether omitted or supplied as an integer.
 It reads no signed policy, policy roots or policy versions, and a non-matching
 grant never falls back to signed policy.
 
-After the common checks (role, exact caller grant and service, pair shapes,
+After the common checks (role, exact caller grant and service, action pair shape,
 then the carried vocabulary), the vault checks in order:
 
-1. A well-formed `approval_request_id` and `request_sha256` pair gets
-   `once_approval_unavailable`/`permanent`. Only `policy` mode uses these proofs.
-2. If both `action` and `action_digest` are absent, return
+1. If both `action` and `action_digest` are absent, return
    `action_required`/`permanent`.
-3. Check for an in-effect fleet grant. The vault takes the App id and holder
+2. Check for an in-effect fleet grant. The vault takes the App id and holder
    from the bot credential named by `identity`, not from the caller. A bot with
    no recorded holder cannot match. It constructs the exact row key
    `agent:<holder>|bot:github_app:<app id>|repository:github:<owner>/<name>`,
@@ -9144,7 +9123,7 @@ then the carried vocabulary), the vault checks in order:
    A paused fleet has no in-effect grants: return `grant_paused`/`transient`
    only if ignoring the pause alone would allow the request. Otherwise a
    non-match returns `grant_not_in_effect`/`permanent`, even while paused.
-4. Check the scope. It contains exactly `[request.resource]` and the request
+3. Check the scope. It contains exactly `[request.resource]` and the request
    kind's `credential.github_permissions` from the newest release rule set used to
    build a carried vocabulary version. Other repositories or actions in the grant
    cannot widen the scope. The App credential must still be usable. No GitHub
@@ -9176,19 +9155,17 @@ No writer transaction is held during the GitHub call. Before handing out any
 token, the vault reads the mode again in a writer transaction (`handoff`). It
 rechecks its role, the caller's exact grant, authorization and scope under that
 mode, the credential row and token expiry. In `policy` mode this includes the
-ready version, the scope intersection and any approval for the prepared leg;
+ready version, the scope intersection and the signed policy's approval requirement;
 in `grants` mode it repeats the fleet grant check. The handoff commit decides
 whether to release the token. A signed or local grant removal or a fleet pause
 that commits before handoff and makes the request ineligible prevents both
 release and caching of the candidate. A removal committed after handoff does
 not affect that reply. A candidate whose scope no longer matches is not
 released. The handoff records the caller's first use of the credential, the
-same scoped first-use row a `credential.get_scoped` read writes. For an
-approved leg it also advances the issue count and appends one
-`broker_action_issue` audit row with the leg digest. Cached
-tokens go through the same checks. No refusal spends a leg. The write
-fails if this vault process no longer holds the store's single-writer lock (the
-lease that keeps the daemon and an offline `ck auth` from writing at once).
+same scoped first-use row a `credential.get_scoped` read writes. Cached tokens go
+through the same checks. The write fails if this vault process no longer holds the
+store's single-writer lock (the lease that keeps the daemon and an offline `ck auth`
+from writing at once).
 If the active row was replaced or changed during mint, the vault retries with
 the new row once; an unusable row or a failed authorization is not retried.
 
@@ -9196,13 +9173,10 @@ the new row once; an unusable row or a failed authorization is not retried.
 |---|---|---|
 | `permanent` | `not_found` | Caller, role, caller grant, or service refused, or `policy` mode refused a binding, kind, or resource |
 | `permanent` | `action_digest_unsupported` | No carried vocabulary version has the action with that exact definition digest and the requested kind in its definition |
-| `permanent` | `once_approval_unavailable` | `grants` mode does not accept a well-formed once-approval proof |
 | `permanent` | `action_required` | `grants` mode requires both action fields, but neither was supplied |
 | `permanent` | `grant_not_in_effect` | No matching fleet grant would authorize this request, even ignoring pause |
 | `transient` | `grant_paused` | The current fleet is paused and a grant would otherwise authorize this request |
-| `permanent` | `approval_required` | An otherwise eligible local request names a `once` kind but carries no approval; request one with `policy.request_action` and have the person approve it on an approving device |
-| `permanent` | `approval_invalid` | No live approved request matches this caller, identity, and next leg; check the approval status and leg order, and file a new card if the approval expired or was spent |
-| `permanent` | `approval_policy_changed` | The approval's policy is no longer active; request a new approval under the active policy |
+| `permanent` | `approval_required` | An otherwise eligible local request names a kind that requires `approval: once` in a covering signed policy |
 | `permanent` | `policy_version_not_active` | `policy` mode: no version was supplied, no policy is ready, the supplied version is not ready, or a reported/newest manifest is unpaired |
 | `permanent` | `not_installed` | No local App credential |
 | `auth_required` | `needs_reauth` | Credential needs reauthentication or is retired |
@@ -9224,15 +9198,6 @@ omits `mode`, even after a successful read. Transport errors (including
 also omit it. No refusal returns a token, the caller's action digest, or a
 provider response body. An unreadable credential is not quarantined by this
 method, and mint failures do not change its state.
-
-In `policy` mode, for a `once` kind, mint the statement with
-[`policy.request_action`](#request-broker-action-approval) and file it as a
-broker action card in Cingulate. An approving device calls
-[`policy.approve_action`](#approve-a-broker-action) before recording its allow
-in Cingulate. A Cingulate answer alone cannot release a token. If the vault
-refuses the token, do not send the request. For a multi-leg action that stopped
-partway through, any retry after fresh reads needs a new card for the unsent
-legs only.
 
 See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
 for mints and refusals in both modes.
@@ -9300,147 +9265,6 @@ record, or timeout). GitHub mint 401 and 404 are transient and do not latch
 `needs_reauth`; this Query does not change credential state. A malformed
 request from an admitted caller on a serving vault is a transport
 `invalid_params` error.
-
-### Request broker action approval
-
-`policy.request_action` is a Mutate operation on a Single or Home vault, or a
-vault that has completed the secrets switch to fleet mode. It
-is never relayed and never contacts GitHub. Only `reserved:aft` and
-`reserved:plexus` may call it, with a persisted exact `policy_token` grant on the
-`github_app:<slug>` identity. The request is one of two closed objects:
-
-- One leg: `{identity, service, action, kind, method, host, resource, request_sha256, fields, stamp, context?}`.
-  `action` must equal `kind`.
-- Explicit legs: `{identity, service, action, host, legs, fields, stamp, context?}`.
-  `legs` holds 1–16 closed `{kind, method, resource, request_sha256}` objects in
-  send order. The statement's top-level `resource` is the first leg's resource.
-
-`fields` holds up to 16 closed `{name, value}` objects. Values are JSON, with
-only integers in ±(2^53−1) as numbers, including inside arrays and objects.
-`service` and `action` are nonempty strings. Each method is one or more ASCII
-uppercase letters. The host uses the policy host grammar and may have a port in
-1–65535 without a leading zero; `:443` is not permitted. If present, `context`
-is nonempty display-only text of at most 200 characters with no Unicode Cc,
-Cf, Zl or Zp character. Mask secret values before supplying it.
-
-The enforcer computes each `request_sha256` before adding the credential
-header. Hash the ASCII tag `ck-broker-request/v1` followed by a zero byte and
-four parts, each prefixed with its 32-bit big-endian byte length: uppercase
-ASCII method, lowercase ASCII host (port only when non-default), exact request
-target (path and, if present, `?` and raw query), and exact body (zero bytes if
-absent). Send the SHA-256 as 64 lowercase hexadecimal digits. The vault checks
-the digest's shape, not the underlying request bytes.
-
-The sender relays the daemon's `stamp` verbatim using the `secret.use` stamp
-grammar. The vault trusts the two senders to relay it unchanged. It takes
-`agent_id` from `attributes.on_behalf_of_agent` for workers and
-`attributes.agent_id` otherwise. The statement's `{owner, kind, ref, epoch}`
-comes from the stamp itself, with `epoch` set to `scope_epoch`. An ephemeral
-stamp does not map to its parent, and a stamp with `flow_id` may be used.
-
-Checks run in order. Every refusal writes nothing. Application refusals are
-`{"error":{"code","class"}}`; `invalid_params` is a transport error.
-
-1. A non-serving role or a caller outside the allowlist gets `not_found`
-   (permanent). For an allowed caller, a missing or malformed `identity` is
-   `invalid_params`; a well-formed identity without a covering grant gets
-   `not_found` before any remaining parameter checks. A missing top-level
-   `stamp` is `invalid_params`. Missing required members *inside* the stamp or
-   no attributed Fonso get `not_found`.
-2. A malformed stamp (including a scope or parent epoch above 2^53−1), an
-   unknown or missing request member, or another shape defect is `invalid_params`.
-3. No active policy is `policy_absent` (permanent).
-4. The service must be `github`; its host list must contain the exact `host`
-   string, so a host with a port cannot match. The active binding must list the
-   identity, stamped Fonso and every resource. Every kind must exist with
-   identity `agent` and a class other than `denied`. The local credential must
-   exist, and any App creation attestation must match the binding's Fonso.
-   A failure is `not_found` (permanent).
-5. Any leg whose kind does not require `approval: once` returns
-   `approval_not_required` (permanent).
-6. Field names must match the kinds' `consent.fields` exactly, with no
-   duplicates, or the result is `consent_fields_invalid` (permanent). The
-   statement uses template order; for explicit legs the vault takes the union
-   of fields in leg order, keeping the first occurrence of each name.
-7. A statement that fails the `ck-broker-action-statement/v1` grammar or exceeds
-   524,288 decoded bytes returns `invalid_params`.
-8. More than 16 pending requests for the stamped Fonso or more than 256 total
-   returns `approval_pending_limit` (transient). A request is pending until
-   expiry or until all its legs have issued. Wait for a slot before retrying.
-
-For `policy_absent`, check that a signed policy is active before retrying.
-For `not_found`, check routing, the Fonso named in the stamp, and the grant
-and policy binding; the refusal does not identify which check failed. For
-`approval_not_required`, follow the token path without approval for a kind
-that does not require it; for explicit legs, only include kinds requiring
-`once` in the card. For `consent_fields_invalid`, rebuild the field list from
-the active policy's consent template. For `invalid_params`, correct the body,
-including values that would exceed the statement limits.
-
-Success is `{request_id, statement_b64url, statement_sha256, expires_at_ms}`.
-The request id is a fresh ULID, and expiry is exactly ten minutes after minting.
-The statement is unpadded base64url of the exact RFC 8785 JSON bytes.
-`statement_sha256` is the lowercase SHA-256 of those decoded bytes. The statement
-carries the active policy version and digest, and the request details in the
-shape above, except it replaces `stamp` with `agent_id` and `scope` and adds
-`v: "ck-broker-action-statement/v1"`, `request_id`, `policy_version`,
-`policy_sha256` and `expires_at_ms`. The statement is closed: with `legs`,
-its top-level `kind`, `method` and `request_sha256` are absent. No approval or
-token is issued by the mint.
-A successful mint commits one `broker_action_request` audit row. Its credential
-is the App identity, its actor is the calling reserved module, and its
-`payload_hash` is `statement_sha256`. It has no alarm.
-A store failure returns `store_error` (transient), without committing a request
-or its audit row.
-
-### Approve a broker action
-
-`policy.approve_action` is a Mutate operation. It admits an authenticated
-`fed-phone:` route marked `peer_build: "production"` or an authenticated
-`fed-app:` route with current approval-key proof on a Single or Home vault.
-The trusted desktop gets the uniform `not_found`. Any other caller gets the desktop
-carrier refusal (§ 20). A paired approver must have a current pairing and a registered
-approval key for that pairing.
-
-The closed body is `{card_ref?, envelope_b64url, signature_b64url}`. The base64url
-values are strict and unpadded. If present, `card_ref` is 1–64 ASCII graphic bytes;
-the vault validates it but does not use or store it. A malformed body returns
-transport `invalid_params`.
-
-The decoded envelope is exact RFC 8785 JSON, with only these members:
-`{v, request_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
-`v` is `ck-broker-action-envelope/v1`, `request_id` is a ULID, `statement_sha256`
-is 64 lowercase hexadecimal digits, and `decision` is `allow`. The fingerprint
-must match the route. On a paired approver route the registered key must verify the
-[paired approval signature](#secretphone_keys_register) over the exact decoded envelope.
-The unsigned `issued_at_ms` must be a safe JSON integer. For a first approval it must
-be within the same clock-skew window as `manifest.approve`.
-
-The request must exist, match the statement digest, and have been created no
-later than `issued_at_ms`. A first approval must be recorded before the request's
-expiry, and its `issued_at_ms` must also precede expiry. An already recorded
-approval returns the same reply only for an exact envelope hash and fingerprint
-match, after signature verification. It does so until the request expires, and at
-least while `issued_at_ms` is within the clock-skew window. Before that expiry,
-`approval_invalid` for a resend of the same bytes therefore means that this envelope
-was never accepted, unless the request was withdrawn. A resend does not extend the
-request or write another row. An app, or a phone whose row says
-`attested_by: "android_key"`, with a missing or nonmatching approval-key proof gets `approval_key_unproven`; other refusals on an admitted route with a
-well-formed body return `{"error":{"code":"approval_invalid","class":"permanent"}}`.
-No refusal writes an approval, audit row, or phone observation.
-
-For `not_found`, use the serving vault and an admitted approval route. For
-`invalid_params`, correct the body for that route. For `approval_invalid`,
-check the phone pairing and approval key, the device clock, and the exact
-request ID and digest on the card. An expired card cannot take a new approval;
-file a new card if the action still needs to be sent. Do not record an allow
-in Cingulate when the vault refuses the approval.
-
-Success is `{status: "approved", request_id, statement_sha256}`. The first
-success records the approval and one `broker_action_approve` audit row together.
-The row names the App identity, uses SHA-256 of the decoded envelope as
-`payload_hash`, and uses the same actor format as a manifest approval, with no
-alarm. A decline is not sent to the vault.
 
 ### Document and signature
 
@@ -9800,7 +9624,7 @@ Other migration refusals and their classes:
 | `not_frozen` | permanent | `cancel` with no active frozen batch |
 | `already_switched` | permanent | `start` or `cancel` after the switch |
 | `policy_frozen` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, bot proposal approval or a binding move during the freeze |
-| `grants_mode` | permanent | Policy sign or derive, migration dry run or start, manifest storage, turning on one-tap approval, recording GitHub App owners, binding moves, legacy proposal approval or `policy.request_action` for a bot on a vault in grants mode. A `start` after a switch keeps `already_switched` |
+| `grants_mode` | permanent | Policy sign or derive, migration dry run or start, manifest storage, turning on one-tap approval, recording GitHub App owners, binding moves or legacy proposal approval for a bot on a vault in grants mode. A `start` after a switch keeps `already_switched` |
 
 `start` checks the card capability before freezing. It stores a 24-hour batch
 for this computer in the current fleet, with `issuer:"claustrum"`,
@@ -9808,21 +9632,16 @@ for this computer in the current fleet, with `issuer:"claustrum"`,
 row key. It reports the grant id, payload digest, frozen policy version and
 hash, filing and card states. A retry files the same bytes and id, not a new
 batch. An open filed card or an answered card is not re-filed. Policy list and
-export remain available during the freeze; token and once-request decisions
-continue to use live policy, so a lower activation report can narrow minting
-and prevent the switch.
+export remain available during the freeze. Token decisions continue to use live policy,
+so a lower activation report can narrow minting and prevent the switch.
 
 The verified batch switches mode and phase in one transaction. That transaction
-sets the card to `answered`, writes one switch audit row, supersedes the pending
-pre-switch bot proposals with separate transition audit rows, and withdraws
-pending once requests for bot actions. A cancelled batch cannot switch; cancel
-serialized after the switch refuses `already_switched`. After switching there
-is no policy `node_repository` with `resource:"binding"`, binding move, new bot
-once request, or new `gh_manifests` version. GitHub command list 38 is the final
-pre-switch list; `manifest.latest` and `manifest.watch` continue serving the
-frozen manifest.
-An old approval proof is refused `once_approval_unavailable`/`permanent` at
-both token preparation and handoff, with no token release or leg consumed.
+sets the card to `answered`, writes one switch audit row and supersedes the pending
+pre-switch bot proposals with separate transition audit rows. A cancelled batch cannot
+switch; cancel serialized after the switch refuses `already_switched`. After switching
+there is no policy `node_repository` with `resource:"binding"`, binding move, or new
+`gh_manifests` version. GitHub command list 38 is the final pre-switch list;
+`manifest.latest` and `manifest.watch` continue serving the frozen manifest.
 
 #### Policy migration status
 
@@ -10787,7 +10606,7 @@ once after the answer. It accepts:
 | `fleet-signature/v1`: the `cortexkit_fleet_records` signing input of one `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | its grant payload | absent |
 | `signature-list/v1`: a card with 2 to 32 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
-| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-broker-action-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
@@ -12433,7 +12252,7 @@ breaks its grammar, or an `op` that does not decode get
 
 ### The statement: `ck-vault-access-statement/v1`
 
-The statement is canonical JSON in the broker-action form: the tag in `v`, object
+The statement is canonical JSON with the tag in `v`, object
 keys in RFC 8785 order, no whitespace, absent optional keys omitted (never
 `null`), digests in lowercase hex. The app shows it and signs over its SHA-256.
 
@@ -12481,7 +12300,7 @@ A paired app signs these canonical bytes; the confirmed desktop sends them unsig
 | `issued_at_ms` | The app's time of approval, at most `9007199254740991`. |
 
 The vault refuses with `approval_invalid` a non-canonical or malformed envelope,
-another tag (including `ck-broker-action-envelope/v1`), a `request_id` that is not
+another tag, a `request_id` that is not
 64 lowercase hex (a ULID or uppercase hex is refused), a `decision` other than
 `allow`, a fingerprint that is not the caller's, or (on a paired route) an invalid
 [paired approval signature](#secretphone_keys_register) over the envelope bytes
@@ -13498,7 +13317,7 @@ Every approval from the trusted desktop asks "Verify it's you"
 its device key. The vault takes no approval without one of the two: with
 `secret.desktop_confirm` off, `secret.approve`, `manifest.approve`, `access.approve` and
 the `secret.delete` commit answer the uniform `not_found` on the trusted desktop route,
-before any write or parameter diagnosis. `policy.approve_action` always does.
+before any write or parameter diagnosis.
 
 These published sets also hold approvals that an earlier vault took from the trusted
 desktop with an all-zero `device_fingerprint` and neither of the two. They keep their
@@ -13511,9 +13330,7 @@ bytes, but no vault answers that way any more:
   and `crates/credentials-module/tests/vectors/secret-home-desktop-v1/home.development.json`;
 - the `approve_development_*` cases of
   `crates/credentials-module/tests/vectors/vault-access-approval-vectors-v1/`, and the
-  envelopes of its `grant_unusual_strings` and `grant_without_computer` statements;
-- the `approve_desktop*` cases of `crates/credentials-module/tests/vectors/broker-action/`
-  that are not refused with `not_found` or `operator_carrier_required`.
+  envelopes of its `grant_unusual_strings` and `grant_without_computer` statements.
 
 An audit row from such a vault names the approver `desktop-development`, or the operation
 `secret_dev_desktop_approvals_set` for the switch that allowed it. Both stay readable, and
@@ -13548,7 +13365,6 @@ commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 
 With the switch off, the stamped route gets the uniform `not_found`. Signed phone answers keep their existing behavior.
-`policy.approve_action` is not a desktop-confirmed answer.
 
 Read `desktop_approval` from `secret.home` on the home vault before offering an
 approval. If its `mode` is `off`, do not submit a desktop approval. Otherwise,

@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 
 use crate::admin_surface::AdminSurface;
 use crate::federation::{ingress::OP_SECRET_GRANT_STATES, HomeAnswer, HomeVault};
-use crate::secret_phone::{self, PhoneAnswer, BROKER_ACTION_TEST_CLOCK_MS};
+use crate::secret_phone::{self, PhoneAnswer, APPROVAL_TEST_CLOCK_MS};
 
 const NOW: i64 = 1_766_000_000_000;
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -580,7 +580,7 @@ fn pin(cases: &Map<String, Value>) {
 #[test]
 fn secrets_page_fleet_samples_are_pinned() {
     crate::test_support::run_recording(|| async {
-        BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+        APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
         let mut cases = Map::new();
         record(&mut cases).await;
         // No secret value, key payload or digest of either appears in any sample.

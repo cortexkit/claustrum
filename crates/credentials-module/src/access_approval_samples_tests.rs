@@ -5,7 +5,7 @@
 //! (`operator.request`, `operator.request_status`, `access.approve`,
 //! `enrollment.list`, `login.providers`, `login.start`), against a vault whose
 //! Cingulate is the federation stand-in. Two test-only seams make the bytes
-//! repeatable: the access clock (`secret_phone::broker_action_clock`) is fixed for
+//! repeatable: the access clock (`secret_phone::approval_clock`) is fixed for
 //! the whole run, and each sample's request key is registered for a fixed request id
 //! (`EncryptedStore::fix_access_request_id_for_test`). Fixture rows that the handlers
 //! only read (pending enrollments, enrolled plugins, existing grants) are seeded with
@@ -337,7 +337,7 @@ struct Samples {
 impl Samples {
     fn at(&mut self, now: i64) {
         self.now = now;
-        secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(now));
+        secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(now));
     }
 
     fn record(
@@ -1935,7 +1935,7 @@ async fn generate() -> (Samples, Value, Value) {
             Expect::Unstamped,
         );
     }
-    secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(None);
+    secret_phone::APPROVAL_TEST_CLOCK_MS.set(None);
     let without = &s.statements.last().unwrap()["statement_utf8"];
     assert!(!without.as_str().unwrap().contains("\"computer\""));
     let synthetic = decoder_only(&cards["four"]);

@@ -173,7 +173,7 @@ async fn phone_passkey_without_daemon_continuation_is_not_found() {
 #[tokio::test]
 async fn phone_allowlist_and_bearers_fail_before_lookup() {
     let (_root, store) = rig("allowlist");
-    assert_eq!(PHONE_OPS.len(), 13);
+    assert_eq!(PHONE_OPS.len(), 12);
     assert!(PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     assert!(ATTESTED_PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     for method in [
@@ -182,6 +182,8 @@ async fn phone_allowlist_and_bearers_fail_before_lookup() {
         "auth.watch_scoped",
         "admin.secret_phone_gate_set",
         "credential.remote_token",
+        "policy.request_action",
+        "policy.approve_action",
     ] {
         let polled = AtomicBool::new(false);
         let result = serve_with_lookup(
@@ -226,7 +228,7 @@ async fn phone_allowlist_and_bearers_fail_before_lookup() {
 }
 
 #[test]
-fn broker_action_phone_body_uses_secret_approve_grammar() {
+fn secret_approve_checks_its_envelope_and_card_ref_grammar() {
     for (params, accepted) in [
         (
             json!({"envelope_b64url":"AA","signature_b64url":"AQ"}),
@@ -275,13 +277,11 @@ fn broker_action_phone_body_uses_secret_approve_grammar() {
             false,
         ),
     ] {
-        for method in ["secret.approve", OP_APPROVE_ACTION] {
-            assert_eq!(
-                parse(method, &params).is_ok(),
-                accepted,
-                "{method}: {params}"
-            );
-        }
+        assert_eq!(
+            parse("secret.approve", &params).is_ok(),
+            accepted,
+            "{params}"
+        );
     }
 }
 
@@ -319,12 +319,7 @@ fn only_secret_approve_takes_digests_and_only_as_a_list_of_strings() {
         assert!(parse_signed_desktop_approval(&params).is_err());
     }
     let list = with(json!(["a", "b"]));
-    for method in [
-        OP_APPROVE_ACTION,
-        OP_ACCESS_APPROVE,
-        "manifest.approve",
-        DELETE_OP,
-    ] {
+    for method in [OP_ACCESS_APPROVE, "manifest.approve", DELETE_OP] {
         assert!(parse(method, &list).is_err(), "{method}");
     }
     assert!(parse_desktop_confirmation("secret.approve", &list).is_err());

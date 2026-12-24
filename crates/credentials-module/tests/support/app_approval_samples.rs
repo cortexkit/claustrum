@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     manifest_propose::tests::manifest_binding_vectors,
     operator_op_tests::Rig,
-    secret_phone::BROKER_ACTION_TEST_CLOCK_MS,
+    secret_phone::APPROVAL_TEST_CLOCK_MS,
     tests::{
         bind_reserved_route, federation_fixture_support as support, phone_attestation_bind,
         tmp_surface_with_store, SC_FP,
@@ -24,7 +24,6 @@ use credentials_core::{
         self, AgentApprovalSubject, ApprovalEnvelope, AskingScope, SecretMaterial, SecretScope,
     },
     audit::{AuditCtx, AuditOp},
-    broker_action::{check_statement, BrokerActionShape},
     key::{MasterKey, MASTER_KEY_LEN},
     secret::Secret,
     store::{AccessRequestOutcome, GrantOperation, SelectorKind},
@@ -159,9 +158,9 @@ impl Fixture {
         now: i64,
         expect: FrameType,
     ) -> Value {
-        let prev = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+        let prev = APPROVAL_TEST_CLOCK_MS.replace(Some(now));
         let frame = wait_for_signal(self.rig.request(method, params.clone())).await;
-        BROKER_ACTION_TEST_CLOCK_MS.set(prev);
+        APPROVAL_TEST_CLOCK_MS.set(prev);
         assert_eq!(frame.header.ty, expect, "{method}");
         serde_json::from_slice(&frame.body).unwrap()
     }
@@ -404,45 +403,6 @@ async fn record_hour_sample(f: &Fixture) -> (Value, Value) {
     (case, fixed["statement_b64url"].clone())
 }
 
-async fn record_broker_sample(f: &Fixture) -> (Value, Value) {
-    let bytes = include_bytes!("../vectors/broker-action/cases.json");
-    let issue = sample_case(bytes, "cases", "name", "mint_head");
-    let approval = sample_case(bytes, "cases", "name", "approve_phone");
-    let fixed = &issue["body"]["result"]["statement_b64url"];
-    let checked = check_statement(fixed.as_str().unwrap()).unwrap();
-    let statement = checked.statement();
-    let BrokerActionShape::OneLeg {
-        kind,
-        method,
-        request_sha256,
-    } = &statement.shape
-    else {
-        panic!("the phone sample approves a single broker action");
-    };
-    let legs = json!([{"kind":kind,"method":method,"resource":statement.resource,"request_sha256":request_sha256}]);
-    f.rig.db().execute(
-        "INSERT INTO broker_action_requests (request_id,principal,agent_id,scope_json,statement_bytes,statement_sha256,policy_version,identity,legs_json,created_at_ms,expires_at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-        rusqlite::params![statement.request_id, issue["route"].as_str().unwrap(), statement.agent_id,
-            serde_json::to_string(&statement.scope).unwrap(), checked.bytes(), checked.sha256(),
-            i64::try_from(statement.policy_version).unwrap(), statement.identity, legs.to_string(),
-            issue["at_ms"].as_i64().unwrap(), i64::try_from(statement.expires_at_ms).unwrap()],
-    ).unwrap();
-    let mut envelope: Value =
-        serde_json::from_slice(&decode(&approval["params"]["envelope_b64url"])).unwrap();
-    envelope["device_fingerprint"] = json!(FP);
-    let case = record_phone_sample(
-        f,
-        "app_broker_action_approval",
-        approval["method"].as_str().unwrap(),
-        signed(envelope),
-        approval["at_ms"].as_i64().unwrap(),
-        approval["body"].clone(),
-    )
-    .await;
-    (case, fixed.clone())
-}
-
 async fn record_flow_sample(register: &Value, valid_roster: &Value) -> (Value, [Value; 2]) {
     let phone = sample_case(
         crate::tests::SECRET_FLOW_CONTRACT_VECTORS.as_bytes(),
@@ -620,16 +580,6 @@ async fn record_app_approval_samples() {
     f.answer_roster(roster(None, PAIRING));
     assert_eq!(
         f.send(
-            "policy.approve_action",
-            &secret,
-            NOW + 2,
-            FrameType::Response
-        )
-        .await,
-        refusal("approval_key_unproven")
-    );
-    assert_eq!(
-        f.send(
             "secret.delete",
             &json!({"name":"sample-secret"}),
             NOW + 2,
@@ -716,10 +666,9 @@ async fn record_app_approval_samples() {
         expected,
     )
     .await;
-    let (broker, broker_statement) = record_broker_sample(&f).await;
     let (flow, [flow_api_key, flow_site_login]) =
         record_flow_sample(&register, &valid_roster).await;
-    cases.extend([hour, manifest, broker, flow]);
+    cases.extend([hour, manifest, flow]);
 
     let audit = f.rig.store.read_audit(None).unwrap();
     let mut new_deposit_only = register_params(key.as_bytes());
@@ -815,7 +764,7 @@ async fn record_app_approval_samples() {
             "matching":valid_roster, "missing":roster(None, PAIRING), "different":roster(Some(&changed), PAIRING),
         },
         "statement_b64url":{"access":access_statement,"secret":secret_statement,"secret_hour":hour_statement,
-            "manifest":manifest_statement,"broker_action":broker_statement,
+            "manifest":manifest_statement,
             "flow_api_key":flow_api_key,"flow_site_login":flow_site_login},
         "cases":cases,
     })).unwrap();

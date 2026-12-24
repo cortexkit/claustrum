@@ -27,7 +27,6 @@ pub const PHONE_OP_DEADLINE: std::time::Duration =
     std::time::Duration::from_millis(PHONE_OP_DEADLINE_LIMIT_MS);
 pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
 pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
-pub(crate) const OP_APPROVE_ACTION: &str = "policy.approve_action";
 pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
 pub(crate) const OP_PASSKEY_SEAL_PHONE: &str = "recovery.passkey_seal_phone";
 pub(crate) const LIST_OP: &str = "secret.list";
@@ -40,7 +39,7 @@ const MAX_DESCRIBED_PROVIDERS: usize = 32;
 const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 13] = [
+pub const PHONE_OPS: [&str; 12] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
@@ -48,7 +47,6 @@ pub const PHONE_OPS: [&str; 13] = [
     OP_CONNECT_DESCRIBE,
     "secret.approve",
     "manifest.approve",
-    OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
     OP_PASSKEY_SEAL_PHONE,
     LIST_OP,
@@ -62,12 +60,11 @@ pub fn is_phone_op(method: &str) -> bool {
 
 /// These operations establish signing authority or act on it. Delete's
 /// statement request is gated too, so an untrusted build cannot create pending work.
-pub const ATTESTED_PHONE_OPS: [&str; 7] = [
+pub const ATTESTED_PHONE_OPS: [&str; 6] = [
     "secret.phone_keys_register",
     "secret.approve",
     DELETE_OP,
     "manifest.approve",
-    OP_APPROVE_ACTION,
     OP_ACCESS_APPROVE,
     OP_PASSKEY_SEAL_PHONE,
 ];
@@ -94,13 +91,13 @@ pub(crate) fn wall_now_ms() -> i64 {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static BROKER_ACTION_TEST_CLOCK_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static APPROVAL_TEST_CLOCK_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
 }
 
-pub(crate) fn broker_action_clock() -> impl Fn() -> i64 {
+pub(crate) fn approval_clock() -> impl Fn() -> i64 {
     // Capture the test override before the transaction moves to the blocking pool.
     #[cfg(test)]
-    let fixed = BROKER_ACTION_TEST_CLOCK_MS.get();
+    let fixed = APPROVAL_TEST_CLOCK_MS.get();
     move || {
         #[cfg(test)]
         if let Some(fixed) = fixed {
@@ -222,16 +219,6 @@ pub(crate) fn parse_desktop_approval_batch(
             _ => Err(SecretError::InvalidParams),
         })
         .collect()
-}
-
-fn answer_for_method(method: &str, result: Result<Value, SecretError>) -> PhoneAnswer {
-    answer(result.map_err(|error| match (method, error) {
-        (OP_APPROVE_ACTION, SecretError::InvalidParams) => SecretError::InvalidParams,
-        (OP_APPROVE_ACTION, SecretError::NotFound) => SecretError::NotFound,
-        (OP_APPROVE_ACTION, SecretError::ApprovalKeyUnproven) => SecretError::ApprovalKeyUnproven,
-        (OP_APPROVE_ACTION, _) => SecretError::ApprovalInvalid,
-        (_, error) => error,
-    }))
 }
 
 /// Serve a phone request from the federation probe library.
@@ -380,7 +367,7 @@ pub async fn serve_trusted_desktop_with_page(
         (Some(source), PhoneOperation::List) => source().await,
         _ => SecretPage::default(),
     };
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     answer(
         tokio::task::spawn_blocking(move || match op {
             PhoneOperation::Home => store.secret_desktop_home_reply(),
@@ -480,11 +467,7 @@ async fn serve_with_pairing(
         && ATTESTED_PHONE_OPS.contains(&method)
         && peer_build != Some("production")
     {
-        return answer(Err(if method == OP_APPROVE_ACTION {
-            SecretError::NotFound
-        } else {
-            SecretError::PhoneNotAttested
-        }));
+        return answer(Err(SecretError::PhoneNotAttested));
     }
     if federation::carries_bearer(params) {
         return answer(Err(SecretError::InvalidParams));
@@ -510,16 +493,15 @@ async fn serve_with_pairing(
             Ok(Lookup::Found(pairing)) => Some(pairing),
             Ok(Lookup::Absent) => None,
             Ok(Lookup::Unavailable) | Err(_) => {
-                return answer_for_method(method, Err(SecretError::PairingUnavailable));
+                return answer(Err(SecretError::PairingUnavailable));
             }
         }
     };
-    let broker_clock = broker_action_clock();
+    let shared_clock = approval_clock();
     // Recorded samples can fix the clock shared with the desktop variants.
     let fixable_clock = matches!(
         method,
-        OP_APPROVE_ACTION
-            | OP_ACCESS_APPROVE
+        OP_ACCESS_APPROVE
             | OP_PASSKEY_SEAL_PHONE
             | LIST_OP
             | DELETE_OP
@@ -531,7 +513,7 @@ async fn serve_with_pairing(
     );
     let clock = move || {
         if fixable_clock {
-            broker_clock()
+            shared_clock()
         } else {
             wall_now_ms()
         }
@@ -587,7 +569,7 @@ async fn serve_with_pairing(
     })
     .await
     else {
-        return answer_for_method(method, Err(SecretError::StoreError));
+        return answer(Err(SecretError::StoreError));
     };
     match (op, result) {
         // The store returns role refusals unchanged; the daemon projects a
@@ -604,7 +586,7 @@ async fn serve_with_pairing(
                 Err(_) => answer(Err(SecretError::StoreError)),
             }
         }
-        (_, result) => answer_for_method(method, result),
+        (_, result) => answer(result),
     }
 }
 
@@ -700,7 +682,7 @@ fn base64(value: &str) -> Result<Vec<u8>, SecretError> {
         .map_err(|_| SecretError::InvalidParams)
 }
 
-pub use credentials_core::broker_action::valid_ulid;
+pub use credentials_core::valid_ulid;
 
 pub(crate) fn valid_label(label: &str) -> bool {
     !label.is_empty() && label.len() <= MAX_KEY_LABEL_BYTES && label.bytes().all(label_byte)
@@ -999,15 +981,12 @@ pub(crate) fn parse(
                 }
             })
         }
-        "secret.approve" | OP_APPROVE_ACTION | DELETE_OP
-            if params.get("envelope_b64url").is_some() =>
-        {
+        "secret.approve" | DELETE_OP if params.get("envelope_b64url").is_some() => {
             keys(
                 params,
                 &["envelope_b64url", "signature_b64url"],
                 match method {
                     "secret.approve" => &["card_ref", "digests"],
-                    OP_APPROVE_ACTION => &["card_ref"],
                     _ => &[],
                 },
             )?;
@@ -1020,10 +999,6 @@ pub(crate) fn parse(
                     signature,
                     digests: params.get("digests").map(text_list).transpose()?,
                     card_ref: card_ref.map(str::to_owned),
-                },
-                OP_APPROVE_ACTION => PhoneOperation::BrokerActionApprove {
-                    envelope,
-                    signature,
                 },
                 _ => PhoneOperation::DeleteCommit {
                     envelope,

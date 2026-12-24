@@ -262,12 +262,12 @@ async fn route(rig: &Rig, method: &str, params: Value) -> Frame {
 }
 
 async fn route_frame(rig: &Rig, method: &str, params: Value) -> Frame {
-    use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
-    let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
+    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let reply = rig
         .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, params)
         .await;
-    BROKER_ACTION_TEST_CLOCK_MS.set(old);
+    APPROVAL_TEST_CLOCK_MS.set(old);
     reply
 }
 
@@ -837,12 +837,6 @@ fn unsigned_approvals(rig: &Rig, item: &Value) -> Vec<(&'static str, Value)> {
         (
             secret_phone::DELETE_OP,
             delete_params(std::slice::from_ref(item), NOW + 600_000),
-        ),
-        (
-            secret_phone::OP_APPROVE_ACTION,
-            params(json!({"v":"ck-broker-action-envelope/v1","request_id":item["request_id"],
-                "statement_sha256":item["statement_sha256"],"decision":"allow",
-                "device_fingerprint":COMPUTER_FP,"issued_at_ms":NOW})),
         ),
     ]
 }

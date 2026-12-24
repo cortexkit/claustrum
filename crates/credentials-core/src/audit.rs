@@ -98,6 +98,7 @@ pub enum AuditOp {
     AgentPolicyStore,
     AgentPolicySwitch,
     GhBindingChange,
+    // Older vaults wrote these operations; keep their names for audit reads and verification.
     BrokerActionRequest,
     BrokerActionApprove,
     BrokerActionWithdraw,

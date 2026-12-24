@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     federation::outbound::RegistrationClaims,
     operator_confirmation::{confirmed, refused},
-    secret_phone::BROKER_ACTION_TEST_CLOCK_MS,
+    secret_phone::APPROVAL_TEST_CLOCK_MS,
 };
 use credentials_core::{
     agent_secret::{self, SecretMaterial, SecretScope},
@@ -201,7 +201,7 @@ fn last_feed(t: &Answers, expected: Value) -> Value {
 
 #[tokio::test]
 async fn desktop_fleet_local_samples_are_pinned() {
-    BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+    APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
     let mut t = Answers::with_machine(SAMPLE_MACHINE).await;
     let rig = Arc::clone(&t.f.rig);
     pin_secret_incarnation(&rig);
@@ -276,7 +276,7 @@ async fn desktop_fleet_local_samples_are_pinned() {
     let (worker_card, worker_file) = file_card(&mut t, &worker("W", 1), 5, "secret_use").await;
     let worker_once = subc.approve(&rig, &worker_card, "once", true).await;
 
-    BROKER_ACTION_TEST_CLOCK_MS.set(None);
+    APPROVAL_TEST_CLOCK_MS.set(None);
     crate::phone_sample_pin::pin(
         SET,
         "CK_EMIT_DESKTOP_FLEET_LOCAL_SAMPLES",

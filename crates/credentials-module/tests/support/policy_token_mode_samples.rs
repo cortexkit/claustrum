@@ -120,17 +120,6 @@ async fn grants_cases(cases: &mut Vec<Value>) {
     )
     .await;
 
-    let mut once = request.clone();
-    once["approval_request_id"] = json!("01ARZ3NDEKTSV4RRFFQ69G5FAV");
-    once["request_sha256"] = json!("a".repeat(64));
-    record(
-        cases,
-        &mut rig,
-        "grants_once_approval_unavailable",
-        once,
-        grants_refusal("once_approval_unavailable", "permanent"),
-    )
-    .await;
     github.counts(1, 1);
 
     // Use the second granted repository so the mint for org/r cannot satisfy this request.

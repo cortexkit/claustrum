@@ -1916,9 +1916,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "fonso_names.rs", // Asks Agents and Projects for names, not the transfer sender.
         "approver_key_samples.rs",
         "approver_key_tests.rs",
-        "broker_action.rs",
-        "broker_action_request_tests.rs",
-        "broker_action_samples_tests.rs",
         "policy_reads_tests.rs",
         "policy_token.rs",
         "policy_token_tests.rs",

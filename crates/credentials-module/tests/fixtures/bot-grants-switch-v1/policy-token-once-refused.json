@@ -1,9 +1,0 @@
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "once_approval_unavailable",
-      "mode": "grants"
-    }
-  }
-}

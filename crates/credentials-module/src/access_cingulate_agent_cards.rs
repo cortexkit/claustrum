@@ -1,7 +1,7 @@
 //! File fleet secret cards using the daemon's single consent feed worker.
 
 use super::{
-    broker_action_clock, read_feed, store_call, Cingulate, EncryptedStore, GrantFilingReply,
+    approval_clock, read_feed, store_call, Cingulate, EncryptedStore, GrantFilingReply,
     OutboundError, PhoneRequests, CALL_TIMEOUT,
 };
 use serde_json::{json, Value};
@@ -33,7 +33,7 @@ pub(super) async fn run_pass(
     acknowledged: &mut Option<i64>,
     mut feed_read: bool,
 ) {
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     if store_call(store, move |store| {
         store.sweep_agent_card_filings(clock(), feed_read)
     })
@@ -42,7 +42,7 @@ pub(super) async fn run_pass(
     {
         return;
     }
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(candidates) = store_call(store, move |store| {
         store.agent_card_filing_candidates(clock())
     })
@@ -60,7 +60,7 @@ pub(super) async fn run_pass(
     {
         for id in candidates {
             let claim_id = id.clone();
-            let clock = broker_action_clock();
+            let clock = approval_clock();
             let Ok(Some(attempt)) = store_call(store, move |store| {
                 store.claim_agent_card_filing(&claim_id, clock(), feed_read)
             })
@@ -101,7 +101,7 @@ pub(super) async fn run_pass(
             }
             if retry {
                 feed_read = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
-                let clock = broker_action_clock();
+                let clock = approval_clock();
                 let _ = store_call(store, move |store| {
                     store.sweep_agent_card_filings(clock(), feed_read)
                 })
@@ -109,7 +109,7 @@ pub(super) async fn run_pass(
             }
         }
     }
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let Ok(withdrawals) =
         store_call(store, move |store| store.agent_card_withdrawals(clock())).await
     else {

@@ -35,7 +35,6 @@ mod admin_surface;
 #[path = "../tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
 mod approver_key;
-mod broker_action;
 mod callosum_fleet;
 mod catalog_copy;
 #[cfg(test)]
@@ -2180,8 +2179,6 @@ impl std::fmt::Debug for ReadRequest {
                 | OP_CLEAR_CONDITION
                 | federation::ingress::OP_REPORT_CONDITION
                 | federation::ingress::OP_CLEAR_CONDITION
-                | broker_action::OP_REQUEST_ACTION
-                | secret_phone::OP_APPROVE_ACTION
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
                 | callosum_fleet::DELIVER
@@ -2268,7 +2265,6 @@ fn secret_carrier(
                     | desktop_confirm::BATCH_OP
                     | connect_describe::OP
                     | "manifest.approve"
-                    | secret_phone::OP_APPROVE_ACTION
                     | secret_phone::OP_ACCESS_APPROVE
                     | secret_phone::OP_PASSKEY_SEAL_PHONE
             )
@@ -2387,16 +2383,6 @@ async fn dispatch_request(
         return send_phone_answer(writer, header, answer).await;
     }
     let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop(_));
-    if let Some(request) = method.filter(|r| r.method == broker_action::OP_REQUEST_ACTION) {
-        return broker_action::serve(
-            header,
-            writer,
-            surface.store(),
-            caller.principal().as_ref(),
-            &request.params,
-        )
-        .await;
-    }
     if let Some(retired) = method.filter(|request| {
         matches!(
             request.method.as_str(),
@@ -4380,8 +4366,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.request_action".into(), description: Some("Ask for approval before a bot makes a GitHub change that needs it.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "policy.approve_action".into(), description: Some("Allow a bot to make the GitHub change it asked approval for.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "federation.manifest_latest".into(), description: Some("Show the newest bot command list a paired computer has.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "federation.manifest_watch".into(), description: Some("Follow changes to a paired computer's bot command list.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
@@ -5141,7 +5125,6 @@ mod tests {
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
             github_app_present::OP,
-            broker_action::OP_REQUEST_ACTION,
             "federation.manifest_latest",
             "federation.manifest_watch",
             "secret.request_flow_approval",
@@ -5206,8 +5189,6 @@ mod tests {
         for name in [
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
-            broker_action::OP_REQUEST_ACTION,
-            secret_phone::OP_APPROVE_ACTION,
         ] {
             assert!(
                 !m.operation_delivery.contains_key(name),
@@ -5328,8 +5309,6 @@ mod tests {
                 "credential.installation_token",
                 "Create a GitHub clone token",
             ),
-            ("policy.request_action", "Request approval for a bot action"),
-            ("policy.approve_action", "Approve a bot action"),
             (
                 "federation.manifest_latest",
                 "Show another computer's command list",
@@ -8718,7 +8697,6 @@ mod tests {
                     match op {
                         "secret.approve"
                         | "manifest.approve"
-                        | secret_phone::OP_APPROVE_ACTION
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
@@ -9129,7 +9107,7 @@ mod tests {
         use crate::{
             operator_op_tests::Rig,
             recovery_passkey_phone::{Settlement, Status},
-            secret_phone::{BROKER_ACTION_TEST_CLOCK_MS, OP_PASSKEY_SEAL_PHONE as SEAL},
+            secret_phone::{APPROVAL_TEST_CLOCK_MS, OP_PASSKEY_SEAL_PHONE as SEAL},
         };
         use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
         use credentials_core::{
@@ -9295,9 +9273,9 @@ mod tests {
             }
 
             async fn send(&self, params: Value, now: i64) -> (FrameType, Vec<u8>, Value) {
-                let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+                let old = APPROVAL_TEST_CLOCK_MS.replace(Some(now));
                 let reply = self.rig.request(SEAL, params).await;
-                BROKER_ACTION_TEST_CLOCK_MS.set(old);
+                APPROVAL_TEST_CLOCK_MS.set(old);
                 unpack(reply)
             }
 
@@ -9741,10 +9719,6 @@ mod tests {
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
             ),
             (
-                secret_phone::OP_APPROVE_ACTION,
-                json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
-            ),
-            (
                 secret_phone::OP_ACCESS_APPROVE,
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
             ),
@@ -9769,16 +9743,10 @@ mod tests {
             calls.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
             secret_phone::PHONE_OPS.to_vec()
         );
-        let invalid_approval = credentials_core::agent_secret::SecretError::ApprovalInvalid.body();
         for (method, params) in &calls {
-            let expected = if *method == secret_phone::OP_APPROVE_ACTION {
-                &invalid_approval
-            } else {
-                &elsewhere
-            };
             assert_eq!(
                 &flow.phone(method, params.clone()).await,
-                expected,
+                &elsewhere,
                 "registered phone: {method}"
             );
             assert_eq!(
@@ -9790,7 +9758,7 @@ mod tests {
                     Some(paired_phone(UNREGISTERED_FP)),
                 )
                 .await,
-                expected,
+                &elsewhere,
                 "unregistered phone: {method}"
             );
         }
@@ -9808,14 +9776,9 @@ mod tests {
             "code":"remote_setup_incomplete","class":"permanent","remedy_member":PHONE_TEST_HOME,
         }});
         for (method, params) in &calls {
-            let expected = if *method == secret_phone::OP_APPROVE_ACTION {
-                &invalid_approval
-            } else {
-                &incomplete
-            };
             assert_eq!(
                 &flow.phone(method, params.clone()).await,
-                expected,
+                &incomplete,
                 "{method}"
             );
         }
@@ -24445,7 +24408,7 @@ mod tests {
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
     ///
-    /// `policy.request_action` and `credential.policy_token` have no log sites. Approvals
+    /// `credential.policy_token` has no log sites. Approvals
     /// signed by a paired device have no operation-specific logs.
     /// GitHub repository access warns on a malformed outbound request (code and
     /// status only) or a rejected clone token (code, installation id, validated
@@ -24465,7 +24428,6 @@ mod tests {
     /// `println!` is counted net of `eprintln!` because one contains the other.
     #[test]
     fn every_daemon_output_site_is_enumerated() {
-        let request_action = include_str!("broker_action.rs");
         let mcp_sources = [
             include_str!("../../claustrum-providers/src/refresh_adapters/mcp.rs"),
             include_str!("../../claustrum-providers/src/refresh_adapters/mcp/discovery.rs"),
@@ -24538,7 +24500,6 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/github_app_admin.rs"
             )),
-            request_action,
             policy_token,
             hub_tasks,
             include_str!("org_learner.rs"),
@@ -24674,19 +24635,8 @@ mod tests {
                     .into()
             )]
         );
-        for (source, op) in [
-            (request_action, "policy.request_action"),
-            (policy_token, "credential.policy_token"),
-        ] {
-            assert!(
-                source.contains(&format!("\"{op}\"")),
-                "missing source for {op}"
-            );
-            assert!(
-                output_site_arguments(source, &shapes).is_empty(),
-                "{op} must not log request or reply data"
-            );
-        }
+        assert!(policy_token.contains("\"credential.policy_token\""));
+        assert!(output_site_arguments(policy_token, &shapes).is_empty());
         assert_eq!(
             output_site_arguments(sources[14], &shapes),
             vec![(

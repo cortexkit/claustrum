@@ -240,6 +240,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     EncryptedStore::migrate(&db).unwrap();
     let expected_current: std::collections::BTreeSet<_> = at_79
         .into_iter()
+        .filter(|name| name != "broker_action_requests")
         .chain(
             [
                 "agent_move_refs",

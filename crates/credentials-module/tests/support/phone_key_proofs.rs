@@ -182,7 +182,6 @@ async fn android_signed_answers_need_a_row_that_names_the_stored_key() {
             ("access.approve", &access),
             ("secret.approve", &secret),
             ("manifest.approve", &secret),
-            ("policy.approve_action", &secret),
             ("secret.delete", &secret),
             ("secret.delete", &json!({"name":"sample-secret"})),
             ("recovery.passkey_seal_phone", &seal),

@@ -417,7 +417,6 @@ async fn group_only_grants_authorize_exact_pairs_at_prepare_and_handoff() {
             PolicyTokenCandidate {
                 record_key: &plan.record.key,
                 expires_at_ms: 100,
-                approval_leg: plan.approval_leg,
                 repositories: &plan.repositories,
                 permissions: &plan.permissions,
             },
@@ -719,7 +718,6 @@ async fn policy_token_grants_match_the_bot_record_holder_action_and_repository()
         let plan = assert_token_allowed(&f, &request, 21);
         assert_eq!(plan.repositories, ["Example-Org/DEMO"]);
         assert_eq!(plan.permissions, [("actions".into(), "read".into())].into());
-        assert_eq!(plan.approval_leg, None);
     }
     let mismatch = token_request(JOB_LOG, &action(JOB_LOG, "v1.1"), &request.resource);
     assert_token_refused(&f, &mismatch, 21, GrantNotInEffect);
@@ -848,7 +846,6 @@ async fn policy_token_grants_handoff_checks_scope_and_fences_writers() {
     let candidate = || PolicyTokenCandidate {
         record_key: &plan.record.key,
         expires_at_ms: 100,
-        approval_leg: plan.approval_leg,
         repositories: &plan.repositories,
         permissions: &plan.permissions,
     };

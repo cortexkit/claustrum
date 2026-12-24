@@ -17,8 +17,8 @@ const SHARED_BOUND_ID: &str = "apikey:openai:work";
 const EXACT_FLOW_SAMPLES: &str = "secret-use-credential-v1";
 
 async fn phone(rig: &Rig, method: &str, params: &Value, lookup: Option<Value>, now: i64) -> Frame {
-    use crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS;
-    let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(now));
+    use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
+    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(now));
     let answer = crate::secret_phone::serve_with_lookup(
         Arc::clone(&rig.store),
         PHONE_FP,
@@ -29,7 +29,7 @@ async fn phone(rig: &Rig, method: &str, params: &Value, lookup: Option<Value>, n
         async move { lookup },
     )
     .await;
-    BROKER_ACTION_TEST_CLOCK_MS.set(old);
+    APPROVAL_TEST_CLOCK_MS.set(old);
     let (writer, mut replies) = mpsc::channel(1);
     let header = Frame::build_with_version(
         PROTOCOL_VERSION,

@@ -107,11 +107,13 @@ async-trait = "0.1"
 # the computer's own list only for an unknown issuer, and set ALPN themselves.
 # Install the AWS-LC provider in our code. The Message Bus dependency also enables ring,
 # so rustls cannot pick automatically.
-cortexkit-tls = "0.1.0"
+cortexkit-tls = "0.1.1"
 reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls-manual-roots-no-provider",
   "json",
   "http2",
+  # A proxy in the computer's network settings can be a SOCKS5 one.
+  "socks",
 ] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

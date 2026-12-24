@@ -2701,3 +2701,52 @@ async fn a_key_that_needs_a_new_value_becomes_active_only_with_one() {
     wait_until(|| state(b) == "active").await;
     assert!(b.has(KEY, Some("second")));
 }
+
+/// The others' item of a marked name arrives once the marked row is deleted, or the mark
+/// is cleared, without anyone changing it again.
+#[tokio::test]
+async fn the_shared_key_arrives_once_the_marked_one_is_gone_or_unmarked() {
+    for delete in [true, false] {
+        let mut rig = Rig::<2>::new("sync-after-the-mark").await;
+        rig.mesh(2).await;
+        let [a, b] = &rig.vaults;
+        put_local(b, KEY, "only here", StoreMode::Create);
+        a.create(KEY, "shared");
+        a.create("opaque:control", "same list");
+        values(&[b], "opaque:control", Some("same list")).await;
+        assert!(b.has(KEY, Some("only here")));
+        if delete {
+            b.delete(KEY);
+            values(&[a, b], KEY, Some("shared")).await;
+        } else {
+            admin_ops::apply(
+                &b.store,
+                AdminOpBody::SetThisComputerOnly {
+                    v: ADMIN_OP_SCHEMA_V1,
+                    credential_id: KEY.into(),
+                    this_computer_only: false,
+                    incarnation: None,
+                    items: None,
+                },
+                "fixture",
+                ApprovalContext::Exempt,
+            )
+            .unwrap();
+            wait_until(|| {
+                [a, b]
+                    .iter()
+                    .all(|v| reviewed(v, KEY).is_some_and(|items| items.len() == 2))
+            })
+            .await;
+        }
+        let reads: String = b
+            .sql
+            .query_row(
+                "SELECT value FROM settings WHERE name='sync.reread'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reads, "[]");
+    }
+}

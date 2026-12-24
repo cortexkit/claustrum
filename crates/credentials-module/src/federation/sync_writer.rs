@@ -706,13 +706,14 @@ impl Worker {
         };
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
-        let (enabled, recovery) = store_work(move || {
+        let (enabled, recovery, rereads) = store_work(move || {
             if let Some(binding_view) = binding_view {
                 record_status_bindings(&store, &views, binding_view)?;
             }
             Ok((
                 store.sync_transport_enabled()?,
                 store.sync_recovery_token(false)?,
+                store.sync_rereads()?,
             ))
         })
         .await
@@ -874,6 +875,10 @@ impl Worker {
         self.progress
             .trusted
             .retain(|id| self.progress.seen.contains_key(id));
+        // Their entries are unchanged, but this vault ignored part of them.
+        self.progress
+            .seen
+            .retain(|StreamId(fp, stream), _| !rereads.contains(&(fp.clone(), stream.clone())));
         if ready {
             let trusted: BTreeMap<_, _> = peers
                 .iter()
@@ -1166,6 +1171,7 @@ impl Worker {
                     SyncTransportCondition::ListRejected,
                     || hold.check(),
                 )?;
+                store.drop_sync_reread(&peer.fingerprint, &peer.stream_key)?;
                 return Ok(hold.current().then_some(false));
             };
             let feedback = incoming.restore_feedback(&store)?.is_some();

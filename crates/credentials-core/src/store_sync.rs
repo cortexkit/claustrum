@@ -10,6 +10,8 @@ mod apply;
 mod handover;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
+#[path = "store_sync_reread.rs"]
+mod reread;
 #[path = "store_sync_resolve.rs"]
 mod resolve;
 pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolveCandidate};
@@ -32,6 +34,7 @@ pub(super) use live::{
     forget_switched_off_tx, inventory_from_snapshot, own_box, rebuild_live_peer_refs,
 };
 pub use live::{SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory};
+pub(super) use reread::request_reread_tx;
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{ReservedSyncWrite, SyncTransportCondition, SyncWrite, SyncWriteTarget};
 

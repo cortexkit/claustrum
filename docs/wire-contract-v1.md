@@ -4284,7 +4284,8 @@ operation and an `admin.store` v2 replacement that sets it neither review
 `sync.items` nor send a note about a peer's item. The v2 mark operation, the
 secret mark operation and an `admin.store` v3 marked replacement review the set
 and delete the name from the other computers, as described under the mark
-operation.
+operation. When the marked row is deleted or its mark is cleared, the vault reads the
+peers' current lists once more, so their items of that name arrive without a new edit.
 
 | Refusal | When |
 |---|---|

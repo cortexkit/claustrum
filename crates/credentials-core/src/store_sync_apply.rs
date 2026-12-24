@@ -1,6 +1,6 @@
 //! Authenticate at the transport boundary; validate and apply the entire plaintext here.
 
-use super::{live, *};
+use super::{live, reread, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -800,10 +800,13 @@ impl EncryptedStore {
             .iter()
             .position(|peer| peer.fingerprint == ctx.fingerprint);
         let prior = prior_index.map(|index| &retained[index]);
-        if prior
-            .is_some_and(|peer| peer.stream_key == ctx.stream_key && ctx.generation <= peer.floor)
-        {
-            return Ok((SyncApplyOutcome::Replay, Vec::new()));
+        if let Some(peer) = prior.filter(|peer| peer.stream_key == ctx.stream_key) {
+            if ctx.generation < peer.floor
+                || !reread::take_reread_tx(tx, ctx.fingerprint, ctx.stream_key)?
+                    && ctx.generation == peer.floor
+            {
+                return Ok((SyncApplyOutcome::Replay, Vec::new()));
+            }
         }
         let mut list = match Plaintext::decode(plaintext) {
             Some(Plaintext::Ended {}) => {

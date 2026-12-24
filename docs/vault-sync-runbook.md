@@ -43,7 +43,9 @@ and replaces the exact peer version it saw; deleting a peer's item names the
 exact version too. A concurrent edit can therefore survive a delete. If a local
 row stops being eligible, the vault removes it from sync but keeps the local
 row. An ineligible local row can also block an incoming item of the same name;
-the item appears once the local row is gone.
+the item appears once the local row is gone. The same holds for a key or secret marked
+"this computer only": once it is deleted here, or its mark is cleared, the other
+computers' value arrives.
 
 **A key you switched off stays off.** `ck auth logout --id <id>` applies to this
 computer. A change made on another computer, even a new value, does not switch the key

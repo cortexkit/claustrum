@@ -727,6 +727,15 @@ fn gate_schema_marks_sync_and_safety_settings_as_fleet_wide_but_not_login_sharin
     subc_config::Schema::new(schema).expect("the daemon must admit the fleet settings schema");
 }
 
+/// Without a direction, an approval card can't say that a change loosens a protection.
+#[test]
+fn gate_every_setting_has_a_direction() {
+    for (name, setting) in settings::schema()["properties"].as_object().unwrap() {
+        assert!(setting["x-ck-bound"].is_string(), "{name}");
+        assert!(setting["x-ck-ordering"].is_array(), "{name}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn gate_declares_the_vault_settings_schema_before_get() {
     let mut rig = Rig::new(true, None, "{}").await;
@@ -741,7 +750,8 @@ async fn gate_declares_the_vault_settings_schema_before_get() {
             "\"Turn off to stop sharing this computer's logins and remove the logins it ",
             "received from your other computers.\",",
             r#""title":"Share logins with paired computers","#,
-            r#""type":"boolean","x-ck-apply":"live","x-ck-layers":["user"],"x-ck-level":"simple","#,
+            r#""type":"boolean","x-ck-apply":"live","x-ck-bound":"lower_only","x-ck-layers":["user"],"#,
+            r#""x-ck-level":"simple","x-ck-ordering":[false,true],"#,
             r#""x-ck-requires":["connected-devices/v1"]}},"media_keys_for_new_keys":{},"secrets_sync":{},"terminal_widening":{}}},"#,
             r#""title":"Credential Vault","#,
             r#""type":"object","unevaluatedProperties":false}},"user_file":{},"project_dirs":[]}}"#,

@@ -92,6 +92,8 @@ pub fn schema() -> Value {
                 "title": "Share logins with paired computers",
                 "description": "Turn off to stop sharing this computer's logins and remove the logins it received from your other computers.",
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
+                // An approval card marks turning it on as loosening a protection.
+                "x-ck-bound": "lower_only", "x-ck-ordering": [false, true],
                 // An everyday choice, shown even at the Settings page's simplest level.
                 "x-ck-level": "simple",
                 // Sharing needs Connected Devices. Apps use the requirement to say why.

@@ -8,7 +8,10 @@
 //!
 //! So at each start the vault asks Agents and Projects about the moves that were already
 //! open in its store. It finishes a move only on a clear answer: the staged App can hold the
-//! last copy of the App's private key. A move that begins after the start is never looked at.
+//! last copy of the App's private key. And it makes an App live only where the Fonso lives
+//! now. That this one move is done or aborted isn't enough: the Fonso can have moved on since
+//! the backup, and then its App would be live on two computers. A move that begins after the
+//! start is never looked at.
 
 use std::{sync::Arc, time::Duration};
 
@@ -123,9 +126,13 @@ async fn judge(agents: &impl AgentsAndProjects, open: &OpenMove) -> Verdict {
                 return UNREADABLE;
             }
             match (open.side, status["step"].as_str()) {
-                (_, Some("aborted")) => Verdict::Settle(Settlement::Abort, "the move was aborted"),
-                (MoveSide::Receiver, Some("done" | "taken_over")) => {
-                    Verdict::Settle(Settlement::Activate, "the move is done")
+                // Dropping the staged copy makes nothing live.
+                (MoveSide::Receiver, Some("aborted")) => {
+                    Verdict::Settle(Settlement::Abort, "the move was aborted")
+                }
+                (MoveSide::Source, Some("aborted"))
+                | (MoveSide::Receiver, Some("done" | "taken_over")) => {
+                    by_residence(agents, open).await
                 }
                 (MoveSide::Source, Some("released" | "taken_over")) => {
                     Verdict::Leave("the Fonso has left this computer")
@@ -154,9 +161,7 @@ async fn archive_or_restore(agents: &impl AgentsAndProjects, open: &OpenMove) ->
         Answer::Refused(_) => REFUSED,
         Answer::Reply(status) => match (open.side, status["state"]["kind"].as_str()) {
             (MoveSide::Source, Some("done")) => Verdict::Leave("the Fonso is archived"),
-            (MoveSide::Receiver, Some("done")) => {
-                Verdict::Settle(Settlement::Activate, "the restore is done")
-            }
+            (MoveSide::Receiver, Some("done")) => by_residence(agents, open).await,
             (_, Some("failed")) => match by_residence(agents, open).await {
                 Verdict::Settle(Settlement::Activate, _) => {
                     Verdict::Unclear("the restore failed, but the Fonso lives here")
@@ -169,7 +174,7 @@ async fn archive_or_restore(agents: &impl AgentsAndProjects, open: &OpenMove) ->
     }
 }
 
-/// Agents and Projects doesn't know the move, so what counts is where the Fonsos live now.
+/// Decide by where the Fonsos live now. Every way to make an App live goes through here.
 async fn by_residence(agents: &impl AgentsAndProjects, open: &OpenMove) -> Verdict {
     let mut all_here = None;
     for agent in &open.agents {

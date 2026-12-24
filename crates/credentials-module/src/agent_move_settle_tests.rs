@@ -342,7 +342,10 @@ async fn agent_move_settle_drops_a_forgotten_staged_app_when_the_fonso_lives_els
 #[tokio::test(start_paused = true)]
 async fn agent_move_settle_installs_the_staged_app_of_a_finished_move() {
     let target = receiver(15);
-    let agents = Script::new([(STATUS, recorded("receiver-done"))]);
+    let agents = Script::new([
+        (STATUS, recorded("receiver-done")),
+        (WHERE, recorded("where-held-here")),
+    ]);
     target.start(&agents).await;
 
     assert_eq!(target.step(fixtures::CUT), "activated");
@@ -460,7 +463,10 @@ async fn agent_move_settle_unfreezes_the_app_of_a_fonso_that_stayed() {
 async fn agent_move_settle_follows_a_recorded_abort_on_both_sides() {
     let (source, _) = source(42, "exported");
     source
-        .start(&Script::new([(STATUS, recorded("source-aborted"))]))
+        .start(&Script::new([
+            (STATUS, recorded("source-aborted")),
+            (WHERE, recorded("where-held-here")),
+        ]))
         .await;
     assert!(source.app_works());
 
@@ -470,6 +476,49 @@ async fn agent_move_settle_follows_a_recorded_abort_on_both_sides() {
         .await;
     assert_eq!(target.step(fixtures::CUT), "aborted");
     assert!(!target.has_app());
+}
+
+/// The move of the backup is done, but the Fonso has moved on or was archived since.
+#[tokio::test(start_paused = true)]
+async fn agent_move_settle_drops_the_staged_app_of_a_done_move_when_the_fonso_has_moved_on() {
+    for (seed, now) in [(100, "where-held-elsewhere"), (102, "where-archived")] {
+        let target = receiver(seed);
+        let agents = Script::new([(STATUS, recorded("receiver-done")), (WHERE, recorded(now))]);
+        target.start(&agents).await;
+        assert!(!target.has_app(), "{now}");
+        assert_eq!(target.step(fixtures::CUT), "aborted", "{now}");
+        assert!(!target
+            .store
+            .github_app_creation_check(fixtures::OTHER_AGENT)
+            .unwrap());
+    }
+
+    let target = restorer(104);
+    let agents = Script::new([
+        (STATUS, recorded("unknown-move")),
+        (RESTORING, recorded("restore-done")),
+        (WHERE, recorded("where-held-elsewhere")),
+    ]);
+    target.start(&agents).await;
+    assert!(!target.has_app());
+    assert_eq!(target.step(RESTORE), "aborted");
+}
+
+/// The move of the backup was aborted, but the Fonso has left with a later one.
+#[tokio::test(start_paused = true)]
+async fn agent_move_settle_keeps_the_source_of_an_aborted_move_frozen_when_the_fonso_has_left() {
+    for (seed, now) in [
+        (106, "where-held-elsewhere"),
+        (107, "where-archived"),
+        (108, "where-moving"),
+    ] {
+        let (source, _) = source(seed, "exported");
+        let before = source.moves();
+        let agents = Script::new([(STATUS, recorded("source-aborted")), (WHERE, recorded(now))]);
+        source.start(&agents).await;
+        assert_eq!(source.moves(), before, "{now}");
+        assert!(!source.app_works(), "{now}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -785,11 +834,17 @@ async fn agent_move_settle_judges_archives_restores_and_refusals() {
     use MoveSide::{Receiver, Source};
     let here = || recorded("where-held-here");
     let elsewhere = || recorded("where-held-elsewhere");
+    let finished = |side: &str, step: &str, place: Reply| {
+        Script::new([
+            (STATUS, Ok(json!({"side": side, "step": step}))),
+            (WHERE, place),
+        ])
+    };
     for (index, (side, agents, script, expected)) in [
         (
             Receiver,
             &one[..],
-            cut(RESTORING, recorded("restore-done"), vec![]),
+            cut(RESTORING, recorded("restore-done"), vec![here()]),
             Is::Settled(Activate),
         ),
         (
@@ -922,11 +977,38 @@ async fn agent_move_settle_judges_archives_restores_and_refusals() {
         (
             Receiver,
             &one,
-            Script::new([(
-                STATUS,
-                Ok(json!({"side": "receiver", "step": "taken_over"})),
-            )]),
+            finished("receiver", "taken_over", here()),
             Is::Settled(Activate),
+        ),
+        (
+            Receiver,
+            &one,
+            finished("receiver", "taken_over", elsewhere()),
+            Is::Settled(Abort),
+        ),
+        (
+            Receiver,
+            &one,
+            finished("receiver", "done", recorded("where-moving")),
+            Is::Unclear,
+        ),
+        (
+            Receiver,
+            &one,
+            finished("receiver", "done", recorded("where-stale")),
+            Is::Later,
+        ),
+        (
+            Receiver,
+            &one,
+            cut(RESTORING, recorded("restore-done"), vec![elsewhere()]),
+            Is::Settled(Abort),
+        ),
+        (
+            Source,
+            &one,
+            finished("source", "aborted", recorded("where-stale")),
+            Is::Later,
         ),
         (
             Source,

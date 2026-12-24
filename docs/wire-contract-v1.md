@@ -10261,13 +10261,17 @@ if that refuses `unknown_move`, `agent.archive_status {cut_id}` on the source or
 `agent.restore_status {cut_id}` on the receiver, and if that refuses
 `unknown_cut`, `agent.where {agent_id}` for each Fonso of the move. The second
 question is needed because `agent.move_status` also refuses `unknown_move` for an
-archive or a restore that is still running.
+archive or a restore that is still running. An App becomes live only where the
+Fonso certainly lives now, because it can have moved on since the backup. So
+`agent.where` is also asked when the move is `aborted` on the source, when it is
+`done` or `taken_over` on the receiver, and when the restore is `done` or the
+archive or restore `failed`.
 
 | Answer | Source | Receiver |
 |---|---|---|
-| The move is `aborted` | abort | abort |
+| The move is `aborted` | abort if the Fonso certainly lives here | abort |
 | The move is `released` or `taken_over` on the source, or the archive is `done` | nothing | |
-| The move is `done` or `taken_over` on the receiver, or the restore is `done` | | activate |
+| The move is `done` or `taken_over` on the receiver, or the restore is `done` | | activate if the Fonso certainly lives here, abort if it certainly lives elsewhere or is archived |
 | The move, archive or restore is still running | nothing | nothing |
 | Unknown to all three, and the Fonso certainly lives here | abort | activate |
 | Unknown to all three, and the Fonso certainly lives elsewhere or is archived | nothing | abort |

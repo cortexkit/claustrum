@@ -7,13 +7,16 @@ brief.
 ## Building and testing
 
 - Hand-written source files must stay below 5,000 lines (excluding Rust in-file test modules); `python3 scripts/check-file-size.py` checks the limit and existing exceptions.
-- Build and test on the build server: use the bash tool with `runon: "linux,8c"`. Don't
+- Build and test on the build server: use the bash tool with `runon: "linux,4c,8gb"`. Don't
   run cargo on the Mac. Keep the normal build directory; a separate `CARGO_TARGET_DIR`
   forces a cold build every run. If a job is refused for capacity (`runner_full`), nothing
-  ran: resubmit at `linux,4c`, then `linux,2c`, one job at a time, without asking.
-- The server size is your choice: `linux,4c,12gb` is usual, a smaller one often starts sooner.
-  Put lint and tests into one job. A job can wait 20 minutes for a server; that is normal, so
-  wait, and never ask about sizes or waiting.
+  ran: resubmit at `linux,2c`, one job at a time, without asking.
+- Build servers are shared and scarce. Run `cargo check` until the change compiles, then the
+  narrow tests once, and lints and tests together in one last job before you deliver. Don't
+  repeat a green run, and don't rerun a red one without a change. Ask for more memory only
+  after a job ran out of it.
+- A job can wait an hour for a server; that is normal, so wait, and never ask about sizes or
+  waiting.
 - A change that adds a store migration also changes two tests that pin the whole schema:
   the newest-migration literal and the per-table column lists in `store.rs`. Run
   `cargo test --locked -p credentials-core --features test-support --lib store::` before

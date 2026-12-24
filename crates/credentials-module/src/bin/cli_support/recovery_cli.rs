@@ -44,6 +44,12 @@ const PHONE_FALLBACK: &str = "Make a password file instead: stop the vault, then
 const PHONE_APPROVAL: &str =
     "Approve on your phone: Make a recovery passkey file for this computer";
 const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again";
+/// Shown after every replacement. Backup and Restore looks for a new recovery key when it
+/// starts and once a day, so its copy opens only with the old one until then.
+const OLD_WORDS_NOTE: &str =
+    "If you use the cloud backup, keep the old words for one more day: it\n\
+     opens with them until it has taken the new key.\n\
+     Backups made before this change always open with the old words.";
 const LOST_VAULT: &str = "Lost the vault while waiting; the phone may still save the file";
 
 /// Stable CLI statuses, independent of the order in which commands use them.
@@ -1695,13 +1701,7 @@ fn finish_replacement(
         )
         .map_err(output_failed)?;
     }
-    writeln!(
-        stderr,
-        "Previous words and exported files still open backups taken before\n\
-                       replacement. A restore using those older wraps can bring them back.\n\
-                       An older Engram copy still uses the previous key until resealed."
-    )
-    .map_err(output_failed)
+    writeln!(stderr, "{OLD_WORDS_NOTE}").map_err(output_failed)
 }
 
 fn output_failed(_: io::Error) -> CliError {

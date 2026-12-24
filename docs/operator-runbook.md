@@ -2933,6 +2933,11 @@ conflicting daemon override (see [section 2](#2-bootstrap-the-master-key)). **Ne
 a `--key-path` between data directories.** Each vault's writer lease protects only its
 own directory, not a key file shared with another vault.
 
+**`--from-backup` can't finish yet.** It needs a stopped vault, and Backup and Restore needs a
+running one to hand out the backup. After losing every computer, the vault can't be brought
+back from the cloud with this version. A vault folder that you have, from a disk backup or
+another computer, opens with `ck auth recover --data-dir <folder>`.
+
 **When a vault is already in the place.** Setup makes an empty vault, so on a new computer one
 is usually there before you recover the old one. `ck auth recover --from-backup` looks at
 the folder and at the key store before it downloads anything:
@@ -2985,7 +2990,9 @@ the id saved alongside your kept words. If they differ, stop the module and run
 `create --replace` changes the words, not the master key. After `Saved`, the old words
 and old exports no longer open the live folder or a complete backup taken after the
 change. They still open earlier backups. They also open Engram's recovery copy until
-Engram encrypts it again with a key derived from the new words. A mixed restore with
+Engram encrypts it again with a key derived from the new words. Engram looks for a new key
+at its start and once a day, so keep the old words for one more day if you use the cloud
+backup. A mixed restore with
 `store.db` from after the replacement and `recovery/` from before it can bring the old
 words back: `recover` adopts them if they open that wrap.
 `recover` reports the adopted id and warns if the restored store records that those words

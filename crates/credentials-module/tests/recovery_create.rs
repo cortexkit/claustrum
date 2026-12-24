@@ -276,15 +276,11 @@ fn recovery_output(
     if replace {
         assert!(
             lines.next()
-                == Some("Previous words and exported files still open backups taken before")
+                == Some("If you use the cloud backup, keep the old words for one more day: it")
         );
+        assert!(lines.next() == Some("opens with them until it has taken the new key."));
         assert!(
-            lines.next()
-                == Some("replacement. A restore using those older wraps can bring them back.")
-        );
-        assert!(
-            lines.next()
-                == Some("An older Engram copy still uses the previous key until resealed.")
+            lines.next() == Some("Backups made before this change always open with the old words.")
         );
     }
     assert!(lines
@@ -643,7 +639,7 @@ fn recovery_create_to_keeps_the_file_key_and_audits_each_change() {
     assert_eq!(exit, Some(0));
     assert!(screen
         .expose()
-        .contains("Previous words and exported files still open backups"));
+        .contains("keep the old words for one more day"));
     assert!(!screen.expose().contains("24 words"));
     let new = recovery::read_export_file(&replacement)
         .unwrap()
@@ -1007,9 +1003,9 @@ fn recovery_create_person_form_shows_numbered_words_then_saved() {
     let (new, id) = person_key(&mut lines, "Your new recovery key: 24 words");
     assert!(lines.next() == Some("Saved. These words replace your old recovery key."));
     assert!(lines.eq([
-        "Previous words and exported files still open backups taken before",
-        "replacement. A restore using those older wraps can bring them back.",
-        "An older Engram copy still uses the previous key until resealed.",
+        "If you use the cloud backup, keep the old words for one more day: it",
+        "opens with them until it has taken the new key.",
+        "Backups made before this change always open with the old words.",
     ]));
     assert_ne!(id, old_id);
     vault.assert_keeps(&new, &id);

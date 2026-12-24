@@ -5,7 +5,8 @@ use super::{
     output_failed, prompt_export_password, publish_export, recovery, require_new_export_path,
     resolve_subc_connection, resolver, show_for_person, show_lines, write_receipt, AdminOpBody,
     CliError, CreateForm, CreateOutput, ExportFile, FileAction as Action, ParsedOptions,
-    RecoveryRefusal, ResolverConfig, RouteCommit, Secret, ADMIN_OP_SCHEMA_V2, URL_SAFE_NO_PAD,
+    RecoveryRefusal, ResolverConfig, RouteCommit, Secret, ADMIN_OP_SCHEMA_V2, OLD_WORDS_NOTE,
+    URL_SAFE_NO_PAD,
 };
 use crate::{ApprovalRefusal, ADMIN_OP_SCHEMA_V1};
 use base64::Engine as _;
@@ -133,6 +134,7 @@ impl Vault {
                 CreateForm::Lines => writeln!(stdout, "done {id}"),
                 CreateForm::Person if output.replace => {
                     writeln!(stdout, "Saved. These words replace your old recovery key.")
+                        .and_then(|()| writeln!(io::stderr(), "{OLD_WORDS_NOTE}"))
                 }
                 CreateForm::Person => {
                     writeln!(stdout, "Saved. These words now recover this vault's key.")

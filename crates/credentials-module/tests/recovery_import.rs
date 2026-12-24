@@ -654,7 +654,7 @@ fn recovery_import_replace_skips_only_a_full_match_of_an_openable_row() {
     assert!(result
         .screen
         .expose()
-        .contains("Previous words and exported files still open backups taken before"));
+        .contains("keep the old words for one more day"));
     assert!(!obsolete.exists());
     assert!(!vault.wrap_opens(&old));
     vault.assert_imported(&different, &id, 2);

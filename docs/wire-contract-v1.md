@@ -4041,7 +4041,8 @@ Before applying, the reader validates the **whole** list, including its values
 and eligibility, unique ids and well-formed unique notes, and the scope of
 `for_you`. It rejects an item bound to a different fingerprint. A version
 regression, a different value at the same version, or the return of an id the
-writer previously omitted is `history_regressed`. No rejection moves the floor,
+writer previously omitted is `history_regressed`. Omission is judged on the
+whole list: a name the reader keeps on its own computer only is ignored, not omitted. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
 its floor, deletion memory, and any hand-over together.
 If the previous retained list cannot be opened, the vault still checks the

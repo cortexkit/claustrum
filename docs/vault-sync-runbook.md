@@ -188,9 +188,8 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 3. Check `ck auth sync status` for the abandonment id and any rows waiting
    for particular peers to hand them over. On a detected restore, the vault
    retires its old owned items. Peers hand over the live values they kept from
-   that writer; a value no answering peer reports holding or deleting can be
-   kept by the restored vault under a new id. Values reported only deleted
-   are removed. A temporarily held row can still be in use while its hand-over
+   that writer. The restored vault keeps a value under a new id unless a peer
+   reports a newer version, or reports this version deleted. A temporarily held row can still be in use while its hand-over
    is pending. Status and the listings should settle as peers catch up; check
    for [duplicates](#choose-between-duplicates) before choosing what to keep.
 

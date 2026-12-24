@@ -850,7 +850,6 @@ impl EncryptedStore {
             }
         }
 
-        ignore_local_only_items(tx, &mut list)?;
         let now = now_ms();
         if prior.is_some_and(|peer| peer.list.is_none()) {
             tx.execute(
@@ -860,7 +859,10 @@ impl EncryptedStore {
                 params![ctx.fingerprint, ctx.stream_key, now],
             )?;
         }
+        // History covers the whole list. A name this computer keeps to itself is
+        // ignored, not omitted by its writer.
         remember_history(tx, ctx, &list, new_abandon, now)?;
+        ignore_local_only_items(tx, &mut list)?;
         record_peer(tx, ctx)?;
         tx.execute(
             "UPDATE sync_peers SET regressions = NULL WHERE fingerprint = ?1 AND stream_key = ?2",

@@ -348,6 +348,11 @@ impl Vault {
             .unwrap();
     }
 
+    fn scoped_secret_replace(&self, prefix: &str, material: &str) {
+        self.delete_secret();
+        self.scoped_secret(prefix, material);
+    }
+
     fn local_program_secret(&self) {
         self.store
             .set_secret_local_programs_audited(
@@ -703,15 +708,18 @@ async fn this_computer_only_ignores_peer_value_versions_and_conflicts() {
         .sync_conflict_for("credential", KEY)
         .unwrap()
         .is_none());
+    // B ignores the value but knows that A still has the item. Taking it for omitted
+    // would make A's next list look like a broken history.
     let peer_id = a.backing(KEY).unwrap();
     assert!(!b
         .sql
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_item_writers WHERE item_id = ?1)",
-            [peer_id],
+            "SELECT omitted FROM sync_item_writers WHERE item_id = ?1",
+            [&peer_id],
             |row| row.get::<_, bool>(0)
         )
         .unwrap());
+    assert!(!b.remembered(&peer_id, 1, "omission"));
     admin_ops::apply(
         &b.store,
         AdminOpBody::Store {
@@ -2595,6 +2603,63 @@ async fn sync_edit_retires_both_owned_candidates_when_a_peer_value_is_served() {
         .sync_conflict_for("credential", KEY)
         .unwrap()
         .is_none());
+}
+
+/// The desktop marks a key "this computer only" before it has seen the laptop's renewed
+/// value. The renewed value survives on the laptop.
+#[tokio::test]
+async fn a_mark_that_crosses_an_edit_does_not_destroy_the_newer_value() {
+    for secret in [false, true] {
+        let mut rig = Rig::<2>::new("sync-mark-crosses-edit").await;
+        rig.mesh(2).await;
+        let [a, b] = &mut rig.vaults;
+        let name = if secret { AGENT } else { KEY };
+        if secret {
+            a.scoped_secret("/v1", "v1");
+            wait_until(|| b.secret_incarnation().is_some()).await;
+        } else {
+            a.create(KEY, "v1");
+            values(&[b], KEY, Some("v1")).await;
+        }
+        let original = a.owned(name)[0].0.clone();
+        b.disconnect();
+        let renewed = if secret {
+            a.scoped_secret_replace("/v1", "v2");
+            secret_row(a)
+        } else {
+            a.edit(KEY, "v2");
+            None
+        };
+        let kept = secret.then(|| secret_row(b));
+        if secret {
+            set_secret_mark(b, true, reviewed_secret(b)).unwrap();
+        } else {
+            keep_here(b, KEY, reviewed(b, KEY)).unwrap();
+        }
+        b.connect(&rig.hub);
+        for round in ["round-one", "round-two", "round-three"] {
+            a.create(round, "keeps the lists moving");
+            values(&[b], round, Some("keeps the lists moving")).await;
+            b.create(&format!("{round}-back"), "and back");
+            values(&[a], &format!("{round}-back"), Some("and back")).await;
+        }
+        if secret {
+            assert_eq!(secret_row(a), renewed);
+            assert_eq!(Some(secret_row(b)), kept);
+        } else {
+            assert!(a.has(KEY, Some("v2")));
+            assert!(b.has(KEY, Some("v1")));
+        }
+        assert_eq!(a.owned(name).len(), 1);
+        if !secret {
+            assert_eq!(a.owned(name)[0].0, original);
+        }
+        assert!(a
+            .sql
+            .query_row("SELECT abandon_id IS NULL FROM sync_state", [], |r| r
+                .get::<_, bool>(0))
+            .unwrap());
+    }
 }
 
 fn state(vault: &Vault) -> String {

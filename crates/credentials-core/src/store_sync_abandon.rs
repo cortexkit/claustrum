@@ -36,8 +36,21 @@ pub enum SyncRestoreOutcome {
 #[derive(Default)]
 struct Report<'a> {
     version: u64,
-    held_by: Vec<(&'a str, &'a str)>,
-    deleted: bool,
+    /// Fingerprint, stream key and version of each vault that still has the item.
+    held_by: Vec<(&'a str, &'a str, u64)>,
+    /// The highest version a vault reports as deleted.
+    deleted: Option<u64>,
+}
+
+impl Report<'_> {
+    /// Whether a peer holds a version of its own that replaces the one here.
+    fn held_above(&self, version: u64) -> bool {
+        self.held_by.iter().any(|(_, _, held)| *held > version)
+    }
+
+    fn deleted_at(&self, version: u64) -> bool {
+        self.deleted.is_some_and(|deleted| deleted >= version)
+    }
 }
 
 struct Observations<'a> {
@@ -206,31 +219,39 @@ impl EncryptedStore {
                 continue;
             }
             let report = reports.get(item.id.as_str());
-            let kept_value = if report.is_some_and(|r| r.deleted || !r.held_by.is_empty()) {
+            // A report covers only the version it names. A newer value here, and one
+            // the peers have at this very version, is kept under a new id; equal
+            // copies merge again.
+            let covered =
+                report.is_some_and(|r| r.held_above(item.version) || r.deleted_at(item.version));
+            let kept_value = if covered {
+                None
+            } else if let Some((bytes, _)) = item.open(&self.key) {
+                Some(bytes)
+            } else if report.is_some_and(|r| !r.held_by.is_empty()) {
+                // Unreadable here, but a peer has it and hands it over.
                 None
             } else {
-                let Some((bytes, _)) = item.open(&self.key) else {
+                {
                     // Preflight all kept-only copies before changing any items or generations.
                     for peer in peers {
                         set_active_once(tx, peer.fingerprint, peer.stream_key, UNREADABLE)?;
                     }
                     return Ok((SyncAbandonOutcome::BlockedUnreadable, Vec::new()));
-                };
-                Some(bytes)
+                }
             };
             abandoned.push((item, report, kept_value));
         }
 
         let now = now_ms();
         let mut updated_credentials = Vec::new();
-        for (item, report, _) in &abandoned {
-            if let Some(report) = report {
-                if !report.held_by.is_empty() {
-                    for (fingerprint, stream_key) in &report.held_by {
+        for (item, report, kept_value) in &abandoned {
+            if let Some(report) = report.filter(|_| kept_value.is_none()) {
+                if report.held_above(item.version) || !report.deleted_at(item.version) {
+                    for (fingerprint, stream_key, _) in &report.held_by {
                         hold_backed_row_tx(tx, item, fingerprint, stream_key)?;
                     }
-                } else if report.deleted
-                    && self.sync_remove_abandoned_backing_tx(tx, item, own_box, now)?
+                } else if self.sync_remove_abandoned_backing_tx(tx, item, own_box, now)?
                     && item.name.domain == apply::Domain::Credential
                 {
                     updated_credentials.push(item.name.id.clone());
@@ -377,12 +398,14 @@ fn abandon_observations<'a>(
             greatest_seen = greatest_seen.max(facts.floor());
             for (id, version) in facts.held() {
                 let report = reports.entry(id).or_default();
-                report.held_by.push((peer.fingerprint, peer.stream_key));
+                report
+                    .held_by
+                    .push((peer.fingerprint, peer.stream_key, version));
                 report.version = report.version.max(version);
             }
             for (id, version) in facts.deleted() {
                 let report = reports.entry(id).or_default();
-                report.deleted = true;
+                report.deleted = report.deleted.max(Some(version));
                 report.version = report.version.max(version);
             }
             for (id, version) in facts.regressed() {

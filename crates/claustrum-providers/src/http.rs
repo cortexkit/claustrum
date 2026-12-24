@@ -1262,22 +1262,22 @@ mod tls_trust {
         });
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--ignored", "--nocapture"])
-            .arg("http::tests::print_the_failure_of_one_request")
+            .arg("http::tls_trust::print_the_failure_of_one_request")
             .env_remove("NO_PROXY")
             .env_remove("no_proxy")
             .env("HTTPS_PROXY", proxy)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(
-            asked.join().unwrap(),
-            "CONNECT provider.test:443 HTTP/1.1\r\n"
-        );
         assert!(
             String::from_utf8(output.stdout).unwrap().contains(
                 "The proxy in this computer's network settings doesn't connect to provider.test."
             ),
             "the person has to learn that it was the proxy"
+        );
+        assert_eq!(
+            asked.join().unwrap(),
+            "CONNECT provider.test:443 HTTP/1.1\r\n"
         );
     }
 
@@ -1293,7 +1293,7 @@ mod tls_trust {
                 Vec::new(),
             )
             .await;
-        println!("{}", result.err().expect("the proxy refuses"));
+        println!("{}", result.expect_err("the proxy refuses"));
     }
 
     #[derive(Debug)]

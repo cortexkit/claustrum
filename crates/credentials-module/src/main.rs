@@ -175,7 +175,7 @@ use tokio::{
 use engram_catalog::ENGRAM_CATALOG_JSON;
 #[cfg(test)]
 use health_check::health_report;
-use health_check::health_report_with_usage;
+use health_check::{health_report_with_usage, spawn_health_refresher};
 use limiter::{Caps, FetchLimiter};
 mod usage_forwarder;
 use read_surface::{
@@ -1095,6 +1095,9 @@ where
         Arc::clone(surface.store()),
         outbound.clone(),
     ));
+    let _account_warnings = AbortOnDrop(tokio::spawn(read_surface::account_warnings::run(
+        Arc::clone(&surface),
+    )));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
@@ -1280,32 +1283,6 @@ fn place_engram_catalog(data_dir: &std::path::Path) -> std::io::Result<bool> {
     // with write-through on Windows. A plain rename has no such guarantee on Windows.
     cortexkit_lease::durable_replace(&tmp, &path)?;
     Ok(true)
-}
-
-/// Spawn the background task that keeps the cached health snapshot current. It
-/// ticks on [`HEALTH_REFRESH_INTERVAL`] and recomputes off the probe path, so the
-/// channel-0 `health.check` reply is always a cheap in-memory read of the last
-/// computed snapshot (spec §2: the reply must not do live store work).
-fn spawn_health_refresher(
-    surface: Arc<ReadSurface>,
-    hub: Arc<hub_nats::HubHealth>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(HEALTH_REFRESH_INTERVAL);
-        // Skip missed ticks rather than bursting to catch up if a scan ran long.
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            let surface = Arc::clone(&surface);
-            let hub = hub.sample(tokio::time::Instant::now());
-            if tokio::task::spawn_blocking(move || surface.refresh_health_with_hub(hub))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
 }
 
 struct CloseClaimsOnDrop(federation::outbound::RegistrationClaims);
@@ -24445,6 +24422,10 @@ mod tests {
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
     ///
+    ///   warn/info/debug! the account's warnings can't be read, can be again, aren't read
+    ///             without a sign-in, or hold notices this vault can't use: fixed text,
+    ///             HTTP status, fixed reason codes and counts only; never notice content
+    ///
     /// `policy.request_action` and `credential.policy_token` have no log sites. Approvals
     /// signed by a paired device have no operation-specific logs.
     /// GitHub repository access warns on a malformed outbound request (code and
@@ -24542,6 +24523,7 @@ mod tests {
             policy_token,
             hub_tasks,
             include_str!("org_learner.rs"),
+            include_str!("account_warnings.rs"),
             include_str!("agent_move_settle.rs"),
             login_daemon,
             login_shared,
@@ -24572,7 +24554,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 68, 0),
+            (3, 4, 1, 73, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

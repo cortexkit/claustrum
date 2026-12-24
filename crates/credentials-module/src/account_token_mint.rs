@@ -34,6 +34,10 @@ pub struct AccountTokenError {
     pub class: ErrorClass,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    /// The HTTP status of the service's refusal, 0 when there was none. Never on the wire.
+    #[serde(skip)]
+    #[allow(dead_code)] // Only the daemon's reader of account warnings looks at it.
+    pub(crate) status: u16,
 }
 
 impl AccountTokenError {
@@ -42,6 +46,7 @@ impl AccountTokenError {
             code,
             class,
             retry_after_ms: None,
+            status: 0,
         }
     }
     pub(crate) fn login() -> Self {
@@ -290,7 +295,12 @@ fn refusal(status: u16, body: &Value) -> AccountTokenError {
         "rate_limited" => "rate_limited",
         "exchange_disabled" => "exchange_disabled",
         "account_check_unavailable" => "account_check_unavailable",
-        _ => return AccountTokenError::network(),
+        _ => {
+            return AccountTokenError {
+                status,
+                ..AccountTokenError::network()
+            }
+        }
     };
     let class = match status {
         400 => ErrorClass::Permanent,
@@ -309,6 +319,7 @@ fn refusal(status: u16, body: &Value) -> AccountTokenError {
                     .and_then(|s| s.checked_mul(1000))
             })
             .flatten(),
+        status,
     }
 }
 async fn post(

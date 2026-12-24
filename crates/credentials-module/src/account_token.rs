@@ -26,6 +26,8 @@ use tokio::sync::{watch, Mutex};
 
 #[path = "account_token_confirmed.rs"]
 pub(crate) mod confirmed;
+#[path = "account_warnings.rs"]
+pub(crate) mod warnings;
 
 fn backup_caller_admitted(
     caller: &crate::federation::ingress::ScopedCaller,
@@ -45,6 +47,9 @@ pub struct AccountTokenParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_ttl_ms: Option<u64>,
 }
+
+/// The vault itself, when no consumer asked for the token.
+const DAEMON_PRINCIPAL: &str = "direct";
 
 type Flight = watch::Receiver<Option<Mint>>;
 #[derive(Default)]
@@ -75,6 +80,8 @@ pub(super) struct AccountTokens {
     machine_path: Option<PathBuf>,
     transport: Option<Arc<dyn HttpTransport>>,
     clock: Option<i64>,
+    /// What the background reader of the account's warnings found open.
+    warnings: warnings::Shown,
     #[cfg(test)]
     signer_opens: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -89,6 +96,7 @@ impl AccountTokens {
             machine_path: None,
             transport: None,
             clock: None,
+            warnings: warnings::Shown::default(),
             #[cfg(test)]
             signer_opens: 0.into(),
             #[cfg(test)]
@@ -230,25 +238,44 @@ impl ReadSurface {
         {
             return Err(AccountTokenError::new("not_found", ErrorClass::Permanent));
         }
+        let scoped_caller = caller.clone();
+        let audience = params.audience.clone();
+        let enrollment_token = params.enrollment_token.clone();
+        let minimum = params.min_ttl_ms.unwrap_or(0).max(60_000);
+        let outcome = self
+            .shared_exchange(&params.audience, minimum, move |surface| {
+                surface
+                    .authorize_scoped_as(
+                        &scoped_caller,
+                        enrollment_token.as_deref(),
+                        &audience,
+                        GrantOperation::AccountToken,
+                    )
+                    .map(|authorization| authorization.principal)
+                    .map_err(grant_error)
+            })
+            .await;
+        self.account_token_handoff(caller, params, outcome, deadline)
+            .await
+    }
+
+    /// Serve `audience` from the cache with at least `minimum_ms` left, or exchange the
+    /// machine key for a new token. `admit` runs before the cache is looked at and names
+    /// the principal that a refusal is recorded for.
+    async fn shared_exchange(
+        self: &Arc<Self>,
+        audience: &str,
+        minimum_ms: u64,
+        admit: impl FnOnce(&Self) -> Result<(&'static str, String), AccountTokenError> + Send + 'static,
+    ) -> Mint {
         let config = &self.account_tokens;
         // Queue preflights ahead of exchange completion, so requests already
         // checking the same key can share even a failed exchange. Release the
         // guard before waiting on HTTP or on another request's result.
         let mut cache = config.cache.lock().await;
         let surface = Arc::clone(self);
-        let scoped_caller = caller.clone();
-        let audience = params.audience.clone();
-        let enrollment_token = params.enrollment_token.clone();
         let (kind, id, candidate) = tokio::task::spawn_blocking(move || {
-            let (kind, id) = surface
-                .authorize_scoped_as(
-                    &scoped_caller,
-                    enrollment_token.as_deref(),
-                    &audience,
-                    GrantOperation::AccountToken,
-                )
-                .map_err(grant_error)?
-                .principal;
+            let (kind, id) = admit(&surface)?;
             let path = surface
                 .account_tokens
                 .path()
@@ -263,26 +290,15 @@ impl ReadSurface {
             if let Some(error) = &cache.deletion {
                 return Err(error.clone());
             }
-            if let Some(entry) = cache.entries.get(&params.audience) {
-                let minimum = params.min_ttl_ms.unwrap_or(0).max(60_000);
-                if let Some(token) = entry.token(config.now(), minimum) {
-                    drop(cache);
-                    return self
-                        .account_token_handoff(caller, params, Ok(token), deadline)
-                        .await;
+            if let Some(entry) = cache.entries.get(audience) {
+                if let Some(token) = entry.token(config.now(), minimum_ms) {
+                    return Ok(token);
                 }
                 if let Some(flight) = entry.flight.clone() {
                     drop(cache);
                     #[cfg(test)]
                     config.flight_joined.notify_one();
-                    return self
-                        .account_token_handoff(
-                            caller,
-                            params,
-                            wait_for_flight(flight).await,
-                            deadline,
-                        )
-                        .await;
+                    return wait_for_flight(flight).await;
                 }
             }
         }
@@ -307,9 +323,9 @@ impl ReadSurface {
                     ..TokenCache::default()
                 };
             }
-            let entry = cache.entries.entry(params.audience.clone()).or_default();
+            let entry = cache.entries.entry(audience.to_owned()).or_default();
             entry.flight = Some(receiver.clone());
-            let audience = params.audience.clone();
+            let audience = audience.to_owned();
             let engine = Arc::clone(&self.engine);
             let cache = Arc::clone(&config.cache);
             let transport = config.transport.clone();
@@ -317,10 +333,10 @@ impl ReadSurface {
             // Detached from the request so cancellation cannot strand waiters or
             // start a second mint while the first is still spending its challenge.
             tokio::spawn(async move {
-                let principal = if kind == "reserved" {
-                    AuthEventPrincipal::Reserved(&id)
-                } else {
-                    AuthEventPrincipal::Enrolled(&id)
+                let principal = match kind {
+                    "reserved" => AuthEventPrincipal::Reserved(&id),
+                    DAEMON_PRINCIPAL => AuthEventPrincipal::Direct,
+                    _ => AuthEventPrincipal::Enrolled(&id),
                 };
                 let outcome = match transport {
                     Some(http) => {
@@ -360,8 +376,7 @@ impl ReadSurface {
             receiver
         };
         drop(cache);
-        self.account_token_handoff(caller, params, wait_for_flight(flight).await, deadline)
-            .await
+        wait_for_flight(flight).await
     }
 }
 

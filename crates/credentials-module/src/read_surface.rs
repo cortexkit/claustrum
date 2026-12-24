@@ -69,8 +69,10 @@ use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 mod account_token;
 #[path = "token_key_read.rs"]
 mod token_key_read;
-pub(crate) use account_token::confirmed as confirmed_account_token;
 pub use account_token::AccountTokenParams;
+pub(crate) use account_token::{
+    confirmed as confirmed_account_token, warnings as account_warnings,
+};
 
 #[path = "consumer_conditions.rs"]
 mod consumer_conditions;

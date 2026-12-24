@@ -1,6 +1,8 @@
 //! The daemon's answer to the supervisor's health check: the vault's health snapshot,
-//! hub reachability, recovery warnings and usage counters mapped onto the subc
+//! hub reachability, recovery warnings, open account requests and usage counters mapped onto the subc
 //! health-report wire shape.
+
+use std::sync::Arc;
 
 use serde_json::json;
 use subc_protocol::session::{HealthStatus, ModuleControlResponse};
@@ -155,11 +157,30 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         (!reasons.is_empty()).then(|| reasons.join("; ")).as_deref(),
     );
     if let ModuleControlResponse::HealthCheck {
+        status,
         detail,
         metrics: Some(metrics),
-        ..
+        summary,
     } = &mut report
     {
+        let requests = surface.open_account_requests();
+        // Beside a failure the text would read as its reason, so a failing vault keeps
+        // its own report.
+        let text = requests
+            .filter(|_| *status != HealthStatus::Failing)
+            .and_then(|open| open.text());
+        if let Some(text) = text {
+            *status = HealthStatus::Degraded;
+            // The summary has room for one next step. The advice it held moves to the
+            // detail, which never has a command in backticks.
+            if let Some(advice) = summary.replace(text) {
+                let advice = advice.replace('`', "");
+                *detail = Some(match detail.take() {
+                    Some(detail) => format!("{advice}; {detail}"),
+                    None => advice,
+                });
+            }
+        }
         for suffix in surface.recovery_health_details() {
             match detail {
                 Some(detail) => {
@@ -178,6 +199,9 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
                 .expect("usage metrics object")
                 .clone(),
         );
+        if let Some(open) = requests {
+            metrics.insert("accountRequestsOpen".to_string(), json!(open.total()));
+        }
         let hub_metric = match hub {
             Some(HubHealthStatus::NotSetUp) => Some("not_set_up"),
             Some(HubHealthStatus::Moving) => Some("moving"),
@@ -188,6 +212,32 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         }
     }
     report
+}
+
+/// Spawn the background task that keeps the cached health snapshot current. It
+/// ticks on [`crate::HEALTH_REFRESH_INTERVAL`] and recomputes off the probe path, so the
+/// channel-0 `health.check` reply is always a cheap in-memory read of the last
+/// computed snapshot: the reply must not do live store work.
+pub(crate) fn spawn_health_refresher(
+    surface: Arc<ReadSurface>,
+    hub: Arc<hub_nats::HubHealth>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(crate::HEALTH_REFRESH_INTERVAL);
+        // Skip missed ticks rather than bursting to catch up if a scan ran long.
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let surface = Arc::clone(&surface);
+            let hub = hub.sample(tokio::time::Instant::now());
+            if tokio::task::spawn_blocking(move || surface.refresh_health_with_hub(hub))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
 }
 
 #[cfg(test)]

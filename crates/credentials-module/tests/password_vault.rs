@@ -188,6 +188,21 @@ fn a_password_vault_opens_once_after_each_restart() {
     let sealed = fs::read(vault.sealed_file()).unwrap();
     let (code, _, stderr) = text(&vault.run(&["rotate-master-key"], &[]));
     assert_eq!((code, stderr.as_str()), (4, LOCKED));
+    // Setup reads these two before it asks for the password of a vault that isn't running.
+    for (args, answer) in [
+        (
+            &["key", "status", "--json"][..],
+            r#"{"key_source":"password","open":false}"#,
+        ),
+        (
+            &["bootstrap", "--check", "--json"],
+            r#"{"existing":true,"key_source":"password"}"#,
+        ),
+    ] {
+        let (code, stdout, _) = text(&vault.run(args, &[]));
+        let read = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
+        assert_eq!((code, read(&stdout)), (0, read(answer)), "{args:?}");
+    }
     assert_eq!(vault.code(&["bootstrap", "--password-stdin"], &[SECOND]), 0);
     assert_eq!(vault.code(&["bootstrap"], &[]), 0);
     assert_eq!(

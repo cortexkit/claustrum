@@ -94,7 +94,7 @@ fn a_vault_with_a_key_file_moves_and_its_file_stays() {
 #[test]
 fn a_vault_stays_when_its_key_cannot_move_with_it() {
     let source = KeySource::SystemCredential;
-    for fails in [Fails::Load, Fails::Store, Fails::AfterStore] {
+    for fails in [Fails::Load, Fails::Store, Fails::AfterStore, Fails::Forgets] {
         let root = TestTempDir::new("aside-stays");
         let vault = vault(&root, &source);
         let before = names(&vault);

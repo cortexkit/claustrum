@@ -17,6 +17,8 @@ pub(super) enum Fails {
     Store,
     /// The value is written, and the write is reported as failed.
     AfterStore,
+    /// The write is reported as done, but the value isn't kept.
+    Forgets,
     Load,
     /// Only for this folder, as a key file from another computer.
     LoadFor(PathBuf),
@@ -73,6 +75,9 @@ impl MasterKeyStore for Memory {
         let place = self.key(dir, slot);
         if self.fails == Fails::Store {
             return Err(no());
+        }
+        if self.fails == Fails::Forgets {
+            return Ok(());
         }
         self.stores.keys.borrow_mut().insert(place, *key.as_bytes());
         match self.fails {

@@ -1024,6 +1024,9 @@ or the device absent, the keys read `superseded` — and never a validity checke
 
 ### Secret home: which vault holds the Fonso secrets
 
+This section is about vaults whose secret permissions are still `forwarded`. After
+[the move to `fleet`](#switching-secret-permissions) each vault uses its own copies.
+
 One vault holds every Fonso secret, every grant and every flow grant for the account.
 Other computers hold none. Each vault names that vault once:
 
@@ -1076,8 +1079,35 @@ the pairing); revocation needs no lookup.
 
 The secrets switch moves a vault's secret permissions from the vault holding
 the secrets, which other computers forward to, to device-signed records every
-computer applies (`fleet`). It is one-way. Switch each computer with one
-command, in one sitting, at that computer:
+computer applies (`fleet`). It is one-way.
+
+**Most vaults move by themselves.** A vault that has no old secret permission takes
+nothing away from anybody, so the running vault moves it without a command and without a
+card. It waits until:
+
+- no secret permission from before the move is left, no secret request is open, and no
+  switch by command is in progress;
+- GitHub bots get their permissions from approval cards (a new vault starts that way);
+- `secrets_sync` is on;
+- Agents and Projects has named your group of computers, and Connected Devices has
+  delivered the group's records to this vault once. A single computer has such a group
+  too, once CortexKit setup has made it the first computer;
+- Approvals can show the new cards;
+- every paired computer has received what this vault sent it;
+- the computer that holds the secrets has moved, if that is another one
+  (`ck auth secret home show`).
+
+The vault looks again after each change in its store and every five minutes. It writes
+one log line when it moves, and an audit row `secret_permission_switch` with
+`secret-permissions|automatic|<run id>`. A switch by command writes
+`secret-permissions|operator|<run id>`.
+
+`ck auth status` and `ck auth secret switch status` say in one sentence why a vault has
+not moved and what to run.
+
+**A vault with old permissions does not move by itself**, because they would stop until
+you approve them again. Decide when that suits you, then switch each such computer with
+one command, in one sitting, at that computer:
 
 1. **Bot permissions first.** Finish
    [Move existing bot permissions to fleet grants](#move-existing-bot-permissions-to-fleet-grants)
@@ -2346,6 +2376,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_local_release` | Release a sudo password; target `secret\|<name>`, payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, and the asking member id when forwarded. |
 | `secret_ssh_sign` | Sign SSH userauth data with an enrolled key; target is the bare signing-key credential id. Payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, lowercase hex of the keyed payload fingerprint of the signed bytes, and the asking member id when forwarded. |
 | `secret_quarantine` | Vault flips an active secret to corrupt after an authenticated-scope mismatch; target `secret\|<name>`, payload fields: incarnation. Failed flips remain opaque. Master-key rotation records corrupt secrets under `rotate_master_key`, with no separate quarantine row. |
+| `secret_permission_switch` | The vault's secret permissions moved from `forwarded` to `fleet`; target `secret-permissions\|operator\|<run id>` after `ck auth secret switch start`, or `secret-permissions\|automatic\|<run id>` when the vault moved by itself. Payload fields: `fleet`, `operator` or `automatic`, run id. |
 
 For SSH grants, `secret_grant_create`, `secret_grant_revoke` and
 `secret_grant_expire` name the bare signing-key credential id instead of a

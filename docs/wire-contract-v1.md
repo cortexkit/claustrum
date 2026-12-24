@@ -3870,7 +3870,7 @@ seals anew on a verified recipient key change.
 `secrets_mode` is optional and states how the writer decides its secret
 permissions: the string `"forwarded"` or `"fleet"`. Every vault now emits its
 own stored mode, as the last member: `"forwarded"` until its secrets switch
-commits and `"fleet"` after, so its entry changes once, at the commit, and the
+commits, by command or by itself, and `"fleet"` after, so its entry changes once, at the commit, and the
 sync writer publishes it again then. Absent means unknown. Any other value,
 including `null`, is a malformed member, so the entry does not verify and the
 peer is `key_unverified`. Like every body member it is inside the signed
@@ -8010,6 +8010,7 @@ integers use decimal text.
 | `agent_policy_store` | Stored policy version; `gh-manifest\|<manifest_version>` | Framed `version, manifest_version, source, policy_sha256` |
 | `agent_policy_switch` | Switched to grants mode; `agent-policy-migration\|<policy_version>\|<grant_id>\|<row_count>` | Framed `policy_version, grant_id, row_count` |
 | `agent_policy_switch` | A vault that never held signed bot permissions began in grants mode; `authorization-mode\|grants\|new-vault` | Framed `grants, new-vault` |
+| `secret_permission_switch` | This vault's secret permissions moved from `forwarded` to `fleet`; `secret-permissions\|operator\|<run_id>` (actor `route-admin`) after `ck auth secret switch start`, `secret-permissions\|automatic\|<run_id>` (actor `vault`) when the vault moved by itself | Framed `fleet`, then `operator` or `automatic`, then the run id |
 | `broker_action_withdraw` | Pending bot once request withdrawn at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
 | `gh_manifest_activation` | First audited report of a stored `(version, verdict)` per member; `gh-manifest-activation\|<member_id>` | Framed `version, verdict` |
 | `gh_manifest_retire` | Operator retirement; same activation subject | Framed `retired_at_ms` |
@@ -9703,7 +9704,9 @@ for dry-run reports, migration status, filing, and signed delivery results.
 `ck auth secret switch dry-run`, `status` and `start` correspond to
 `admin.secret_switch_dry_run`, `admin.secret_switch_status` and
 `admin.secret_switch_start`. They move this vault's secret permissions from
-forwarding (`forwarded`) to device-signed fleet records (`fleet`). These are
+forwarding (`forwarded`) to device-signed fleet records (`fleet`). A vault that
+has no old permission to lose makes this move by itself; see
+[Automatic secrets switch](#automatic-secrets-switch) below. These are
 not consumer route methods. All require master-key admission (Gate 2); none
 widens access, so none asks for a separate approval.
 
@@ -9791,6 +9794,44 @@ Each vault states its mode in its own signed sync key entry, as
 `secrets_mode: "forwarded"` before its switch commits and `"fleet"` after. The
 sync writer publishes the changed entry once, on the same connection, when the
 switch commits.
+
+##### Automatic secrets switch
+
+Every vault begins in `forwarded` mode. The running vault moves itself to `fleet`,
+without a command and without a card, when all of these are true:
+
+1. It has no old permission that the switch would take away: no permanent and no
+   unended temporary agent permission (`secret_grants`), no automation permission for
+   a secret (`secret_flow_grants`) and none for a saved key (`flow_entry_grants`).
+   Connection items do not count, because the switch leaves them in use.
+2. No run of `admin.secret_switch_start` is open.
+3. No secret request can still be answered: every request in
+   `secret_pending_requests` and `flow_entry_requests` is answered or has reached its
+   `request_expires_at_ms`.
+4. The vault has a named current fleet, and Connected Devices has sent
+   `fleet.records_caught_up` for that fleet at least once. The command does not need a
+   named fleet when there is no permission to put on a card; the automatic move does.
+5. Every readiness check in the table above passes, except `readers_unconfirmed`.
+   Nobody confirms the readers: every app version that a customer can install reads
+   the new forms. On a vault whose secrets are held by another vault, that vault must
+   state `fleet` first.
+
+The conditions are checked again in the one transaction that prepares and commits the
+switch, so a permission approved or a request filed in the meantime stops the move. The
+commit is the one `start` makes: afterwards `status` reports `mode: "fleet"` with
+`card: null`, the key entry states `fleet`, and the vault asks for a new
+`fleet.records_caught_up` at once. An old permission that has already ended is retired
+with the commit.
+
+If a condition is not met, nothing changes and nothing is reported as a fault. The vault
+looks again after each write to its store, when the last open request or temporary
+permission ends, and every five minutes. A new vault and a vault from an older version
+follow the same rule. A vault with a lasting old permission stays in `forwarded` until
+somebody runs `start`. The mode never goes back, and a restored vault keeps the mode in
+its backup.
+
+The `secret_permission_switch` audit row names who started the switch: `operator` or
+`automatic`.
 
 In policy mode, only the operator's `ck auth github bindings` ceremony can remove or move a
 repository or change a Fonso's App identity. It uses the same master-key admin
@@ -10640,8 +10681,8 @@ fields with the wrong type return `invalid_params`.
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
 | `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
 
-After its secrets switch the vault holds approved secret permissions back until it
-has a `fleet.records_caught_up` newer than the switch. It asks for one with
+After its secrets switch, by command or by itself, the vault holds approved secret
+permissions back until it has a `fleet.records_caught_up` newer than the switch. It asks for one with
 `callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
 
 Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to

@@ -11,9 +11,10 @@ use claustrum_module_probe::secret_switch_preflight::READERS;
 use credentials_core::admin_ops::{
     AdminOpBody, SecretSwitchArgs, SecretSwitchStatusArgs, ADMIN_OP_SCHEMA_V2,
 };
+use credentials_core::store::fleet_records::{AutomaticSwitchHold, AutomaticSwitchState};
 use serde_json::Value;
 
-use crate::{commit_admin, CliError, GlobalArgs};
+use crate::{commit_admin, store_path, CliError, GlobalArgs};
 
 const CONFIRM_READER: &str = "--confirm-reader";
 
@@ -82,6 +83,12 @@ pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                 }),
             )?;
             print_report(&status, json, render_status);
+            let waiting = credentials_core::usable::open_store_read_only(&store_path(global))
+                .ok()
+                .and_then(|db| automatic_move_line(&db));
+            if let Some(line) = waiting.filter(|_| !json) {
+                println!("{line}");
+            }
             Ok(())
         }
         "dry-run" => {
@@ -393,6 +400,79 @@ fn render_status(status: &Value) -> String {
     out
 }
 
+/// One sentence for a vault that has not moved by itself: why, and what to run. `None` once
+/// it has moved, or when a store from an older version cannot tell.
+pub(crate) fn automatic_move_line(db: &rusqlite::Connection) -> Option<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64);
+    AutomaticSwitchState::read(db, now)
+        .ok()
+        .and_then(explain_automatic)
+}
+
+fn explain_automatic(state: AutomaticSwitchState) -> Option<String> {
+    use AutomaticSwitchHold as Hold;
+    let reason = match state {
+        AutomaticSwitchState::Switched => return None,
+        AutomaticSwitchState::Clear => {
+            "the vault moves them by itself when Approvals, Connected Devices and your paired \
+             computers are ready; ck auth secret switch dry-run shows what is missing"
+                .to_owned()
+        }
+        AutomaticSwitchState::Held(hold) => match hold {
+            Hold::PermissionsHeld { count } => format!(
+                "the vault did not move them by itself, because {count} old permission{} would \
+                 stop until you approve {} again; to move them, run \
+                 ck auth secret switch dry-run and then ck auth secret switch start",
+                if count == 1 { "" } else { "s" },
+                if count == 1 { "it" } else { "them" },
+            ),
+            Hold::PermissionsEnding { .. } => {
+                "the vault moves them by itself when the last temporary permission has ended; \
+                 to move them now, run ck auth secret switch start"
+                    .to_owned()
+            }
+            Hold::RunInProgress => "a switch was started and is not finished; if this stays, run \
+                 ck auth secret switch start again"
+                .to_owned(),
+            Hold::RequestOpen { .. } => {
+                "the vault moves them by itself when the open secret requests are answered or \
+                 have ended; to move them now, run ck auth secret switch start"
+                    .to_owned()
+            }
+            Hold::SecretHomeUnusable => {
+                "the vault cannot move them, because the secret home setting is not complete; \
+                 run ck auth secret home show"
+                    .to_owned()
+            }
+            Hold::BotPermissionsNotMoved => {
+                "the vault cannot move them while GitHub bots use a signed list; run \
+                 ck auth policy migrate start"
+                    .to_owned()
+            }
+            Hold::SecretsSyncOff => {
+                "the vault cannot move them while secrets_sync is false; set it to true in the \
+                 vault's settings"
+                    .to_owned()
+            }
+            Hold::FleetUnnamed => {
+                "the vault moves them by itself after Agents and Projects has named your group \
+                 of computers; on a first computer, ck projects log enable starts that"
+                    .to_owned()
+            }
+            Hold::NothingDelivered => {
+                "the vault moves them by itself after Connected Devices has delivered your \
+                 computers' records here once; if this stays, restart Connected Devices"
+                    .to_owned()
+            }
+        },
+    };
+    Some(format!(
+        "secret permissions hold on this computer only: {reason}"
+    ))
+}
+
 /// The help page for `path`: `secret switch` or one of its verbs.
 pub(crate) fn help_text(path: &str) -> String {
     let readers = "Readers to confirm:\n".to_owned()
@@ -436,6 +516,8 @@ pub(crate) fn help_text(path: &str) -> String {
              NOTES\n\
              Show this vault's mode and catch-up state, its re-approval card,\n\
              and each paired vault's mode from its verified sync key entry.\n\
+             A vault without old permissions moves to fleet by itself. If this\n\
+             one has not, a line says why and what to run.\n\
              Works online or under the offline lease; needs the master key."
             .into(),
         _ => "ck auth secret switch <dry-run|status|start>\n\
@@ -445,8 +527,9 @@ pub(crate) fn help_text(path: &str) -> String {
              \x20 status   show this vault's and each paired vault's mode\n\
              \n\
              NOTES\n\
-             Switch bot permissions first (ck auth policy migrate start). Switch\n\
-             the vault that holds the secrets first; switch each other computer\n\
+             A vault without old secret permissions switches by itself. For any\n\
+             other, switch bot permissions first (ck auth policy migrate start).\n\
+             Switch the vault that holds the secrets first; switch each other computer\n\
              once that vault reports fleet. Run ck auth help secret switch <verb>\n\
              for that verb's page."
             .into(),
@@ -498,6 +581,44 @@ mod tests {
             explain_refusal(CliError::Io("x".into())),
             CliError::Io(_)
         ));
+    }
+
+    #[test]
+    fn a_vault_that_has_not_moved_says_why_and_what_to_run_in_one_sentence() {
+        use AutomaticSwitchHold as Hold;
+        for (hold, named) in [
+            (
+                Hold::PermissionsHeld { count: 1 },
+                "1 old permission would stop",
+            ),
+            (
+                Hold::PermissionsHeld { count: 3 },
+                "3 old permissions would stop",
+            ),
+            (
+                Hold::PermissionsHeld { count: 3 },
+                "ck auth secret switch start",
+            ),
+            (
+                Hold::PermissionsEnding { ends_at_ms: 1 },
+                "temporary permission has ended",
+            ),
+            (Hold::RunInProgress, "ck auth secret switch start again"),
+            (Hold::RequestOpen { ends_at_ms: 1 }, "open secret requests"),
+            (Hold::SecretHomeUnusable, "ck auth secret home show"),
+            (Hold::BotPermissionsNotMoved, "ck auth policy migrate start"),
+            (Hold::SecretsSyncOff, "secrets_sync"),
+            (Hold::FleetUnnamed, "Agents and Projects"),
+            (Hold::NothingDelivered, "Connected Devices"),
+        ] {
+            let line = explain_automatic(AutomaticSwitchState::Held(hold)).unwrap();
+            assert!(line.contains(named), "{named:?} in {line:?}");
+            assert!(!line.contains('\n') && !line.contains(". "), "{line:?}");
+        }
+        assert!(explain_automatic(AutomaticSwitchState::Clear)
+            .unwrap()
+            .contains("ck auth secret switch dry-run"));
+        assert_eq!(explain_automatic(AutomaticSwitchState::Switched), None);
     }
 
     #[test]

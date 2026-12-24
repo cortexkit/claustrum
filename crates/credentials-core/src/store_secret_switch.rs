@@ -27,6 +27,8 @@ use crate::store::{
 };
 use crate::CredentialKind;
 
+#[path = "store_secret_switch_automatic.rs"]
+pub(crate) mod automatic;
 #[path = "store_secret_switch_card.rs"]
 pub(crate) mod card;
 #[path = "store_secret_switch_commit.rs"]

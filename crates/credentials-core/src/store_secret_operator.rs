@@ -234,23 +234,26 @@ impl EncryptedStore {
     /// own `StoreError`, and an unknown bot permission mode is `bot_switch_run: None`, so
     /// a switched vault can still report its mode and catch-up state.
     pub fn secret_switch_local_state(&self) -> Result<SecretSwitchLocalState, StoreOpError> {
-        use crate::store::policy_token::{authorization_mode, AuthorizationMode};
         Ok(self.store.with_conn(|conn| {
             let read = conn.unchecked_transaction()?;
-            let records =
-                crate::store::fleet_records::FleetRecordTransaction::for_read(&read, self);
-            let catch_up = records.secret_catch_up_status()?;
-            let fleet_records_arrive = records.caught_up_in_current_fleet()?;
-            let bot_switch_run =
-                authorization_mode(&read)?.map(|mode| mode == AuthorizationMode::Grants);
-            Ok(SecretSwitchLocalState {
-                catch_up,
-                role: secret_home_role_conn(&read),
-                bot_switch_run,
-                secrets_sync: Self::secrets_sync_read_only(&read)?,
-                fleet_records_arrive,
-            })
+            self.secret_switch_local_state_in(&read)
         })?)
+    }
+
+    /// [`Self::secret_switch_local_state`] as the caller's transaction sees it.
+    pub(in crate::store) fn secret_switch_local_state_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<SecretSwitchLocalState> {
+        use crate::store::policy_token::{authorization_mode, AuthorizationMode};
+        let records = crate::store::fleet_records::FleetRecordTransaction::for_read(tx, self);
+        Ok(SecretSwitchLocalState {
+            catch_up: records.secret_catch_up_status()?,
+            role: secret_home_role_conn(tx),
+            bot_switch_run: authorization_mode(tx)?.map(|mode| mode == AuthorizationMode::Grants),
+            secrets_sync: Self::secrets_sync_read_only(tx)?,
+            fleet_records_arrive: records.caught_up_in_current_fleet()?,
+        })
     }
 
     /// Set `secrets.home_member` to `self` or a member id, or clear it with `None`.

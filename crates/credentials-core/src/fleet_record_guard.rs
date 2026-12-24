@@ -39,6 +39,7 @@ mod secret_preparation;
 mod secret_release;
 mod secret_removal;
 mod secret_switch;
+mod secret_switch_automatic;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
@@ -74,6 +75,7 @@ pub(crate) use secret_removal::{
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
 };
+pub use secret_switch_automatic::AutomaticSwitch;
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (delivery::MAX_CONTAINER * 4).div_ceil(3);

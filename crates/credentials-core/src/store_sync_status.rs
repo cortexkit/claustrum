@@ -99,8 +99,16 @@ impl EncryptedStore {
     pub fn sync_status(&self) -> Result<SyncStatus, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             let read = conn.unchecked_transaction()?;
-            read_status(&read, &self.key)
+            self.sync_status_in(&read)
         })?)
+    }
+
+    /// [`Self::sync_status`] as the caller's transaction sees it.
+    pub(in crate::store) fn sync_status_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<SyncStatus> {
+        read_status(tx, &self.key)
     }
 
     pub fn sync_degraded(&self) -> Result<bool, StoreOpError> {

@@ -111,8 +111,8 @@ impl Rig {
         Self::from_store_on(store, db_path, root, adapters, None)
     }
 
-    /// A rig whose admin surface knows this computer's fleet machine id, as the daemon's
-    /// does once its fleet record guard is set up.
+    /// A rig that knows this computer's fleet machine id, as the daemon does once its fleet
+    /// record guard is set up.
     pub(super) fn on_machine(machine: &str) -> Self {
         let (_, store, db_path, root) = tests::tmp_surface_with_store(SEED);
         Self::from_store_on(store, db_path, root, vec![], Some(machine))
@@ -141,10 +141,10 @@ impl Rig {
             )
             .with_fleet_revokes(machine, &Arc::default()),
         );
-        let surface = Arc::new(ReadSurface::new(
-            Arc::clone(&engine),
-            FetchLimiter::new(Caps::default()),
-        ));
+        let surface = Arc::new(
+            ReadSurface::new(Arc::clone(&engine), FetchLimiter::new(Caps::default()))
+                .with_fleet_record_machine(machine),
+        );
         Self {
             admin,
             surface,

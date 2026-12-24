@@ -18,7 +18,7 @@ use crate::store::fleet_records::{
     FleetRecordTransaction, SecretSwitchDataStep, SecretSwitchRefusal, SwitchInventoryEntry,
     SwitchRole, VerifiedHead,
 };
-use crate::{EncryptedStore, StoreOpError};
+use crate::{audit::SecretSwitchStart, EncryptedStore, StoreOpError};
 
 /// The most records one batch grant card carries.
 pub const MAX_SWITCH_CARD_RECORDS: usize = 32;
@@ -290,56 +290,65 @@ impl FleetRecordGuard {
             .map_err(|_| StoreOpError::Store("switch preparation time is negative".into()))?;
         store.with_fleet_record_transaction_at(
             || now_unsigned,
-            |tx, _| {
-                let SwitchDraft {
-                    role,
-                    fleet,
-                    inventory,
-                    card,
-                } = match self.draft_secret_switch(tx, now, heads)? {
-                    Ok(draft) => draft,
-                    Err(refusal) => return Ok(Err(refusal)),
-                };
-                tx.reset_open_secret_switch_runs(now_unsigned)?;
-                let run_id = super::fixed_ids::record_id()
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-                let mut entries = Vec::with_capacity(inventory.len());
-                let mut records = Vec::new();
-                let mut built_records = Vec::new();
-                for (item, built) in inventory {
-                    if let (Some(plan), Some(built)) = (&item.plan, built) {
-                        self.save_switch_preparation(tx, plan, &built)?;
-                        records.push(BaselineRecord {
-                            table: item.entry.table,
-                            grant_id: item.entry.grant_id.clone(),
-                            record_id: built.record_id.clone(),
-                            record_digest: built.record_digest.clone(),
-                            deliver_until_ms: built.deliver_until_ms,
-                        });
-                        built_records.push(built);
-                    }
-                    entries.push(item.entry);
-                }
-                let baseline = SwitchBaseline {
-                    role,
-                    fleet_id: fleet,
-                    verified_heads: heads.to_vec(),
-                    entries: entries.clone(),
-                    records,
-                };
-                tx.insert_secret_switch_run(
-                    &run_id,
-                    &baseline,
-                    card_request(&run_id, &built_records).as_ref(),
-                )?;
-                Ok(Ok(SecretSwitchPreparation {
-                    run_id,
-                    role,
-                    entries,
-                    card,
-                }))
-            },
+            |tx, now| self.prepare_secret_switch_in(tx, now, heads),
         )
+    }
+
+    /// [`Self::prepare_secret_switch`] inside the caller's transaction.
+    pub(super) fn prepare_secret_switch_in(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        now: u64,
+        heads: &[VerifiedHead],
+    ) -> rusqlite::Result<Result<SecretSwitchPreparation, SecretSwitchRefusal>> {
+        let now_signed = i64::try_from(now).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let SwitchDraft {
+            role,
+            fleet,
+            inventory,
+            card,
+        } = match self.draft_secret_switch(tx, now_signed, heads)? {
+            Ok(draft) => draft,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        tx.reset_open_secret_switch_runs(now)?;
+        let run_id = super::fixed_ids::record_id()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let mut entries = Vec::with_capacity(inventory.len());
+        let mut records = Vec::new();
+        let mut built_records = Vec::new();
+        for (item, built) in inventory {
+            if let (Some(plan), Some(built)) = (&item.plan, built) {
+                self.save_switch_preparation(tx, plan, &built)?;
+                records.push(BaselineRecord {
+                    table: item.entry.table,
+                    grant_id: item.entry.grant_id.clone(),
+                    record_id: built.record_id.clone(),
+                    record_digest: built.record_digest.clone(),
+                    deliver_until_ms: built.deliver_until_ms,
+                });
+                built_records.push(built);
+            }
+            entries.push(item.entry);
+        }
+        let baseline = SwitchBaseline {
+            role,
+            fleet_id: fleet,
+            verified_heads: heads.to_vec(),
+            entries: entries.clone(),
+            records,
+        };
+        tx.insert_secret_switch_run(
+            &run_id,
+            &baseline,
+            card_request(&run_id, &built_records).as_ref(),
+        )?;
+        Ok(Ok(SecretSwitchPreparation {
+            run_id,
+            role,
+            entries,
+            card,
+        }))
     }
 
     fn save_switch_preparation(
@@ -417,7 +426,8 @@ impl FleetRecordGuard {
     /// Commit a prepared secrets switch run: the only write of this vault's mode, which never
     /// goes back. Call it from the operator route only, after Gate 2 (the admin surface's
     /// master-key challenge) and the operator's confirmation of the run
-    /// `prepare_secret_switch` returned.
+    /// `prepare_secret_switch` returned. A vault with nothing to lose makes the same commit
+    /// by itself through `switch_secrets_automatically`.
     ///
     /// In one transaction it:
     /// - refuses `already_switched` when the mode is already `"fleet"`, writing nothing;
@@ -436,7 +446,8 @@ impl FleetRecordGuard {
     ///   (if it has one) until filed, settled or past its earliest record deadline, and
     ///   catch-up waits for the next `fleet.records_caught_up` receipt, both resuming from
     ///   the store after a crash. Read their state with `secret_switch_card_status` and
-    ///   `secret_catch_up_status`.
+    ///   `secret_catch_up_status`;
+    /// - appends one audit row that names an operator as the one who started the switch.
     ///
     /// A refusal commits nothing. After an `inventory_changed` refusal this call also
     /// discards the run's prepared records and clears its baseline, in a transaction of its
@@ -450,15 +461,7 @@ impl FleetRecordGuard {
     ) -> Result<Result<SecretSwitchDataStep, SecretSwitchRefusal>, StoreOpError> {
         let outcome = store.with_fleet_record_transaction_at(
             || now,
-            |tx, now| {
-                if tx.permission_mode_is_fleet()? {
-                    return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
-                }
-                if let Err(refusal) = self.check_secret_switch_baseline(tx, run_id, now)? {
-                    return Ok(Err(refusal));
-                }
-                tx.secret_switch_data_step(run_id, now).map(Ok)
-            },
+            |tx, now| self.commit_secret_switch_in(tx, run_id, now, SecretSwitchStart::Operator),
         )?;
         if matches!(outcome, Err(SecretSwitchRefusal::InventoryChanged { .. })) {
             store.with_fleet_record_transaction_at(
@@ -467,5 +470,25 @@ impl FleetRecordGuard {
             )?;
         }
         Ok(outcome)
+    }
+
+    /// The commit itself, inside the caller's transaction. The audit row is part of it and
+    /// names who started the switch.
+    pub(super) fn commit_secret_switch_in(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        run_id: &str,
+        now: u64,
+        started: SecretSwitchStart,
+    ) -> rusqlite::Result<Result<SecretSwitchDataStep, SecretSwitchRefusal>> {
+        if tx.permission_mode_is_fleet()? {
+            return Ok(Err(SecretSwitchRefusal::AlreadySwitched));
+        }
+        if let Err(refusal) = self.check_secret_switch_baseline(tx, run_id, now)? {
+            return Ok(Err(refusal));
+        }
+        let step = tx.secret_switch_data_step(run_id, now)?;
+        tx.audit_secret_switch(run_id, started)?;
+        Ok(Ok(step))
     }
 }

@@ -12,7 +12,8 @@
 use rusqlite::params;
 
 use super::{super::FleetRecordTransaction, SecretSwitchRetireSet};
-use crate::store::{sha256_hex_of_bytes, sql_i64};
+use crate::audit::SecretSwitchStart;
+use crate::store::{append_audit_tx, sha256_hex_of_bytes, sql_i64};
 
 /// The columns `secret_grants` and `retired_secret_grants` share.
 const SECRET_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, scope_owner, scope_kind,
@@ -91,6 +92,15 @@ impl FleetRecordTransaction<'_, '_> {
             retired,
             consumed_requests,
         })
+    }
+
+    /// Append the audit row of the switch commit. Call it in the commit's transaction.
+    pub(crate) fn audit_secret_switch(
+        &self,
+        run_id: &str,
+        started: SecretSwitchStart,
+    ) -> rusqlite::Result<()> {
+        append_audit_tx(self.tx, self.audit_key, &started.record(run_id)).map(|_| ())
     }
 
     /// Keep every statement filed while forwarding as a filed request in mode `"forwarded"`,

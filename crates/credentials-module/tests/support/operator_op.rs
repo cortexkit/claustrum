@@ -1055,6 +1055,38 @@ async fn operator_op_agent_secret_put_does_not_echo_material_in_debug_or_errors(
 }
 
 #[tokio::test]
+async fn admin_op_unusable_key_keeps_diagnostics_and_material_out_of_the_reply() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+    let rig = Rig::new(vec![]);
+    rig.bind(EPOCH, Principal::Direct, None, None).await;
+    let before = rig.store.read_audit(None).unwrap();
+    for key in ["abcdefghijklmno", "synthetic"] {
+        let material = SecretMaterial::ApiKey(key.as_bytes().to_vec().into());
+        let encoded = URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose());
+        let op = json!({"op":"admin.secret_put","v":2,"name":"fixture","kind":"agent_api_key",
+            "host":"x.test","location":"authorization_bearer","material_b64url":encoded});
+        let typed: credentials_core::admin_ops::AdminOpBody =
+            serde_json::from_value(op.clone()).unwrap();
+        let debug = format!("{typed:?} {material:?}");
+        assert!(!debug.contains(key));
+        assert!(!debug.contains(&encoded));
+        assert!(!debug.contains(&key.len().to_string()));
+        let signed = rig.signed_admin_params(&op).await;
+        let reply = rig.request(OP_ADMIN_OP, signed).await;
+        assert_eq!(reply.header.ty, FrameType::Error);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.body).unwrap(),
+            json!({
+                "code":"admin_refused",
+                "message":"secret_key_unusable/permanent: reason=too_short min_length=16",
+            })
+        );
+        assert_eq!(rig.store.read_audit(None).unwrap(), before);
+    }
+}
+
+#[tokio::test]
 async fn operator_op_applies_agent_secret_put_v3_like_v2() {
     let rig = Rig::new(vec![]);
     rig.bind_desktop().await;

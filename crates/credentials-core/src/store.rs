@@ -1182,6 +1182,7 @@ pub enum StoreOpError {
     SecretMultiHostDisabled,
     SecretBasicAuthDisabled,
     SecretLocalProgramsDisabled,
+    SecretKeyUnusable(crate::agent_secret::UnusableKeyReason),
     /// An agent secret already exists under the requested name, live or `corrupt`.
     /// Names are create-only, so the operator must delete before storing again.
     SecretNameExists,
@@ -1262,6 +1263,14 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
             StoreOpError::SecretLocalProgramsDisabled => f.write_str("secret_local_programs_disabled: secret.local_programs is off or unreadable; enable it with ck auth secret local-programs on"),
+            StoreOpError::SecretKeyUnusable(reason) => {
+                let error = crate::agent_secret::SecretError::UnusableKey(*reason);
+                write!(f, "{}/{}: reason={}", error.code(), error.class(), reason.as_str())?;
+                if let Some(min_length) = reason.min_length() {
+                    write!(f, " min_length={min_length}")?;
+                }
+                Ok(())
+            }
             StoreOpError::SecretNameExists => f.write_str("name_exists: a Fonso secret already uses this name; delete it first"),
             // These three print the same `code/class: detail` text the daemon's admin
             // route answers with, so the online and offline `ck auth secret` paths agree.
@@ -1480,6 +1489,9 @@ impl StoreOpError {
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
+            StoreOpError::SecretKeyUnusable(reason) => {
+                Some(crate::agent_secret::SecretError::UnusableKey(*reason).code())
+            }
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
             StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
             StoreOpError::AccountChanged { .. } => Some("account_changed"),

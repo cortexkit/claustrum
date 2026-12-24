@@ -1,0 +1,27 @@
+{
+  "case": "operator.unsendable_character",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_key_unusable",
+        "reason": "unsendable_character"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsInJlYXNvbiI6InVuc2VuZGFibGVfY2hhcmFjdGVyIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "9fa134437a3df3160b252c14e36a1fe94d379e199e65d3e6b9d555174d824338",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEUAAAAAAAAAHNhbXBsZS1rZXktYWNjZW50LcOp",
+      "name": "service-sample",
+      "op": "admin.secret_put",
+      "v": 2
+    }
+  }
+}

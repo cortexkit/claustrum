@@ -77,7 +77,7 @@ impl Rig {
                 otpauth: None,
             }
         } else {
-            SecretMaterial::ApiKey(Secret::new(b"sk-example".to_vec()))
+            SecretMaterial::ApiKey(Secret::new(b"sk-example-fixture".to_vec()))
         };
         let api = |value: &str| (!login).then(|| value.to_owned());
         self.store
@@ -442,5 +442,9 @@ fn flow_request_reader_samples_from_real_handlers() {
     assert!(reply["reply"].get("statement_b64url").is_some());
     record("member-present", "forwarded", vec![reply]);
 
-    crate::secret_fleet_samples::pin("flow-requests.json", &Value::Array(cases), &[b"sk-example"]);
+    crate::secret_fleet_samples::pin(
+        "flow-requests.json",
+        &Value::Array(cases),
+        &[b"sk-example-fixture"],
+    );
 }

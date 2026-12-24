@@ -212,7 +212,7 @@ fn seed_review_key(f: &Fixture) {
                 targets: None,
                 material_b64url: BASE64_URL_SAFE_NO_PAD.encode(
                     deposit_plaintext(&SecretMaterial::ApiKey(
-                        credentials_core::secret::Secret::new(b"fixture-key".to_vec()),
+                        credentials_core::secret::Secret::new(b"fixture-service-key".to_vec()),
                     ))
                     .expose(),
                 ),

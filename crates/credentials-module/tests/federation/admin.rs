@@ -662,7 +662,7 @@ fn api_key_put(name: &str) -> SecretPut {
         targets: None,
         material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             deposit_plaintext(&SecretMaterial::ApiKey(
-                credentials_core::secret::Secret::new(b"sk-agent".to_vec()),
+                credentials_core::secret::Secret::new(b"sk-agent-fixture".to_vec()),
             ))
             .expose(),
         ),

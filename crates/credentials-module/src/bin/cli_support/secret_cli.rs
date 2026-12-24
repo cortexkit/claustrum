@@ -21,7 +21,8 @@ use base64::Engine;
 use credentials_core::admin_ops::{
     AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
-use credentials_core::agent_secret::{self, ValidationError};
+use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
+use credentials_core::store::StoreOpError;
 
 const BEARER: &str = "authorization_bearer";
 const NO_TABLES: &str = "no Fonso secret tables yet";
@@ -219,6 +220,7 @@ pub fn help_text() -> &'static str {
       \x20                                the location authorization_basic:<user>\n\
       \n\
       NOTES\n\
+      A service key must have at least 16 characters.\n\
       put --this-computer-only creates a secret that never syncs. On a synced\n\
       secret, this-computer-only --name <name> keeps the value here and deletes\n\
       it from your other computers; --off lets it sync again. Marking a synced\n\
@@ -626,7 +628,8 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
                 .encode(frame_plaintext(&material).expose()),
             this_computer_only: this_computer_only.then_some(true),
         },
-    )?;
+    )
+    .map_err(explain_key_refusal)?;
     // Only the incarnation is reported: it is a random id, and comparing it with
     // `secret list` tells the operator which record this put created.
     println!(
@@ -634,6 +637,28 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         reply["incarnation"].as_str().unwrap_or("unknown")
     );
     Ok(())
+}
+
+fn explain_key_refusal(error: CliError) -> CliError {
+    use UnusableKeyReason::{PlaceholderText, TooShort, UnsendableCharacter};
+    let reason = match &error {
+        CliError::Store(StoreOpError::SecretKeyUnusable(reason)) => Some(*reason),
+        // The live admin route carries the store refusal in its existing message field.
+        CliError::RouteRefused(message) => [TooShort, PlaceholderText, UnsendableCharacter]
+            .into_iter()
+            .find(|reason| *message == StoreOpError::SecretKeyUnusable(*reason).to_string()),
+        _ => None,
+    };
+    let message = match reason {
+        Some(TooShort) => format!(
+            "This key is too short. A Fonso can only use service keys with at least {} characters. Nothing was saved. Did you paste the whole key?",
+            TooShort.min_length().expect("minimum for a short key")
+        ),
+        Some(PlaceholderText) => "This is a placeholder, not a key. Nothing was saved.".into(),
+        Some(UnsendableCharacter) => "This key has a character that can't be sent in a web request, for example a line break or an accent. Nothing was saved.".into(),
+        None => return error,
+    };
+    CliError::Usage(message)
 }
 
 fn repeated<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {

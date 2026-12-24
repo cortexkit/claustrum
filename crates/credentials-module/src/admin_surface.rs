@@ -2662,6 +2662,7 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         StoreOpError::SecretHomeElsewhere { .. }
             | StoreOpError::SecretRemoteSetupIncomplete { .. }
             | StoreOpError::SecretHomeNotEmpty { .. }
+            | StoreOpError::SecretKeyUnusable(_)
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
             | StoreOpError::PolicyRootExists

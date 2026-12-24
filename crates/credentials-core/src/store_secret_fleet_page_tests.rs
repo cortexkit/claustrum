@@ -109,7 +109,9 @@ fn deposit(store: &EncryptedStore, sender: &str, name: &str) -> PhoneOperation {
         path_prefix: None,
         location: "authorization_bearer".into(),
     };
-    let material = SecretMaterial::ApiKey(crate::secret::Secret::new(b"secret-canary".to_vec()));
+    let material = SecretMaterial::ApiKey(crate::secret::Secret::new(
+        b"secret-canary-fixture".to_vec(),
+    ));
     let aad = agent_secret::deposit_aad(id, SELF, name, &scope).unwrap();
     let (enc, ciphertext) = crate::kem::seal_auth(
         sender,

@@ -1,0 +1,29 @@
+{
+  "case": "deposit.too_short",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_key_unusable",
+        "min_length": 16,
+        "reason": "too_short"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsIm1pbl9sZW5ndGgiOjE2LCJyZWFzb24iOiJ0b29fc2hvcnQifX19",
+  "reply_frame_type": "response",
+  "reply_sha256": "1b0cd8b182097d5a6e630444d3b91675b791359e288ad61f8253611674c33732",
+  "request": {
+    "method": "secret.deposit",
+    "params": {
+      "ciphertext_b64url": "a-gLk1XnfYqH97GrIE086Otw0mJtO8MU0ahdKGb7O1BtNB5mbIGbrYQrOUuVB1AnPSVruf74PYDRCEq1IY7YmMQLqmn3rV-PQxCJakk",
+      "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+      "enc_b64url": "0QDIJLV2cLoyndKAMnDHFjT5AKF5gkhcyBTAtfxuuyM",
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "header:X-Api-Key",
+      "member_id": "fed-computer:00000000000000000000000000000011",
+      "name": "service-sample"
+    }
+  }
+}

@@ -324,6 +324,9 @@ fn allowed_op(op: &AdminOpBody) -> bool {
 pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
     use StoreOpError as E;
 
+    if let E::SecretKeyUnusable(reason) = error {
+        return credentials_core::agent_secret::SecretError::UnusableKey(*reason).body();
+    }
     if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {
         return refusal(code, class);
     }
@@ -424,6 +427,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SecretMultiHostDisabled
         | E::SecretBasicAuthDisabled
         | E::SecretLocalProgramsDisabled
+        | E::SecretKeyUnusable(_)
         | E::SecretNameExists
         | E::RowChanged
         | E::ManageHomeElsewhere { .. } => ("store_error", "transient"),

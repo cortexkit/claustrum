@@ -376,7 +376,7 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
                 targets: None,
                 material_b64url: URL_SAFE_NO_PAD.encode(
                     agent_secret::deposit_plaintext(&agent_secret::SecretMaterial::ApiKey(
-                        crate::secret::Secret::new(b"fixture-key".to_vec()),
+                        crate::secret::Secret::new(b"fixture-service-key".to_vec()),
                     ))
                     .expose(),
                 ),

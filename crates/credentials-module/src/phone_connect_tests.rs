@@ -1482,7 +1482,7 @@ async fn phone_key_deposit_samples_cover_preflight_envelope_fields_and_replay() 
     )
     .unwrap();
     let plaintext = agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(
-        credentials_core::secret::Secret::new(STATIC_KEY.as_bytes().to_vec()),
+        credentials_core::secret::Secret::new(b"synthetic-deposit-key".to_vec()),
     ));
     let (enc, ct) = kem::seal_auth(
         &keys.0,

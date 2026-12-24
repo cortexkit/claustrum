@@ -1183,7 +1183,7 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
     let deposit_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     let aad = agent_secret::deposit_aad(deposit_id, member, "token", &scope).unwrap();
     let material = SecretMaterial::ApiKey(credentials_core::secret::Secret::new(
-        b"secret-canary".to_vec(),
+        b"secret-canary-fixture".to_vec(),
     ));
     let (enc, ciphertext) = credentials_core::kem::seal_auth(
         &sender,

@@ -92,7 +92,7 @@ fn deposit(
     }
 }
 fn key() -> SecretMaterial {
-    SecretMaterial::ApiKey(Secret::new(b"secret-canary".to_vec()))
+    SecretMaterial::ApiKey(Secret::new(b"secret-canary-fixture".to_vec()))
 }
 fn snapshot(store: &EncryptedStore) -> (Vec<i64>, String) {
     store
@@ -186,6 +186,73 @@ fn phone_registration_is_create_only_per_pairing_and_conflict_is_phone_diagnosti
         .unwrap()["status"],
         "stored"
     );
+}
+
+#[test]
+fn phone_deposit_checks_home_switch_member_and_proof_before_unusable_material() {
+    use crate::agent_secret::{SecretRule, UnusableKeyReason};
+    let (_root, store, sender) = setup("phone-unusable-order");
+    let home = "fed-computer:33333333333333333333333333333333";
+    let scope = SecretScope::ApiKeyRules {
+        rules: vec![SecretRule {
+            host: "x.test".into(),
+            path_prefix: None,
+        }],
+        location: "authorization_bearer".into(),
+    };
+    let short = SecretMaterial::ApiKey(b"abcdefghijklmno".to_vec().into());
+    let new = deposit(&store, &sender, "service-key", ID, scope, short);
+    store
+        .set_secret_multi_host_audited(false, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+    store
+        .set_secret_home_audited(Some(home), AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    let send = |d| run(&store, Some("pair-A"), &PhoneOperation::Deposit(d));
+    assert_eq!(
+        send(new.clone()).unwrap()["error"]["code"],
+        "secret_home_elsewhere"
+    );
+    store
+        .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    assert_eq!(send(new.clone()), Err(SecretError::SecretMultiHostDisabled));
+    store
+        .set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+    let mut wrong_member = new.clone();
+    wrong_member.member_id = home.into();
+    assert_eq!(send(wrong_member), Err(SecretError::NotFound));
+    let mut invalid_proof = new.clone();
+    invalid_proof.ciphertext[0] ^= 1;
+    assert_eq!(send(invalid_proof), Err(SecretError::NotFound));
+    let before = snapshot(&store);
+    let refusal = store
+        .secret_phone_operation(
+            FP,
+            Some("pair-A"),
+            1001,
+            &PhoneOperation::Deposit(new),
+            || true,
+            || 1001,
+        )
+        .unwrap_err();
+    assert_eq!(
+        refusal,
+        SecretError::UnusableKey(UnusableKeyReason::TooShort)
+    );
+    assert_eq!(format!("{refusal:?}"), "UnusableKey(TooShort)");
+    assert_eq!(snapshot(&store), before);
+    let seen: i64 = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT observed_at_ms FROM secret_phone_observations",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(seen, 1000);
 }
 
 #[test]
@@ -283,7 +350,7 @@ fn phone_deposit_rebuilds_aad_and_checks_current_member_before_replay() {
             )
         })
         .unwrap();
-    assert!(!bytes.windows(13).any(|w| w == b"secret-canary"));
+    assert!(!bytes.windows(21).any(|w| w == b"secret-canary-fixture"));
     assert_eq!(
         agent_secret::open(
             &store.key,
@@ -1645,7 +1712,8 @@ fn basic_auth_setting_off_refuses_deposit_and_put_without_rows_or_audit() {
         path_prefix: None,
         location: "authorization_basic:git".into(),
     };
-    let d = deposit(&store, &sender, "basic", ID, basic, key());
+    let password = SecretMaterial::ApiKey(b"p".to_vec().into());
+    let d = deposit(&store, &sender, "basic", ID, basic, password.clone());
     let put = agent_secret::SecretPut {
         name: "operator".into(),
         kind: "agent_api_key".into(),
@@ -1659,7 +1727,7 @@ fn basic_auth_setting_off_refuses_deposit_and_put_without_rows_or_audit() {
         r#use: None,
         targets: None,
         material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(agent_secret::deposit_plaintext(&key()).expose()),
+            .encode(agent_secret::deposit_plaintext(&password).expose()),
     };
     for value in [None, Some("false"), Some("damaged")] {
         store.store.with_conn(|conn| {

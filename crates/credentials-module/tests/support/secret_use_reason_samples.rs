@@ -79,7 +79,7 @@ fn save_both_secrets(store: &EncryptedStore) {
         ..put(
             "key",
             "agent_api_key",
-            SecretMaterial::ApiKey(Secret::new(b"sample-key".to_vec())),
+            SecretMaterial::ApiKey(Secret::new(b"sample-service-key".to_vec())),
         )
     };
     let login = SecretPut {

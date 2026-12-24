@@ -1,7 +1,9 @@
 use super::{
-    LocalProgram, LocalProgramTarget, LocalProgramUse, SecretMaterial, SecretRule, SecretScope,
-    ValidationError,
+    LocalProgram, LocalProgramTarget, LocalProgramUse, SecretError, SecretMaterial, SecretRule,
+    SecretScope, UnusableKeyReason, ValidationError,
 };
+use secret_rules::location::parse_vault_location;
+use secret_rules::material::{check_admissible, MaterialRefusal};
 use secret_rules::scope as rules;
 use serde_json::{json, Value};
 use ValidationError::{InvalidParams, LimitExceeded};
@@ -730,4 +732,32 @@ pub fn validate_material_for_scope(
         );
     }
     validate_material(material)
+}
+
+/// Check usability only at insertion entrances, after shape and feature checks.
+/// Stored and synced rows must remain readable even if their keys cannot be used.
+pub fn validate_new_key(
+    name: &str,
+    scope: &SecretScope,
+    material: &SecretMaterial,
+) -> Result<(), SecretError> {
+    let (
+        SecretScope::ApiKey { location, .. } | SecretScope::ApiKeyRules { location, .. },
+        SecretMaterial::ApiKey(key),
+    ) = (scope, material)
+    else {
+        return Ok(());
+    };
+    if scope.is_basic_auth() {
+        return Ok(());
+    }
+    let location = parse_vault_location(location).ok_or(SecretError::InvalidParams)?;
+    check_admissible(key.expose(), name, &location).map_err(|error| {
+        SecretError::UnusableKey(match error {
+            MaterialRefusal::Empty => return SecretError::InvalidParams,
+            MaterialRefusal::TooShort => UnusableKeyReason::TooShort,
+            MaterialRefusal::SubstringOfPlaceholder => UnusableKeyReason::PlaceholderText,
+            MaterialRefusal::NonVisibleHeaderByte => UnusableKeyReason::UnsendableCharacter,
+        })
+    })
 }

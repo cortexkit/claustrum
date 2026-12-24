@@ -444,6 +444,9 @@ impl EncryptedStore {
             if scope.is_basic_auth() && !super::phone::basic_auth_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretBasicAuthDisabled));
             }
+            if let Err(error) = agent_secret::validate_new_key(&put.name, &scope, &material) {
+                return Ok(Err(secret_store_error(error)));
+            }
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name=?1)",
                 [&put.name],
@@ -592,10 +595,10 @@ fn secret_validation_error(error: agent_secret::ValidationError) -> StoreOpError
 /// `name_exists` rather than a sentence it has to string-match.
 fn secret_store_error(error: SecretError) -> StoreOpError {
     match error {
+        SecretError::InvalidParams => StoreOpError::InvalidCredentialId,
+        SecretError::UnusableKey(reason) => StoreOpError::SecretKeyUnusable(reason),
         SecretError::NameExists => StoreOpError::SecretNameExists,
         SecretError::NotFound => StoreOpError::NotFound,
-        // Validation ran before the transaction, so reaching here means the request and
-        // its transaction disagree; report a storage error rather than inventing a code.
         _ => StoreOpError::Store("secret write refused".into()),
     }
 }

@@ -1247,7 +1247,9 @@ fn a_pending_fleet_card_keeps_its_statement_until_expiry() {
             &json!({"host":"api.example.test"}),
             Some("authorization_bearer"),
         ),
-        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+            b"fixture-service-key".to_vec(),
+        )),
     );
     let scope = asking();
     let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
@@ -1320,7 +1322,9 @@ fn recorded_v4_flat_filings_are_the_statements_the_vault_files() {
     for (sample, (kind, fields, location), target, duration) in cases {
         let (_root, store) = setup(sample, SSH_MACHINE);
         let material = if kind == api_key {
-            agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec()))
+            agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+                b"fixture-service-key".to_vec(),
+            ))
         } else {
             agent_secret::SecretMaterial::SiteLogin {
                 username: crate::secret::Secret::new("alice".into()),
@@ -1359,7 +1363,9 @@ fn recorded_vault_worker_filing_is_the_card_the_vault_files() {
             &json!({"host":"api.example.test"}),
             Some("authorization_bearer"),
         ),
-        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+            b"fixture-service-key".to_vec(),
+        )),
     );
     let worker = AskingScope {
         kind: "worker".into(),
@@ -1438,7 +1444,7 @@ impl LocalDesktop {
                         Some("header:X-Api-Key"),
                     ),
                     agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
-                        b"k".to_vec(),
+                        b"fixture-service-key".to_vec(),
                     )),
                 )
             }
@@ -2101,7 +2107,9 @@ fn agent_vault(tag: &str) -> (TestTempDir, EncryptedStore) {
             &json!({"host":"api.example.test"}),
             Some("authorization_bearer"),
         ),
-        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(b"k".to_vec())),
+        agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+            b"fixture-service-key".to_vec(),
+        )),
     );
     (root, store)
 }

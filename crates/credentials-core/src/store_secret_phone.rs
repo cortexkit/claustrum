@@ -768,6 +768,8 @@ impl EncryptedStore {
             };
             let result = apply()?;
             Ok(match result {
+                // Refusing a new key leaves even the pairing observation unchanged.
+                Err(error @ SecretError::UnusableKey(_)) => Err(error),
                 Err(error @ (SecretError::NotFound | SecretError::SyncConflictUnresolved | SecretError::StatementOutdated))
                     if matches!(op, PhoneOperation::DeleteCommit { .. }) => Err(error),
                 result => Ok(result),
@@ -897,6 +899,9 @@ impl EncryptedStore {
             Ok(m) => m,
             Err(e) => return Ok(Err(e.into())),
         };
+        if let Err(error) = agent_secret::validate_new_key(&d.name, &d.scope, &material) {
+            return Ok(Err(error));
+        }
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name=?1)",
             [&d.name],
@@ -1310,8 +1315,9 @@ mod sync_tests {
         let deposit_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
         let name = "phone-sync";
         let aad = agent_secret::deposit_aad(deposit_id, member, name, &scope).unwrap();
-        let material =
-            agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(b"fixture".to_vec()));
+        let material = agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+            b"fixture-service-key".to_vec(),
+        ));
         let plaintext = agent_secret::deposit_plaintext(&material);
         let sender = crate::kem::generate_key().unwrap();
         let (sender_pub, _) = crate::kem::public_half(&sender).unwrap();

@@ -267,7 +267,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
             \x20               [--set-aside]\n\n\
-            \x20 --from-backup         recover a vault from Engram\n\
+            \x20 --from-backup         recover a vault from Backup and Restore\n\
             \x20 --account-file <file> read the private account token for --from-backup\n\
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
@@ -276,7 +276,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             NOTES\n\
             Stop the vault module before running either form. Without --from-backup,\n\
             point --data-dir at the restored vault.\n\n\
-            --from-backup requires Engram with private restore support. It puts the\n\
+            --from-backup needs Backup and Restore with private restore support. It puts the\n\
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\
             unless you give --set-aside: then it moves with its key to a folder named\n\

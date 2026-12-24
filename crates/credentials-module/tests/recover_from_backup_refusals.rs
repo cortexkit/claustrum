@@ -937,7 +937,7 @@ fn stopped_engram_refuses_before_input() {
         &output,
         33,
         Some("backup_engram_unavailable"),
-        "the Engram module isn't running",
+        "Backup and Restore isn't running",
     );
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();
@@ -1088,7 +1088,7 @@ fn dropped_recover_reply_means_unknown_outcome_and_the_same_command_can_retry() 
         &output,
         36,
         Some("backup_outcome_unknown"),
-        "Engram may have completed the request; rerun the same command",
+        "Backup and Restore may have completed the request; rerun the same command",
     );
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();
@@ -1110,7 +1110,7 @@ fn dropped_real_restore_reply_keeps_the_target_and_the_same_command_can_retry() 
         &output,
         36,
         Some("backup_outcome_unknown"),
-        "Engram may have completed the request; rerun the same command",
+        "Backup and Restore may have completed the request; rerun the same command",
     );
     let target = kept_target(&fixture, stderr, target);
     assert!(target.join("claustrum_store/db").is_file());
@@ -1170,7 +1170,7 @@ fn invalid_plan(fixture: &Fixture, preview: Value) {
         &output,
         39,
         Some("backup_restore_failed"),
-        "Engram returned an unsafe dry-run restore plan",
+        "Backup and Restore returned an unsafe dry-run restore plan",
     );
     let target = kept_target(fixture, stderr, target);
     assert!(fs::read_dir(target).unwrap().next().is_none());
@@ -1223,12 +1223,39 @@ fn older_engram_without_private_restore_support_uses_the_restore_failure_exit() 
             &output,
             39,
             Some("backup_restore_failed"),
-            "Engram refused the request: unsupported",
+            "Backup and Restore refused the request: unsupported",
         );
         let target = kept_target(&fixture, stderr, target);
         assert!(fs::read_dir(target).unwrap().next().is_none());
         fixture.assert_unpublished();
     }
+}
+
+#[test]
+fn a_backup_with_a_damaged_vault_is_refused_in_plain_words_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let mut script = selection(Selection::One);
+    script.push(Step::from_sample(
+        Request::Preview,
+        restore_sample("dry-run", "master-key.fixture.wrapped"),
+    ));
+    script.push(Step {
+        request: Request::Real,
+        reply: Some((
+            FrameType::Error,
+            json!({"code": "restored_database_damaged"}),
+        )),
+        before_reply: BeforeReply::None,
+    });
+    let (output, target) = run_script(&fixture, script, None, true);
+    let stderr = refusal(
+        &output,
+        39,
+        Some("backup_restore_failed"),
+        "the vault in this computer's newest backup is damaged. Nothing was changed",
+    );
+    kept_target(&fixture, stderr, target);
+    fixture.assert_unpublished();
 }
 
 #[test]
@@ -1249,7 +1276,7 @@ fn captured_stdout_stderr_and_logs_do_not_contain_recovery_secrets() {
         &output,
         39,
         Some("backup_restore_failed"),
-        "Engram refused the recovery request",
+        "Backup and Restore refused the recovery request",
     );
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();

@@ -278,10 +278,10 @@ pub(crate) mod flow {
             // The drain holds no route yet, but it is coming back: retry
             // instead of reporting Engram as down.
             route_client::ModulePresence::Restarting => Err(engram_unavailable(
-                "the Engram module is restarting; try again in a few seconds",
+                "Backup and Restore is restarting; try again in a few seconds",
             )),
             route_client::ModulePresence::Absent => {
-                Err(engram_unavailable("the Engram module isn't running"))
+                Err(engram_unavailable("Backup and Restore isn't running"))
             }
         }
     }
@@ -321,13 +321,13 @@ pub(crate) mod flow {
                 if code.contains(account.jwt.expose()) || code.contains(encoded.expose()) =>
             {
                 RecoveryRefusal::BackupRestoreFailed
-                    .with_detail("Engram refused the recovery request")
+                    .with_detail("Backup and Restore refused the recovery request")
             }
             other => recovery_call_failure(other),
         })?;
         if reply["result"]["complete"].as_bool() != Some(true) {
             return Err(RecoveryRefusal::BackupRestoreFailed
-                .with_detail("Engram did not confirm recovery is complete"));
+                .with_detail("Backup and Restore did not confirm recovery is complete"));
         }
         Ok(())
     }
@@ -335,10 +335,12 @@ pub(crate) mod flow {
     fn recovery_call_failure(error: ManagementCallError) -> CliError {
         match error {
             ManagementCallError::Unavailable => {
-                engram_unavailable("could not send the request to Engram")
+                engram_unavailable("could not send the request to Backup and Restore")
             }
             ManagementCallError::Indeterminate => RecoveryRefusal::BackupOutcomeUnknown
-                .with_detail("Engram may have completed the request; rerun the same command"),
+                .with_detail(
+                    "Backup and Restore may have completed the request; rerun the same command",
+                ),
             ManagementCallError::Refused { code, reason } => match code.as_str() {
                 "recovery_key_wrong" | "recovery_input_mismatch" => {
                     RecoveryRefusal::RecoveryInputInvalid.into()
@@ -393,10 +395,12 @@ pub(crate) mod flow {
 
     fn backup_refused(code: &str) -> CliError {
         // Fallback error messages are not protocol codes and may contain operator input.
-        let detail = if is_protocol_code(code) {
-            format!("Engram refused the request: {code}")
+        let detail = if code == "restored_database_damaged" {
+            "the vault in this computer's newest backup is damaged. Nothing was changed".into()
+        } else if is_protocol_code(code) {
+            format!("Backup and Restore refused the request: {code}")
         } else {
-            "Engram refused the request".into()
+            "Backup and Restore refused the request".into()
         };
         RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
     }
@@ -424,11 +428,12 @@ pub(crate) mod flow {
             .map_err(|error| match error {
                 ManagementCallError::Refused { code, .. } => backup_refused(&code),
                 ManagementCallError::Unavailable | ManagementCallError::Indeterminate => {
-                    engram_unavailable("could not read a backup reply from Engram")
+                    engram_unavailable("could not read a backup reply from Backup and Restore")
                 }
             })?;
-        let decoded: BackupReply<T> = serde_json::from_value(reply)
-            .map_err(|_| engram_unavailable("Engram returned a malformed backup reply"))?;
+        let decoded: BackupReply<T> = serde_json::from_value(reply).map_err(|_| {
+            engram_unavailable("Backup and Restore returned a malformed backup reply")
+        })?;
         Ok(decoded.result)
     }
 
@@ -495,7 +500,9 @@ pub(crate) mod flow {
         let mut candidates = Vec::new();
         for computer in computers.items {
             if !is_computer_id(&computer.computer) {
-                return Err(engram_unavailable("Engram returned an invalid computer id"));
+                return Err(engram_unavailable(
+                    "Backup and Restore returned an invalid computer id",
+                ));
             }
             if computer.this_computer
                 || computer.restore_points == 0
@@ -572,7 +579,7 @@ pub(crate) mod flow {
             let page: PointPage = read_backup(route, "backup.list", params).await?;
             if page.items.len() > BACKUP_LIST_PAGE_LIMIT {
                 return Err(engram_unavailable(
-                    "Engram returned more restore points than requested",
+                    "Backup and Restore returned more restore points than requested",
                 ));
             }
             points.extend(
@@ -691,7 +698,7 @@ pub(crate) mod flow {
             })
         {
             return Err(restore_failed(
-                "Engram returned an unsafe dry-run restore plan",
+                "Backup and Restore returned an unsafe dry-run restore plan",
             ));
         }
 
@@ -709,9 +716,9 @@ pub(crate) mod flow {
         for warning in reply.result.warnings {
             if warning.code != "restore_from_another_machine" {
                 if is_protocol_code(&warning.code) {
-                    eprintln!("Engram restore warning: {}", warning.code);
+                    eprintln!("Backup and Restore restore warning: {}", warning.code);
                 } else {
-                    eprintln!("Engram restore warning (no valid code)");
+                    eprintln!("Backup and Restore restore warning (no valid code)");
                 }
             }
         }
@@ -1238,7 +1245,7 @@ pub(crate) mod flow {
                         2
                     ],
                     33,
-                    "Engram module isn't running",
+                    "Backup and Restore isn't running",
                 ),
                 (
                     vec![(

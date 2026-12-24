@@ -1378,7 +1378,11 @@ async fn wait_for_catalog(stream: &mut TcpStream) {
         let value: Value = serde_json::from_slice(&frame.body).unwrap();
         let present = value["modules"]
             .as_array()
-            .map(|ms| ms.iter().any(|m| m["module_id"] == MODULE_ID))
+            .map(|ms| {
+                ms.iter().any(|m| {
+                    m["module_id"] == MODULE_ID && (m["state"].is_null() || m["state"] == "running")
+                })
+            })
             .unwrap_or(false);
         if present {
             return;

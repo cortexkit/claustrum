@@ -3117,13 +3117,13 @@ stopped-vault fallback.
 | 29 | `passkey_secret_required` | A passkey file was supplied without `--passkey-secret-stdin`. Use the Alfonso desktop app to open the file. |
 | 30 | `passkey_secret_unexpected` | `--passkey-secret-stdin` was supplied with a password-protected export. Omit the flag and use the hidden password prompt. |
 | 32 | `backup_vault_exists` | A vault that holds something is in the destination. The message names two ways on, each with its command; see [Restore the vault](#restore-the-vault). A folder without a vault must be moved aside by hand. A destination without a parent or file name is also refused. |
-| 33 | `backup_engram_unavailable` | The CortexKit daemon cannot be reached, Engram is not running, or a catalog check or backup query did not yield a usable reply. |
-| 34 | `backup_account_file_invalid` | The account token file is invalid or Engram rejected the token. Use `ck account human-token --output <file>` to mint a fresh 15-minute token. |
+| 33 | `backup_engram_unavailable` | The CortexKit daemon cannot be reached, Backup and Restore is not running, or a catalog check or backup query did not yield a usable reply. |
+| 34 | `backup_account_file_invalid` | The account token file is invalid or Backup and Restore rejected the token. Use `ck account human-token --output <file>` to mint a fresh 15-minute token. |
 | 35 | `backup_declined` | Verify it's you was declined or did not complete. The detail line reads `Not recovered. You declined Verify it's you.` or `Not recovered. Verifying it's you didn't complete.` When this computer can't ask, the line says why and what to do, for example to run `ck setup operator-prompt`. |
-| 36 | `backup_outcome_unknown` | Engram did not return a usable reply after a rekey or real restore request was sent. It is safe to rerun the same command. |
+| 36 | `backup_outcome_unknown` | Backup and Restore did not return a usable reply after a rekey or real restore request was sent. It is safe to rerun the same command. |
 | 37 | `backup_computer_ambiguous` | More than one computer has a recoverable vault. Choose one of the listed computer IDs with `--computer`. |
 | 38 | `backup_vault_not_found` | No eligible computer has a restorable backup containing both the vault store and recovery entries. |
-| 39 | `backup_restore_failed` | Engram refused the request, or the backup preview, restore, assembly or publication failed. Check stderr for details. |
+| 39 | `backup_restore_failed` | Backup and Restore refused the request, found the vault in the newest backup damaged, or the backup preview, restore, assembly or publication failed. Check stderr for details. |
 | 42 | `recovery_busy` | Another password operation is using the vault's password derivation slot. Try again later. |
 | 43 | `request_unknown` | The vault no longer has the create request. If confirm was sent, check its outcome before discarding a copy. |
 | 44 | `file_limit_reached` | This create request has already made eight files. |

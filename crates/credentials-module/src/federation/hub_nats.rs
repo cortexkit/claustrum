@@ -14,6 +14,7 @@ use cortexkit_bus_client::{
     BucketItem, BucketWatch, BusClientOptions, ConnectionState, Error, HubClient,
     HubUnavailableReason,
 };
+use cortexkit_bus_trait::BusError;
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -221,15 +222,19 @@ impl NatsHub {
 
 fn map_client_error(error: Error) -> HubError {
     match error {
-        Error::Nats(message) => map_nats_error_message(&message),
+        Error::Bus(BusError::Denied { subject, .. }) if subject == SYNC_BUCKET_INFO_SUBJECT => {
+            HubError::PermissionDenied {
+                subject: SYNC_BUCKET_INFO_SUBJECT,
+            }
+        }
         _ => HubError::Unavailable,
     }
 }
 
 fn map_nats_error_message(message: &str) -> HubError {
-    // bus-client 0.5.4 and async-nats 0.50 expose this refusal only as display
-    // text, without a typed permission error or subject field. Match the full
-    // server text for this one subject so every other refusal stays unavailable.
+    // Only for the calls that go to async-nats directly: it reports this refusal as
+    // display text alone. Match the full server text for this one subject so every
+    // other refusal stays unavailable.
     if message.contains(SYNC_BUCKET_PERMISSION_REFUSAL) {
         HubError::PermissionDenied {
             subject: SYNC_BUCKET_INFO_SUBJECT,
@@ -693,11 +698,16 @@ mod tests {
             map_nats_error_message(SYNC_BUCKET_PERMISSION_REFUSAL),
             expected
         );
+        let denied = |subject: &str| {
+            map_client_error(Error::Bus(BusError::Denied {
+                subject: subject.into(),
+                reason: "Permissions Violation".into(),
+            }))
+        };
+        assert_eq!(denied(SYNC_BUCKET_INFO_SUBJECT), expected);
         assert_eq!(
-            map_client_error(Error::Nats(format!(
-                "request failed: {SYNC_BUCKET_PERMISSION_REFUSAL}"
-            ))),
-            expected
+            denied("$JS.hub.API.STREAM.INFO.KV_other"),
+            HubError::Unavailable
         );
         for message in [
             "Permissions Violation for Publish to \"$JS.hub.API.STREAM.INFO.KV_other\"",

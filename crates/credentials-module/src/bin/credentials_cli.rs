@@ -1413,7 +1413,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              Fonso secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-         recover             recover a vault from a local copy or an Engram backup\n\
+         recover             recover a vault from a local copy or a backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
        unlock              open a vault with its password after a restart (Linux)\n\

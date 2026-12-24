@@ -1869,7 +1869,7 @@ mod tests {
 
         let dir = TestTempDir::new("hub-sync-port-secret");
         let mut fixture = Lifecycle::new(&dir).await;
-        fixture.worker.store.set_approvals_show_ports(true);
+        fixture.worker.store.set_port_rules_ready(true);
         let key = credentials_core::agent_secret::SecretMaterial::ApiKey(
             b"example-service-key-0001".to_vec().into(),
         );

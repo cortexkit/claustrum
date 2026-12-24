@@ -6096,7 +6096,8 @@ In fleet mode, an eligible call with no live grant replies exactly
 `{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
 `expires_at_ms`. The vault files the card itself through `consent.request` as
 `reserved:claustrum`; callers never receive or file a fleet statement. Repeating a call
-while its card is open files no second card. For an SSH signature or `sudo`, that means the
+while its card is open files no second card, and neither does a call for a key that the card
+[after a join](#keeping-permissions-after-a-join) asks to keep for the same Fonso. For an SSH signature or `sudo`, that means the
 same use: the same program, target, command and working directory, and for SSH the same key.
 
 When no card can be filed, the call is refused `pending_limit` instead of answering
@@ -7956,6 +7957,9 @@ For the `pending` repositories the vault keeps at most one open card for each `a
 - None: the open card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
+- While a card asks to [keep the permissions from before a join](#keeping-permissions-after-a-join)
+  and this bot is on it, the reply names that card, also for an empty list. `pending` then
+  means that it is asked there or by a later call. The vault files no other card for the bot.
 
 A card the person declines puts its repositories on the bot's declined list. A repository
 leaves that list when a call for this bot comes without it. So taking a repository off the
@@ -10354,7 +10358,9 @@ pending mint (`fleet_epoch_pending`). The held fleet must have a current epoch
 that lists Self and none of that fleet's removed members; otherwise, including
 when Self is unset, it refuses `fleet_members_mismatch`. On success
 `adopted: true` makes the target current. The old fleet remains held only if it
-has epoch or removal rows.
+has epoch or removal rows. In the same transaction the vault writes down the permissions
+that were in effect here, for [one card that asks to keep them](#keeping-permissions-after-a-join).
+If it can't write them down, the call refuses `store_error` and nothing changes.
 
 `drop` deletes all epoch and removal rows for the held fleet, but keeps removal
 receipts, and replies `dropped: true`. It refuses the current fleet with
@@ -10382,6 +10388,59 @@ as pending, opening refuses
 `fleet_epoch_unavailable` (transient). For a held epoch, a bad tag, wrong aad or
 different caller's domain refuses `fleet_epoch_open_failed` (permanent).
 Pending epochs are never used to seal, open or export history.
+
+#### Keeping permissions after a join
+
+A lasting permission is signed for the fleet it was given in, so after `fleet.adopt` none
+of this computer's permissions counts. The vault asks once, by itself, to keep them.
+
+**What is on the list.** Exactly what is in effect on this computer when `fleet.adopt`
+commits: for bots, what `bot_grants.active` shows, with the actions that still count; for
+keys, what a release would find. A kind that the vault doesn't hold in fleet records then
+(bots in `policy` mode or on a vault that doesn't hold the secrets, secret permissions in
+`forwarded` mode) isn't written down. `fleet.name_current` is not a join: permissions move
+to the named fleet and nothing is asked.
+
+**When.** After `fleet.records_caught_up` for the new fleet has ended its pause. Until then
+the vault asks Connected Devices with `callosum.fleet_resync {}` every 60 seconds.
+
+**What gets on the card.** The vault looks at each row of the list again. It leaves off, for
+good, what has ended since: a permission removed on this computer or by its automation, a
+Fonso that Agents and Projects doesn't list as live, an App or key that is gone or has been
+replaced, a repository that the new fleet gave to another Fonso, what the new fleet already
+allows, and what a person has said no to: a repository on the bot's declined list, or a key
+that the same Fonso asked for after the join. A permission that ends within 24 hours of the
+filing is left off too and is asked for at its next use, because Approvals refuses a whole
+card as soon as one permission on it has ended.
+
+**The card.** An ordinary grant card with `decision:"keep_existing"`: `grant.records` for
+two or more records, or one record alone. Every record names the new fleet and only this
+computer, also if the old one listed several, and keeps the end the permission had. Bots
+come first, together in one record (one more for each different end). Each key has one
+record for each holder. A card has at most 32 records and 64 rows, the limits of Approvals;
+the rest goes on the next card after the first is answered. It is filed only if Approvals
+provides `grant-payload-v2/v1`, `grant-card-alternatives/v1` and `grant-card-batch/v1`.
+Without them the vault tries again every minute, and single cards work as usual.
+
+**One card for each permission.** While the card is open, and after a yes until the signed
+record has arrived, `manifest.propose_bindings` and `manifest.propose_binding` answer
+`pending` with this card's ids for a bot on it, and `secret.use` answers
+`approval_required` for a Fonso and key on it without a card of its own. Between the join
+and the end of the pause, a bot on the list gets `pending` with `card_id: null`. Cards that
+asked singly in the meantime are withdrawn when this card is made. If something on the open
+card ends, the vault withdraws the card and files a new one for the rest.
+
+**The answer.** A yes counts when the signed records arrive. A no puts the repositories on
+the bots' declined lists; a key is asked for at its next use. Without an answer, or if
+Approvals refuses the card, a new card follows an hour later at the earliest. Fourteen days
+after the join the list is deleted.
+
+**Joining again.** If the computer goes back to the former fleet, its permissions count
+again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On a join of a
+third fleet before the answer, the unanswered rows stay on the list, together with what is in
+effect in the second one, and the 14 days begin again.
+
+See the [recorded samples](../crates/credentials-module/tests/fixtures/join-keep-permissions-v1/).
 
 Both batch operations require 1 through 256 items. Each item obeys the single
 operation's closed grammar (without `fleet`) and decoded field caps. The sum of
@@ -10791,7 +10850,9 @@ fields with the wrong type return `invalid_params`.
 
 After its secrets switch, by command or by itself, the vault holds approved secret
 permissions back until it has a `fleet.records_caught_up` newer than the switch. It asks for one with
-`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
+`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one. It
+does the same after a join while it has
+[permissions to ask for](#keeping-permissions-after-a-join).
 
 A container is the JSON object `{record, signer, signature, digests?, payload?}` of
 `cortexkit-fleet-records` 0.2.2, at most 107,350 bytes with all its whitespace. Without
@@ -10931,13 +10992,15 @@ by grant id. All eligible rows for the winning holder can take effect. Rows for
 other holders are `bound_to_other_agent` until the winner has no surviving
 rows. Both rules apply to v1 and v2 rows alike.
 
-Two kinds of card use `decision:"keep_existing"`: the bot migration card and the
-re-approval card of the secrets switch. All other cards that the vault files use
+Three kinds of card use `decision:"keep_existing"`: the bot migration card, the
+re-approval card of the secrets switch and the card
+[after a join](#keeping-permissions-after-a-join). All other cards that the vault files use
 `decision:"use"`. Stage one only passes a `keep_existing` grant for bots when its
 record id matches the active batch in phase `frozen`, and one for secrets or saved
 keys only when this vault prepared that record id in one of its own secrets switch
 runs. The ids of a committed run stay stored, so the rule gives the same answer
-after a restart and after the switch is complete. A foreign issuer still fails `issuer_invalid`
+after a restart and after the switch is complete. For the card after a join, the record id
+and digest must be those of a record that the vault made for its list. A foreign issuer still fails `issuer_invalid`
 first. A verified delivery past its deadline ends `window_ended` without
 reserving the id. For a verified, not-late batch the guard checks the following
 conditions in its writer transaction, in order; the first failure sets the
@@ -12620,8 +12683,8 @@ These rules apply:
   content for the same `dedup_key`, withdraws the open card and files a new card.
 
 The member applies to the migration card, a bot's card for new repositories
-(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode) and the card
-of the secrets switch.
+(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode), the card
+of the secrets switch and the card after a join.
 See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-subject-names-v1/).
 
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |

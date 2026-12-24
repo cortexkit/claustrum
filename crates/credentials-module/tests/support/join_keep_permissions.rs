@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::access_cingulate::join;
+use crate::{access_cingulate::join, tests::federation_fixture_support::wait_until};
 use credentials_core::{
     agent_secret::{
         deposit_plaintext, AskingScope, FlowIdentity, SecretFlowApproval, SecretMaterial,
@@ -95,6 +95,11 @@ impl Joining {
                 {"agentId":TWO.agent, "displayName":"Lin"},
             ]}))
         });
+        // The tests bring the device's key themselves. A key book that can't be read changes
+        // nothing about it.
+        for method in ["callosum.paired_devices_read", "callosum.peer_keys_read"] {
+            rig.answer(method, |_| Reply::RouteRefusal("busy".into()));
+        }
         rig.execute(&format!(
             "UPDATE secret_permission_state SET mode = 'fleet';
              INSERT INTO secret_switch_runs (run_id, role, inventory_baseline, committed_at_ms,
@@ -290,18 +295,17 @@ impl Joining {
             "elicitation_id":id, "kind":"grant", "state":"answered",
             "answered_choice_id":choice, "grant":card["grant"], "settled_at":NOW,
         });
-        self.rig
-            .approvals
-            .lock()
-            .unwrap()
-            .feed
-            .push(record.clone());
+        self.rig.approvals.lock().unwrap().feed.push(record.clone());
         record
     }
 
     async fn signed_records_arrive(&self, card: &Value) {
         for entry in card["grant"]["records"].as_array().unwrap() {
-            let bytes = |field: &str| URL_SAFE_NO_PAD.decode(entry[field].as_str().unwrap()).unwrap();
+            let bytes = |field: &str| {
+                URL_SAFE_NO_PAD
+                    .decode(entry[field].as_str().unwrap())
+                    .unwrap()
+            };
             deliver_approved(
                 &self.rig.store,
                 &bytes("record_b64url"),
@@ -365,8 +369,13 @@ fn holders(card: &Value) -> Vec<String> {
                     let holder = &row["holder"];
                     format!(
                         "{} {}",
-                        holder["agent_id"].as_str().or(holder["flow_id"].as_str()).unwrap(),
-                        row["resource"]["key"].as_str().unwrap_or(row["subject"]["id"].as_str().unwrap()),
+                        holder["agent_id"]
+                            .as_str()
+                            .or(holder["flow_id"].as_str())
+                            .unwrap(),
+                        row["resource"]["key"]
+                            .as_str()
+                            .unwrap_or(row["subject"]["id"].as_str().unwrap()),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -410,7 +419,7 @@ async fn the_card_after_a_join_is_filed_by_itself_and_after_a_restart() {
     j.rig.pass().await;
     j.signed_records_arrive(&filed[0]).await;
     assert_eq!(j.active().await["bindings"], before);
-    assert_eq!(j.use_key(ONE.agent)["status"], "ok");
+    assert_eq!(j.use_key(ONE.agent)["status"], "released");
     let _task = j.start();
     wait_until(|| j.count("SELECT count(*) FROM fleet_join") == 0).await;
     assert_eq!(j.filed().len(), 1, "asked once");
@@ -423,10 +432,17 @@ async fn an_approvals_that_cannot_show_the_card_yet_loses_nothing() {
     let waiting = j.rig.look(ONE, &[ALPHA, BETA]).await;
     assert_eq!(waiting["status"], "pending");
     assert_eq!(waiting["card_id"], Value::Null);
-    assert!(j.filed().is_empty(), "nothing is sent before the records arrive");
+    assert!(
+        j.filed().is_empty(),
+        "nothing is sent before the records arrive"
+    );
     j.records_arrive(JOINED).await;
 
-    for missing in ["grant-payload-v2/v1", "grant-card-alternatives/v1", "grant-card-batch/v1"] {
+    for missing in [
+        "grant-payload-v2/v1",
+        "grant-card-alternatives/v1",
+        "grant-card-batch/v1",
+    ] {
         let provides: Vec<_> = CAPABILITIES
             .iter()
             .copied()
@@ -485,7 +501,10 @@ async fn a_key_on_the_open_card_is_not_asked_for_a_second_time() {
     assert_eq!(j.use_key(ONE.agent)["status"], "approval_required");
     assert_eq!(j.use_key(TWO.agent)["status"], "approval_required");
     assert_eq!(j.count(open), 0, "the card already asks for both");
-    assert_eq!(j.use_key("agent_example_new")["status"], "approval_required");
+    assert_eq!(
+        j.use_key("agent_example_new")["status"],
+        "approval_required"
+    );
     assert_eq!(j.count(open), 1, "somebody who isn't on it gets a card");
 }
 
@@ -520,7 +539,7 @@ async fn going_back_withdraws_a_card_whose_filing_reply_was_lost() {
     assert_eq!(filed.len(), 2, "the same request brings the card's id");
     assert_eq!(filed[0]["dedup_key"], filed[1]["dedup_key"]);
     j.records_arrive(GRANT_FLEET).await;
-    assert_eq!(j.use_key(ONE.agent)["status"], "ok");
+    assert_eq!(j.use_key(ONE.agent)["status"], "released");
     assert_eq!(
         j.rig.store.fleet_join_step(NOW).unwrap(),
         JoinStep::Due,
@@ -546,13 +565,16 @@ async fn join_keep_permissions_samples_are_pinned() {
             }
         };
         let propose = params(ONE, &[ALPHA, BETA]);
-        let exchange = |caller: &str, method: &str, params: &Value, result: &Value| {
-            json!({"caller":caller, "method":method, "params":params, "result":result})
-        };
+        let exchange = |caller: &str, method: &str, params: &Value, result: &Value| json!({"caller":caller, "method":method, "params":params, "result":result});
 
         case(
             "before-active",
-            exchange("reserved:plexus", "bot_grants.active", &json!({}), &j.active().await),
+            exchange(
+                "reserved:plexus",
+                "bot_grants.active",
+                &json!({}),
+                &j.active().await,
+            ),
         );
         case(
             "adopt",
@@ -592,7 +614,12 @@ async fn join_keep_permissions_samples_are_pinned() {
         );
         case(
             "active-while-the-card-is-open",
-            exchange("reserved:plexus", "bot_grants.active", &json!({}), &j.active().await),
+            exchange(
+                "reserved:plexus",
+                "bot_grants.active",
+                &json!({}),
+                &j.active().await,
+            ),
         );
         assert_eq!(j.use_key(ONE.agent), json!({"status":"approval_required"}));
 
@@ -605,7 +632,12 @@ async fn join_keep_permissions_samples_are_pinned() {
         j.rig.store.sweep_fleet_join(NOW).unwrap();
         case(
             "after-active",
-            exchange("reserved:plexus", "bot_grants.active", &json!({}), &j.active().await),
+            exchange(
+                "reserved:plexus",
+                "bot_grants.active",
+                &json!({}),
+                &j.active().await,
+            ),
         );
         case(
             "after-propose",
@@ -627,6 +659,14 @@ async fn join_keep_permissions_samples_are_pinned() {
         );
         assert_eq!(j.count("SELECT count(*) FROM fleet_join"), 0);
     }
-    crate::secret_fleet_samples::pin_in(SAMPLES, "samples.json", &Value::Array(cases), &[KEY_VALUE]);
-    assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLES).join("README.md").exists());
+    crate::secret_fleet_samples::pin_in(
+        SAMPLES,
+        "samples.json",
+        &Value::Array(cases),
+        &[KEY_VALUE],
+    );
+    assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(SAMPLES)
+        .join("README.md")
+        .exists());
 }

@@ -562,6 +562,16 @@ impl EncryptedStore {
             .map_err(Into::into)
     }
 
+    /// Whether a new card may be made now.
+    pub fn fleet_join_card_due(&self, now: i64) -> Result<bool, StoreOpError> {
+        if self.grant_revoke_barrier().is_closed() {
+            return Ok(false);
+        }
+        self.with_fleet_record_read(|tx| {
+            Ok(schema_present(tx.tx)? && tx.join_card_due(&tx.current_fleet()?, now)?)
+        })
+    }
+
     /// Whether a card of the join has yet to be sent, or sent again.
     pub fn fleet_join_card_unfiled(&self) -> Result<bool, StoreOpError> {
         self.store

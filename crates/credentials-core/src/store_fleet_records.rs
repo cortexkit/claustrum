@@ -41,11 +41,11 @@ pub(crate) mod secret_switch;
 pub(crate) mod secrets;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
+pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub use join::{
     JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,
     MIN_JOIN_CARD_PAUSE_MS,
 };
-pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,

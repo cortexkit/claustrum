@@ -210,7 +210,7 @@ impl Room {
     }
 }
 
-/// What `cingulate-grant` takes in one row.
+/// The most single actions and groups that the decoder of grant payloads takes in one row.
 const ROW_ACTIONS: usize = 32;
 const ROW_GROUPS: usize = 8;
 
@@ -245,7 +245,9 @@ fn bot_inputs(
                     .iter()
                     .map(|member| (member.id.to_owned(), member.definition_digest.clone())),
             );
-            place(&mut groups, group.grant_group(), ROW_GROUPS, |a, b| a.id == b.id);
+            place(&mut groups, group.grant_group(), ROW_GROUPS, |a, b| {
+                a.id == b.id
+            });
         }
     }
     let mut single = Vec::new();
@@ -581,13 +583,15 @@ impl FleetRecordGuard {
                         scope,
                         methods: key.methods.clone(),
                     }),
-                    None => holder["agent_id"].as_str().map(|agent_id| SwitchPlan::Agent {
-                        name,
-                        agent_id: agent_id.into(),
-                        workers: holder["workers"] == true,
-                        incarnation,
-                        scope,
-                    }),
+                    None => holder["agent_id"]
+                        .as_str()
+                        .map(|agent_id| SwitchPlan::Agent {
+                            name,
+                            agent_id: agent_id.into(),
+                            workers: holder["workers"] == true,
+                            incarnation,
+                            scope,
+                        }),
                 }
             }
             (SecretPin::Credential(pin), Some(flow)) => {
@@ -891,7 +895,16 @@ fn best_of_each(mut asks: Vec<KeyAsk>) -> Vec<KeyAsk> {
             kept.push(ask);
         }
     }
-    kept.sort_by(|a, b| a.key.row.row_key.cmp(&b.key.row.row_key));
+    // The Fonsos, then the automations, each with its keys together.
+    kept.sort_by_cached_key(|ask| {
+        let text = |field: &str| ask.key.row.holder[field].as_str().map(str::to_owned);
+        (
+            text("flow_id"),
+            text("agent_id"),
+            text("install_id"),
+            ask.key.binding_name.clone(),
+        )
+    });
     kept
 }
 

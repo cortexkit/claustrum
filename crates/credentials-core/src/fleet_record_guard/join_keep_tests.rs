@@ -78,7 +78,15 @@ impl Rig {
             keys: vec![public(&self.device, None)],
             calls: &Cell::new(0),
         };
-        deliver(&self.guard, &self.store, container, now, &book, &Reports::default()).await
+        deliver(
+            &self.guard,
+            &self.store,
+            container,
+            now,
+            &book,
+            &Reports::default(),
+        )
+        .await
     }
 
     async fn give(&self, input: GrantInput, fleet: &str, at: u64) -> RecordKey {
@@ -95,7 +103,8 @@ impl Rig {
 
     /// `n` is the record id. The bot of `agent` may write in `repos`.
     async fn give_bot(&self, n: u8, agent: &str, app: &str, repos: &[&str]) -> RecordKey {
-        self.give(bot_input(n, agent, app, repos), FLEET, GIVEN).await
+        self.give(bot_input(n, agent, app, repos), FLEET, GIVEN)
+            .await
     }
 
     async fn give_key(&self, n: u8, agent: &str) -> RecordKey {
@@ -103,10 +112,7 @@ impl Rig {
     }
 
     fn join(&self, fleet: &str, at: i64) -> JoinCounts {
-        let (adopted, kept) = self
-            .store
-            .fleet_adopt_on(fleet, Some(MACHINE), at)
-            .unwrap();
+        let (adopted, kept) = self.store.fleet_adopt_on(fleet, Some(MACHINE), at).unwrap();
         assert!(adopted.adopted);
         kept
     }
@@ -123,7 +129,9 @@ impl Rig {
     }
 
     fn make(&self, at: i64) -> bool {
-        self.guard.make_join_card(&self.store, at, &heads()).unwrap()
+        self.guard
+            .make_join_card(&self.store, at, &heads())
+            .unwrap()
     }
 
     /// The card as it is sent to Approvals, filed there as `id`.
@@ -273,7 +281,12 @@ impl Card {
         };
         let records = entries
             .iter()
-            .map(|entry| (bytes(entry, "record_b64url"), bytes(entry, "payload_b64url")))
+            .map(|entry| {
+                (
+                    bytes(entry, "record_b64url"),
+                    bytes(entry, "payload_b64url"),
+                )
+            })
             .collect();
         Self { key, body, records }
     }
@@ -384,7 +397,11 @@ async fn one_yes_after_a_join_brings_back_exactly_what_counted_before() {
         [BOT_ONE_A, BOT_ONE_B, BOT_TWO, KEY_ONE, KEY_TWO],
         "the bots come first"
     );
-    assert_eq!(card.records.len(), 3, "one record for the bots, one for each key");
+    assert_eq!(
+        card.records.len(),
+        3,
+        "one record for the bots, one for each key"
+    );
     assert_eq!(card.body["dedup_key"], card.key);
     for (grant, payload) in card.payloads() {
         assert_eq!(grant.fleet_id, FLEET_B);
@@ -405,7 +422,10 @@ async fn one_yes_after_a_join_brings_back_exactly_what_counted_before() {
         rig.store.sweep_fleet_join(JOIN + 6).unwrap(),
         [card_event("answered", counts(3, 2))]
     );
-    assert_eq!(rig.store.fleet_join_step(JOIN + 6).unwrap(), JoinStep::Nothing);
+    assert_eq!(
+        rig.store.fleet_join_step(JOIN + 6).unwrap(),
+        JoinStep::Nothing
+    );
     assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
     assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), 0);
     assert!(!rig.make(JOIN + 7), "the person isn't asked twice");
@@ -431,9 +451,15 @@ async fn a_permission_removed_after_the_join_never_gets_on_a_card() {
     assert_eq!(card.rows(), [BOT_ONE_B, BOT_TWO, KEY_TWO]);
 
     // A removal while the card is open takes the card back, and the next one asks for the rest.
-    assert!(!rig.guard.end_outdated_join_card(&rig.store, JOIN + 3).unwrap());
+    assert!(!rig
+        .guard
+        .end_outdated_join_card(&rig.store, JOIN + 3)
+        .unwrap());
     remove(4, "%");
-    assert!(rig.guard.end_outdated_join_card(&rig.store, JOIN + 4).unwrap());
+    assert!(rig
+        .guard
+        .end_outdated_join_card(&rig.store, JOIN + 4)
+        .unwrap());
     let withdrawals = rig.store.fleet_join_withdrawals(JOIN + 4).unwrap();
     assert_eq!(withdrawals.len(), 1);
     assert_eq!(withdrawals[0].card_id.as_deref(), Some("card"));
@@ -565,15 +591,22 @@ async fn nothing_beyond_what_counted_gets_on_the_card() {
     let payloads = card.payloads();
     let ends: Vec<_> = payloads.iter().map(|(_, p)| p.expires_at_ms()).collect();
     assert_eq!(ends[ends.len() - 1], Some(JOIN + 3 * DAY));
-    assert!(ends[..ends.len() - 1].iter().all(Option::is_none), "{ends:?}");
+    assert!(
+        ends[..ends.len() - 1].iter().all(Option::is_none),
+        "{ends:?}"
+    );
     for (grant, _) in &payloads {
         assert_eq!(grant.computers, Computers::Listed(vec![MACHINE.into()]));
     }
     rig.yes(&card, "card", JOIN + 3).await;
     let after = effective_actions(&rig, FLEET_B, JOIN as u64 + 5);
     assert_eq!(after, before, "the same actions in the same repositories");
-    assert!(!after.iter().any(|(repo, action)| repo.ends_with("/a") && action == removed));
-    assert!(after.iter().any(|(repo, action)| repo.ends_with("/b") && action == removed));
+    assert!(!after
+        .iter()
+        .any(|(repo, action)| repo.ends_with("/a") && action == removed));
+    assert!(after
+        .iter()
+        .any(|(repo, action)| repo.ends_with("/b") && action == removed));
     assert!(effective_actions(&rig, FLEET_B, JOIN as u64 + 3 * day)
         .iter()
         .all(|(repo, _)| repo.ends_with("/a")));
@@ -619,7 +652,10 @@ async fn a_permission_that_ends_within_a_day_of_the_filing_is_left_off() {
         rig.give(input, FLEET, GIVEN).await;
         assert_eq!(rig.joined(), counts(1, 0));
         assert_eq!(rig.make(at), on_card, "{left} ms left");
-        assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), i64::from(on_card));
+        assert_eq!(
+            rig.count("SELECT count(*) FROM fleet_join"),
+            i64::from(on_card)
+        );
     }
 }
 
@@ -698,7 +734,10 @@ async fn a_second_join_before_the_answer_keeps_the_question() {
             KEY_TWO
         ]
     );
-    assert!(card.payloads().iter().all(|(grant, _)| grant.fleet_id == FLEET_C));
+    assert!(card
+        .payloads()
+        .iter()
+        .all(|(grant, _)| grant.fleet_id == FLEET_C));
 }
 
 #[tokio::test]
@@ -777,7 +816,13 @@ async fn one_card_at_a_time_asks_for_a_bot() {
         .is_none());
     // A bot with nothing on the list doesn't wait.
     app(&rig.store, "bot-three", "103", Some("agent_example_c"));
-    let free = rig.propose("agent_example_c", 103, "bot-three", &["example-org/z"], JOIN + 1);
+    let free = rig.propose(
+        "agent_example_c",
+        103,
+        "bot-three",
+        &["example-org/z"],
+        JOIN + 1,
+    );
     assert!(rig
         .store
         .claim_bot_grant_filing(&free.card.unwrap().grant_id, || JOIN + 1)
@@ -814,8 +859,14 @@ async fn one_card_at_a_time_asks_for_a_bot() {
         0
     );
     assert!(matches!(
-        rig.propose("agent_example_c", 103, "bot-three", &["example-org/a"], JOIN + 4)
-            .repos[..],
+        rig.propose(
+            "agent_example_c",
+            103,
+            "bot-three",
+            &["example-org/a"],
+            JOIN + 4
+        )
+        .repos[..],
         [BotGrantRepositoryStatus::PendingOtherAgent]
     ));
 
@@ -857,7 +908,10 @@ async fn a_no_is_remembered_for_a_bots_repositories_and_a_key_may_be_asked_for_a
         rig.count("SELECT count(*) FROM secret_prepared_records WHERE active = 1"),
         0
     );
-    assert_eq!(rig.count("SELECT count(*) FROM secret_decline_cooldowns"), 0);
+    assert_eq!(
+        rig.count("SELECT count(*) FROM secret_decline_cooldowns"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -930,7 +984,10 @@ async fn a_card_takes_64_permissions_and_32_records_and_the_next_one_the_rest() 
     let card = rig.card("card", JOIN + 2);
     assert_eq!(card.rows().len(), MAX_SWITCH_CARD_ROWS);
     assert_eq!(card.records.len(), 1);
-    assert!(card.rows().iter().all(|row| row.starts_with(AGENT) && row.contains("github:")));
+    assert!(card
+        .rows()
+        .iter()
+        .all(|row| row.starts_with(AGENT) && row.contains("github:")));
     assert!(!rig.make(JOIN + 3), "one card at a time");
     rig.yes(&card, "card", JOIN + 4).await;
     let second = rig.card("second", JOIN + 6);
@@ -949,11 +1006,17 @@ async fn a_card_takes_64_permissions_and_32_records_and_the_next_one_the_rest() 
         })
         .collect();
     assert_eq!(rig.joined(), counts(0, 33));
-    assert!(rig.guard.make_join_card(&rig.store, JOIN + 2, &heads).unwrap());
+    assert!(rig
+        .guard
+        .make_join_card(&rig.store, JOIN + 2, &heads)
+        .unwrap());
     let card = rig.file("card", JOIN + 2);
     assert_eq!(card.records.len(), MAX_SWITCH_CARD_RECORDS);
     rig.answered(&card, "card", "answered", Some("allow"), JOIN + 3);
-    assert!(rig.guard.make_join_card(&rig.store, JOIN + 4, &heads).unwrap());
+    assert!(rig
+        .guard
+        .make_join_card(&rig.store, JOIN + 4, &heads)
+        .unwrap());
     assert_eq!(rig.file("second", JOIN + 4).records.len(), 1);
 }
 
@@ -1024,7 +1087,11 @@ async fn an_automation_uninstalled_after_the_join_is_not_asked_for() {
     let guard = &rig.guard;
     let call = secret_preparation_tests::flow_call();
     let built = guard
-        .prepare_flow_install_grant(&rig.store, GIVEN as i64, SecretPreparation::FlowSecret(&call))
+        .prepare_flow_install_grant(
+            &rig.store,
+            GIVEN as i64,
+            SecretPreparation::FlowSecret(&call),
+        )
         .unwrap()
         .record;
     let (_, container) = secret_preparation_tests::signed_preparation(&built, &rig.device);
@@ -1033,14 +1100,24 @@ async fn an_automation_uninstalled_after_the_join_is_not_asked_for() {
     assert_eq!(rig.joined(), counts(0, 2));
     let first = {
         assert!(rig.make(JOIN + 2));
-        let attempt = rig.store.claim_fleet_join_card(JOIN + 2, true).unwrap().unwrap();
+        let attempt = rig
+            .store
+            .claim_fleet_join_card(JOIN + 2, true)
+            .unwrap()
+            .unwrap();
         rig.store
-            .record_fleet_join_card(&attempt.card_key, MigrationFilingOutcome::Filed("card"), JOIN + 2)
+            .record_fleet_join_card(
+                &attempt.card_key,
+                MigrationFilingOutcome::Filed("card"),
+                JOIN + 2,
+            )
             .unwrap();
         Card::read(attempt.card_key, attempt.body)
     };
     let flow_row = &first.payloads()[1].1.rows()[0].clone();
-    assert!(matches!(flow_row.holder(), Holder::Flow { install_id, .. } if install_id == "install-one"));
+    assert!(
+        matches!(flow_row.holder(), Holder::Flow { install_id, .. } if install_id == "install-one")
+    );
     assert_eq!(flow_row.methods(), Some(["GET".to_owned()].as_slice()));
 
     // Automations' own request for the same permission gets the record that is already asked for.

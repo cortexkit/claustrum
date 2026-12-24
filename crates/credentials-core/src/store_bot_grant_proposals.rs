@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cingulate_grant::{
-    Action, Decision, GrantInput, GrantPayload, Group, Holder, Resource, ResourceKind, RowInput, Subject,
-    SubjectKind,
+    Action, Decision, GrantInput, GrantPayload, Group, Holder, Resource, ResourceKind, RowInput,
+    Subject, SubjectKind,
 };
 use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};

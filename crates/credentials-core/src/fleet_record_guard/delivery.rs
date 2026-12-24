@@ -180,10 +180,10 @@ impl<'a> Delivery<'a> {
         // before a recovery was covered then.
         let covered = env.join_records.get(&grant.id) == Some(&self.header.key.digest)
             || if is_secret {
-            env.secret_switch_records.contains(&grant.id)
-        } else {
-            env.migration_id == Some(grant.id.as_str())
-        };
+                env.secret_switch_records.contains(&grant.id)
+            } else {
+                env.migration_id == Some(grant.id.as_str())
+            };
         if payload.decision() == Decision::KeepExisting
             && !covered
             && !env.accepted_before(&self.header.key)

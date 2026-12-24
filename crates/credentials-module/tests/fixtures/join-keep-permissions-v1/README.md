@@ -38,7 +38,8 @@ computers: a grant card with `grant.records`, in which every record has
 
 `case` ends with the person's answer in that run, `allow` or `decline`. The steps before the
 answer are the same in both runs and are recorded once. Each step has `caller`, `method`,
-`params` and `result` (the body that the live frame wraps in `{"result": …}`).
+`params` and `result` (the body that the live frame wraps in `{"result": …}`). The two
+`answer` steps have `feed_record` instead: one entry of the feed.
 
 | Case | What it shows |
 | --- | --- |

@@ -163,15 +163,15 @@ pub(crate) async fn tend(
         return false;
     };
     let clock = approval_clock();
-    let step = migration_store_call(store, move |store| {
+    let wanted = migration_store_call(store, move |store| {
         Ok((
-            store.fleet_join_step(clock())?,
             store.fleet_join_card_unfiled()?,
+            store.fleet_join_card_due(clock())?,
         ))
     })
     .await;
-    match step {
-        Ok((JoinStep::Due, false)) => {
+    match wanted {
+        Ok((false, true)) => {
             let Some(heads) = live_heads(outbound, CALL_TIMEOUT).await else {
                 return false;
             };
@@ -188,8 +188,8 @@ pub(crate) async fn tend(
                 Ok(false) | Err(_) => return false,
             }
         }
-        Ok((_, true)) => {}
-        Ok(_) => return finished,
+        Ok((true, _)) => {}
+        Ok((false, false)) => return finished,
         Err(_) => return false,
     }
     finished &= file(&cingulate, store, subject_names_advertised(&catalog)).await;
@@ -238,10 +238,8 @@ async fn record(store: &Arc<EncryptedStore>, card_key: String, reply: GrantFilin
 /// same request brings its id.
 async fn withdraw(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>) -> bool {
     let clock = approval_clock();
-    let Ok(cards) = migration_store_call(store, move |store| {
-        store.fleet_join_withdrawals(clock())
-    })
-    .await
+    let Ok(cards) =
+        migration_store_call(store, move |store| store.fleet_join_withdrawals(clock())).await
     else {
         return false;
     };

@@ -452,30 +452,5 @@ async fn grants_proposal_checks_merged_coverage_and_conflicts_while_paused() {
     }
 }
 
-#[tokio::test]
-async fn grants_proposal_cutover_refuses_new_once_requests_without_writes() {
-    let (_dir, store) = taxonomy_tests::rig("grant-proposal-no-once", 83);
-    let (policy, _) = switched(&store).await;
-    let binding = &policy.bindings[0];
-    let before = every_table_row(&store.store);
-    let error = store.request_broker_action(
-        Some("plexus"),
-        json!({
-            "identity": binding.identity, "service": "github", "action": "github.issue.get",
-            "kind": "github.issue.get", "method": "GET", "host": policy.rule_sets["github"].hosts.first().unwrap(),
-            "resource": binding.resources[0], "request_sha256": "1".repeat(64), "fields": [], "stamp": {},
-        }),
-        |_| Ok((binding.agent.clone(), BrokerActionScope {
-            owner: "reserved:prefrontal".into(), kind: "head".into(), scope_ref: "fixture-scope".into(), epoch: 1,
-        })),
-        || NOW as i64,
-    ).err();
-    assert_eq!(
-        error,
-        Some(crate::store::BrokerActionRequestError::GrantsMode)
-    );
-    assert_eq!(every_table_row(&store.store), before);
-}
-
 #[path = "bot_card_tests.rs"]
 mod bot_card_tests;

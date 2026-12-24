@@ -15,7 +15,7 @@
 
 use super::*;
 use crate::federation::ingress::PhoneCaller;
-use crate::secret_phone::{PhoneAnswer, BROKER_ACTION_TEST_CLOCK_MS, DELETE_OP, HOME_OP, LIST_OP};
+use crate::secret_phone::{PhoneAnswer, APPROVAL_TEST_CLOCK_MS, DELETE_OP, HOME_OP, LIST_OP};
 use crate::OP_ADMIN_OP;
 use credentials_core::agent_secret::SecretScope;
 use credentials_core::federation::ApproverClass;
@@ -404,7 +404,7 @@ fn mixed_rig() -> Value {
 /// grants, unpaired after the desk's switch and before the laptop's.
 #[tokio::test]
 async fn phone_fleet_mixed_samples_are_pinned() {
-    BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+    APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
     let desk = Vault::new("desk", DESK, None, &[LAPTOP, STUDIO]).await;
     let laptop = Vault::new("laptop", LAPTOP, Some(&member(DESK)), &[DESK, STUDIO]).await;
     seed::agent_secret(desk.store(), SECRET, INCARNATION, &scope());
@@ -647,7 +647,7 @@ fn synced_rig() -> Value {
 /// synced name.
 #[tokio::test]
 async fn phone_synced_change_samples_are_pinned() {
-    BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+    APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
     let mut cases = Map::new();
 
     // One synced version, reviewed and deleted.
@@ -805,7 +805,7 @@ async fn phone_synced_change_samples_are_pinned() {
 /// rewritten to name the studio's version as well.
 #[tokio::test]
 async fn phone_delete_answer_still_refuses_a_conflict_the_statement_did_not_see() {
-    BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+    APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
     let desk = synced_vault().await;
     publish(&desk, LAPTOP, 1, vec![synced_item(LAPTOP_ITEM, LAPTOP, 1)]);
     let mut request = delete_request(&desk).await;

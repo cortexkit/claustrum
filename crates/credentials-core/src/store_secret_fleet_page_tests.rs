@@ -323,16 +323,6 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
         ),
         Ok(elsewhere())
     );
-    assert_eq!(
-        phone(
-            &store,
-            &PhoneOperation::BrokerActionApprove {
-                envelope: vec![],
-                signature: vec![],
-            }
-        ),
-        Err(SecretError::ApprovalInvalid)
-    );
 
     // Back in forwarded mode the same computer refuses every page op again.
     set_mode(&store, "forwarded");

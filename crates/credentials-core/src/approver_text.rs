@@ -23,10 +23,6 @@ use crate::{
         SecretScope, SecretSender, SecretUse, UseTarget, MAX_SECRET_JSON_INTEGER,
         SECRET_ISSUE_SKEW_LIMIT_MS,
     },
-    broker_action::{
-        check_statement, valid_ulid, BrokerActionEnvelope, FieldValue,
-        BROKER_ACTION_ENVELOPE_VERSION,
-    },
     federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
     gh_manifest::{
         ManifestBindingEnvelope, ManifestBindingStatement, MANIFEST_BINDING_STATEMENT_V1,
@@ -42,6 +38,7 @@ use crate::{
         },
         valid_sync_items, EncryptedStore, StoreOpError, SyncResolveCandidate,
     },
+    valid_ulid,
 };
 
 /// A text the vault doesn't sign: an unknown kind, a digest or fingerprint that doesn't
@@ -230,7 +227,6 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
         }
         Some("ck-manifest-binding-envelope/v1") => manifest_envelope(known, input, one()?),
         Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
-        Some("ck-broker-action-envelope/v1") => broker_envelope(known, input, one()?),
         Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
         _ => Err(Unreadable),
     };
@@ -1205,56 +1201,6 @@ fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
         parts.extend(place(known, member));
     }
     compose(with_number(parts, read.grants.len(), "permissions"))
-}
-
-fn broker_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
-    let envelope = BrokerActionEnvelope::parse_canonical(
-        input,
-        known.fingerprint,
-        BROKER_ACTION_ENVELOPE_VERSION,
-        valid_ulid,
-    )
-    .map_err(|_| Unreadable)?;
-    not_from_the_future(known, envelope.issued_at_ms)?;
-    let checked =
-        check_statement(&BASE64_URL_SAFE_NO_PAD.encode(statement)).map_err(|_| Unreadable)?;
-    need(checked.sha256() == envelope.statement_sha256)?;
-    let read = checked.statement();
-    need(read.request_id == envelope.request_id)?;
-    let bot = read
-        .identity
-        .strip_prefix("github_app:")
-        .unwrap_or(&read.identity);
-    let mut parts = vec![words("Allow ")];
-    parts.extend(known.fonso(&read.agent_id));
-    parts.extend([
-        words(" to do "),
-        name(&read.action),
-        words(" once in "),
-        name(&read.resource),
-        words(" on "),
-        name(&read.host),
-        words(" as the bot "),
-        name(bot),
-        words("."),
-    ]);
-    if !read.fields.is_empty() {
-        let fields: Vec<_> = read
-            .fields
-            .iter()
-            .map(|field| format!("{}: {}", field.name, field_text(&field.value)))
-            .collect();
-        parts.push(words(" "));
-        parts.push(Detail(fields.join(", ")));
-    }
-    compose(parts)
-}
-
-fn field_text(value: &FieldValue) -> String {
-    match value {
-        FieldValue::String(text) => text.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
 }
 
 fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {

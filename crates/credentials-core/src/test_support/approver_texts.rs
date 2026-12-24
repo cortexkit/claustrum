@@ -14,9 +14,6 @@ use crate::{
         self, AskingScope, CredentialFlowUse, FlowCredentialSelector, FlowIdentity, LocalUse,
         SecretScope, SecretSender, SecretUse, UseTarget,
     },
-    broker_action::{
-        BrokerActionField, BrokerActionScope, BrokerActionShape, BrokerActionStatement, FieldValue,
-    },
     gh_manifest::sha256_hex,
     recovery::passkey_phone,
     store::fleet_records::RecordKey,
@@ -509,46 +506,6 @@ pub fn access(fingerprint: &str, statement: &Value) -> ApproverText {
     )
 }
 
-pub fn broker_statement() -> BrokerActionStatement {
-    BrokerActionStatement {
-        request_id: request_id(1),
-        agent_id: AGENT.into(),
-        scope: BrokerActionScope {
-            owner: "reserved:prefrontal-core".into(),
-            kind: "head".into(),
-            scope_ref: "session-1".into(),
-            epoch: 7,
-        },
-        service: "github".into(),
-        identity: "github_app:example-bot".into(),
-        action: "pull_request.merge".into(),
-        host: "api.github.com".into(),
-        resource: "example-org/demo".into(),
-        policy_version: 3,
-        policy_sha256: "6e".repeat(32),
-        fields: vec![BrokerActionField {
-            name: "number".into(),
-            value: FieldValue::Integer(12),
-        }],
-        shape: BrokerActionShape::OneLeg {
-            kind: "pull_request.merge".into(),
-            method: "PUT".into(),
-            request_sha256: "7f".repeat(32),
-        },
-        context: None,
-        expires_at_ms: EXPIRY as u64,
-    }
-}
-
-pub fn broker(fingerprint: &str, statement: &BrokerActionStatement) -> ApproverText {
-    envelope(
-        fingerprint,
-        "ck-broker-action-envelope/v1",
-        "request_id",
-        statement.encode().unwrap().bytes().to_vec(),
-    )
-}
-
 pub fn passkey(fingerprint: &str, computer: &str, recovery_key_id: &str) -> ApproverText {
     let statement = passkey_phone::Statement::new(
         &"8a".repeat(16),
@@ -693,7 +650,6 @@ pub fn every_kind(fingerprint: &str) -> Vec<(&'static str, ApproverText)> {
             "plugin-more-access",
             access(fingerprint, &added_access_statement()),
         ),
-        ("one-time-action", broker(fingerprint, &broker_statement())),
         ("card-six-records", card(fingerprint, six_grants(), None)),
         ("card-keys-and-connection", keys_and_connection(fingerprint)),
         (

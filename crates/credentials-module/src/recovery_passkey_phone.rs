@@ -28,7 +28,7 @@ use crate::{
     admin_surface::{refused, AdminOutcome, PhoneRecoveryAdmin},
     federation::{self, Lookup, OutboundClient},
     recovery_passkey_route as passkey_file,
-    secret_phone::{answer, broker_action_clock, PhoneAnswer},
+    secret_phone::{answer, approval_clock, PhoneAnswer},
     RouteEpochs,
 };
 
@@ -148,7 +148,7 @@ async fn request_phone_file(
     outbound: Option<&OutboundClient>,
     deadline: OpDeadline,
 ) -> Result<Request, AdminOutcome> {
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let key_id = request_store_read(store, deadline, |store| {
         passkey_file::read_key(store)
             .map(|key| recovery_key_id(&key))
@@ -293,7 +293,7 @@ pub(crate) async fn seal_from_local_desktop(
         Ok(params) => params,
         Err(error) => return answer(Err(error)),
     };
-    let clock = broker_action_clock();
+    let clock = approval_clock();
     let read = Arc::clone(&store);
     let (approval_key, fingerprint) =
         match tokio::task::spawn_blocking(move || read.recovery_passkey_desktop_key()).await {

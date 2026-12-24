@@ -124,6 +124,7 @@ const BOT_GRANT_CARDS_SCHEMA_VERSION: u32 = 83;
 const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 /// The approval key kept for a computer that can't keep one itself.
 const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
+const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2050,10 +2051,6 @@ mod coverage_phase_tests;
 #[path = "store_migration_10_tests.rs"]
 mod migration_10_tests;
 
-#[cfg(test)]
-#[path = "store_broker_action_storage_tests.rs"]
-mod broker_action_storage_tests;
-
 #[path = "store_access_request_id.rs"]
 mod access_request_id;
 
@@ -2202,10 +2199,6 @@ pub use installation_token::{
     InstallationTokenRecord, InstallationTokenRelease, CORTEXKIT_GITHUB_RECORD_ID,
     CORTEXKIT_GITHUB_RELAY_ORIGIN,
 };
-
-#[path = "store_broker_action.rs"]
-mod broker_action;
-pub use broker_action::{BrokerActionRequestError, BrokerActionRequestReply};
 
 #[path = "store_gh_proposals.rs"]
 mod gh_proposals;

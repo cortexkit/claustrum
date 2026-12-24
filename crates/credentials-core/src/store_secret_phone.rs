@@ -188,10 +188,6 @@ pub enum PhoneOperation {
         envelope: Vec<u8>,
         signature: Vec<u8>,
     },
-    BrokerActionApprove {
-        envelope: Vec<u8>,
-        signature: Vec<u8>,
-    },
     AccessApprove {
         envelope: Vec<u8>,
         signature: Vec<u8>,
@@ -625,7 +621,6 @@ impl EncryptedStore {
                 PhoneOperation::Register { .. }
                     | PhoneOperation::Approve { .. }
                     | PhoneOperation::ManifestApprove { .. }
-                    | PhoneOperation::BrokerActionApprove { .. }
                     | PhoneOperation::AccessApprove { .. }
                     | PhoneOperation::DeleteCommit { .. }
                     | PhoneOperation::DeleteRequest { .. }
@@ -650,7 +645,6 @@ impl EncryptedStore {
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
             let served_on_any_vault = served_on_any_vault(tx, op)?;
             let role_refusal = if discovering_remote_home || served_on_any_vault { None } else { role.phone_deposit_refusal() };
-            let broker_action = matches!(op, PhoneOperation::BrokerActionApprove { .. });
             if let (true, None, Some(pairing), PhoneOperation::Register { deposit_pub, approval_pub }) =
                 (admitted, &role_refusal, pairing, op)
             {
@@ -683,8 +677,8 @@ impl EncryptedStore {
                     }
                 }
             }
-            // Neither action nor access approval updates phone observations, even on replay.
-            if !broker_action && !matches!(op, PhoneOperation::AccessApprove { .. } | PhoneOperation::DepositKeys) && role_refusal.is_none() {
+            // Access approval does not update phone observations, even on replay.
+            if !matches!(op, PhoneOperation::AccessApprove { .. } | PhoneOperation::DepositKeys) && role_refusal.is_none() {
                 observation(tx, fingerprint, pairing.map(|pairing| pairing.id.as_str()), observed_at_ms)?;
             }
             if !admitted { return Ok(Err(SecretError::PairingUnavailable)); }
@@ -707,9 +701,6 @@ impl EncryptedStore {
             // refusal body is returned as the reply; the transport passes it through
             // unchanged, exactly as it would `SecretError::body()`.
             if let Some(refusal) = role_refusal {
-                if broker_action {
-                    return Ok(Err(SecretError::ApprovalInvalid));
-                }
                 return Ok(refusal);
             }
             let pairing_id = pairing.id.as_str();
@@ -758,7 +749,6 @@ impl EncryptedStore {
                 PhoneOperation::Approve { digests: Some(_), .. } => Ok(Err(SecretError::ApprovalInvalid)),
                 PhoneOperation::Approve { envelope, signature, digests: None, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
                 PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
-                PhoneOperation::BrokerActionApprove { envelope, signature } => self.broker_action_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
@@ -999,8 +989,8 @@ fn registered_approval_key(
 /// every computer serves its own Secrets page (phone registration, the list, adding a secret
 /// or a key, and the Budgets labels from `connect.describe`) and plugin `access.approve`. A
 /// secret delete runs on every vault and the secret sync carries it to the others, and a
-/// grant removal becomes a signed revoke for the grant's computer. Secret, manifest and
-/// broker-action approvals stay with the role checks. Before the switch every op keeps them.
+/// grant removal becomes a signed revoke for the grant's computer. Secret and manifest
+/// approvals stay with the role checks. Before the switch every op keeps them.
 fn served_on_any_vault(conn: &rusqlite::Connection, op: &PhoneOperation) -> rusqlite::Result<bool> {
     let page_op = matches!(
         op,

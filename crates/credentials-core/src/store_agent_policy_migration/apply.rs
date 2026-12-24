@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_policy::github_vocabulary::CarriedGithubVocabulary;
 use crate::audit::{AgentPolicyAudit, GhManifestAudit};
-use crate::store::{append_audit_tx, broker_action::withdraw_pending_bot_actions};
+use crate::store::append_audit_tx;
 
 pub(in crate::store) fn check_migration_batch(
     tx: &Transaction<'_>,
@@ -138,7 +138,6 @@ pub(in crate::store) fn switch_migration_batch(
             .record("vault", None),
         )?;
     }
-    withdraw_pending_bot_actions(tx, audit_key, now)?;
     append_audit_tx(
         tx,
         audit_key,

@@ -1281,6 +1281,27 @@ mod connectors_contract {
         assert!(called > 100, "only {called} operations were called");
     }
 
+    #[tokio::test]
+    async fn retired_broker_action_operations_are_undeclared_and_unknown() {
+        let (surface, admin, _store) = scoped_rig(242);
+        admin.record_bind_at(99, 1, subc_protocol::Principal::Direct, "");
+        let manifest = manifest("claustrum", None);
+        for method in ["policy.request_action", "policy.approve_action"] {
+            for role in &manifest.provides {
+                if let ProviderRole::ManagementSurface { operations, .. } = role {
+                    assert!(!operations.iter().any(|op| op.name == method), "{method}");
+                }
+            }
+            let (kind, body) = routed_reply(&surface, &admin, 99, method, json!({})).await;
+            assert_eq!(kind, FrameType::Error, "{method}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
+                "unknown_method",
+                "{method}"
+            );
+        }
+    }
+
     #[test]
     fn declared_manifest_classifies_every_operation_and_addressing_form() {
         let manifest = manifest("claustrum", None);
@@ -1306,9 +1327,7 @@ mod connectors_contract {
                     assert!(matches!(op.kind, ManagementOperationKind::Query));
                     Some((GrantOperation::AccountIdentity, "audience cortexkit-account", false))
                 }
-                "credential.policy_token"
-                | "policy.request_action"
-                | "credential.installation_repositories" => {
+                "credential.policy_token" | "credential.installation_repositories" => {
                     Some((GrantOperation::PolicyToken, "exact identity (not handle)", false))
                 }
                 "credential.installation_token" => {
@@ -1316,7 +1335,7 @@ mod connectors_contract {
                 }
                 // An approval is authorized by the approving device's registered key on its
                 // route, not by any grant, so it has no grant selector.
-                "policy.approve_action" | "access.approve" => None,
+                "access.approve" => None,
                 crate::recovery_passkey_route::SEAL
                 | crate::secret_phone::OP_PASSKEY_SEAL_PHONE
                 | crate::recovery_create_route::PREPARE
@@ -1430,7 +1449,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 19);
+        assert_eq!(scoped.len(), 18);
     }
 
     /// Connected Devices once bound its record route as `callosum-fleet`. Every call was

@@ -87,9 +87,9 @@ async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card
     rig.bind_desktop().await;
     let admin = json!({"op":"recovery.passkey_phone_request", "v": ADMIN_OP_SCHEMA_V2});
     let params = rig.signed_admin_params(&admin).await;
-    let old = BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW));
+    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
     let response = rig.request(OP_ADMIN_OP, params).await;
-    BROKER_ACTION_TEST_CLOCK_MS.set(old);
+    APPROVAL_TEST_CLOCK_MS.set(old);
     assert_eq!(response.header.ty, FrameType::Response);
     let response: Value = serde_json::from_slice(&response.body).unwrap();
     let filings: Vec<_> = phone

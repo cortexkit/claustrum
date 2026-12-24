@@ -30,15 +30,12 @@ use crate::agent_secret::{
     MAX_SECRET_JSON_INTEGER, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::audit::{AuditCtx, AuditOp};
-use crate::broker_action::{
-    valid_ulid as broker_valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION,
-};
 use crate::enrollment::{
     is_lower_hex_32, valid_enrollment_name, RequestedGrant, RequestedGrantSelector,
 };
 use crate::federation::{ApproverClass, SELF_MEMBER_SETTING};
 use crate::gh_manifest::{ManifestBindingEnvelope, MANIFEST_BINDING_ENVELOPE_V1_TAG};
-use crate::store::access_approval::parse_desktop_access_envelope;
+use crate::store::access_approval::{parse_desktop_access_envelope, AccessApprovalEnvelope};
 use crate::store::access_request::AccessTarget;
 use crate::store::{
     sha256_hex_of_bytes, taxonomy_tests::rig, EncryptedStore, GrantOperation, SelectorKind,
@@ -713,16 +710,11 @@ fn vault_statement_reader(store: &EncryptedStore, bytes: &[u8]) -> Result<(), St
 
 enum VaultEnvelope {
     Secret(ApprovalEnvelope),
-    Access(BrokerActionEnvelope),
+    Access(AccessApprovalEnvelope),
     Manifest(ManifestBindingEnvelope),
-    Broker(BrokerActionEnvelope),
 }
 
-/// The envelope readers the live answer routes call: `ApprovalEnvelope` for secret
-/// approvals (`secret_approval_tx`), `parse_desktop_access_envelope` (which wraps
-/// `BrokerActionEnvelope::parse_canonical` with the vault-access tag) for access
-/// approvals, `ManifestBindingEnvelope` for manifest approvals, and
-/// `BrokerActionEnvelope` for one-time broker actions.
+/// The envelope readers used by the live secret, access and manifest approval routes.
 fn vault_envelope_reader(
     bytes: &[u8],
     fingerprint: &str,
@@ -742,15 +734,6 @@ fn vault_envelope_reader(
     if tag == MANIFEST_BINDING_ENVELOPE_V1_TAG {
         return ManifestBindingEnvelope::parse_canonical(bytes, fingerprint)
             .map(VaultEnvelope::Manifest);
-    }
-    if tag == BROKER_ACTION_ENVELOPE_VERSION {
-        return BrokerActionEnvelope::parse_canonical(
-            bytes,
-            fingerprint,
-            BROKER_ACTION_ENVELOPE_VERSION,
-            broker_valid_ulid,
-        )
-        .map(VaultEnvelope::Broker);
     }
     Err(agent_secret::SecretError::ApprovalInvalid)
 }
@@ -1109,12 +1092,6 @@ fn envelopes_replay_through_vault_readers_and_bind_statement_items() {
                 panic!(
                     "{name}: unexpected manifest envelope in corpus: {}",
                     envelope.proposal_id
-                );
-            }
-            VaultEnvelope::Broker(envelope) => {
-                panic!(
-                    "{name}: unexpected one-time broker envelope in corpus: {}",
-                    envelope.request_id
                 );
             }
         }

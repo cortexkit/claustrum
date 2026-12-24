@@ -112,14 +112,11 @@ impl From<PolicyTokenError> for Refusal {
             // Only prepare can produce this; its caller sends a transport error.
             InvalidParams => Self::permanent("invalid_params"),
             ActionDigestUnsupported => Self::permanent("action_digest_unsupported"),
-            OnceApprovalUnavailable => Self::permanent("once_approval_unavailable"),
             ActionRequired => Self::permanent("action_required"),
             GrantNotInEffect => Self::permanent("grant_not_in_effect"),
             GrantPaused => Self::transient("grant_paused"),
             VersionNotActive => Self::permanent("policy_version_not_active"),
             ApprovalRequired => Self::permanent("approval_required"),
-            ApprovalInvalid => Self::permanent("approval_invalid"),
-            ApprovalPolicyChanged => Self::permanent("approval_policy_changed"),
             ScopeUnavailable => Self::permanent("policy_token_scope_unavailable"),
             NotInstalled => Self::permanent("not_installed"),
             NeedsReauth => Self::read("needs_reauth", ReadError::NeedsReauth),
@@ -329,7 +326,6 @@ impl PolicyTokens {
             mut record,
             repositories,
             permissions,
-            approval_leg,
         } = plan;
         for retry in [false, true] {
             let key = Arc::new(Key {
@@ -348,7 +344,7 @@ impl PolicyTokens {
                     let module_id = Arc::clone(&module_id);
                     let request = Arc::clone(&request);
                     let cache = Arc::clone(self);
-                    // Reuse the read-only gates without advancing the approval or
+                    // Reuse the read-only gates without recording first use or
                     // following a replacement for a caller whose grant was revoked.
                     let current = tokio::task::spawn_blocking(move || {
                         store.prepare_policy_token(&module_id, Some(&request), || cache.now())
@@ -357,7 +353,6 @@ impl PolicyTokens {
                     match current {
                         Ok(Ok((current, current_mode)))
                             if current.record.key != key.record
-                                && current.approval_leg == approval_leg
                                 && current.repositories == key.repositories
                                 && current.permissions == key.permissions =>
                         {
@@ -394,7 +389,6 @@ impl PolicyTokens {
                         PolicyTokenCandidate {
                             record_key: &key.record,
                             expires_at_ms,
-                            approval_leg,
                             repositories: &key.repositories,
                             permissions: &key.permissions,
                         },

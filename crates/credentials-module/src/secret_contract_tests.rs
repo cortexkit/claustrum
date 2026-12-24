@@ -2135,7 +2135,6 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                             op,
                             "secret.approve"
                                 | "manifest.approve"
-                                | secret_phone::OP_APPROVE_ACTION
                                 | secret_phone::OP_ACCESS_APPROVE
                                 | secret_phone::OP_PASSKEY_SEAL_PHONE
                                 | secret_phone::LIST_OP
@@ -2145,9 +2144,6 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                         )
                     {
                         assert_operator_carrier_required(answer.0, &answer.1, op);
-                    } else if op == crate::secret_phone::OP_APPROVE_ACTION {
-                        // The synthetic phone carries no `peer_build: "production"` stamp.
-                        check_refusal(SecretCell::NotFound, &answer, op);
                     } else if expected[0] == SecretCell::Served {
                         assert_ne!(
                             answer, not_found,

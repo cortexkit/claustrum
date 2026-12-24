@@ -1,6 +1,7 @@
 //! Verify and apply an access approval in the admitting route's write transaction.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::access_card::end_access_request;
@@ -11,11 +12,11 @@ use super::access_request::{
 use super::store_agent_secrets::desktop::{self, ApprovalAuthority, DesktopPreview};
 use super::{append_audit_tx, rusqlite_err, ApplyAuthority, EncryptedStore, StoreOpError};
 use crate::admin_ops::enrollment_approve_result;
-use crate::agent_secret::{SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
+use crate::agent_secret::{verify_approval_signature, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::audit::{AuditOp, AuditRecord};
-use crate::broker_action::BrokerActionEnvelope;
 use crate::enrollment::{is_lower_hex_32, ENROLLMENT_PENDING_TTL_MS};
-use crate::gh_manifest::sha256_hex;
+use crate::federation::is_lower_hex_sha256;
+use crate::gh_manifest::{sha256_hex, MAX_MANIFEST_JSON_INTEGER};
 use crate::AdminOpBody;
 
 const ACCESS_ENVELOPE_VERSION: &[u8] = b"ck-vault-access-envelope/v1";
@@ -25,13 +26,58 @@ type ApprovalResult = rusqlite::Result<Result<Value, SecretError>>;
 pub(super) fn parse_desktop_access_envelope(
     bytes: &[u8],
     fingerprint: &str,
-) -> Result<BrokerActionEnvelope, SecretError> {
-    BrokerActionEnvelope::parse_canonical(
-        bytes,
-        fingerprint,
-        ACCESS_ENVELOPE_VERSION,
-        is_lower_hex_32,
-    )
+) -> Result<AccessApprovalEnvelope, SecretError> {
+    AccessApprovalEnvelope::parse_canonical(bytes, fingerprint)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccessApprovalEnvelope {
+    v: String,
+    pub request_id: String,
+    pub statement_sha256: String,
+    decision: String,
+    device_fingerprint: String,
+    pub issued_at_ms: u64,
+}
+
+impl AccessApprovalEnvelope {
+    /// Leaves the issue time to the caller so an identical resend can be answered later.
+    pub(crate) fn parse_canonical(bytes: &[u8], fingerprint: &str) -> Result<Self, SecretError> {
+        let invalid = SecretError::ApprovalInvalid;
+        let envelope: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        if envelope.v.as_bytes() != ACCESS_ENVELOPE_VERSION
+            || envelope.decision != "allow"
+            || envelope.device_fingerprint != fingerprint
+            || !is_lower_hex_32(&envelope.request_id)
+            || !is_lower_hex_sha256(&envelope.statement_sha256)
+            || envelope.issued_at_ms > MAX_MANIFEST_JSON_INTEGER as u64
+        {
+            return Err(invalid);
+        }
+        // The field names are ASCII, so lexicographic order matches RFC 8785 order.
+        let mut value = serde_json::to_value(&envelope).map_err(|_| invalid)?;
+        value.sort_all_objects();
+        if serde_json::to_vec(&value).map_err(|_| invalid)? != bytes {
+            return Err(invalid);
+        }
+        Ok(envelope)
+    }
+
+    pub(crate) fn within_issue_window(&self, now: i64) -> bool {
+        now.abs_diff(self.issued_at_ms as i64) <= SECRET_ISSUE_SKEW_LIMIT_MS as u64
+    }
+
+    pub(crate) fn verify(
+        bytes: &[u8],
+        signature: &[u8],
+        public_key: &[u8],
+        fingerprint: &str,
+    ) -> Result<Self, SecretError> {
+        let envelope = Self::parse_canonical(bytes, fingerprint)?;
+        verify_approval_signature(bytes, signature, public_key)?;
+        Ok(envelope)
+    }
 }
 
 impl ApprovalAuthority<'_> {
@@ -39,20 +85,13 @@ impl ApprovalAuthority<'_> {
         &self,
         bytes: &[u8],
         fingerprint: &str,
-    ) -> Result<BrokerActionEnvelope, SecretError> {
+    ) -> Result<AccessApprovalEnvelope, SecretError> {
         match self {
             Self::Paired {
                 public_key,
                 signature,
                 ..
-            } => BrokerActionEnvelope::verify(
-                bytes,
-                signature,
-                public_key,
-                fingerprint,
-                ACCESS_ENVELOPE_VERSION,
-                is_lower_hex_32,
-            ),
+            } => AccessApprovalEnvelope::verify(bytes, signature, public_key, fingerprint),
             Self::DesktopConfirmed { .. } => parse_desktop_access_envelope(bytes, fingerprint),
             Self::FleetDevice { .. } | Self::ThisComputer { .. } => {
                 Err(SecretError::ApprovalInvalid)

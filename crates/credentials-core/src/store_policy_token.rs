@@ -14,10 +14,7 @@ use crate::{
         github_vocabulary::{release_kind, DEFAULT_GITHUB_VOCABULARY},
         AgentPolicy, Approval, Binding, Class, Identity, Kind,
     },
-    audit::{AuditOp, AuditRecord},
-    broker_action::{valid_ulid, BrokerActionLeg},
     envelope::EnvelopeError,
-    federation::is_lower_hex_sha256,
     fleet_record_guard::{fleet_inventory_for, withhold_uncovered_fallbacks, FleetInventoryPair},
     oauth::OAuthCredential,
     record::RecordState,
@@ -25,7 +22,6 @@ use crate::{
 
 use super::{
     agent_policy::{agent_policy_fleet_conn, AgentPolicyFleet, AgentPolicySummary},
-    append_audit_tx,
     audit_store::record_scoped_first_use_tx,
     fleet_records::FleetRecordTransaction,
     sha256_hex_of_bytes,
@@ -65,10 +61,6 @@ pub struct PolicyTokenRequest {
     pub action: Option<Value>,
     #[serde(default, deserialize_with = "present_value")]
     pub action_digest: Option<Value>,
-    #[serde(default, deserialize_with = "present_value")]
-    pub approval_request_id: Option<Value>,
-    #[serde(default, deserialize_with = "present_value")]
-    pub request_sha256: Option<Value>,
 }
 
 fn present_value<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
@@ -82,18 +74,7 @@ fn present_policy_version<'de, D: Deserializer<'de>>(
     i64::deserialize(deserializer).map(Some)
 }
 
-struct ApprovalProof<'a> {
-    request_id: &'a str,
-    request_sha256: &'a str,
-}
-
 impl PolicyTokenRequest {
-    fn checked_approval_proof(&self) -> Result<Option<ApprovalProof<'_>>, PolicyTokenError> {
-        let proof = self.approval_proof()?;
-        self.check_action()?;
-        Ok(proof)
-    }
-
     fn check_action(&self) -> Result<(), PolicyTokenError> {
         match (&self.action, &self.action_digest) {
             (None, None) => Ok(()),
@@ -108,21 +89,6 @@ impl PolicyTokenRequest {
             _ => Err(PolicyTokenError::InvalidParams),
         }
     }
-
-    fn approval_proof(&self) -> Result<Option<ApprovalProof<'_>>, PolicyTokenError> {
-        match (&self.approval_request_id, &self.request_sha256) {
-            (None, None) => Ok(None),
-            (Some(Value::String(request_id)), Some(Value::String(request_sha256)))
-                if valid_ulid(request_id) && is_lower_hex_sha256(request_sha256) =>
-            {
-                Ok(Some(ApprovalProof {
-                    request_id,
-                    request_sha256,
-                }))
-            }
-            _ => Err(PolicyTokenError::InvalidParams),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,14 +98,11 @@ pub enum PolicyTokenError {
     StoreError,
     InvalidParams,
     ActionDigestUnsupported,
-    OnceApprovalUnavailable,
     ActionRequired,
     GrantNotInEffect,
     GrantPaused,
     VersionNotActive,
     ApprovalRequired,
-    ApprovalInvalid,
-    ApprovalPolicyChanged,
     ScopeUnavailable,
     NotInstalled,
     NeedsReauth,
@@ -227,14 +190,12 @@ pub struct PolicyTokenPlan {
     pub record: PolicyTokenRecord,
     pub repositories: Vec<String>,
     pub permissions: BTreeMap<String, String>,
-    pub approval_leg: Option<i64>,
 }
 
 /// The exact scope of a cached or newly minted token pending release.
 pub struct PolicyTokenCandidate<'a> {
     pub record_key: &'a PolicyTokenRecordKey,
     pub expires_at_ms: i64,
-    pub approval_leg: Option<i64>,
     pub repositories: &'a [String],
     pub permissions: &'a BTreeMap<String, String>,
 }
@@ -452,8 +413,6 @@ fn policy_token_mode_is_read_inside_both_transactions() {
         policy_version: Some(1),
         action: None,
         action_digest: None,
-        approval_request_id: None,
-        request_sha256: None,
     };
     let candidate = PolicyTokenCandidate {
         record_key: &PolicyTokenRecordKey {
@@ -462,7 +421,6 @@ fn policy_token_mode_is_read_inside_both_transactions() {
             envelope_digest: String::new(),
         },
         expires_at_ms: 2,
-        approval_leg: None,
         repositories: &[],
         permissions: &BTreeMap::new(),
     };
@@ -477,7 +435,7 @@ fn policy_token_mode_is_read_inside_both_transactions() {
 
 #[cfg(test)]
 #[test]
-fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
+fn policy_token_grants_never_consults_the_policy_tables() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     let (_dir, store) = super::taxonomy_tests::rig("policy-token-grants-no-policy", 79);
@@ -490,7 +448,7 @@ fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
             super::SelectorKind::Exact,
             identity,
             GrantOperation::PolicyToken,
-            crate::audit::AuditCtx::admin(AuditOp::GrantCreate),
+            crate::audit::AuditCtx::admin(crate::AuditOp::GrantCreate),
         )
         .unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
@@ -500,10 +458,7 @@ fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
             conn.authorizer(Some(move |context: AuthContext<'_>| {
                 if let AuthAction::Read {
                     table_name:
-                        table @ ("agent_policies"
-                        | "gh_manifests"
-                        | "gh_manifest_activations"
-                        | "broker_action_requests"),
+                        table @ ("agent_policies" | "gh_manifests" | "gh_manifest_activations"),
                     ..
                 } = context.action
                 {
@@ -530,26 +485,21 @@ fn policy_token_grants_never_consults_the_policy_or_approval_tables() {
     }))
     .unwrap();
     POLICY_TOKEN_POLICY_PARSES.with(|count| count.set(0));
-    for (action, action_digest, proof, error) in [
-        (None, None, false, PolicyTokenError::ActionRequired),
-        (None, None, true, PolicyTokenError::OnceApprovalUnavailable),
+    for (action, action_digest, error) in [
+        (None, None, PolicyTokenError::ActionRequired),
         (
             Some("comment".into()),
             Some("0".repeat(64).into()),
-            true,
             PolicyTokenError::ActionDigestUnsupported,
         ),
         (
             Some("comment".into()),
             Some(digest),
-            false,
             PolicyTokenError::GrantNotInEffect,
         ),
     ] {
         request.action = action;
         request.action_digest = action_digest;
-        request.approval_request_id = proof.then(|| "01ARZ3NDEKTSV4RRFFQ69G5FAV".into());
-        request.request_sha256 = proof.then(|| "a".repeat(64).into());
         for version in [None, Some(2)] {
             request.policy_version = version;
             assert_eq!(
@@ -607,8 +557,6 @@ fn policy_token_action_kind_must_belong_to_the_matching_carried_definition() {
         action_digest: Some(published_action(include_bytes!(
             "../../../test-vectors/github-vocabulary-v1.1/github-vocabulary.json"
         ))),
-        approval_request_id: None,
-        request_sha256: None,
     };
     assert_eq!(request.check_action(), Ok(()));
     request.action_digest = Some(published_action(include_bytes!(
@@ -711,46 +659,28 @@ fn prepare(
     )? {
         return Ok(Err(error));
     }
-    let proof = match request.checked_approval_proof() {
-        Ok(proof) => proof,
-        Err(error) => return Ok(Err(error)),
-    };
+    if let Err(error) = request.check_action() {
+        return Ok(Err(error));
+    }
     if mode == AuthorizationMode::Grants {
-        return grants_plan(conn, store, request, proof, clock, closed_at_snapshot);
+        return grants_plan(conn, store, request, clock, closed_at_snapshot);
     }
     let Some(policy_version) = request.policy_version else {
         return Ok(Err(Error::VersionNotActive));
     };
     let memo = &store.policy_token_memo;
     let fleet = agent_policy_fleet_conn(conn)?;
-    let active = fleet.ready.clone();
-    let active_version = active.as_ref().map(|policy| policy.version);
-    let policy = if let Some(summary) = active.filter(|policy| policy.version == policy_version) {
-        let Some(policy) = read_policy(conn, memo, summary)? else {
-            return Ok(Err(Error::StoreError));
-        };
-        Some(policy)
-    } else {
-        None
-    };
-    let kind = policy
-        .as_ref()
-        .and_then(|policy| request_kind(policy, request));
-    let approval_leg = if let Some(proof) = proof {
-        if kind.is_some_and(|kind| kind.approval != Approval::Once) {
-            return Ok(Err(Error::InvalidParams));
-        }
-        match check_approval(conn, module_id, request, &proof, active_version, clock())? {
-            Ok(leg) => Some(leg),
-            Err(error) => return Ok(Err(error)),
-        }
-    } else {
-        None
-    };
-    let Some(policy) = policy.as_ref() else {
+    let Some(summary) = fleet
+        .ready
+        .clone()
+        .filter(|policy| policy.version == policy_version)
+    else {
         return Ok(Err(Error::VersionNotActive));
     };
-    let scope = match authorized_scope(conn, memo, &fleet, request, policy)? {
+    let Some(policy) = read_policy(conn, memo, summary)? else {
+        return Ok(Err(Error::StoreError));
+    };
+    let scope = match authorized_scope(conn, memo, &fleet, request, &policy)? {
         Ok(scope) => scope,
         Err(error) => return Ok(Err(error)),
     };
@@ -765,14 +695,13 @@ fn prepare(
     {
         return Ok(Err(Error::NotFound));
     }
-    if scope.approval == Approval::Once && approval_leg.is_none() {
+    if scope.approval == Approval::Once {
         return Ok(Err(Error::ApprovalRequired));
     }
     Ok(Ok(PolicyTokenPlan {
         record,
         repositories: scope.repositories,
         permissions: scope.permissions,
-        approval_leg,
     }))
 }
 
@@ -780,14 +709,10 @@ fn grants_plan(
     tx: &Transaction<'_>,
     store: &EncryptedStore,
     request: &PolicyTokenRequest,
-    proof: Option<ApprovalProof<'_>>,
     clock: impl FnOnce() -> i64,
     closed_at_snapshot: bool,
 ) -> rusqlite::Result<Result<PolicyTokenPlan, PolicyTokenError>> {
     use PolicyTokenError as Error;
-    if proof.is_some() {
-        return Ok(Err(Error::OnceApprovalUnavailable));
-    }
     let (Some(Value::String(action)), Some(Value::String(digest))) =
         (&request.action, &request.action_digest)
     else {
@@ -850,7 +775,6 @@ fn grants_plan(
         record,
         repositories: vec![request.resource.clone()],
         permissions: permissions.clone(),
-        approval_leg: None,
     }))
 }
 
@@ -1058,55 +982,6 @@ fn read_record(
     Ok(result)
 }
 
-fn check_approval(
-    conn: &Connection,
-    module_id: &str,
-    request: &PolicyTokenRequest,
-    proof: &ApprovalProof<'_>,
-    active_version: Option<i64>,
-    now: i64,
-) -> rusqlite::Result<Result<i64, PolicyTokenError>> {
-    use PolicyTokenError as Error;
-    let actor = format!("reserved:{module_id}");
-    let row = conn
-        .query_row(
-            "SELECT policy_version, identity, legs_json, issued_legs
-             FROM broker_action_requests
-             WHERE request_id = ?1 AND approved_at_ms IS NOT NULL
-               AND expires_at_ms > ?2 AND principal = ?3",
-            params![proof.request_id, now, actor],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((version, identity, legs, issued_legs)) = row else {
-        return Ok(Err(Error::ApprovalInvalid));
-    };
-    if active_version != Some(version) {
-        return Ok(Err(Error::ApprovalPolicyChanged));
-    }
-    let matches_leg = serde_json::from_str::<Vec<BrokerActionLeg>>(&legs)
-        .ok()
-        .zip(usize::try_from(issued_legs).ok())
-        .is_some_and(|(legs, index)| {
-            legs.get(index).is_some_and(|leg| {
-                leg.kind == request.kind
-                    && leg.resource == request.resource
-                    && leg.request_sha256 == proof.request_sha256
-            })
-        });
-    if identity != request.identity || !matches_leg {
-        return Ok(Err(Error::ApprovalInvalid));
-    }
-    Ok(Ok(issued_legs))
-}
-
 fn handoff_grants(
     tx: &Transaction<'_>,
     store: &EncryptedStore,
@@ -1116,11 +991,10 @@ fn handoff_grants(
     clock: impl Fn() -> i64,
 ) -> rusqlite::Result<Result<PolicyTokenHandoff, PolicyTokenError>> {
     use PolicyTokenError as Error;
-    let proof = match request.checked_approval_proof() {
-        Ok(proof) => proof,
-        Err(error) => return Ok(Err(error)),
-    };
-    let plan = match grants_plan(tx, store, request, proof, &clock, false)? {
+    if let Err(error) = request.check_action() {
+        return Ok(Err(error));
+    }
+    let plan = match grants_plan(tx, store, request, &clock, false)? {
         Ok(plan) => plan,
         Err(error) => return Ok(Err(error)),
     };
@@ -1149,19 +1023,6 @@ fn handoff(
     use PolicyTokenError as Error;
     let fleet = agent_policy_fleet_conn(tx)?;
     let active = fleet.ready.clone();
-    let active_version = active.as_ref().map(|policy| policy.version);
-    let proof = match request.approval_proof() {
-        Ok(proof) => proof,
-        Err(error) => return Ok(Err(error)),
-    };
-    if let Some(proof) = &proof {
-        match check_approval(tx, module_id, request, proof, active_version, clock())? {
-            // A second waiter cannot spend the next leg just because it has identical facts.
-            Ok(leg) if Some(leg) == candidate.approval_leg => {}
-            Ok(_) => return Ok(Err(Error::ApprovalInvalid)),
-            Err(error) => return Ok(Err(error)),
-        }
-    }
     let Some(active) = active.filter(|policy| Some(policy.version) == request.policy_version)
     else {
         return Ok(Err(Error::VersionNotActive));
@@ -1188,7 +1049,7 @@ fn handoff(
     {
         return Ok(Err(Error::NotFound));
     }
-    if scope.approval == Approval::Once && proof.is_none() {
+    if scope.approval == Approval::Once {
         return Ok(Err(Error::ApprovalRequired));
     }
     if scope.repositories != candidate.repositories || scope.permissions != *candidate.permissions {
@@ -1196,27 +1057,6 @@ fn handoff(
     }
     if !same_record {
         return Ok(Ok(PolicyTokenHandoff::RecordChanged(record)));
-    }
-    if let (Some(proof), Some(leg)) = (proof, candidate.approval_leg) {
-        let advanced = tx.execute(
-            "UPDATE broker_action_requests SET issued_legs = issued_legs + 1
-             WHERE request_id = ?1 AND issued_legs = ?2",
-            params![proof.request_id, leg],
-        )?;
-        if advanced != 1 {
-            return Ok(Err(Error::ApprovalInvalid));
-        }
-        append_audit_tx(
-            tx,
-            &store.audit_key,
-            &AuditRecord {
-                op: AuditOp::BrokerActionIssue,
-                credential_id: Some(request.identity.clone()),
-                payload_hash: Some(proof.request_sha256.to_owned()),
-                actor: format!("reserved:{module_id}"),
-                alarm: None,
-            },
-        )?;
     }
     release_token(tx, module_id, &request.identity)
 }

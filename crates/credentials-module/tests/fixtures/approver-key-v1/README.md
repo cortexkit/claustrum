@@ -37,10 +37,12 @@ Each entry of `cases` has:
 | `sign-permission-*` | Permission records: `statements_b64url` holds the record and `payloads_b64url` its grant payload. `sign-permission-bundle` has 39 permissions. In `sign-permission-bot-without-names` nobody knows the names, so the question shows the ids. |
 | `sign-card-*` | One question and one signature for a whole card. `input_b64url` is the `signature-list/v1` text with the sorted digests of all parts; the records stay in the card's order. `sign-card-keys-and-connection` has three records and the envelope for one connection. |
 | `sign-secret-*`, `sign-local-*`, `sign-automation-*` | `ck-secret-use-envelope/v1` with its statements. `sign-automation-three-items` answers three requests with one envelope. |
-| `sign-bot-repository`, `sign-plugin-*`, `sign-one-time-action`, `sign-recovery-passkey` | The envelopes about one request. |
+| `sign-bot-repository`, `sign-plugin-*`, `sign-recovery-passkey` | The envelopes about one request. |
 | `refused-sign-*` | Every refusal of `approver.sign`. `question` shows which ones come before anybody is asked. `detail.index` names the record or payload at fault, `detail.part` the envelope of a card. |
 | `not-found-*` | A phone, a paired computer's Alfonso, and a direct connection that the CortexKit service hasn't marked as Alfonso. |
 | `delete*` | The key is gone at once, also while Connected Devices is away. The vault repeats the withdrawal by itself. |
+
+The one-time action signing case was removed with `policy.approve_action`.
 
 ## Check a signature with another library
 

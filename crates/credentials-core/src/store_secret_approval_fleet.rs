@@ -25,10 +25,10 @@ use crate::agent_secret::{
     FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET,
 };
 use crate::audit::AuditOp;
-use crate::broker_action::valid_ulid;
 use crate::store::flow_entries::MODE_CHANGED;
 use crate::store::store_agent_secrets::desktop::FleetSignature;
 use crate::store::{fleet_records::secrets::permission_mode_is_fleet, sha256_hex_of_bytes};
+use crate::valid_ulid;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 

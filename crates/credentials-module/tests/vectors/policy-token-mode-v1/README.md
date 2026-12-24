@@ -16,8 +16,9 @@ errors.
 | `grants_not_in_effect` | The requested repository has no matching grant; returns `grant_not_in_effect`. |
 | `grants_paused` | Pausing the fleet blocks an otherwise matching grant; returns `grant_paused`. |
 | `grants_action_required` | Omitting both action fields returns `action_required`. |
-| `grants_once_approval_unavailable` | A request carrying a once-approval proof (the `approval_request_id` and `request_sha256` pair from an approved `policy.request_action`, both well formed) returns `once_approval_unavailable`: only `policy` mode accepts these proofs. |
 | `grants_scope_unavailable` | The GitHub App lacks a required permission; returns `policy_token_scope_unavailable`. |
+
+The once-approval refusal case was removed with `policy.request_action` and `policy.approve_action`.
 
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 

@@ -743,7 +743,7 @@ impl AdminSurface {
             .refresh(
                 Arc::clone(self.engine.store()),
                 self.grant_state_asker(),
-                Arc::new(crate::secret_phone::broker_action_clock()),
+                Arc::new(crate::secret_phone::approval_clock()),
             )
             .await;
         crate::secret_phone::SecretPage {

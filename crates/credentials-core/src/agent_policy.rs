@@ -22,7 +22,6 @@ pub use defaults::github_default_rule_set;
 #[cfg(any(test, feature = "test-support"))]
 pub use defaults::github_rule_set_for_test;
 pub(crate) use defaults::{github_release_names, github_rule_set_for_named_release};
-pub(crate) use matching::valid_resource;
 pub(crate) use narrowing::validate_signer_rule_sets;
 
 pub const AGENT_POLICY_SCHEMA_V1: &str = "ck-agent-policy/v1";

@@ -549,12 +549,6 @@ fn policy_read<T>(
     })
 }
 
-pub(super) fn active_agent_policy_conn(
-    conn: &Connection,
-) -> rusqlite::Result<Option<ActiveAgentPolicy>> {
-    read_ready_policy(conn, active_agent_policy_summary_conn(conn)?)
-}
-
 fn read_ready_policy(
     conn: &Connection,
     summary: Option<AgentPolicySummary>,

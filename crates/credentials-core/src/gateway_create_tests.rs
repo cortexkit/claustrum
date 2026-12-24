@@ -694,7 +694,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 85);
+    assert_eq!(newest_migration_version(), 86);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -739,7 +739,6 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "bot_grant_proposal_repos",
             "bot_grant_proposals",
             "bot_grants_view",
-            "broker_action_requests",
             "catalog_charge_basis_copy",
             "credential_charge_basis",
             "credential_conditions",

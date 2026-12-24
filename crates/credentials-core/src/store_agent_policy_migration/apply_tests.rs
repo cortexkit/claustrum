@@ -3,14 +3,11 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use cortexkit_fleet_records::{self as records, DeviceKey, KeyBook, Record, Signer};
-use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
+use p256::ecdsa::SigningKey;
 
 use super::*;
-use crate::agent_secret::SecretError;
-use crate::broker_action::{BrokerActionScope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::fleet_record_guard::{FleetRecordGuard, FleetReport, Recheck, ReportSink, ResultState};
 use crate::store::fleet_records::{RecordAnswer, RecordKey, RecordPhase};
-use crate::store::{PhoneOperation, PolicyTokenCandidate, PolicyTokenError};
 use crate::test_support::fleet_records as fixtures;
 
 #[path = "proposal_tests.rs"]
@@ -782,26 +779,18 @@ fn seed_pending(store: &EncryptedStore) {
                  VALUES (?1, 'fixture', 100, 'fixture-00', ?2, X'01', 8, X'01', ?3, X'01', ?3, 1, ?4, 'pending')",
                 params![format!("proposal-{i}"), format!("example-org/proposal-{i}"), HASH, expires],
             )?;
-            conn.execute(
-                "INSERT INTO broker_action_requests
-                 (request_id, principal, agent_id, scope_json, statement_bytes, statement_sha256,
-                  policy_version, identity, legs_json, created_at_ms, expires_at_ms)
-                 VALUES (?1, 'reserved:aft', 'fixture', '{}', X'01', ?2, 8, 'github_app:fixture-00', '[{}]', 1, ?3)",
-                params![format!("request-{i}"), HASH, expires],
-            )?;
         }
         Ok(())
     }).unwrap();
 }
 
-fn transition_counts(store: &EncryptedStore) -> (i64, i64) {
+fn superseded_proposals(store: &EncryptedStore) -> i64 {
     store
         .with_raw_conn(|conn| {
             conn.query_row(
-                "SELECT (SELECT COUNT(*) FROM gh_manifest_proposals WHERE state = 'superseded'),
-                (SELECT COUNT(*) FROM broker_action_requests WHERE withdrawn_at_ms IS NOT NULL)",
+                "SELECT COUNT(*) FROM gh_manifest_proposals WHERE state = 'superseded'",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
         })
         .unwrap()
@@ -837,7 +826,7 @@ async fn migration_abort_before_commit_and_retry_switches_everything_once() {
 
     let store = reopen_migration_store(&dir, 85);
     assert_eq!(state(&store), ("policy".into(), "frozen".into(), 0, 0));
-    assert_eq!(transition_counts(&store), (0, 0));
+    assert_eq!(superseded_proposals(&store), 0);
     assert_eq!(store.read_audit(None).unwrap(), before);
     assert!(store.fleet_held_record(&batch.key).unwrap().is_none());
     store
@@ -849,10 +838,10 @@ async fn migration_abort_before_commit_and_retry_switches_everything_once() {
     assert_eq!(applied.state, ResultState::Applied);
     assert_eq!(reports.take().len(), 1);
     assert_eq!(state(&store), ("grants".into(), "switched".into(), 1, 0));
-    assert_eq!(transition_counts(&store), (3, 3));
+    assert_eq!(superseded_proposals(&store), 3);
     let committed = store.read_audit(None).unwrap();
     let delta = &committed[before.len()..];
-    assert_eq!(delta.len(), 7);
+    assert_eq!(delta.len(), 4);
     let switch = delta
         .iter()
         .find(|row| row.op == "agent_policy_switch")
@@ -862,24 +851,15 @@ async fn migration_abort_before_commit_and_retry_switches_everything_once() {
         Some(format!("agent-policy-migration|8|{}|2", batch.key.id).as_str())
     );
     for i in 0..3 {
-        for (op, subject) in [
-            (
-                "gh_manifest_proposal_state",
-                format!("gh-manifest-proposal|proposal-{i}"),
-            ),
-            (
-                "broker_action_withdraw",
-                format!("broker-action|request-{i}"),
-            ),
-        ] {
-            assert_eq!(
-                delta
-                    .iter()
-                    .filter(|row| row.op == op && row.credential_id.as_deref() == Some(&subject))
-                    .count(),
-                1
-            );
-        }
+        let subject = format!("gh-manifest-proposal|proposal-{i}");
+        assert_eq!(
+            delta
+                .iter()
+                .filter(|row| row.op == "gh_manifest_proposal_state"
+                    && row.credential_id.as_deref() == Some(&subject))
+                .count(),
+            1
+        );
     }
     assert_eq!(
         guard
@@ -903,159 +883,7 @@ async fn migration_abort_before_commit_and_retry_switches_everything_once() {
         "record_conflict",
     );
     assert_eq!(store.read_audit(None).unwrap(), committed);
-    assert_eq!(transition_counts(&store), (3, 3));
-}
-
-#[tokio::test]
-async fn migration_withdrawn_once_request_refuses_valid_device_approval_without_writes() {
-    const PHONE: &str = "11111111111111111111111111111111";
-    const KIND: &str = "github.issue.get";
-    let (_dir, store) = taxonomy_tests::rig("migration-withdrawn-once", 89);
-    let mut rules = release();
-    rules
-        .kinds
-        .iter_mut()
-        .find(|rule| rule.kind == KIND)
-        .unwrap()
-        .approval = Approval::Once;
-    let mut policy = setup(&store, rules, bindings(1, 1));
-    let binding = policy.bindings[0].clone();
-    let request_hash = "1".repeat(64);
-    let mint = || {
-        store
-            .request_broker_action(
-                Some("plexus"),
-                json!({
-                    "identity": binding.identity, "service": "github", "action": KIND, "kind": KIND,
-                    "method": "GET", "host": policy.rule_sets["github"].hosts.first().unwrap(),
-                    "resource": binding.resources[0], "request_sha256": request_hash,
-                    "fields": [], "stamp": {},
-                }),
-                |_| {
-                    Ok((
-                        binding.agent.clone(),
-                        BrokerActionScope {
-                            owner: "reserved:prefrontal".into(),
-                            kind: "head".into(),
-                            scope_ref: "fixture-scope".into(),
-                            epoch: 1,
-                        },
-                    ))
-                },
-                || START_MS - 1,
-            )
-            .unwrap()
-    };
-    let request = mint();
-    let approved = mint();
-
-    let key = signing_key();
-    let phone = |op: &PhoneOperation| {
-        store.secret_phone_operation(
-            PHONE,
-            Some("fixture-pairing"),
-            NOW as i64,
-            op,
-            || true,
-            || NOW as i64,
-        )
-    };
-    assert_eq!(
-        phone(&PhoneOperation::Register {
-            deposit_pub: vec![46; 32],
-            approval_pub: key
-                .verifying_key()
-                .to_encoded_point(false)
-                .as_bytes()
-                .to_vec(),
-        })
-        .unwrap(),
-        json!({"status": "stored"})
-    );
-
-    let approve = |request: &crate::store::BrokerActionRequestReply| {
-        let mut envelope = json!({
-            "v": std::str::from_utf8(BROKER_ACTION_ENVELOPE_VERSION).unwrap(),
-            "request_id": request.request_id, "statement_sha256": request.statement_sha256,
-            "decision": "allow", "device_fingerprint": PHONE, "issued_at_ms": NOW,
-        });
-        envelope.sort_all_objects();
-        let envelope = serde_json::to_vec(&envelope).unwrap();
-        let signature: Signature = key.sign(&envelope);
-        phone(&PhoneOperation::BrokerActionApprove {
-            envelope,
-            signature: signature.to_der().as_bytes().to_vec(),
-        })
-    };
-    let token_request = |id: &str, version| PolicyTokenRequest {
-        identity: binding.identity.clone(),
-        service: "github".into(),
-        kind: KIND.into(),
-        resource: binding.resources[0].clone(),
-        policy_version: Some(version),
-        action: None,
-        action_digest: None,
-        approval_request_id: Some(json!(id)),
-        request_sha256: Some(json!(request_hash)),
-    };
-    approve(&approved).unwrap();
-    let approved_request = token_request(&approved.request_id, 8);
-    let (plan, _) = store
-        .prepare_policy_token("plexus", Some(&approved_request), || NOW as i64)
-        .unwrap_or_else(|_| panic!("the approved proof must authorize prepare before the switch"));
-
-    // The live request predates the new policy, which no longer requires
-    // one-time approval for the action.
-    policy.version = 9;
-    policy.rule_sets.insert("github".into(), release());
-    store
-        .with_raw_conn(|conn| {
-            pair(conn, 9, &policy)?;
-            activation(conn, MACHINE, 9)?;
-            Ok(())
-        })
-        .unwrap();
-    let batch = Batch::start(&store);
-    let guard = FleetRecordGuard::new(MACHINE.into());
-    assert_eq!(
-        deliver(&guard, &store, &batch.signed(), &Reports::default())
-            .await
-            .state,
-        ResultState::Applied
-    );
-    assert_eq!(transition_counts(&store), (0, 1));
-
-    let before = every_table_row(&store.store);
-    assert_eq!(approve(&request), Err(SecretError::ApprovalInvalid));
-
-    for token_request in [
-        token_request(&request.request_id, 9),
-        approved_request,
-        token_request("01ARZ3NDEKTSV4RRFFQ69G5FAV", 9),
-    ] {
-        let failure = store
-            .prepare_policy_token("plexus", Some(&token_request), || NOW as i64)
-            .err()
-            .unwrap();
-        assert_eq!(failure.error, PolicyTokenError::OnceApprovalUnavailable);
-        let failure = store
-            .handoff_policy_token(
-                "plexus",
-                &token_request,
-                PolicyTokenCandidate {
-                    record_key: &plan.record.key,
-                    expires_at_ms: NOW as i64 + 100,
-                    approval_leg: plan.approval_leg,
-                    repositories: &plan.repositories,
-                    permissions: &plan.permissions,
-                },
-                || NOW as i64,
-            )
-            .err()
-            .unwrap();
-        assert_eq!(failure.error, PolicyTokenError::OnceApprovalUnavailable);
-    }
-    assert_eq!(every_table_row(&store.store), before);
+    assert_eq!(superseded_proposals(&store), 3);
 }
 
 #[tokio::test]

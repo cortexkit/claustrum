@@ -950,12 +950,10 @@ has nothing to move.
 Plan to finish this in one sitting on the vault computer. This is a one-way
 switch in the running vault, not a mode toggle. It preserves permissions on
 concrete repositories. After the switch there is no policy-mode
-`node_repository` with `resource: "binding"`, binding move, or new bot once
-approval. The switch withdraws pending bot once requests and supersedes pending
-bot repository proposals. Already approved but unspent once proofs cannot mint
-tokens. The manifest stays frozen: no new `gh_manifests` versions after GitHub
-command list 38. `manifest.latest` and `manifest.watch` still serve the frozen
-manifest.
+`node_repository` with `resource: "binding"` or binding move. The switch supersedes
+pending bot repository proposals. The stored GitHub command manifest (`gh_manifests`)
+stays frozen, with no version after 38. `manifest.latest` and `manifest.watch` still
+serve the frozen manifest.
 `policy.active` and `policy.watch` serve the policy frozen by the switch even
 when computer reports are missing or mismatched.
 New repository proposals use grant cards, and Service Connections reads the
@@ -2463,9 +2461,8 @@ remain visible in history and can still be verified; no new rows use this value.
 | `enroll.reissue` | Operator-reissue a replacement enrollment token. |
 | `category.migrate` | Record migration 10's audited category backfill. |
 | `approval` | Record an approver's approval of the exact artifact bytes identified by a hash. |
-| `broker_action_request` | Mint one pending broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is `reserved:aft` or `reserved:plexus`, and `payload_hash` is the SHA-256 of the exact canonical statement bytes. No alarm, field value, context or stamp is recorded in the row. |
-| `broker_action_approve` | Record the first approval of a broker action request. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), and `payload_hash` is the SHA-256 of the exact decoded envelope. The actor is `fed-phone:<fingerprint>/approver:fed-phone:<fingerprint>`, with no alarm; rows an older vault wrote can name `desktop-development`. A retry does not append a row. |
-| `broker_action_issue` | Release one approved leg of a broker action. The target is the Fonso's GitHub App credential id (`github_app:<slug>`), the actor is the minting module (`reserved:aft` or `reserved:plexus`), and `payload_hash` is the leg's request SHA-256. The row and the leg's consumed state commit together, and the row's `alarm` column is empty. A refusal does not append a row or consume a leg. |
+| `broker_action_request`, `broker_action_approve`, `broker_action_issue` | Historical only. Older vaults recorded a request, its approval and each token release, respectively. All three target the GitHub App credential id and remain readable after upgrades. |
+| `broker_action_withdraw` | Historical only. A pending bot action request was withdrawn at the policy migration switch. The target is `broker-action\|<request_id>`; the payload hash is the statement SHA-256. |
 | `seal` | Record one `credential.seal` (auth-mode HPKE under a vault-held KEM key) before its ciphertext is returned; `payload_hash` is a keyed fingerprint of the plaintext. |
 | `remote_issue` | The home issued an access token to a member; durable dedup bounds this to one row per member, credential, home version and encrypted material. |
 | `transfer_out` | Commit a sealed outgoing transfer before delivery; resuming it adds no second row. |
@@ -2517,19 +2514,6 @@ For SSH grants, `secret_grant_create`, `secret_grant_revoke` and
 `secret_grant_expire` name the bare signing-key credential id instead of a
 `secret\|<name>` target. Local-use releases and signatures audit every use, including
 uses under remembered grants; they never use `secret_first_release`.
-
-For [broker action approvals](wire-contract-v1.md#request-broker-action-approval),
-the request row records a mint, not a human decision. Declines are recorded
-only in Cingulate. The issue row records the vault releasing a token for one
-leg; it does not prove that an enforcer sent the request or that GitHub accepted
-it. Exact approval replays do not append another approval row.
-
-If `policy.request_action` returns `approval_pending_limit`, wait for an
-existing request to expire or have all its legs issued before retrying.
-Expired requests stop counting immediately, even when their rows are kept
-for diagnosis. A spent approval cannot be reused. For an expired approval
-or `approval_policy_changed`, mint under the current policy and file a new
-card before trying to send the action again.
 
 Secret grants are also visible through the `permissions/v1` provider. Cingulate uses
 `permissions.list` and `permissions.revoke`; the local operator uses those operation

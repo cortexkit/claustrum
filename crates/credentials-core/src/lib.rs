@@ -27,7 +27,6 @@ pub use claustrum_providers::apns;
 pub use claustrum_providers::apns_submit;
 pub mod audit;
 pub use claustrum_providers::bedrock;
-pub mod broker_action;
 pub use claustrum_providers::catalog;
 pub mod contract;
 pub use claustrum_model::credential_id;
@@ -126,6 +125,15 @@ pub use provider_ids::{
     MIN_PROVIDER_ID_LEN,
 };
 pub use record::{CredentialKind, VaultRecord, RECORD_SCHEMA_VERSION};
+
+/// The canonical uppercase Crockford representation of a 128-bit ULID.
+pub fn valid_ulid(value: &str) -> bool {
+    value.len() == 26
+        && value.as_bytes()[0] <= b'7'
+        && value
+            .bytes()
+            .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
+}
 
 /// Non-secret fields opened for the operator's connectors projection, including
 /// lifecycle states for which ordinary credential reads must not return material.

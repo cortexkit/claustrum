@@ -255,7 +255,7 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(self.clock);
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(self.clock);
     }
 }
 
@@ -404,7 +404,7 @@ impl Rig {
             github,
             approvals,
             path,
-            clock: crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.replace(Some(NOW)),
+            clock: crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(NOW)),
             _roots: roots,
         }
     }
@@ -514,7 +514,7 @@ impl Rig {
     }
 
     fn at(&self, now: i64) {
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(now));
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(now));
     }
 
     fn card_rows(&self) -> i64 {

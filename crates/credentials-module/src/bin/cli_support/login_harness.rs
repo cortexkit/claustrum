@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::io::IsTerminal;
-use std::pin::pin;
+use std::pin::{pin, Pin};
 use std::time::Duration;
 
 use credentials_core::catalog::LOGIN_PROVIDERS;
@@ -66,7 +66,8 @@ trait Screen {
 
     fn can_ask(&self) -> bool;
     /// Yes only when the person typed it. Enter alone, Ctrl-C and a read error mean no.
-    fn ask(&mut self, question: &str) -> bool;
+    /// `interrupt` ends on Ctrl-C and may have ended when this returns no.
+    async fn ask(&mut self, question: &str, interrupt: Pin<&mut impl Future<Output = ()>>) -> bool;
     /// Let "Verify it's you" ask in this terminal until the returned value is dropped.
     fn confirm(&mut self) -> Self::Confirm;
     /// Replace the progress line.
@@ -91,14 +92,16 @@ impl Screen for Terminal {
     /// garbles a question that is wider than the terminal. It can also return on the bare
     /// `y`, and the Enter typed after it would then answer the password question of
     /// "Verify it's you".
-    fn ask(&mut self, question: &str) -> bool {
+    async fn ask(
+        &mut self,
+        question: &str,
+        mut interrupt: Pin<&mut impl Future<Output = ()>>,
+    ) -> bool {
         let term = Term::stderr();
         let mut answer = String::new();
         let _ = term.write_str(&format!("{question} [y/N] "));
         loop {
-            // The raw variant returns Ctrl-C as a key. The other one leaves it to the signal,
-            // which `run` only looks at once this question is answered.
-            match term.read_key_raw() {
+            match next_key(&term, interrupt.as_mut()).await {
                 Ok(Key::Enter) => break,
                 Ok(Key::Char(typed)) if !typed.is_control() => {
                     answer.push(typed);
@@ -137,6 +140,31 @@ impl Screen for Terminal {
     }
 }
 
+/// The next key, with Ctrl-C as one of them.
+#[cfg(unix)]
+async fn next_key(
+    term: &Term,
+    _interrupt: Pin<&mut impl Future<Output = ()>>,
+) -> std::io::Result<Key> {
+    // The variant that isn't raw leaves Ctrl-C to the signal, which nothing looks at while
+    // this read blocks.
+    term.read_key_raw()
+}
+
+/// The next key, with Ctrl-C as one of them. A read that the sign-in left behind may
+/// already wait for it, so the key comes from there.
+#[cfg(not(unix))]
+async fn next_key(
+    _term: &Term,
+    interrupt: Pin<&mut impl Future<Output = ()>>,
+) -> std::io::Result<Key> {
+    tokio::select! {
+        biased;
+        () = interrupt => Ok(Key::CtrlC),
+        key = super::console_input::next_key() => key,
+    }
+}
+
 /// `connect` opens the connection to the service, and `interrupt` ends on Ctrl-C.
 async fn run<S: RouteStream>(
     connect: impl Future<Output = Result<S, String>>,
@@ -164,7 +192,7 @@ async fn run<S: RouteStream>(
         name: row.name(),
         harness: row.harness.clone(),
     };
-    if !screen.can_ask() || !screen.ask(&need.question(&row)) {
+    if !screen.can_ask() || !screen.ask(&need.question(&row), interrupt.as_mut()).await {
         screen.say(&need.with_command());
         return;
     }
@@ -557,7 +585,11 @@ mod tests {
             self.can_ask
         }
 
-        fn ask(&mut self, question: &str) -> bool {
+        async fn ask(
+            &mut self,
+            question: &str,
+            _interrupt: Pin<&mut impl Future<Output = ()>>,
+        ) -> bool {
             self.log.borrow_mut().push(format!("ask: {question}"));
             self.yes
         }

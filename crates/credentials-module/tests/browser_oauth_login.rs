@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 /// It's generous because loaded build hosts can take many seconds to start the CLI.
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
+#[path = "support/harness_service.rs"]
+mod harness_service;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
 #[path = "support/login_harness_install.rs"]

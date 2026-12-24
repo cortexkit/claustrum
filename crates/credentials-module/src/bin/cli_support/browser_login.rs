@@ -294,14 +294,23 @@ type PastedLine = std::io::Result<String>;
 /// Dropping it stops the reader. On a Unix terminal the drop also waits until the
 /// reader has let go: the next one to read there can be the operating system asking for
 /// the person's password, and a reader left behind would take it. Elsewhere a blocked
-/// read cannot be interrupted; it ends with this process.
+/// read cannot be interrupted; it ends with this process. A Windows console has no reader
+/// of its own here, because [`console_input`](crate::console_input) reads it for the whole
+/// command.
 pub(super) struct PastedLines {
     lines: tokio::sync::mpsc::Receiver<PastedLine>,
     reader: Option<std::thread::JoinHandle<()>>,
+    /// Set when the lines come from a Windows console instead of `lines`.
+    #[cfg(not(unix))]
+    console: Option<crate::console_input::HiddenLine>,
 }
 
 impl PastedLines {
     pub(super) async fn recv(&mut self) -> Option<PastedLine> {
+        #[cfg(not(unix))]
+        if let Some(line) = &mut self.console {
+            return Some(line.read().await);
+        }
         self.lines.recv().await
     }
 }
@@ -312,6 +321,8 @@ impl From<tokio::sync::mpsc::Receiver<PastedLine>> for PastedLines {
         Self {
             lines,
             reader: None,
+            #[cfg(not(unix))]
+            console: None,
         }
     }
 }
@@ -335,10 +346,29 @@ pub(crate) fn stdin_is_terminal() -> bool {
     *ANSWER.get_or_init(|| std::io::stdin().is_terminal())
 }
 
+/// Ask a yes or no question after a sign-in, with No as the default.
+pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
+    #[cfg(unix)]
+    return dialoguer::Confirm::new()
+        .with_prompt(question)
+        .default(false)
+        .interact();
+    #[cfg(not(unix))]
+    crate::console_input::confirm(question)
+}
+
 pub(super) fn pasted_lines() -> PastedLines {
     // Before the reader starts, see there.
     stdin_is_terminal();
     let (tx, lines) = tokio::sync::mpsc::channel(1);
+    #[cfg(not(unix))]
+    if stdin_is_terminal() {
+        return PastedLines {
+            lines,
+            reader: None,
+            console: Some(Default::default()),
+        };
+    }
     let interruptible = stdin_can_be_polled();
     let reader = std::thread::spawn(move || loop {
         if tx.is_closed() {
@@ -360,6 +390,8 @@ pub(super) fn pasted_lines() -> PastedLines {
     PastedLines {
         lines,
         reader: interruptible.then_some(reader),
+        #[cfg(not(unix))]
+        console: None,
     }
 }
 
@@ -453,22 +485,8 @@ impl Drop for HiddenPaste {
 }
 
 fn read_pasted_line() -> std::io::Result<Option<String>> {
-    let stdin = std::io::stdin();
-    #[cfg(not(unix))]
-    if stdin.is_terminal() {
-        let mut term = console::Term::stdout();
-        if !term.is_term() {
-            term = console::Term::stderr();
-        }
-        if !term.is_term() {
-            return Err(std::io::Error::other(
-                "hidden callback input needs a console output",
-            ));
-        }
-        return term.read_secure_line().map(Some);
-    }
     let mut line = String::new();
-    Ok((stdin.read_line(&mut line)? != 0).then_some(line))
+    Ok((std::io::stdin().read_line(&mut line)? != 0).then_some(line))
 }
 
 pub async fn read_callback(

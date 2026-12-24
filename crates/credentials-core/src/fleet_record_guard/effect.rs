@@ -310,14 +310,16 @@ fn potential_action_ids(row: &GrantRow) -> BTreeSet<String> {
 
 /// A durable removal must still find an accepted pair while its display or authorization
 /// is temporarily unavailable. Only conclusive cancellation, replacement, expiry or
-/// local narrowing counts as absence here.
+/// local narrowing counts as absence here. With an `action`, only the grants that still
+/// give this action count.
 pub(crate) fn effective_revoke_pairs(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,
     row_key: &str,
+    action: Option<&str>,
     now: u64,
 ) -> rusqlite::Result<Vec<AcceptedGrant>> {
-    revoke_pairs(tx, fleet, row_key, now, false)
+    revoke_pairs(tx, fleet, row_key, action, now, false)
 }
 
 /// Local narrowing does not make an otherwise eligible pair absent for a reviewed revoke.
@@ -327,13 +329,14 @@ pub(crate) fn reviewable_revoke_pairs(
     row_key: &str,
     now: u64,
 ) -> rusqlite::Result<Vec<AcceptedGrant>> {
-    revoke_pairs(tx, fleet, row_key, now, true)
+    revoke_pairs(tx, fleet, row_key, None, now, true)
 }
 
 fn revoke_pairs(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,
     row_key: &str,
+    action: Option<&str>,
     now: u64,
     include_narrowed: bool,
 ) -> rusqlite::Result<Vec<AcceptedGrant>> {
@@ -348,7 +351,11 @@ fn revoke_pairs(
     let Some(actions) = survivors.0.remove(row_key) else {
         return Ok(Vec::new());
     };
-    let candidates: BTreeSet<_> = actions.into_values().flatten().collect();
+    let candidates: BTreeSet<_> = actions
+        .into_iter()
+        .filter(|(id, _)| action.is_none_or(|action| action == id))
+        .flat_map(|(_, grants)| grants)
+        .collect();
     let replaced: BTreeSet<_> = replacements(&grants)
         .into_keys()
         .map(str::to_owned)
@@ -374,6 +381,19 @@ pub(super) fn subtract_local_removals(
                 grants.remove(&grant_id);
                 !grants.is_empty()
             });
+            if row.is_empty() {
+                actions.0.remove(&row_key);
+            }
+        }
+    }
+    for (grant_id, row_key, action_id) in tx.local_action_removals(fleet)? {
+        if let Some(row) = actions.0.get_mut(&row_key) {
+            if let Some(grants) = row.get_mut(&action_id) {
+                grants.remove(&grant_id);
+                if grants.is_empty() {
+                    row.remove(&action_id);
+                }
+            }
             if row.is_empty() {
                 actions.0.remove(&row_key);
             }

@@ -1149,6 +1149,15 @@ async fn manifest_propose_cutover_after_preparation_never_inserts_a_manifest_pro
 /// Sign a filed card's record as a paired phone does when the person approves it, then
 /// deliver it to this vault.
 pub(crate) async fn deliver_approved(store: &Arc<EncryptedStore>, record: &[u8], payload: &[u8]) {
+    deliver_approved_at(store, record, payload, NOW as u64).await;
+}
+
+pub(crate) async fn deliver_approved_at(
+    store: &Arc<EncryptedStore>,
+    record: &[u8],
+    payload: &[u8],
+    now: u64,
+) {
     use credentials_core::{
         fleet_record_guard::{
             FleetRecordGuard, FleetReport, KeyBookSnapshot, ReportSink, ResultState,
@@ -1181,7 +1190,7 @@ pub(crate) async fn deliver_approved(store: &Arc<EncryptedStore>, record: &[u8],
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
-        observed_at_ms: NOW as u64,
+        observed_at_ms: now,
     }
     .reconcile(store, &guard)
     .unwrap();
@@ -1190,7 +1199,7 @@ pub(crate) async fn deliver_approved(store: &Arc<EncryptedStore>, record: &[u8],
         .deliver(
             store,
             &signed,
-            || NOW as u64,
+            || now,
             std::future::ready(Some(keys)),
             &IgnoreReports,
         )

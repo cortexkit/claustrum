@@ -519,7 +519,14 @@ fn durable_queue_reuses_only_an_open_local_intent_with_the_same_scope() {
     let queue = |machine| {
         store
             .with_fleet_record_transaction(|tx| {
-                tx.queue_durable_local_revoke(FLEET, GRANT, ROW_KEY, false, machine, NOW as u64)
+                tx.queue_durable_local_revoke(
+                    FLEET,
+                    GRANT,
+                    (ROW_KEY, None),
+                    false,
+                    machine,
+                    NOW as u64,
+                )
             })
             .unwrap()
     };
@@ -574,7 +581,9 @@ fn signed_intent_cleanup_keeps_independent_durable_narrowing() {
         .unwrap();
     let effective = |store: &EncryptedStore| {
         store
-            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, SECRET_ROW, NOW as u64))
+            .with_fleet_record_read(|tx| {
+                effective_revoke_pairs(tx, FLEET, SECRET_ROW, None, NOW as u64)
+            })
             .unwrap()
             .into_iter()
             .map(|grant| grant.key.id)

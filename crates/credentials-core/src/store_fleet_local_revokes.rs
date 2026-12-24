@@ -4,8 +4,9 @@ use std::sync::atomic::Ordering;
 
 use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
-    fleet_record_guard::{fleet_inventory, fleet_permission_id},
+    fleet_record_guard::{fleet_inventory, fleet_permission_target},
     store::{
+        bot_grant_proposals::remember_removed_start,
         get_sql_uint,
         grant_revoke::{
             invalid_stored_value, is_invalid_stored_value, record_matches,
@@ -177,6 +178,14 @@ fn off_target_record(tx: &Transaction<'_>, rowid: i64, id: &str) -> rusqlite::Re
     )
 }
 
+/// The further grants of a stored intent.
+pub(in crate::store) fn more_grants(stored: Option<String>) -> rusqlite::Result<Vec<String>> {
+    stored.map_or_else(
+        || Ok(Vec::new()),
+        |ids| serde_json::from_str(&ids).map_err(|_| invalid_stored_value()),
+    )
+}
+
 fn warn_bad_intent() {
     tracing::warn!(
         category = "store_integrity",
@@ -189,6 +198,10 @@ pub(in crate::store) struct Intent {
     grant_id: String,
     /// `None` cancels the whole grant, every row and every digest variant of its id.
     row_key: Option<String>,
+    /// `None` cancels every action of the row.
+    action_id: Option<String>,
+    /// Further grants whose same row this removal cancels.
+    more_grants: Vec<String>,
     issued_at_ms: u64,
 }
 
@@ -214,8 +227,20 @@ impl Intent {
             record_id: record_id.to_owned(),
             grant_id: grant_id.to_owned(),
             row_key: row_key.map(str::to_owned),
+            action_id: None,
+            more_grants: Vec::new(),
             issued_at_ms,
         }
+    }
+
+    pub(in crate::store) fn for_action(mut self, action_id: Option<&str>) -> Self {
+        self.action_id = action_id.map(str::to_owned);
+        self
+    }
+
+    pub(in crate::store) fn and_grants(mut self, more_grants: Vec<String>) -> Self {
+        self.more_grants = more_grants;
+        self
     }
 
     fn build(&self, fleet: &str, machine: &str) -> rusqlite::Result<(Vec<u8>, String)> {
@@ -233,11 +258,14 @@ impl Intent {
             issuer: "claustrum".into(),
             computers,
             issued_at_ms: self.issued_at_ms,
-            cancels: vec![Cancel::Grant {
-                grant_id: self.grant_id.clone(),
-                row_key: self.row_key.clone(),
-                action_id: None,
-            }],
+            cancels: std::iter::once(&self.grant_id)
+                .chain(&self.more_grants)
+                .map(|grant_id| Cancel::Grant {
+                    grant_id: grant_id.clone(),
+                    row_key: self.row_key.clone(),
+                    action_id: self.action_id.clone(),
+                })
+                .collect(),
         });
         let bytes = record
             .canonical_bytes()
@@ -247,7 +275,7 @@ impl Intent {
     }
 
     /// Queue the intent and narrow `rows` of its grant here at once, in the caller's
-    /// transaction.
+    /// transaction: the whole rows, or only the intent's action in them.
     fn insert(
         &self,
         records: &FleetRecordTransaction<'_, '_>,
@@ -266,9 +294,9 @@ impl Intent {
         tx.execute(
             "INSERT INTO fleet_local_revoke_intents
              (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state, record,
-              record_digest, computers)
+              record_digest, computers, action_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?5 IS NOT NULL THEN json_array(?5) END)",
+                     CASE WHEN ?5 IS NOT NULL THEN json_array(?5) END, ?10)",
             params![
                 self.record_id,
                 self.grant_id,
@@ -278,14 +306,19 @@ impl Intent {
                 sql_i64(self.issued_at_ms)?,
                 state,
                 record,
-                digest
+                digest,
+                self.action_id
             ],
         )?;
         for row_key in rows {
-            tx.execute(
-                "INSERT OR IGNORE INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)",
-                params![self.grant_id, row_key],
-            )?;
+            if let Some(action_id) = &self.action_id {
+                records.narrow_local_action(&self.grant_id, row_key, action_id, false)?;
+            } else {
+                tx.execute(
+                    "INSERT OR IGNORE INTO fleet_local_removals (grant_id, row_key) VALUES (?1, ?2)",
+                    params![self.grant_id, row_key],
+                )?;
+            }
         }
         records.store.note_fleet_revoke_queued();
         Ok(())
@@ -324,7 +357,7 @@ impl FleetRecordTransaction<'_, '_> {
                    THEN COALESCE(accepted_record_digest, record_digest) ELSE accepted_record_digest END
              WHERE record_id = ?1 AND record = ?2 AND (state IN ('unsent', 'accepted')
                  OR (state = 'refused' AND kind = 'reviewed' AND accepted_record_digest IS NULL))
-             RETURNING grant_id, row_key, fleet_id, kind, state",
+             RETURNING grant_id, row_key, fleet_id, kind, state, action_id, more_grants",
                 params![record_id, canonical],
                 |row| {
                     Ok((
@@ -333,11 +366,13 @@ impl FleetRecordTransaction<'_, '_> {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        more_grants(row.get(6)?)?,
                     ))
                 },
             )
             .optional()?;
-        if let Some((grant_id, row_key, fleet, kind, state)) = pair {
+        if let Some((grant_id, row_key, fleet, kind, state, action_id, more_grants)) = pair {
             if kind == "reviewed" {
                 self.revoke_evidence_changed.set(true);
             }
@@ -346,9 +381,19 @@ impl FleetRecordTransaction<'_, '_> {
             if state == "refused" {
                 return Ok(());
             }
+            if let (Some(row_key), Some(action_id)) = (&row_key, &action_id) {
+                // The signed removal ends the same action for good, whoever asked for it.
+                self.tx.execute(
+                    "DELETE FROM fleet_local_action_removals
+                     WHERE grant_id = ?1 AND row_key = ?2 AND action_id = ?3",
+                    params![grant_id, row_key, action_id],
+                )?;
+                return Ok(());
+            }
             // A signed intent can discharge its own narrowing, but cannot undo
             // another application's narrowing of a still-accepted pair.
-            self.tx.execute(
+            for grant_id in std::iter::once(&grant_id).chain(&more_grants) {
+                self.tx.execute(
                 "DELETE FROM fleet_local_removals AS r
                  WHERE r.grant_id = ?1 AND (?2 IS NULL OR r.row_key = ?2)
                  AND NOT EXISTS (
@@ -360,6 +405,7 @@ impl FleetRecordTransaction<'_, '_> {
                  )",
                 params![grant_id, row_key, fleet, kind, record_id],
             )?;
+            }
         }
         Ok(())
     }
@@ -370,7 +416,7 @@ impl FleetRecordTransaction<'_, '_> {
         &self,
         fleet: &str,
         grant_id: &str,
-        row_key: &str,
+        (row_key, action_id): (&str, Option<&str>),
         whole_grant: bool,
         machine: &str,
         now: u64,
@@ -381,8 +427,8 @@ impl FleetRecordTransaction<'_, '_> {
             .query_row(
                 "SELECT fleet_id, state, machine_id, computers FROM fleet_local_revoke_intents
              WHERE kind = 'local' AND grant_id = ?1 AND row_key IS ?2 AND state != 'refused'
-             AND (row_key IS NOT NULL OR fleet_id = ?3)",
-                params![grant_id, cancel_row, fleet],
+             AND action_id IS ?4 AND (row_key IS NOT NULL OR fleet_id = ?3)",
+                params![grant_id, cancel_row, fleet, action_id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -406,13 +452,45 @@ impl FleetRecordTransaction<'_, '_> {
             if existing_fleet != fleet || !same_scope {
                 return Ok(false);
             }
-            return self
-                .narrow_durable_local_pair(grant_id, row_key)
-                .map(|_| true);
+        } else {
+            let intent = Intent::new(grant_id, cancel_row, now)?.for_action(action_id);
+            intent.insert(self, fleet, Some(machine), &[row_key.to_owned()])?;
         }
-        let intent = Intent::new(grant_id, cancel_row, now)?;
-        intent.insert(self, fleet, Some(machine), &[row_key.to_owned()])?;
+        self.narrow_durable(grant_id, row_key, action_id)?;
         Ok(true)
+    }
+
+    /// Take a row, or one action of it, out of a grant here for a removal event.
+    pub(in crate::store) fn narrow_durable(
+        &self,
+        grant_id: &str,
+        row_key: &str,
+        action_id: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        match action_id {
+            Some(action_id) => self.narrow_local_action(grant_id, row_key, action_id, true),
+            None => self
+                .narrow_durable_local_pair(grant_id, row_key)
+                .map(|_| ()),
+        }
+    }
+
+    fn narrow_local_action(
+        &self,
+        grant_id: &str,
+        row_key: &str,
+        action_id: &str,
+        durable: bool,
+    ) -> rusqlite::Result<()> {
+        self.tx
+            .execute(
+                "INSERT INTO fleet_local_action_removals (grant_id, row_key, action_id, durable)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(grant_id, row_key, action_id)
+                 DO UPDATE SET durable = max(durable, excluded.durable)",
+                params![grant_id, row_key, action_id, durable],
+            )
+            .map(|_| ())
     }
 
     pub(in crate::store) fn narrow_durable_local_pair(
@@ -462,20 +540,31 @@ impl FleetRecordTransaction<'_, '_> {
         intent.insert(self, fleet, machine, rows)
     }
 
+    /// Remove the listed row `id`: for a bot's main row, that row in every grant that has
+    /// it; for the row for starting, only this action.
     pub(crate) fn revoke_local_fleet_row(
         &self,
         id: &str,
         machine: Option<&str>,
         now: u64,
     ) -> rusqlite::Result<bool> {
+        let Some((row_key, action)) = fleet_permission_target(id) else {
+            return Ok(false);
+        };
         let fleet = self.current_fleet()?;
         let mut removed = false;
         for pair in fleet_inventory(self, now)? {
-            if fleet_permission_id(&pair.row.row_key) != id {
+            if pair.row.row_key != row_key {
                 continue;
             }
-            let intent = Intent::new(&pair.key.id, Some(&pair.row.row_key), now)?;
-            intent.insert(self, &fleet, machine, &[pair.row.row_key])?;
+            if let Some(action) = action {
+                if !pair.row.actions.iter().any(|given| given.id == action) {
+                    continue;
+                }
+                remember_removed_start(self.tx, &pair.row)?;
+            }
+            let intent = Intent::new(&pair.key.id, Some(row_key), now)?.for_action(action);
+            intent.insert(self, &fleet, machine, &[row_key.to_owned()])?;
             removed = true;
         }
         Ok(removed)
@@ -485,7 +574,7 @@ impl FleetRecordTransaction<'_, '_> {
         let fleet = self.current_fleet()?;
         self.readdress_off_target_removals(&fleet)?;
         let mut stmt = self.tx.prepare(
-            "SELECT record_id, grant_id, row_key, issued_at_ms FROM fleet_local_revoke_intents
+            "SELECT record_id, grant_id, row_key, issued_at_ms, action_id FROM fleet_local_revoke_intents
              WHERE fleet_id = ?1 AND kind = 'local' AND state = 'unbuilt'",
         )?;
         let unbuilt = stmt
@@ -495,6 +584,8 @@ impl FleetRecordTransaction<'_, '_> {
                     grant_id: row.get(1)?,
                     row_key: row.get(2)?,
                     issued_at_ms: get_sql_uint(row, 3)?,
+                    action_id: row.get(4)?,
+                    more_grants: Vec::new(),
                 })
             })?
             .collect::<Vec<_>>();
@@ -527,15 +618,25 @@ impl FleetRecordTransaction<'_, '_> {
         self.tx.execute(
             "DELETE FROM fleet_local_removals AS r WHERE (r.grant_id, r.row_key) IN (
                  SELECT i.grant_id, i.row_key FROM fleet_local_revoke_intents i
-                 WHERE i.machine_id != ?1 AND i.state != 'signed'
+                 WHERE i.machine_id != ?1 AND i.state != 'signed' AND i.action_id IS NULL
                  AND NOT EXISTS (SELECT 1 FROM fleet_local_revoke_intents newer
                      WHERE newer.grant_id = i.grant_id AND newer.row_key = i.row_key
-                     AND newer.rowid > i.rowid)
+                     AND newer.action_id IS NULL AND newer.rowid > i.rowid)
               ) AND NOT EXISTS (
                  SELECT 1 FROM grant_revoke_narrowed_pairs p
                  JOIN fleet_accepted_grants g ON g.fleet_id = p.fleet_id AND g.grant_id = p.grant_id
                  WHERE p.grant_id = r.grant_id AND p.row_key = r.row_key
               )",
+            [machine],
+        )?;
+        self.tx.execute(
+            "DELETE FROM fleet_local_action_removals
+             WHERE durable = 0 AND (grant_id, row_key, action_id) IN (
+                 SELECT i.grant_id, i.row_key, i.action_id FROM fleet_local_revoke_intents i
+                 WHERE i.machine_id != ?1 AND i.state != 'signed'
+                 AND NOT EXISTS (SELECT 1 FROM fleet_local_revoke_intents newer
+                     WHERE newer.grant_id = i.grant_id AND newer.row_key = i.row_key
+                     AND newer.action_id = i.action_id AND newer.rowid > i.rowid))",
             [machine],
         )?;
         self.tx.execute(

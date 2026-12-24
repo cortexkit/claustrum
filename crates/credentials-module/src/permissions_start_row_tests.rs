@@ -1,0 +1,425 @@
+//! The Permissions page's own row for starting test runs and releases, and the recorded
+//! lists and removals that Approvals replays.
+
+use std::{fs, path::Path};
+
+use credentials_core::store::{
+    fleet_records::LocalRevokeSubmission,
+    grant_revoke::{GrantRevokeApplication, GrantRevokeRequest, ReviewedGrantRevoke},
+};
+
+use super::*;
+
+const MAIN: &str =
+    "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha";
+const MAIN_KEY: &str =
+    "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha";
+const START_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs";
+
+/// A removal that Approvals sends over the message bus.
+#[derive(Clone, Copy)]
+struct Event<'a> {
+    revoke_id: &'a str,
+    id: &'a str,
+    requested_at_ms: i64,
+    /// The grant that the page named, for a removal on all computers.
+    all_computers: Option<&'a str>,
+}
+
+impl Event<'_> {
+    fn body(&self) -> Value {
+        let mut body = json!({
+            "revoke_id":self.revoke_id, "module":"claustrum", "grant_id":self.id,
+            "requested_at_ms":self.requested_at_ms,
+        });
+        if let Some(grant_id) = self.all_computers {
+            body["fleet"] =
+                json!({"scope":"all_computers", "grant_id":grant_id, "row_key":MAIN_KEY});
+        }
+        body
+    }
+}
+
+impl Rig {
+    /// Read, Change and Send accepted at `NOW`, the two newer groups at `LATER`.
+    async fn with_both_grants() -> Self {
+        let rig = Self::upgraded(&[(ONE, &[ALPHA])]).await;
+        rig.groups().await;
+        rig.approve("card-2").await;
+        rig
+    }
+
+    async fn rows(&self) -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        self.permissions()
+            .await
+            .iter()
+            .map(|row| (text(&row["id"]), text(&row["scope_label"])))
+            .collect()
+    }
+
+    fn unsigned_removals(&self) -> Vec<Value> {
+        // Removals by call are built once the vault knows this computer's id.
+        self.store
+            .prepare_local_fleet_revokes(GRANT_MACHINE)
+            .unwrap();
+        let mut found = Vec::new();
+        let mut after = String::new();
+        while let Some(next) = self
+            .store
+            .next_local_fleet_revoke(GRANT_MACHINE, &after)
+            .unwrap()
+        {
+            after = next.record_id;
+            found.push(next.record_json);
+        }
+        let accepted = self.accepted_grants();
+        found.sort_by_key(|record| {
+            let first = record["cancels"][0]["grant_id"].as_str().unwrap();
+            accepted.iter().position(|id| id == first)
+        });
+        found
+    }
+
+    fn event(&self, event: Event<'_>) -> Value {
+        self.event_and_removals(event).0
+    }
+
+    /// Apply a removal event, let Connected Devices take what there is to sign, and return
+    /// the vault's confirmation and the removals it hands over for signing.
+    fn event_and_removals(&self, event: Event<'_>) -> (Value, Vec<Value>) {
+        let request = GrantRevokeRequest {
+            account: "acct",
+            revoke_id: event.revoke_id,
+            module: "claustrum",
+            grant_id: event.id,
+            granted_at_ms: None,
+            requested_at_ms: event.requested_at_ms,
+            device_checked: false,
+            fleet: event.all_computers.map(|grant_id| ReviewedGrantRevoke {
+                grant_id,
+                row_key: MAIN_KEY,
+                fleet_id: None,
+            }),
+        };
+        let apply = || {
+            self.store
+                .apply_grant_revoke(&request, Some(GRANT_MACHINE))
+                .unwrap()
+        };
+        let mut result = apply();
+        let removals = self.unsigned_removals();
+        if result == GrantRevokeApplication::AwaitingProof {
+            for record in &removals {
+                let id = record["id"].as_str().unwrap();
+                self.store
+                    .finish_local_fleet_revoke(id, LocalRevokeSubmission::Accepted)
+                    .unwrap();
+            }
+            self.store.finalize_pending_grant_revokes().unwrap();
+            result = apply();
+        }
+        let GrantRevokeApplication::Confirmed(confirmation) = result else {
+            panic!("unconfirmed: {result:?}")
+        };
+        (
+            serde_json::from_slice(&confirmation.bytes).unwrap(),
+            removals,
+        )
+    }
+}
+
+fn main_row(label: &str) -> (String, String) {
+    (MAIN.into(), label.into())
+}
+
+fn all_rows() -> [(String, String); 2] {
+    [
+        main_row(&format!("Read, Change, Send, {RUNS}")),
+        (START_ID.into(), START.into()),
+    ]
+}
+
+#[tokio::test]
+async fn permissions_start_row_has_its_own_time_and_no_fleet_member() {
+    let rig = Rig::with_both_grants().await;
+    assert_eq!(rig.rows().await, all_rows());
+    let listed = rig.permissions().await;
+    let newest = rig.accepted_grants()[1].clone();
+    assert_eq!(listed[0]["fleet"]["grant_id"], newest);
+    assert_eq!(
+        listed[1],
+        json!({
+            "module":"claustrum", "id":START_ID, "agent_id":ONE.agent,
+            "holder":{"kind":"agent", "agent_id":ONE.agent},
+            "subject_label":format!("{} in {ALPHA}", ONE.slug),
+            "scope_label":START, "scope":"fleet-grant", "granted_at_ms":LATER,
+        })
+    );
+}
+
+impl Rig {
+    /// The ids of the accepted grants, oldest first.
+    fn accepted_grants(&self) -> Vec<String> {
+        Connection::open(&self.path)
+            .unwrap()
+            .prepare("SELECT grant_id FROM fleet_accepted_grants ORDER BY accepted_at_ms")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+/// Removing only the row for starting keeps repeating, and the vault doesn't ask for it at
+/// its next look.
+#[tokio::test]
+async fn removing_the_permissions_start_row_keeps_repeating_and_is_a_no() {
+    for by_event in [false, true] {
+        let rig = Rig::with_both_grants().await;
+        if by_event {
+            let confirmation = rig.event(Event {
+                revoke_id: "rvk_start",
+                id: START_ID,
+                requested_at_ms: LATER,
+                all_computers: None,
+            });
+            assert_eq!(confirmation["outcome"], "revoked");
+        } else {
+            assert_eq!(rig.remove(START_ID).await, json!({"outcome":"revoked"}));
+        }
+        assert_eq!(rig.rows().await, all_rows()[..1]);
+        let newest = rig.accepted_grants()[1].clone();
+        assert_eq!(
+            rig.unsigned_removals()[0]["cancels"],
+            json!([{"grant_id":newest, "row_key":MAIN_KEY, "action_id":"github.actions.workflow.dispatch"}])
+        );
+        rig.at(LATER + HOUR_MS);
+        assert_eq!(rig.groups().await, none(), "by event: {by_event}");
+        assert_eq!(rig.open_cards(), []);
+
+        // The way back: remove the bot's row, and approve the card that follows.
+        assert_eq!(rig.remove(MAIN).await, json!({"outcome":"revoked"}));
+        assert_eq!(rig.rows().await, []);
+        let asked = rig.look(ONE, &[ALPHA]).await;
+        rig.approve(asked["card_id"].as_str().unwrap()).await;
+        assert_eq!(rig.rows().await, all_rows());
+    }
+}
+
+/// The page names only the newest grant, and a removal by event compares each grant's own
+/// acceptance.
+#[tokio::test]
+async fn removing_the_permissions_main_row_by_event_ends_every_grant_accepted_before_it() {
+    let rig = Rig::with_both_grants().await;
+    let newest = rig.accepted_grants()[1].clone();
+    for (revoke_id, id) in [("rvk_early", MAIN), ("rvk_early_start", START_ID)] {
+        let early = Event {
+            revoke_id,
+            id,
+            requested_at_ms: NOW - 1,
+            all_computers: None,
+        };
+        assert_eq!(rig.event(early)["outcome"], "kept_regranted");
+    }
+    assert_eq!(rig.rows().await, all_rows());
+    let all = Event {
+        revoke_id: "rvk_all",
+        id: MAIN,
+        requested_at_ms: LATER,
+        all_computers: Some(&newest),
+    };
+    let confirmation = rig.event(all);
+    assert_eq!(confirmation["outcome"], "revoked");
+    assert!(confirmation["fleet_revoke"]["id"].is_string());
+    assert_eq!(rig.rows().await, []);
+
+    // Asked for between the two approvals: only the first grant ends.
+    for all_computers in [false, true] {
+        let rig = Rig::with_both_grants().await;
+        let first = rig.accepted_grants()[0].clone();
+        let late = Event {
+            revoke_id: "rvk_late",
+            id: MAIN,
+            requested_at_ms: LATER - 1,
+            all_computers: all_computers.then_some(&first),
+        };
+        assert_eq!(rig.event(late)["outcome"], "revoked");
+        assert_eq!(
+            rig.rows().await,
+            [main_row(RUNS), (START_ID.into(), START.into())]
+        );
+    }
+}
+
+/// Records requests and replies. Random ids and the digests that depend on them become
+/// counters, and the wall-clock time of applying an event becomes a fixed one.
+#[derive(Default)]
+struct Recorder {
+    cases: Vec<Value>,
+    fixed: Vec<(String, String)>,
+}
+
+impl Recorder {
+    async fn list(&mut self, rig: &Rig, case: &str) {
+        self.provider_call(rig, case, "permissions.list", json!({}))
+            .await;
+    }
+
+    async fn remove(&mut self, rig: &Rig, case: &str, id: &str) {
+        let earlier = rig.unsigned_removals().len();
+        self.provider_call(rig, case, "permissions.revoke", json!({"id":id}))
+            .await;
+        let removals = rig.unsigned_removals().split_off(earlier);
+        self.sign(removals);
+    }
+
+    async fn provider_call(&mut self, rig: &Rig, case: &str, method: &str, params: Value) {
+        let (kind, body) = rig
+            .call_as(reserved("cingulate"), method, params.clone())
+            .await;
+        assert_eq!(kind, FrameType::Response);
+        self.push(json!({
+            "case":case, "request":{"method":method, "params":params}, "reply":body,
+        }));
+    }
+
+    fn event(&mut self, rig: &Rig, case: &str, event: Event<'_>) {
+        let (mut confirmation, removals) = rig.event_and_removals(event);
+        confirmation["applied_at_ms"] = json!(LATER + 1_000);
+        self.push(json!({"case":case, "event":event.body(), "confirmation":confirmation}));
+        self.sign(removals);
+    }
+
+    /// Add the removals that the vault hands to Connected Devices for signing.
+    fn sign(&mut self, mut removals: Vec<Value>) {
+        for removal in &mut removals {
+            removal["issued_at_ms"] = json!(LATER + 1_000);
+        }
+        let mut last = self.cases.pop().unwrap();
+        last["signed_removals"] = json!(removals);
+        self.push(last);
+    }
+
+    fn push(&mut self, case: Value) {
+        self.fix(&case);
+        let mut text = case.to_string();
+        for (id, fixed) in &self.fixed {
+            text = text.replace(id, fixed);
+        }
+        self.cases.push(serde_json::from_str(&text).unwrap());
+    }
+
+    fn fix(&mut self, value: &Value) {
+        match value {
+            Value::Object(members) => members.values().for_each(|value| self.fix(value)),
+            Value::Array(items) => items.iter().for_each(|value| self.fix(value)),
+            Value::String(text) => {
+                let random = matches!(text.len(), 32 | 64)
+                    && text.bytes().all(|b| b.is_ascii_hexdigit())
+                    && ![GRANT_FLEET, GRANT_MACHINE].contains(&text.as_str());
+                let known = |(seen, fixed): &(String, String)| seen == text || fixed == text;
+                if random && !self.fixed.iter().any(known) {
+                    // The leading `c` keeps a counter apart from the fleet and computer ids.
+                    let width = text.len() - 1;
+                    let count = self.fixed.len() + 1;
+                    self.fixed
+                        .push((text.clone(), format!("c{count:0width$x}")));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn permissions_start_row_samples_are_pinned() {
+    let mut record = Recorder::default();
+    let rig = Rig::with_both_grants().await;
+    record.list(&rig, "list-before").await;
+    record.remove(&rig, "remove-start-row", START_ID).await;
+    record.list(&rig, "list-after-removing-the-start-row").await;
+    record
+        .remove(&rig, "remove-start-row-again", START_ID)
+        .await;
+
+    let rig = Rig::with_both_grants().await;
+    record.remove(&rig, "remove-main-row", MAIN).await;
+    record.list(&rig, "list-after-removing-the-main-row").await;
+
+    let rig = Rig::with_both_grants().await;
+    let start = Event {
+        revoke_id: "rvk_start",
+        id: START_ID,
+        requested_at_ms: LATER + 1,
+        all_computers: None,
+    };
+    record.event(&rig, "event-start-row", start);
+    record.list(&rig, "list-after-event-start-row").await;
+
+    let rig = Rig::with_both_grants().await;
+    let main = Event {
+        revoke_id: "rvk_main",
+        id: MAIN,
+        requested_at_ms: LATER + 1,
+        all_computers: None,
+    };
+    record.event(&rig, "event-main-row", main);
+    record.list(&rig, "list-after-event-main-row").await;
+
+    let rig = Rig::with_both_grants().await;
+    let newest = rig.accepted_grants()[1].clone();
+    let all = Event {
+        revoke_id: "rvk_all",
+        all_computers: Some(&newest),
+        ..main
+    };
+    record.event(&rig, "event-main-row-on-all-computers", all);
+    record
+        .list(&rig, "list-after-event-main-row-on-all-computers")
+        .await;
+
+    let rig = Rig::with_both_grants().await;
+    let gone = "f".repeat(32);
+    let gone = Event {
+        revoke_id: "rvk_gone",
+        all_computers: Some(&gone),
+        ..main
+    };
+    record.event(&rig, "event-names-a-grant-that-is-gone", gone);
+    record
+        .list(&rig, "list-after-event-names-a-grant-that-is-gone")
+        .await;
+
+    let rig = Rig::with_both_grants().await;
+    let first = rig.accepted_grants()[0].clone();
+    let between = Event {
+        revoke_id: "rvk_between",
+        requested_at_ms: LATER - 1,
+        all_computers: Some(&first),
+        ..main
+    };
+    record.event(&rig, "event-asked-before-the-second-approval", between);
+    record
+        .list(&rig, "list-after-event-asked-before-the-second-approval")
+        .await;
+
+    pin(&record.cases);
+}
+
+fn pin(cases: &[Value]) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/permissions-start-row-v1");
+    let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
+    let sums = format!(
+        "{}  cases.json\n",
+        credentials_core::agent_policy::policy_sha256(bytes.as_bytes())
+    );
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        fs::write(dir.join("cases.json"), bytes).unwrap();
+        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+    } else {
+        assert_eq!(fs::read_to_string(dir.join("cases.json")).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
+    }
+}

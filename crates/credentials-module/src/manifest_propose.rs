@@ -105,6 +105,7 @@ fn store_refusal(error: GhManifestProposalError) -> ProposeAnswer {
         Error::StaleBase => refusal("stale_base", "transient"),
         Error::NotReproducible => refusal("not_reproducible", "permanent"),
         Error::GithubUnavailable => refusal("github_unavailable", "transient"),
+        Error::GrantRevocationsPending => refusal(crate::grant_revoke_wait::PENDING, "transient"),
         Error::StoreError => refusal("store_error", "transient"),
     }
 }
@@ -424,6 +425,8 @@ fn wall_now_ms() -> i64 {
 
 #[path = "manifest_propose_bindings.rs"]
 pub(crate) mod bindings;
+#[path = "manifest_propose_groups.rs"]
+pub(crate) mod groups;
 
 #[cfg(test)]
 #[path = "manifest_propose_tests.rs"]

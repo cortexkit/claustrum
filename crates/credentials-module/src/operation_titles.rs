@@ -32,6 +32,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         manifest_propose::bindings::OP,
         "Ask to approve a bot's repositories",
     ),
+    (manifest_propose::groups::OP, "Ask for new bot permissions"),
     ("manifest.latest", "Show the bot command list"),
     ("manifest.watch", "Watch the bot command list"),
     (

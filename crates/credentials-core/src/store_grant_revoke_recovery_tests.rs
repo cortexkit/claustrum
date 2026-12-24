@@ -117,11 +117,13 @@ fn recovery_resolves_each_intent_state_and_replays_immutable_confirmations() {
     let cases = [
         "unsent",
         "accepted",
-        "signed",
         "refused",
         "verified-after-refusal",
         "off-target",
         "different-off-target-bytes",
+        // Last, because completing it lifts its narrowing, and this fixture stores no
+        // cancellation: a later request for the same row would end its grant once more.
+        "signed",
     ];
     let mut expectations = Vec::new();
     for (i, label) in cases.into_iter().enumerate() {

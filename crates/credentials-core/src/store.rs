@@ -125,6 +125,10 @@ const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 /// The approval key kept for a computer that can't keep one itself.
 const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
+/// One approval card that asks for new action groups for all bots.
+const BOT_GROUP_CARDS_SCHEMA_VERSION: u32 = 87;
+/// Removals of one action of a permission row, and of a row of several grants at once.
+const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2222,7 +2226,8 @@ mod gh_proposals;
 mod bot_grant_proposals;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
-    BotGrantRepositoryStatus, InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+    BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
+    InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
 };
 
 #[path = "store_approver_key.rs"]

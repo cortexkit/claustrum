@@ -12,7 +12,7 @@ use credentials_core::{
 use rusqlite::Connection;
 use subc_protocol::{Flags, Frame, FrameType, Priority, PROTOCOL_VERSION};
 
-use super::super::tests::{deliver_approved, GRANT_FLEET, GRANT_MACHINE};
+use super::super::tests::{deliver_approved_at, GRANT_FLEET, GRANT_MACHINE};
 use super::*;
 use crate::{
     access_cingulate::{run_pass, Cingulate},
@@ -22,6 +22,8 @@ use crate::{
     },
 };
 
+#[path = "manifest_propose_groups_tests.rs"]
+mod groups;
 #[path = "manifest_propose_bindings_samples.rs"]
 mod samples;
 
@@ -46,12 +48,20 @@ const TWO: TestBot = TestBot {
     slug: "example-two-alfonso",
 };
 
+const THREE: TestBot = TestBot {
+    agent: "agent_example_three",
+    app_id: 20420,
+    slug: "example-three-alfonso",
+};
+const BOTS: [TestBot; 3] = [ONE, TWO, THREE];
+
 /// GitHub as each App sees it.
 #[derive(Default)]
 struct Github {
     installations: Mutex<BTreeMap<i64, Installation>>,
     down: Mutex<bool>,
     listing_reads: Mutex<usize>,
+    installation_reads: Mutex<usize>,
 }
 
 struct Installation {
@@ -84,6 +94,9 @@ impl Github {
 #[async_trait]
 impl HttpTransport for Github {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        if !url.contains("&page=") {
+            *self.installation_reads.lock().unwrap() += 1;
+        }
         if *self.down.lock().unwrap() {
             return Self::reply(503, json!({"message":"synthetic outage"}));
         }
@@ -175,6 +188,19 @@ impl Card {
                 key.strip_prefix("github:").unwrap().to_owned()
             })
             .collect()
+    }
+
+    /// Each row of the card as the person reads it: the repository and its groups.
+    fn labels(&self) -> Vec<(String, Vec<String>)> {
+        let payload: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&self.payload).unwrap()).unwrap();
+        let groups = payload["rows"].as_array().unwrap().iter().map(|row| {
+            let groups = row["groups"].as_array().unwrap().iter();
+            groups
+                .map(|group| group["label"].as_str().unwrap().to_owned())
+                .collect()
+        });
+        self.repos().into_iter().zip(groups).collect()
     }
 }
 
@@ -281,7 +307,7 @@ impl Rig {
         let (_, store, path, vault_root) = crate::tests::tmp_surface_with_store(SEED);
         let github = Arc::new(Github::default());
         let db = Connection::open(&path).unwrap();
-        for bot in [ONE, TWO] {
+        for bot in BOTS {
             let id = format!("github_app:{}", bot.slug);
             let credential = OAuthCredential {
                 access_token: "previous-token".to_owned().into(),
@@ -349,7 +375,7 @@ impl Rig {
         });
         rig.answer_approvals("consent.ack", |_, _| Reply::Ok(json!({"ok":true})));
         rig.answer("agent.github_identity", |params| {
-            let bot = [ONE, TWO]
+            let bot = BOTS
                 .into_iter()
                 .find(|bot| params["agent_id"] == bot.agent)
                 .unwrap();
@@ -510,7 +536,8 @@ impl Rig {
                 URL_SAFE_NO_PAD.decode(&card.payload).unwrap(),
             )
         };
-        deliver_approved(&self.store, &record, &payload).await;
+        let now = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.get().unwrap();
+        deliver_approved_at(&self.store, &record, &payload, now as u64).await;
     }
 
     fn at(&self, now: i64) {
@@ -647,6 +674,34 @@ async fn a_declined_repository_is_asked_again_only_after_a_list_without_it() {
     let again = rig.look(ONE, &list).await;
     assert_eq!(statuses(&again), ["pending", "declined", "pending"]);
     assert_eq!(rig.open_cards(), [card("card-3", &[ALPHA, GAMMA])]);
+}
+
+/// The groups come in the order of their ids, which is how the card lists them.
+#[tokio::test]
+async fn a_first_card_asks_for_test_runs_only_when_the_installation_can_use_them() {
+    let runs = "Cancel and repeat test runs";
+    let start = "Start test runs and releases";
+    for (actions, expected) in [
+        ("read", vec!["Change", "Read", "Send"]),
+        ("write", vec!["Change", "Read", "Send", start, runs]),
+    ] {
+        let rig = Rig::new().await;
+        rig.github
+            .change(ONE, |app| app.permissions["actions"] = json!(actions));
+        rig.look(ONE, &[ALPHA, BETA]).await;
+        let labels = rig.approvals.lock().unwrap().card("card-1").labels();
+        let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            labels,
+            [(ALPHA.into(), expected.clone()), (BETA.into(), expected)],
+            "actions: {actions}"
+        );
+        // The three groups are what makes a repository permitted, with or without the rest.
+        rig.settle("card-1", "answered", Some("allow"));
+        rig.deliver("card-1").await;
+        let after = rig.look(ONE, &[ALPHA, BETA]).await;
+        assert_eq!(statuses(&after), ["already_bound"; 2]);
+    }
 }
 
 #[tokio::test]

@@ -4831,7 +4831,7 @@ Fleet rows have no `card_ref`. The provider's `computers` array is not the
 enriched list of per-computer statuses that Cingulate serves to its readers.
 If any contributing grant row names a group, show the labels of named groups
 whose entire member set survives across all contributing grants, in the order
-Read, Change, Send. Then show the labels of surviving actions not covered by
+Read, Change, Send, Cancel and repeat test runs. Then show the labels of surviving actions not covered by
 those groups, ordered by action id and deduplicated. A fully migrated row reads
 `Read, Change, Send`. If one Send member is removed, show the remaining Send
 action labels instead of `Send`, unless another grant still covers that member.
@@ -4840,6 +4840,32 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+##### The row for starting test runs
+
+`Start test runs and releases` never appears in the label above. While any grant gives a bot
+this permission in a repository, the list has a second row for it, so that a person can
+remove it alone:
+
+- `id` is `fleet:<row_key>#github.group.start_runs`. A row key can't contain `#`.
+- `scope_label` is `Start test runs and releases`.
+- `granted_at_ms` and `expires_at_ms` come from the latest accepted grant that gives this
+  permission. The main row takes its own from the latest accepted grant that gives any of the
+  others.
+- There is no `fleet` member, so Approvals offers no removal on all computers for it.
+
+All other fields are those of the main row. `permissions.revoke` with this id takes only this
+permission out of every grant that gives it, on this computer. Each signed removal then cancels
+`{grant_id, row_key, action_id: "github.actions.workflow.dispatch"}`: the evaluator compares
+`action_id` with the actions of the expanded groups, so it names the group's one action and
+not the group. Removing the main row removes both rows.
+
+Removing the row for starting is also a no to being asked: `manifest.propose_groups` doesn't
+offer it again for this bot and repository. To allow it after all, a person removes the bot's
+main row and approves the card for that repository that follows.
+
+Producer samples, for removals by call and by event:
+[`crates/credentials-module/tests/fixtures/permissions-start-row-v1/`](../crates/credentials-module/tests/fixtures/permissions-start-row-v1/).
 
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
@@ -4903,7 +4929,8 @@ After `operator.confirm`, Cingulate's `this_computer` path sends the provider
 envelope, not the provider call. The vault rechecks the id against the inventory
 inside the write transaction. No matching pair returns `outcome: "not_found"`
 and creates no intent. Otherwise one commit locally removes every inventory
-pair for that row key and stores one revoke intent per pair. The row disappears
+pair for that row key and stores one revoke intent per pair. A bot can have several
+grants for one repository, and all of them end. The row disappears
 from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
@@ -4978,7 +5005,7 @@ publisher. This is not a callable vault route.
 | `requested_at_ms` | Approvals' local Unix-millisecond timestamp when it accepted the revoke. |
 | `granted_at_ms` | Optional, informational timestamp from the last listing. It is not used to select the grant to remove. |
 | `check` | Optional `"device"`, meaning the person passed Approvals' device check. A checked request may upgrade an unchecked copy under the same ID; it cannot downgrade. |
-| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. Only the exact reviewed pair is targeted. The member carries no fleet identity. |
+| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. It targets the reviewed pair and, on a bot's row, also an earlier grant of the same row, issued before the removal was asked for. The member carries no fleet identity. |
 
 Optional members are omitted, not `null`. Unknown scope, mismatched provider
 ID and reviewed row key, unauthorized subject, malformed data, and reuse of a
@@ -4994,7 +5021,9 @@ local row uses the earlier of recorded and local copy time. For a local request
 with a `fleet:` ID, the vault compares each effective pair's local acceptance
 time, not the listed primary's time. It narrows every effective pair at or before
 the cutoff; newer pairs survive. Only newer pairs gives `kept_regranted`, and
-no effective pair gives `not_found`. There is no wildcard suppression for a
+no effective pair gives `not_found`. With the id of the
+[row for starting](#the-row-for-starting-test-runs), the pairs are those that give this
+permission, and only this permission is taken out of them. There is no wildcard suppression for a
 pair the local request could not identify, and no fleet metadata in the reply.
 
 For `all_computers`, an eligible match is an accepted pair in the current fleet
@@ -5008,13 +5037,22 @@ pairs are not treated as absent just because they cannot presently serve.
 | Eligible but accepted strictly after the request | `kept_regranted`; no fleet metadata. |
 | Eligible and accepted at or before the request | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
 
+A bot's row stands for several grants, and the request names only one of them. So these
+outcomes hold for a bot's row only while no other grant of the row was accepted at or before
+the request. If there are such grants, the vault ends them together with the named one:
+`revoked`, whether or not the named grant is still here. One signed removal has one entry in
+`cancels`, `{grant_id, row_key}`, for each grant that it ends, and `fleet_revoke` names it. If
+one of these grants lists several computers, `fleet_error` is `unsupported_targets`. Both
+members are absent only when nothing was signed, because none of the grants lists this
+computer. A grant accepted after the removal was asked for stays.
+
 In the first case, exact matching records already accepted here at or before the
 cutoff are narrowed without queueing anything. If there is no matching accepted
 record (including held-only and not-yet-delivered pairs), a stored suppression
 marker covers the exact pair, bound to the authoritative reviewed fleet if
 known, otherwise to its first verified matching fleet in this store. The marker
 applies at acceptance and does not change the confirmation. The vault never
-cancels a sibling, queues a reviewed revoke for another machine, or widens the
+cancels a sibling row, queues a reviewed revoke for another machine, or widens the
 signed scope. A corrupt persisted record or intent is not absence; the delivery
 is invalid and stays outstanding. A missing machine ID leaves a reviewed
 application or a local `fleet:` application with candidate pairs unapplied.
@@ -7978,6 +8016,7 @@ over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
 |---|---|---|---|
 | `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
 | `manifest.propose_bindings` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repos}` |
+| `manifest.propose_groups` | Mutate | `reserved:plexus` | `{}` |
 | `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
 | `manifest.latest` | Query | `reserved:aft` | `{}` |
 | `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
@@ -7994,12 +8033,12 @@ fields, such as `remedy_member`, sit beside `code` and `class`. Successes are
 distinction (§ 1a).
 
 The manifest home is the home for Fonso secrets, not a separate setting. A `Single` or
-`Home` vault serves all seven operations locally. A `Remote` vault serves report_active
-locally and forwards latest and watch. It refuses both propose operations and active_status with `not_found`, and
+`Home` vault serves all eight operations locally. A `Remote` vault serves report_active
+locally and forwards latest and watch. It refuses the three propose operations and active_status with `not_found`, and
 gives approve the phone pipeline's `secret_home_elsewhere` with `remedy_member`
 naming the home, before checking phone registration. `RemoteSetupIncomplete`
 refuses latest, watch and report_active with `remote_setup_incomplete`/`permanent`
-and `remedy_member`, refuses both propose operations and active_status with `not_found`, and gives
+and `remedy_member`, refuses the three propose operations and active_status with `not_found`, and gives
 approve the phone pipeline's `remote_setup_incomplete` (with `remedy_member` when
 the self id is set). An unreadable role gives `store_error`/`transient`.
 
@@ -8152,7 +8191,11 @@ It ignores the declined repositories of the newer operation, so a declined
 repository is asked for again, and it never clears them.
 
 A card is a `grant-payload/v2` grant with one row for each repository, in name
-order. A row names the holder, bot and repository and all three groups. The grant has
+order. A row names the holder, bot and repository, the groups Read, Change and Send, and
+each group that GitHub vocabulary v1.5 adds (Cancel and repeat test runs, Start test runs
+and releases) if the App's installation has the GitHub permissions that the group needs:
+`actions: write`. A repository whose card was approved without an added group is
+`already_bound` all the same. The grant has
 `decision:"use"`, no replacements, and no grant expiry. The card and delivery window
 last 24 hours from creation and the record targets only this computer. The Result is exactly
 `{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
@@ -8257,6 +8300,66 @@ deadline. If the filing reply of such a card was lost, the vault reads the answe
 sends the same filing again to learn the card's id, and then withdraws it.
 
 See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
+
+#### One card for new groups
+
+`manifest.propose_groups {}` asks for the groups that the vault has learned since the bots
+got their permissions. In GitHub vocabulary v1.5 these are Cancel and repeat test runs, and
+Start test runs and releases. Service Connections calls it at its regular look, after its
+calls of `manifest.propose_bindings`. A vault that serves it advertises
+`bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`: only
+`reserved:plexus`, only in `grants` mode, and only on the vault that holds the Fonso secrets.
+The params are an empty object; anything else is `invalid_params`.
+
+The vault takes every live permission of a bot in a repository that lacks one of these
+groups, and drops:
+
+- a group that the person said no to for this bot, this repository and this group digest;
+- a group whose GitHub permissions the App's installation doesn't have. The two groups need
+  `actions: write`.
+
+All that is left goes on one card for all bots. A row names the holder, bot and repository,
+and only the missing groups. Read, Change and Send are never on this card. Otherwise it is a
+card like those for repositories: `grant-payload/v2`, `decision: "use"`, no replacements, no
+grant expiry, only this computer, open for 24 hours. A card has at most 64 rows, in the order
+of their row keys. The rows beyond that go on the next card, after this one is answered.
+
+At most one such card is open:
+
+- The same rows as on the open card: that card, whatever their order. A full card also stays
+  when more rows are waiting.
+- Other rows: a new card, and the old one is withdrawn.
+- No rows: the open card is withdrawn.
+- A card that the person has answered but whose signed record has not arrived is neither
+  replaced nor withdrawn.
+
+A yes adds a second grant beside the bot's first. Nothing is replaced, so a no or a lost
+record takes nothing away. The bot's repository is `already_bound` for
+`manifest.propose_bindings` with or without these groups, and
+[`bot_grants.active`](#reading-and-watching-bot-grants) doesn't change: it lists bots and
+repositories, never groups. The groups show in `permissions.list` and decide
+`credential.policy_token`.
+
+A no is remembered for each row and group of the card and never asked again by itself. So is
+the removal of the [row for starting](#the-row-for-starting-test-runs). To get
+such a group after all, a person removes the bot's row for the repository on the Permissions
+page and approves the card for that repository that follows; that yes also clears the no.
+
+The vault reads each App's installation at most once an hour, and again after five minutes if
+GitHub could not be read. A look by `manifest.propose_bindings` counts, too. While an
+installation can't be read, its rows stay on the open card and none are added; the other bots
+are not affected. So the card can appear up to an hour after a person accepts the new
+permission at GitHub.
+
+The result is exactly `{"status": "none", "rows": 0}` or
+`{"status": "pending", "card_id": "…", "rows": 39}`. `rows` is the number of rows on the open
+card. `card_id` is `null` until the vault knows the card's id. The refusals are listed under
+[domain refusals](#domain-refusals). `grant_revocations_pending` means that permissions may
+have been removed while this vault was off and it doesn't know them yet, or that the fleet is
+[paused](#pause-after-recovery-and-adoption); a yes must not outlive a removal. A refusal
+leaves the open card as it is.
+
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-groups-v1/).
 
 ### Statement and proposer-filed consent card
 
@@ -8479,6 +8582,8 @@ In addition, callers outside each operation's admitted principal receive uniform
 | `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
 | `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
 | `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |
+| `manifest.propose_groups` | `permanent` | `not_found` (not the home, or `policy` mode) |
+| `manifest.propose_groups` | `transient` | `grant_revocations_pending`; `github_unavailable` (the 60 s ran out before anything was written); `store_error` |
 | `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
 | `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
 | `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |
@@ -10282,7 +10387,9 @@ also refuses what an approval card could not be written without:
 vault knows no current fleet. For a Fonso without an App, it uses the
 [current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
 policy exists. The CLI checks that the Fonso is live before using its display
-name or the operator's `--name` override. Prepare's `installed` state indicates
+name or the operator's `--name` override. `default_permissions` always asks for
+`actions: write`, also when the governing rules only read Actions, because a permission
+card can offer to cancel, repeat and start test runs. Prepare's `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
 
 For a Fonso without an App here, the running vault also reads the Fonso's GitHub

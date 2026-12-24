@@ -250,7 +250,8 @@ async fn suppression_after_migration_hold_keeps_the_inventory_check_and_switch()
                     module: "claustrum",
                     grant_id: &fleet_permission_id(&row_key),
                     granted_at_ms: None,
-                    requested_at_ms: NOW as i64,
+                    // The unrelated grant of the same row is accepted at `NOW` and stays.
+                    requested_at_ms: NOW as i64 - i64::from(cause == "inventory"),
                     device_checked: false,
                     fleet: Some(ReviewedGrantRevoke {
                         grant_id: &batch.key.id,

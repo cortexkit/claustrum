@@ -216,6 +216,7 @@ fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
             "workflow_run"
         ])
     );
+    assert_eq!(reply["default_permissions"]["actions"], "write");
     assert_eq!(reply["default_permissions"]["issues"], "write");
     assert_eq!(reply["default_permissions"]["pull_requests"], "write");
     for bad in [
@@ -264,7 +265,7 @@ fn github_app_manifest_prepare_uses_active_narrowed_policy_and_refuses_failed_re
     assert_eq!(
         reply["default_permissions"],
         serde_json::json!({
-            "actions": "read", "contents": "read", "issues": "write", "metadata": "read",
+            "actions": "write", "contents": "read", "issues": "write", "metadata": "read",
             "pull_requests": "read"
         })
     );

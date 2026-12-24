@@ -235,6 +235,7 @@ fn record_key(record: &Record) -> RecordKey {
         id: match record {
             Record::Grant(g) => g.id.clone(),
             Record::Revoke(r) => r.id.clone(),
+            Record::Deny(d) => d.id.clone(),
             _ => panic!(),
         },
         digest: records::fingerprint(&record.canonical_bytes().unwrap()),

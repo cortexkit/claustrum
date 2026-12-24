@@ -1,0 +1,4 @@
+repository=https://github.com/cortexkit/callosum
+tag=none yet: copied from the set before its release
+path=test-vectors/fleet-deny-v1
+sha256=c1e17b6f6d33fd5a5791296f38242ae40c26ac919f3747786f72b5476ad0f6b6  SHA256SUMS

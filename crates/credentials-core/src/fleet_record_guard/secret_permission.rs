@@ -1,6 +1,7 @@
 //! Build a single permission for this vault without persisting or accepting it.
 
 use cingulate_grant::{
+    secret_use::{flat_api_key, StatementRule},
     Decision, GrantInput, GrantPayload, Holder, RowInput, SecretDestination, SecretKind, Subject,
     SubjectKind,
 };
@@ -217,8 +218,12 @@ impl SecretPermissionInput<'_> {
                     path_prefix,
                     location,
                 } = destination;
-                cingulate_grant::secret_use::flat_api_key(host, path_prefix, location)
-                    .map_err(|_| SecretError::InvalidParams)?;
+                let rule = StatementRule {
+                    host: host.into(),
+                    path_prefix: path_prefix.into(),
+                    port: None,
+                };
+                flat_api_key(&rule, location).map_err(|_| SecretError::InvalidParams)?;
                 (
                     flow_holder(machine, flow)?,
                     SubjectKind::Credential,

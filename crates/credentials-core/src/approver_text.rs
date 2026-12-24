@@ -8,8 +8,8 @@
 //! Fonso and a bot, which stand beside or for an id that the text itself holds.
 
 use cingulate_grant::{
-    Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
-    SecretKind, Subject, SubjectKind,
+    resource_label, Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row,
+    SecretDestination, SecretKind, Subject, SubjectKind,
 };
 use cortexkit_fleet_records::{list_signing_input, signing_input, Computers, Record, Signer};
 use serde_json::{json, Value};
@@ -681,7 +681,15 @@ fn resource_parts(resource: &Resource) -> Vec<Part> {
         ResourceKind::Host => vec![words(" for "), name(key)],
         ResourceKind::Folder => vec![words(" in the folder "), name(key)],
         ResourceKind::Target => vec![words(" for the target "), name(key)],
+        ResourceKind::Email => vec![words(" for email with "), served_place(resource)],
+        ResourceKind::Website => vec![words(" on "), served_place(resource)],
     }
+}
+
+/// The library's own text for an email or website key, such as "anyone at example.com".
+fn served_place(resource: &Resource) -> Part {
+    let text = resource_label(resource.kind, &resource.key);
+    name(text.unwrap_or_else(|| resource.key.clone()))
 }
 
 // ---- saved secrets, local programs, automations and deletes ----------------------------

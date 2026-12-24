@@ -165,10 +165,15 @@ impl RevokeRig {
         )
         .unwrap();
         let (tx, mut rx) = mpsc::channel(1);
+        // The bind can wait for work on another thread. A paused clock would jump to the
+        // sender's next retry meanwhile, so let the clock run until the bind is done.
+        tokio::time::resume();
         crate::handle_control_request(frame, &tx, &self.surface, &self.admin, &Arc::default())
             .await
             .unwrap();
-        assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::Response);
+        let reply = rx.recv().await.unwrap();
+        tokio::time::pause();
+        assert_eq!(reply.header.ty, FrameType::Response);
     }
 
     fn intent(&self) -> (String, Vec<u8>) {

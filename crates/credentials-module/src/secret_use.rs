@@ -506,11 +506,11 @@ fn answer_targets(store: &EncryptedStore, params: &Value) -> Result<UseAnswer, R
     let params = TargetsParams::parse(params).ok_or(UseAnswer::InvalidParams)?;
     admit_agent_stamp(store, &serde_json::json!({"stamp": params.stamp}))?;
     let stamp = decode_stamp(params.stamp).map_err(|error| match error {
-        StampError::Unmapped => Refused::not_found(NotFoundReason::NoFonso),
+        StampError::Unmapped => Refused::not_found(UseRefusalReason::NoFonso),
         StampError::Invalid => UseAnswer::InvalidParams.into(),
     })?;
     if asking(&stamp).is_none() {
-        return Err(Refused::not_found(NotFoundReason::NoFonso));
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
     }
     let targets = store
         .secret_port_targets(&params.names)

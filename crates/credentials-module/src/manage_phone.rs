@@ -330,6 +330,14 @@ fn shape(method: &str) -> Option<Shape> {
     })
 }
 
+/// The versions a person reviewed, sorted by id as the operations want them. A phone may
+/// send them in the order its row shows; only the set matters.
+fn reviewed_set(sent: &Value) -> Option<Vec<SyncResolveCandidate>> {
+    let mut items: Vec<SyncResolveCandidate> = serde_json::from_value(sent.clone()).ok()?;
+    items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+    Some(items)
+}
+
 impl Change {
     fn parse(method: &str, params: &Value) -> Option<Self> {
         let method = *OPS.iter().find(|op| **op == method)?;
@@ -353,11 +361,7 @@ impl Change {
                 if !only(&["id", "keep", "candidates"]) {
                     return None;
                 }
-                let mut candidates: Vec<SyncResolveCandidate> =
-                    serde_json::from_value(object.get("candidates")?.clone()).ok()?;
-                // A phone may send them in the order its row shows, oldest first. Only the
-                // set matters; the operation below wants it sorted by id.
-                candidates.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+                let candidates = reviewed_set(object.get("candidates")?)?;
                 let pick = SyncResolve {
                     id: text("id")?,
                     keep: text("keep")?,
@@ -400,13 +404,16 @@ impl Change {
         let id = object.get(shape.id_field)?.as_str()?.to_owned();
         let incarnation = object.get("incarnation")?.as_str()?.to_owned();
         let items = match object.get("items") {
-            Some(items) => Some(serde_json::from_value(items.clone()).ok()?),
+            Some(items) => Some(reviewed_set(items)?),
             None => None,
         };
         let mut body = object.clone();
         // Only the charge-basis counterpart names the incarnation in its own body.
         if shape.counterpart != "admin.set_charge_basis" {
             body.remove("incarnation");
+        }
+        if let Some(items) = &items {
+            body.insert("items".into(), json!(items));
         }
         body.insert("op".into(), json!(shape.counterpart));
         body.insert("v".into(), json!(shape.v));

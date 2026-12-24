@@ -5270,8 +5270,8 @@ reply unchanged.
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
 
 `candidates` holds the reviewed `{item_id, version}` pairs, 2 to 256 with unique ids. On
-this route their order doesn't matter; vaults up to `b81d0ee5` refuse any order but
-ascending by `item_id` with `invalid_params`.
+this route the order of `candidates` and `items` doesn't matter; vaults up to `b81d0ee5`
+refuse any order but ascending by `item_id` with `invalid_params`.
 
 ¹ `items` is the reviewed `{item_id, version}` set. It is required when the row is a
 synced name and refused `invalid_params` when it isn't. `items` on `logout`,

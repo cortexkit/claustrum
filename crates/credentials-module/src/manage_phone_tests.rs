@@ -1740,6 +1740,28 @@ async fn a_choice_counts_in_whatever_order_the_versions_are_sent() {
     assert_eq!(reply["result"], success.unwrap(), "{reply}");
 }
 
+/// The same for a change of a key of which two computers hold a version.
+#[tokio::test]
+async fn a_removal_counts_in_whatever_order_the_versions_are_sent() {
+    use sync_fixture::{apply_copy, KEY_ID};
+    let rig = rig(115);
+    apply_copy(&rig.store, 0);
+    apply_copy(&rig.store, 1);
+    let Ok(ManageTarget::Local { incarnation }) = rig.store.manage_target(KEY_ID) else {
+        panic!("the synced key is held here");
+    };
+    let mut items = rig
+        .store
+        .sync_items_for("credential", KEY_ID)
+        .unwrap()
+        .unwrap();
+    assert!(items.len() > 1);
+    items.reverse();
+    let body = json!({"id":KEY_ID,"incarnation":incarnation,"items":items});
+    let reply = call(&rig, REMOVE, body).await;
+    assert_ne!(code(&reply), "invalid_params", "{reply}");
+}
+
 /// No value, payload or digest of a stored key reaches a reply, refusal or summary.
 #[tokio::test]
 async fn no_secret_bytes_reach_a_reply_a_refusal_or_a_summary() {

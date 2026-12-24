@@ -137,6 +137,8 @@ async fn the_library_decides_which_repositories_a_card_can_name() {
         &too_long,
     ];
     assert!(library_encodes(&longest));
+    // Since cingulate-grant 0.4.1.
+    assert!(library_encodes("anna_acme/tools"));
     assert!(!library_encodes("example.org/tools"));
     let on_card: Vec<_> = names
         .into_iter()

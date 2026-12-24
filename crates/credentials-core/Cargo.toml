@@ -108,7 +108,7 @@ cortexkit-store-types = { workspace = true }
 cortexkit-paths = { workspace = true }
 cortexkit-fleet-records = "=0.2.2"
 fusiform-protocol = { workspace = true }
-cingulate-grant = "=0.4.0"
+cingulate-grant = "=0.4.1"
 rusqlite = { workspace = true }
 # tokio for the engine's per-credential single-flight async lock (sync feature is
 # enough here; the binary brings the full runtime).

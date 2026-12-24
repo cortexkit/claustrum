@@ -521,9 +521,9 @@ dependencies = [
 
 [[package]]
 name = "cingulate-grant"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e3e41c1c58d86eb3c799a388a6998c4ef08b21fefd96e896a8804021484d556"
+checksum = "fa346e3139d181f2e4a484e4c34fb965a3da7362c80ec577f2a0532c999af77c"
 dependencies = [
  "aft-secret-rules",
  "hex",

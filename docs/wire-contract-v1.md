@@ -7893,7 +7893,8 @@ The recorded bot holder must be non-null and equal `agent_id`, else
 a retry works once Agents and Projects has named it. If the holder's pause-independent inventory
 covers every pair in Read, Change and Send for this repository, even across
 multiple grants, the success result is `{status:"already_bound"}`. A repository that
-permission cards can't name yet gives `repository_unsupported`/`permanent`. Another
+permission cards can't name gives `repository_unsupported`/`permanent`; owners that a
+company manages (`anna_acme`) can be named since `cingulate-grant` 0.4.1. Another
 holder's winning inventory (including paused rows) gives
 `bound_to_other_agent`/`permanent`. A `pending` or `filed` proposal of another
 holder that asks for this repository gives

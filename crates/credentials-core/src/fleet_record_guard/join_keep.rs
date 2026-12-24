@@ -159,7 +159,9 @@ struct BotAsk {
     row_key: String,
     actions: BTreeSet<(String, String)>,
     ends_at_ms: Option<u64>,
-    input: RowInput,
+    /// Usually one row. A row holds only so many single actions, so what is left of a former
+    /// group can need several, each in a record of its own.
+    inputs: Vec<RowInput>,
 }
 
 struct KeyAsk {
@@ -208,13 +210,26 @@ impl Room {
     }
 }
 
+/// What `cingulate-grant` takes in one row.
+const ROW_ACTIONS: usize = 32;
+const ROW_GROUPS: usize = 8;
+
+/// Put `item` into the first list that has room and nothing with the same id.
+fn place<T>(lists: &mut Vec<Vec<T>>, item: T, room: usize, same_id: impl Fn(&T, &T) -> bool) {
+    let fits = |list: &Vec<T>| list.len() < room && !list.iter().any(|other| same_id(other, &item));
+    match lists.iter().position(fits) {
+        Some(index) => lists[index].push(item),
+        None => lists.push(vec![item]),
+    }
+}
+
 /// The groups of the former row that still count completely, and every other action that
-/// counts one by one, so that the new row allows exactly `actions`.
-fn bot_input(
+/// counts one by one, so that the new rows together allow exactly `actions`.
+fn bot_inputs(
     pair: &FleetInventoryPair,
     actions: &BTreeSet<(String, String)>,
     vocabulary: &Vocabulary,
-) -> Option<RowInput> {
+) -> Option<Vec<RowInput>> {
     let counts = |id: &str, digest: &str| actions.contains(&(id.to_owned(), digest.to_owned()));
     let mut covered = BTreeSet::new();
     let mut groups = Vec::new();
@@ -230,39 +245,48 @@ fn bot_input(
                     .iter()
                     .map(|member| (member.id.to_owned(), member.definition_digest.clone())),
             );
-            groups.push(group.grant_group());
+            place(&mut groups, group.grant_group(), ROW_GROUPS, |a, b| a.id == b.id);
         }
     }
-    let single = pair
-        .row
-        .actions
-        .iter()
-        .filter(|action| {
-            let action = (action.id.clone(), action.definition_digest.clone());
-            actions.contains(&action) && !covered.contains(&action)
-        })
-        .map(|action| {
-            Some(Action {
-                id: action.id.clone(),
-                definition_digest: action.definition_digest.clone(),
-                label: action.label.clone(),
-                effect: match action.effect.as_str() {
-                    "read" => Effect::Read,
-                    "change" => Effect::Change,
-                    "send" => Effect::Send,
-                    _ => return None,
-                },
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(bot_grant_row(
-        effect::agent_holder(&pair.row)?,
-        effect::bot_app_id(&pair.row)?,
-        pair.row.resource["key"].as_str()?,
-        pair.row.resource["label"].as_str()?,
-        single,
-        groups,
-    ))
+    let mut single = Vec::new();
+    for action in &pair.row.actions {
+        let id = (action.id.clone(), action.definition_digest.clone());
+        if !actions.contains(&id) || covered.contains(&id) {
+            continue;
+        }
+        let action = Action {
+            id: id.0,
+            definition_digest: id.1,
+            label: action.label.clone(),
+            effect: match action.effect.as_str() {
+                "read" => Effect::Read,
+                "change" => Effect::Change,
+                "send" => Effect::Send,
+                _ => return None,
+            },
+        };
+        place(&mut single, action, ROW_ACTIONS, |a, b| a.id == b.id);
+    }
+    let (mut single, mut groups) = (single.into_iter(), groups.into_iter());
+    let agent = effect::agent_holder(&pair.row)?;
+    let app = effect::bot_app_id(&pair.row)?;
+    let resource = pair.row.resource["key"].as_str()?;
+    let label = pair.row.resource["label"].as_str()?;
+    let mut inputs = Vec::new();
+    loop {
+        let (actions, groups) = (single.next(), groups.next());
+        if actions.is_none() && groups.is_none() {
+            return Some(inputs);
+        }
+        inputs.push(bot_grant_row(
+            agent,
+            app,
+            resource,
+            label,
+            actions.unwrap_or_default(),
+            groups.unwrap_or_default(),
+        ));
+    }
 }
 
 impl FleetRecordGuard {
@@ -458,7 +482,7 @@ impl FleetRecordGuard {
         if tx.bot_repository_asked_elsewhere(app(pair)?, agent, repository(pair)?)? {
             return Ok(Fit::Later);
         }
-        let Some(input) = bot_input(pair, &actions, self.vocabulary) else {
+        let Some(inputs) = bot_inputs(pair, &actions, self.vocabulary) else {
             return Ok(Fit::Drop);
         };
         Ok(Fit::Ask(BotAsk {
@@ -466,7 +490,7 @@ impl FleetRecordGuard {
             row_key: pair.row.row_key.clone(),
             actions,
             ends_at_ms: pair.expires_at_ms,
-            input,
+            inputs,
         }))
     }
 
@@ -604,7 +628,8 @@ impl FleetRecordGuard {
     }
 
     /// Records for as many of these rows as the card has room for. A record holds each
-    /// repository once and has one end for all its rows.
+    /// repository once and has one end for all its rows. The first record of a row carries
+    /// its place on the list.
     fn bot_records(
         &self,
         tx: &FleetRecordTransaction<'_, '_>,
@@ -617,34 +642,44 @@ impl FleetRecordGuard {
         while !room.is_full() && !left.is_empty() {
             let ends_at_ms = left[0].ends_at_ms;
             let mut seen = BTreeSet::new();
-            let mut chunk = Vec::new();
-            let mut rest = Vec::new();
-            for ask in left {
-                if chunk.len() < room.rows
-                    && ask.ends_at_ms == ends_at_ms
-                    && seen.insert(ask.row_key.clone())
-                {
-                    chunk.push(ask);
-                } else {
-                    rest.push(ask);
-                }
-            }
+            let mut rows = 0;
+            let (mut chunk, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|ask| {
+                let taken = ask.ends_at_ms == ends_at_ms
+                    && rows + ask.inputs.len() <= room.rows
+                    && ask.inputs.len() <= room.records
+                    && seen.insert(ask.row_key.clone());
+                rows += if taken { ask.inputs.len() } else { 0 };
+                taken
+            });
             left = rest;
-            loop {
-                match self.bot_record(fleet, now, &chunk) {
-                    Some((id, digest, record, payload, deliver_until_ms)) => {
-                        if !room.take(chunk.len(), &payload) {
+            if chunk.is_empty() {
+                break;
+            }
+            while !chunk.is_empty() {
+                let layers = chunk.iter().map(|ask| ask.inputs.len()).max().unwrap_or(0);
+                let built: Option<Vec<_>> = (0..layers)
+                    .map(|layer| {
+                        let rows: Vec<_> = chunk
+                            .iter()
+                            .filter_map(|ask| ask.inputs.get(layer).cloned())
+                            .collect();
+                        let count = rows.len();
+                        self.bot_record(fleet, now, ends_at_ms, rows)
+                            .map(|record| (count, record))
+                    })
+                    .collect();
+                match built {
+                    Some(built) => {
+                        let bytes = built.iter().map(|(_, record)| record.payload.len()).sum();
+                        if room.bytes < bytes {
                             return Ok(records);
                         }
-                        records.push(NewRecord {
-                            id,
-                            digest,
-                            record,
-                            payload,
-                            deliver_until_ms,
-                            rows: chunk.into_iter().flat_map(|ask| ask.rows).collect(),
-                        });
-                        break;
+                        for (rows, record) in built {
+                            room.take(rows, &record.payload);
+                            records.push(record);
+                        }
+                        let first = records.len() - layers;
+                        records[first].rows = chunk.drain(..).flat_map(|ask| ask.rows).collect();
                     }
                     // A payload has a size limit of its own. Single actions take much room.
                     None if chunk.len() > 1 => {
@@ -652,10 +687,9 @@ impl FleetRecordGuard {
                         left.splice(0..0, half);
                     }
                     None => {
-                        for row in chunk.iter().flat_map(|ask| &ask.rows) {
-                            tx.drop_join_row(row)?;
+                        for row in chunk.drain(..).flat_map(|ask| ask.rows) {
+                            tx.drop_join_row(&row)?;
                         }
-                        break;
                     }
                 }
             }
@@ -663,13 +697,13 @@ impl FleetRecordGuard {
         Ok(records)
     }
 
-    #[allow(clippy::type_complexity)]
     fn bot_record(
         &self,
         fleet: &str,
         now: u64,
-        asks: &[BotAsk],
-    ) -> Option<(String, String, Vec<u8>, Vec<u8>, i64)> {
+        ends_at_ms: Option<u64>,
+        rows: Vec<RowInput>,
+    ) -> Option<NewRecord> {
         let id = fixed_ids::record_id().ok()?;
         let issued_at_ms = i64::try_from(now).ok()?;
         let deliver_until_ms = issued_at_ms.checked_add(SECRET_GRANT_DELIVER_WINDOW_MS)?;
@@ -679,9 +713,9 @@ impl FleetRecordGuard {
                 grant_id: id.clone(),
                 issuer: "claustrum".into(),
                 decision: Decision::KeepExisting,
-                rows: asks.iter().map(|ask| ask.input.clone()).collect(),
+                rows,
                 computers: computers.clone(),
-                expires_at_ms: asks[0].ends_at_ms.map(i64::try_from).transpose().ok()?,
+                expires_at_ms: ends_at_ms.map(i64::try_from).transpose().ok()?,
                 replaces: Vec::new(),
             },
             issued_at_ms,
@@ -698,13 +732,14 @@ impl FleetRecordGuard {
         })
         .canonical_bytes()
         .ok()?;
-        Some((
+        Some(NewRecord {
             id,
-            fingerprint(&record),
+            digest: fingerprint(&record),
             record,
-            payload.canonical_bytes().to_vec(),
+            payload: payload.canonical_bytes().to_vec(),
             deliver_until_ms,
-        ))
+            rows: Vec::new(),
+        })
     }
 
     /// Take back an open card that asks for something that has ended since: a permission
@@ -858,4 +893,18 @@ fn best_of_each(mut asks: Vec<KeyAsk>) -> Vec<KeyAsk> {
     }
     kept.sort_by(|a, b| a.key.row.row_key.cmp(&b.key.row.row_key));
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_takes_256_kib_of_payloads_and_not_one_byte_more() {
+        let mut room = Room::whole_card();
+        assert!(room.take(1, &vec![0; MAX_SWITCH_CARD_PAYLOAD_BYTES - 1]));
+        assert!(!room.take(1, &[0; 2]));
+        assert!(room.take(1, &[0]));
+        assert!(!room.take(1, &[0]));
+    }
 }

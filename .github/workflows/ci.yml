@@ -137,7 +137,9 @@ jobs:
           sparse-checkout: ${{ runner.os != 'Linux' && 'docs/push-sealed-payload.md' || '' }}
           sparse-checkout-cone-mode: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      # A pinned compiler, so that a new Rust release can't fail the checks on its own day.
+      # Raise it here and in release.yml together.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 

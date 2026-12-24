@@ -349,10 +349,10 @@ jobs:
 
       # Every asset build stamps and verifies the single version prepare resolved
       # from the same checked commit.
-      - uses: dtolnay/rust-toolchain@stable
-        if: matrix.arm64_host
+      # Pinned as in ci.yml: raise both together.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: stable-${{ matrix.arm64_host }}
+          toolchain: 1.100.1${{ matrix.arm64_host && format('-{0}', matrix.arm64_host) || '' }}
 
       - uses: oven-sh/setup-bun@v2
         if: matrix.arm64_host

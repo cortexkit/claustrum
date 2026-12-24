@@ -962,7 +962,7 @@ fi
 
     def run_macos_release(self, env, target='darwin-arm64'):
         arguments = [ROOT / 'scripts/macos-sign-notarize.sh', self.root / 'source', self.root / 'dist',
-                     target, self.root / 'THIRD-PARTY-NOTICES.md']
+                     target, self.root / 'THIRD-PARTY-NOTICES.md', 'ck-claustrum', 'ck-auth']
         command = 'bash ' + ' '.join(repr(os.fspath(argument)) for argument in arguments)
         return self.run_shell(command, env, cwd=self.root)
 
@@ -1077,7 +1077,11 @@ fi
         steps = {step.get('name'): step for step in assets['steps']}
         names = list(steps)
         imported = steps['Import Developer ID certificate']
-        signed = steps['Sign, package, notarize and verify macOS assets']
+        key = steps['Write the App Store Connect key']
+        signed = steps['Sign, package, notarize and verify the macOS command']
+        app = steps['Make the macOS app of the vault']
+        checked = steps['Check the macOS app in its finished ZIP']
+        placed = steps['Put the macOS app beside the other assets']
         cleanup = steps['Remove signing credentials']
 
         self.assertEqual(imported['if'], "runner.os == 'macOS'")
@@ -1092,29 +1096,52 @@ fi
         self.assertIn('security import "$CERTIFICATE_PATH" -k "$keychain"', imported['run'])
         self.assertIn('security set-key-partition-list', imported['run'])
 
-        self.assertEqual(signed['if'], "runner.os == 'macOS'")
+        mac_lane = (imported, key, signed, app, checked, placed)
+        for step in mac_lane:
+            self.assertEqual(step['if'], "runner.os == 'macOS'")
+            self.assertNotIn('continue-on-error', step)
+        self.assertEqual(key['env'], {'APP_STORE_CONNECT_API_KEY': '${{ secrets.APP_STORE_CONNECT_API_KEY }}'})
         self.assertEqual(signed['env'], {
-            'APP_STORE_CONNECT_API_KEY': '${{ secrets.APP_STORE_CONNECT_API_KEY }}',
+            'APP_STORE_CONNECT_API_KEY_PATH': '${{ runner.temp }}/notary-key.p8',
             'APP_STORE_CONNECT_API_KEY_ID': '${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}',
             'APP_STORE_CONNECT_API_ISSUER_ID': '${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}',
             'PLATFORM': '${{ matrix.platform }}',
         })
-        self.assertIn(': "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"', signed['run'])
-        self.assertIn('unset APP_STORE_CONNECT_API_KEY', signed['run'])
-        self.assertIn('bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM"', signed['run'])
+        self.assertIn(': "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"', key['run'])
+        self.assertEqual(signed['run'], 'bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM" '
+                                        'target/notices/THIRD-PARTY-NOTICES.md ck-auth')
+        # The app is signed with the certificate, notarized, and checked as a finished ZIP.
+        self.assertRegex(app['uses'], r'^cortexkit/commons/\.github/actions/macos-module-app@[0-9a-f]{40}$')
+        self.assertEqual(checked['uses'], app['uses'])
+        self.assertEqual(app['with'], {
+            'module-id': 'claustrum',
+            'program': '${{ env.RELEASE_DIR }}/ck-claustrum',
+            'version': '${{ needs.prepare.outputs.version }}',
+            'notices': 'target/notices/THIRD-PARTY-NOTICES.md',
+            'api-key-path': '${{ runner.temp }}/notary-key.p8',
+            'api-key-id': '${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}',
+            'api-issuer-id': '${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}',
+        })
+        self.assertEqual(checked['with'], {
+            'mode': 'check',
+            'module-id': 'claustrum',
+            'archive': '${{ steps.app.outputs.archive }}',
+            'version': '${{ needs.prepare.outputs.version }}',
+            'notices': 'target/notices/THIRD-PARTY-NOTICES.md',
+            'team-id': '5R5846NBPW',
+        })
         self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
 
         # Both publication and rehearsal reach the same signing lane. An ad hoc
         # package cannot bypass it through the old cross-platform packing step.
-        for step in (imported, signed):
-            self.assertNotIn('rehearse', step['if'])
-        self.assertNotIn('continue-on-error', signed)
         self.assertNotIn('--sign -', signed['run'])
         self.assertLess(names.index('Build release binaries'), names.index(imported['name']))
         self.assertLess(names.index(imported['name']), names.index('Generate third-party notices'))
-        self.assertLess(names.index('Generate third-party notices'), names.index(signed['name']))
+        self.assertLess(names.index('Generate third-party notices'), names.index(key['name']))
+        lane = [names.index(step['name']) for step in mac_lane]
+        self.assertEqual(lane, sorted(lane))
         for upload in ('Upload to the release', 'Upload rehearsal archives'):
-            self.assertLess(names.index(signed['name']), names.index(upload))
+            self.assertLess(names.index(placed['name']), names.index(upload))
             self.assertLess(names.index(cleanup['name']), names.index(upload))
 
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
@@ -1146,9 +1173,9 @@ fi
                 self.assertIn(message, result.stdout)
         self.assertFalse((self.root / 'developer-id.p12').exists())
 
-        signed = self.release_step('Sign, package, notarize and verify macOS assets')
+        key = self.release_step('Write the App Store Connect key')
         env = dict(self.env, RUNNER_TEMP=os.fspath(self.root), APP_STORE_CONNECT_API_KEY='')
-        result = self.run_shell(signed['run'], env, cwd=self.root)
+        result = self.run_shell(key['run'], env, cwd=self.root)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('missing App Store Connect API key', result.stdout)
         self.assertFalse((self.root / 'notary-key.p8').exists())
